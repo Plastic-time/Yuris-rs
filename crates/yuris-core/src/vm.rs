@@ -11,15 +11,17 @@ use crate::ybn::{
 };
 
 mod calls;
+mod control;
 mod storage;
 mod text;
 mod value;
 use calls::Parameters;
+use control::Blocks;
 use storage::{Declarations, Variable};
 use value::{Place, Selection, Value};
 
 const STEP_LIMIT: usize = 100_000;
-const CALL_LIMIT: usize = 128;
+const CALL_LIMIT: usize = 64;
 
 pub struct Program<'a> {
     pub scripts: &'a HashMap<u32, Script>,
@@ -143,6 +145,7 @@ struct Frame<'a> {
     locals: HashMap<(u32, u16), Variable<'a>>,
     parameters: Parameters<'a>,
     results: Parameters<'a>,
+    blocks: Blocks,
 }
 
 struct State<'a> {
@@ -262,6 +265,12 @@ impl<'a> Program<'a> {
                         if args.len() != 1 {
                             return Err(at(Fault::Unsupported("GO parameters")));
                         }
+                        state.frame.blocks.for_jump(
+                            pc.script == destination.script,
+                            label.if_depth,
+                            label.loop_depth,
+                        );
+                        state.frame.blocks.leave_exited(destination.index);
                         pc = destination;
                         continue;
                     }
@@ -311,33 +320,107 @@ impl<'a> Program<'a> {
                     state.frame.results = results;
                 }
                 b"END" if args.is_empty() => return Ok(Stop::End),
-                b"IF" => {
+                b"IF" | b"ELSE" => {
+                    if command.name == b"ELSE" && args.is_empty() {
+                        continue;
+                    }
                     let [condition, alternative, end] = args else {
-                        return Err(at(Fault::Unsupported("IF operand layout")));
+                        return Err(at(Fault::Invalid("conditional operands")));
                     };
-                    if alternative.kind != ArgumentKind::Branch
-                        || alternative.branch_target().is_some()
-                    {
-                        return Err(at(Fault::Unsupported("IF with alternatives")));
+                    if alternative.kind != ArgumentKind::Branch {
+                        return Err(at(Fault::Invalid("conditional alternative")));
                     }
                     let end = end
                         .branch_target()
                         .ok_or_else(|| at(Fault::Invalid("IF end target")))?;
                     let end = instruction_index(script, pc.script, end).map_err(at)?;
-                    match self
+                    if command.name == b"IF" {
+                        state
+                            .frame
+                            .blocks
+                            .enter_if(instruction.index as usize, end)
+                            .map_err(at)?;
+                    } else if state.frame.blocks.if_end().map_err(at)? != end {
+                        return Err(at(Fault::Invalid("ELSE end address")));
+                    }
+                    let value = self
                         .evaluate(
                             &state,
                             pc.script,
                             expression_bytes(script, condition).map_err(at)?,
                         )
-                        .map_err(at)?
-                    {
-                        Value::Integer(0) => pc.index = end,
-                        Value::Integer(_) => {}
-                        _ => return Err(at(Fault::Invalid("IF condition type"))),
+                        .map_err(at)?;
+                    if value.int().map_err(at)? == 0 {
+                        pc.index = match alternative.branch_target() {
+                            Some(address) => {
+                                instruction_index(script, pc.script, address).map_err(at)?
+                            }
+                            None => end,
+                        };
                     }
                 }
-                b"IFEND" if args.is_empty() => {}
+                b"IFEND" if args.is_empty() => {
+                    state
+                        .frame
+                        .blocks
+                        .leave_if(instruction.index as usize)
+                        .map_err(at)?;
+                }
+                b"IFBLEND" if args.is_empty() => {
+                    pc.index = state.frame.blocks.if_end().map_err(at)?;
+                }
+                b"IFBREAK" | b"IFCONTINUE" | b"LOOPBREAK" | b"LOOPCONTINUE" => {
+                    let level = match named_argument(command, args, b"LV") {
+                        Some(arg) => self
+                            .evaluate(
+                                &state,
+                                pc.script,
+                                expression_bytes(script, arg).map_err(at)?,
+                            )
+                            .and_then(|value| value.int())
+                            .map_err(at)?,
+                        None if args.is_empty() => 1,
+                        _ => return Err(at(Fault::Invalid("control LV operand"))),
+                    };
+                    let restart = command.name.ends_with(b"CONTINUE");
+                    pc.index = if command.name.starts_with(b"IF") {
+                        state.frame.blocks.route_if(level, restart)
+                    } else {
+                        state.frame.blocks.route_loop(level, restart)
+                    }
+                    .map_err(at)?;
+                    state.frame.blocks.leave_exited(pc.index);
+                }
+                b"LOOP" => {
+                    let end = args
+                        .iter()
+                        .find_map(Argument::branch_target)
+                        .ok_or_else(|| at(Fault::Invalid("LOOP end target")))?;
+                    let end = instruction_index(script, pc.script, end).map_err(at)?;
+                    let count = match args.iter().find(|arg| arg.kind == ArgumentKind::Expression) {
+                        Some(arg) => self
+                            .evaluate(
+                                &state,
+                                pc.script,
+                                expression_bytes(script, arg).map_err(at)?,
+                            )
+                            .and_then(|value| value.int())
+                            .map_err(at)?,
+                        None => -1,
+                    };
+                    pc.index = state
+                        .frame
+                        .blocks
+                        .enter_loop(instruction.index as usize, end, count)
+                        .map_err(at)?;
+                }
+                b"LOOPEND" if args.is_empty() => {
+                    pc.index = state
+                        .frame
+                        .blocks
+                        .next_iteration(instruction.index as usize)
+                        .map_err(at)?;
+                }
                 b"LET" | b"INT" | b"FLT" | b"STR" | b"VAR" => {
                     let [destination, value] = args else {
                         return Err(at(Fault::Unsupported("assignment operand layout")));
@@ -384,8 +467,18 @@ impl<'a> Program<'a> {
     }
 
     fn label(&self, name: &[u8]) -> Result<&Label<'a>, Fault> {
-        let mut matches = self.labels.labels.iter().filter(|label| label.name == name);
-        match (matches.next(), matches.next()) {
+        let mut exact = self.labels.labels.iter().filter(|label| label.name == name);
+        match (exact.next(), exact.next()) {
+            (Some(label), None) => return Ok(label),
+            (None, None) if name.is_ascii() => {}
+            _ => return Err(Fault::Label(name.escape_ascii().to_string())),
+        }
+        let mut folded = self
+            .labels
+            .labels
+            .iter()
+            .filter(|label| label.name.eq_ignore_ascii_case(name));
+        match (folded.next(), folded.next()) {
             (Some(label), None) => Ok(label),
             _ => Err(Fault::Label(name.escape_ascii().to_string())),
         }
@@ -420,7 +513,7 @@ impl<'a> Program<'a> {
             return storage::character(place);
         }
         if slot == state.layout.loop_counter && place.selection == Selection::Scalar {
-            return Ok(Value::Integer(0));
+            return Ok(Value::Integer(state.frame.blocks.loop_counter()));
         }
         for (base, registers) in [
             (state.layout.parameters, &state.frame.parameters),

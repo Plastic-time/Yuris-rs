@@ -60,10 +60,10 @@ Parameterized calls and their return slots remain open.
 
 Each executed override is counted on stderr. The preview stops at 20 WORD
 records by default, at an operand-free `END`, or on an error. Run limits are
-100,000 instructions, 128 nested calls, and a 64 MiB unpacked script bundle.
+100,000 instructions, 64 nested calls, and a 64 MiB unpacked script bundle.
 Expression stack growth is bounded by the argument's framed tokens.
 Unsupported commands and expressions report the script and byte offset.
-The full title flow, general branches and loops, speaker handling, choices
+The full title flow, speaker handling, choices
 and external 555 text are outside the current execution subset.
 
 **Observed (481, stage A).** In the Japanese installation the preview
@@ -105,3 +105,17 @@ ignores the three observed control sequences `ef f0`, `ef f2` and `ef f3`.
 The 500 sample also uses `_` to insert a regular array element, which is
 evaluated and printed like any other expression result.
 [YU-RIS text expressions](https://yu-ris.net/manual/yu-ris/html/basic/basic.html)
+
+## Branches and loops
+
+**Derived (247, 290, 481, 500, 555).** Branch addresses resolve through
+the decoded script layout. A false condition continues at the next
+alternative or the closing `IFEND`. The compiler places `IFBLEND` after a
+completed arm to jump over the remaining alternatives. A jump uses the
+label's IF and LOOP depths to unwind exited blocks.
+
+**Observed and derived.** `LOOP` enters with a one-based counter, skips its
+body for zero iterations and uses `-1` for an unbounded loop. `LOOPEND`
+and `LOOPCONTINUE` advance the counter. The `LV` operand on block
+breaks and continues selects an enclosing level. The manual specifies
+a nesting limit of 64. [YU-RIS LOOP reference](https://yu-ris.net/manual/yu-ris/html/control/loop.html)
