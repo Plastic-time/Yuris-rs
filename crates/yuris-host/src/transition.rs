@@ -8,6 +8,14 @@ pub struct Transition {
     pub mask: Option<(String, i64)>,
     pub progress: u16,
     pub precision: u16,
+    pub texture: TextureFade,
+}
+
+#[derive(Clone, Debug, Default, Eq, PartialEq)]
+pub struct TextureFade {
+    pub enabled: bool,
+    pub target: Option<(String, i64)>,
+    pub progress: u16,
 }
 
 impl Default for Transition {
@@ -16,6 +24,7 @@ impl Default for Transition {
             mask: None,
             progress: 256,
             precision: 0,
+            texture: TextureFade::default(),
         }
     }
 }
@@ -153,6 +162,61 @@ pub(crate) fn draw_transition(
     Ok(())
 }
 
+/// Evaluates the two texture pixel shaders at corresponding texel centers.
+/// The Win32 presenter still blits the software scene.
+pub(crate) fn draw_texture(
+    layer: &Layer,
+    source: &Bitmap,
+    mask: Option<&Bitmap>,
+    other: Option<&Bitmap>,
+    out: &mut Pixels,
+    origin: (i64, i64),
+    clip: Rect,
+) -> io::Result<()> {
+    if let Some(mask) = mask {
+        same_size(source, mask, "textured CG TID")?;
+    }
+    if let Some(other) = other {
+        same_size(source, other, "textured CG FID")?;
+    }
+    let (width, height) = source.size();
+    let bounds = Rect::new(origin.0, origin.1, width, height).intersect(clip);
+    let progress = i32::from(layer.transition.progress);
+    let precision = i32::from(layer.transition.precision);
+    let fade = u32::from(layer.transition.texture.progress);
+    // sat(T * (TA + 2) / 512 - (red / 255) * TA / 2).
+    const MASK_DENOMINATOR: i32 = 512 * 255;
+    let ramp = progress * (precision + 2) * 255;
+    for y in bounds.top..bounds.bottom {
+        for x in bounds.left..bounds.right {
+            let point = (x - origin.0, y - origin.1);
+            let mut color = source.pixel(point).unwrap();
+            if let Some(mask) = mask {
+                let red = i32::from(mask.pixel(point).unwrap()[0]);
+                let weight = (ramp - red * precision * 256).clamp(0, MASK_DENOMINATOR);
+                let scaled = i64::from(color[3]) * i64::from(weight) * i64::from(layer.opacity);
+                let denominator = i64::from(MASK_DENOMINATOR) * 256;
+                color[3] = ((scaled + denominator / 2) / denominator) as u8;
+            } else if let Some(other) = other {
+                let second = other.pixel(point).unwrap();
+                let alpha = u32::from(color[3]) * (256 - fade) + u32::from(second[3]) * fade;
+                color[3] = ((alpha * u32::from(layer.opacity) + 32768) >> 16) as u8;
+                for (channel, next) in color[..3].iter_mut().zip(second) {
+                    *channel = ((u32::from(*channel) * (256 - fade) + u32::from(next) * fade + 128)
+                        >> 8) as u8;
+                }
+            }
+            paint(
+                out.get_pixel_mut(x as u32, y as u32),
+                Pixel(color),
+                256,
+                layer.blend,
+            );
+        }
+    }
+    Ok(())
+}
+
 fn same_size(a: &Bitmap, b: &Bitmap, operation: &str) -> io::Result<()> {
     if a.size() == b.size() {
         return Ok(());
@@ -190,6 +254,47 @@ mod tests {
             pixel[2] = value;
         }
         mask.into()
+    }
+
+    #[test]
+    fn texture_mask_uses_shader_red_ramp_and_texture_fade_blends_rgba() {
+        let mut scene = Scene::default();
+        let mask = scene.get_mut("mask", 0, true).unwrap().unwrap();
+        mask.bitmap = Some(Bitmap::solid(1, 1, [128, 0, 255, 15]).unwrap());
+        mask.visible = false;
+        let other = scene.get_mut("other", 0, true).unwrap().unwrap();
+        other.bitmap = Some(Bitmap::solid(1, 1, [40, 100, 156, 184]).unwrap());
+        other.visible = false;
+        let image = scene.get_mut("image", 0, true).unwrap().unwrap();
+        image.bitmap = Some(Bitmap::solid(1, 1, [200, 60, 100, 200]).unwrap());
+        image.opacity = 128;
+        image.transition = Transition {
+            mask: Some(("mask".to_owned(), 0)),
+            progress: 128,
+            precision: 64,
+            texture: TextureFade {
+                enabled: true,
+                target: Some(("other".to_owned(), 0)),
+                progress: 128,
+            },
+        };
+        let pixel = |scene: &Scene| scene.frame("", (1, 1), [0; 4]).unwrap().get_pixel(0, 0).0;
+        assert_eq!(pixel(&scene), [200, 60, 100, 44]);
+        scene
+            .get_mut("image", 0, false)
+            .unwrap()
+            .unwrap()
+            .transition
+            .mask = None;
+        assert_eq!(pixel(&scene), [120, 80, 128, 96]);
+        scene
+            .get_mut("image", 0, false)
+            .unwrap()
+            .unwrap()
+            .transition
+            .texture
+            .progress = 256;
+        assert_eq!(pixel(&scene), [40, 100, 156, 92]);
     }
 
     #[test]
@@ -330,6 +435,7 @@ mod tests {
             mask: Some(("mask".to_owned(), 0)),
             progress: 128,
             precision: 256,
+            ..Transition::default()
         };
         assert_eq!(
             scene

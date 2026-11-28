@@ -104,7 +104,8 @@ impl Graphics {
                 self.change(site, cmd, assets)?;
                 used = &[
                     b"ID", b"NO", b"IDNO", b"FILE", b"X", b"Y", b"Z", b"A", b"E", b"SX", b"SY",
-                    b"MODE", b"LINT", b"LINT2", b"MID", b"TID", b"TIDNO", b"T", b"TA",
+                    b"MODE", b"LINT", b"LINT2", b"MID", b"TID", b"TIDNO", b"T", b"TA", b"TEX",
+                    b"FID", b"F",
                 ];
             }
             b"CGEND" => {
@@ -246,6 +247,14 @@ impl Graphics {
             let (key, slot) = self.layer_key(&name, int(cmd, b"TIDNO"));
             (!key.is_empty()).then(|| (key.to_owned(), slot.unwrap_or_default()))
         });
+        let texture_target = raw(cmd, b"FID").map(id).transpose()?.map(|name| {
+            let (key, slot) = self.layer_key(&name, None);
+            (!key.is_empty()).then(|| (key.to_owned(), slot.unwrap_or_default()))
+        });
+        let texture = int(cmd, b"TEX").unwrap_or_default();
+        if !matches!(texture, 0 | 1) {
+            return Err(invalid("CG TEX expects 0 or 1"));
+        }
         let mode = int(cmd, b"MODE").and_then(Blend::from_mode);
         if int(cmd, b"MODE").is_some() && mode.is_none() {
             self.stub(site, "CG MODE outside supported blend modes");
@@ -268,6 +277,15 @@ impl Graphics {
                 update(cmd, b"T", i64::from(layer.transition.progress))?.clamp(0, 256) as u16;
             if let Some(precision) = int(cmd, b"TA") {
                 layer.transition.precision = transition_precision(precision, "CG TA")?;
+            }
+            if matches!(self.version, 481 | 555) {
+                layer.transition.texture.enabled |= texture == 1;
+                if let Some(target) = texture_target {
+                    layer.transition.texture.target = target;
+                }
+                layer.transition.texture.progress =
+                    update(cmd, b"F", i64::from(layer.transition.texture.progress))?.clamp(0, 256)
+                        as u16;
             }
             layer.position.0 = update(cmd, b"X", layer.position.0)?;
             layer.position.1 = update(cmd, b"Y", layer.position.1)?;

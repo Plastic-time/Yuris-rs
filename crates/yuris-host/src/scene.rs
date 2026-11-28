@@ -3,7 +3,7 @@ use std::io;
 use std::sync::Arc;
 
 use crate::composite::paint;
-use crate::transition::{Transition, draw_transition};
+use crate::transition::{Transition, draw_texture, draw_transition};
 use crate::{Blend, Pixel, Pixels, Rect, blit, crop, dimensions, resize, surface};
 
 #[derive(Clone)]
@@ -357,6 +357,25 @@ fn draw_layer(
         .filter(|_| transition.progress < 256)
         .and_then(|(name, number)| scene.get(name, *number))
         .and_then(|layer| layer.bitmap.as_ref());
+    if transition.texture.enabled {
+        if let Some(mask) = mask.filter(|_| transition.precision > 0) {
+            return draw_texture(layer, bitmap, Some(mask), None, out, origin, bounds);
+        }
+        if let Some((name, number)) = &transition.texture.target
+            && transition.texture.progress > 0
+        {
+            let other = scene
+                .get(name, *number)
+                .and_then(|layer| layer.bitmap.as_ref())
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("CG FID needs a bitmap at {name:?}, NO={number}"),
+                    )
+                })?;
+            return draw_texture(layer, bitmap, None, Some(other), out, origin, bounds);
+        }
+    }
     if let Some(mask) = mask {
         draw_transition(layer, bitmap, mask, out, origin, bounds)?;
     } else {
@@ -430,14 +449,25 @@ fn draw_group(
                 local,
                 scratch_bytes - bytes,
             )?;
-            draw_layer(
-                scene,
-                member,
-                &combined.into(),
-                out,
-                (bounds.left, bounds.top),
-                bounds,
-            )?;
+            if member.transition.mask.is_none() && member.transition.texture.target.is_none() {
+                blit(
+                    out,
+                    &combined,
+                    (bounds.left, bounds.top),
+                    bounds,
+                    member.opacity,
+                    member.blend,
+                );
+            } else {
+                draw_layer(
+                    scene,
+                    member,
+                    &combined.into(),
+                    out,
+                    (bounds.left, bounds.top),
+                    bounds,
+                )?;
+            }
         }
     }
     Ok(())
