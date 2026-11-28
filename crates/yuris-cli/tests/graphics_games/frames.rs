@@ -113,7 +113,7 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        for name in ["title.png", "line-1.png", "override.png"] {
+        for name in ["title.png", "line-1.png", "override.png", "transition.png"] {
             let _ = fs::remove_file(self.0.join(name));
         }
         let _ = fs::remove_dir(&self.0);
@@ -163,6 +163,83 @@ fn sample_frames_match_their_rgba_hashes_and_resolved_fonts() {
             &find_game(&root.join(sample.directory), sample.name),
             expected,
         );
+    }
+}
+
+#[test]
+fn scripted_fades_match_numbered_rgba_frames() {
+    let Some(root) = game_dir(Some("")) else {
+        return;
+    };
+    // Four-leaf's intro ramps up through A=64/128/192. The Drapri
+    // title fade steps down through A=250/136/16 after New Game.
+    let samples = [
+        (
+            0,
+            [
+                (
+                    3,
+                    500,
+                    "aec0115545ad551dab09ea57eecec64edbe0e980ff1afe17ac3d672a24c29c18",
+                ),
+                (
+                    4,
+                    750,
+                    "6b5eccc368c181331f913f1334221b59baff470a387789465446863bbbce8e03",
+                ),
+                (
+                    5,
+                    1000,
+                    "bab8194b316fa5b9617be5141e049364fd91cd5cac5e97a37255ed330c059cbc",
+                ),
+            ],
+        ),
+        (
+            6,
+            [
+                (
+                    61,
+                    15000,
+                    "13093d98393961be25c8bfd042367b2f6f7f614c8ea152b5df7ad93f9b159672",
+                ),
+                (
+                    80,
+                    19750,
+                    "dcdeccfbabb17cfc8efd62b07c4ea426b0956061ab76b619fa024954d8edb007",
+                ),
+                (
+                    100,
+                    24750,
+                    "cace67dfecf2067fc43140812cb9a68ff7dddb42918a03da031e514d16485d0f",
+                ),
+            ],
+        ),
+    ];
+    let scratch = Scratch::new().unwrap();
+    let png = scratch.0.join("transition.png");
+    for (index, frames) in samples {
+        let sample = &SAMPLES[index];
+        let game = find_game(&root.join(sample.directory), sample.name);
+        let expected = &EXPECTED[index];
+        for (number, clock_ms, hash) in frames {
+            let target = format!("frame:{number}");
+            let mut args = vec!["--at", &target, "--out", png.to_str().unwrap()];
+            args.extend_from_slice(expected.choices);
+            let result = run(&game, &["render"], &args);
+            let stderr = String::from_utf8(result.stderr).unwrap();
+            assert!(stderr.contains(&format!("frame {number} at {clock_ms} virtual ms")));
+            assert!(stderr.lines().any(|line| line == expected.face));
+            let pixels = decode(&fs::read(&png).unwrap()).unwrap();
+            assert_eq!(pixels.dimensions(), expected.size);
+            let first = pixels.get_pixel(0, 0);
+            assert!(pixels.pixels().any(|pixel| pixel != first));
+            assert_eq!(
+                format!("{:x}", Sha256::digest(pixels.as_raw())),
+                hash,
+                "{} {target}",
+                sample.directory
+            );
+        }
     }
 }
 
