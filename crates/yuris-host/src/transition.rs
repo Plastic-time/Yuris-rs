@@ -76,14 +76,25 @@ impl Bitmap {
         if area.left >= area.right || area.top >= area.bottom {
             return Ok(());
         }
-        same_size(first, second, "CGACT transition inputs")?;
         let masked = match fade {
-            BitmapFade::Crossfade(_) => None,
+            BitmapFade::Crossfade(_) => {
+                // The engine clips the first source to the destination, then
+                // uses each source's own stride for the resulting rectangle.
+                let (width, height) = second.size();
+                if area.right - origin.0 > width || area.bottom - origin.1 > height {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "CGACT TRANSITION second source does not cover the clipped rectangle",
+                    ));
+                }
+                None
+            }
             BitmapFade::Masked {
                 mask,
                 level,
                 precision,
             } => {
+                same_size(first, second, "CGACT transition inputs")?;
                 same_size(first, mask, "CGACT TRANSITION2 mask")?;
                 let weights = match level {
                     0 => [256; 256],
@@ -324,6 +335,34 @@ mod tests {
         dest.apply_fade(&first, &second, (0, 0), BitmapFade::Crossfade(255))
             .unwrap();
         assert_eq!(dest.pixel((1, 1)), Some([1, 80, 120, 255]));
+    }
+
+    #[test]
+    fn cgact_crossfade_reads_each_source_at_its_own_row_stride() {
+        let first = Bitmap::solid(2, 2, [0; 4]).unwrap();
+        let second = Bitmap::from(Pixels::from_fn(3, 2, |x, y| Pixel([(x + 10 * y) as u8; 4])));
+        let mut dest = Bitmap::solid(3, 2, [7; 4]).unwrap();
+        dest.apply_fade(&first, &second, (0, 0), BitmapFade::Crossfade(255))
+            .unwrap();
+        assert_eq!(dest.pixel((1, 1)), Some([11; 4]));
+        assert_eq!(dest.pixel((2, 1)), Some([7; 4]));
+    }
+
+    #[test]
+    fn cgact_crossfade_checks_only_the_second_source_pixels_it_reads() {
+        let first = Bitmap::solid(3, 2, [0; 4]).unwrap();
+        let second = Bitmap::solid(2, 2, [42; 4]).unwrap();
+        let mut clipped = Bitmap::solid(2, 2, [7; 4]).unwrap();
+        clipped
+            .apply_fade(&first, &second, (0, 0), BitmapFade::Crossfade(255))
+            .unwrap();
+        assert_eq!(clipped.pixel((1, 1)), Some([42; 4]));
+        let mut dest = Bitmap::solid(3, 2, [7; 4]).unwrap();
+        assert!(
+            dest.apply_fade(&first, &second, (0, 0), BitmapFade::Crossfade(255))
+                .is_err()
+        );
+        assert_eq!(dest.pixel((1, 1)), Some([7; 4]));
     }
 
     #[test]

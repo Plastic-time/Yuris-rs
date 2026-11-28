@@ -209,9 +209,22 @@ mask and writes into `ID4` (`0x42dc30 → 0x43b53c`). It uses
 `256-min(255, SET)` for the reverse progress and `SET2` for the
 lookup precision. The two endpoints copy a source. In between,
 `0x43b8c6–0x43b983` writes `b - (((b-a)*w) >> 8)`, including alpha.
-`X/Y` set the destination origin. The host clips to its existing
-bitmap and checks that the sources and mask share dimensions.
-The following dispatch slot at `0x42dc50` is `XOR`.
+`X/Y` set the destination origin. The following dispatch slot at
+`0x42dc50` is `XOR`.
+
+**Observed and derived (481 and 555).** For plain `TRANSITION`, the
+native routine clips the first source rectangle against the existing
+destination. It then reads each source row using that bitmap's own
+stride. 481 uses `0x43b36c`. Drapri 555 dispatches at
+`0x427ef1–0x427f3f` to `0x439ab8`. The clip helper at `0x406560` is
+called at `0x439b48`, and the row offsets are computed separately at
+`0x439c00–0x439c2a`. The host requires the second source to cover the
+clipped rectangle. This accepts Drapri's `yst00172:0x338`, where
+the first source is 2075×2923 and the second source and destination
+are 2076×2923. The last destination column stays outside the operation.
+`TRANSITION2` retains its existing bounds checks. REA evidence for
+555 is `ev_ccdd1e6a979138b602b932207cebbb937d1d30b3ed9d5a8f8ff6c293bce94cf8`
+and `ev_31065c957d2a6389418fc66f706711132aacfdb247d30decba21dbb2240b0c8d`.
 
 **Observed and derived (481 and 555).** Two embedded D3D9 pixel shaders
 handle textured layers. In Erewhon `TEX=1` marks such a layer at
