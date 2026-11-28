@@ -286,6 +286,13 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
             }
             b"LOAD" if !uses(b"LET") => Effect::Ignore,
             b"TEXT" if !uses(b"FILE") && !uses(b"LET") => Effect::Ignore,
+            // The text session has no cursor, so no layer is under it. The
+            // E-ris button code reads -1 as "not over" (Four-leaf compares
+            // against -1; euphoria and Maggot compare against thresholds that
+            // default to 0, so answering 0 would mark buttons as hovered).
+            b"CGINFO" if uses(b"LET") && (uses(b"ONMOUSE") || uses(b"ONMOUSE2")) => {
+                Effect::IntegerResult(-1)
+            }
             b"CGINFO" | b"FONTINFO" | b"SOUNDINFO" | b"MOVIEINFO" | b"YMVINFO" | b"FILEINFO"
             | b"TEXTINFO" | b"SYSTEMINFO" | b"SAVEINFO" | b"LOAD" | b"MENUINFO"
                 if uses(b"LET") =>

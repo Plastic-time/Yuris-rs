@@ -62,9 +62,7 @@ impl<'a> Operands<'a, '_> {
         value: Value<'a>,
     ) -> Result<(), Fault> {
         let dest = self.place(program, state, b"LET")?;
-        program
-            .variable_mut(state, self.id, dest.slot)?
-            .write(&dest, value)
+        program.store(state, self.id, &dest, value)
     }
 }
 

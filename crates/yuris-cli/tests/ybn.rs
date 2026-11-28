@@ -494,6 +494,72 @@ fn keeps_writes_to_call_registers_in_the_frame() {
 }
 
 #[test]
+fn answers_a_mouse_hover_query_with_not_over_into_a_call_register() {
+    let folder = Temp::new();
+    let pac = folder.0.join("pac");
+    fs::create_dir(&pac).unwrap();
+    let mut commands = file(b"YSCM");
+    commands.extend(5u32.to_le_bytes());
+    commands.extend(0u32.to_le_bytes());
+    commands.extend(
+        b"WORD\0\x01\0\x03\0CGINFO\0\x03ID\0\0\0ONMOUSE\0\0\0LET\0\0\0IF\0\0IFEND\0\0END\0\0",
+    );
+    let mut labels = file(b"YSLB");
+    labels.extend(1u32.to_le_bytes());
+    labels.extend([0; 1024]);
+    labels.push(12);
+    labels.extend(b"SYSTEM_START");
+    labels.extend(0u32.to_le_bytes());
+    labels.extend(0u32.to_le_bytes());
+    labels.extend([1, 0, 0, 0]);
+    let mut vars = file(b"YSVR");
+    vars.extend(0u16.to_le_bytes());
+    // @PINT(1) is register slot 53 in the 481 layout.
+    let register = b"V\x03\0@\x35\0B\x01\0\x01)\x01\0\0".as_slice();
+    let mut resources = Vec::new();
+    let mut args = Vec::new();
+    let mut operand = |id, kind, bytes: &[u8]| {
+        args.push((id, kind, bytes.len() as u32, resources.len() as u32));
+        resources.extend(bytes);
+    };
+    operand(0, 3, b"M\x03\0\"x\"");
+    operand(1, 1, b"B\x01\0\x01");
+    operand(2, 1, register);
+    operand(0, 1, &[register, b"B\x01\0\x01R\0\0=\0\0"].concat());
+    operand(0, 0, b"");
+    operand(0, 0, b"");
+    operand(0, 0, b"not over");
+    // The IF's second branch operand points at IFEND, instruction 3.
+    args[5].2 = 3;
+    let main = script_with_arguments(
+        &[
+            [1, 3, 0, 0],
+            [2, 3, 0, 0],
+            [0, 1, 0, 0],
+            [3, 0, 0, 0],
+            [4, 0, 0, 0],
+        ],
+        args.into_iter(),
+        &resources,
+    );
+    write_archive(
+        &pac.join("bn.ypf"),
+        &[
+            ("ysc.ybn", commands),
+            ("ysl.ybn", labels),
+            ("ysv.ybn", vars),
+            ("yst00001.ybn", main),
+        ],
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_yuris"))
+        .arg("run")
+        .arg(&folder.0)
+        .output()
+        .unwrap();
+    assert_eq!(success(output), "not over\n");
+}
+
+#[test]
 fn submits_terminal_and_replayed_choices_to_the_script_callback() {
     let folder = Temp::new();
     let pac = folder.0.join("pac");

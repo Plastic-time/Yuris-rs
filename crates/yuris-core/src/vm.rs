@@ -1150,12 +1150,25 @@ impl<'a> Program<'a> {
             state.left_button = Some((state.clock_ms, value.int()?));
             return Ok(());
         }
-        if let Some((register, field, count)) = register(state.layout, &place) {
+        self.store(state, script, &place, value)
+    }
+
+    /// Writes one value to the place a read of the same reference would
+    /// see: a call or task register cell, or variable storage.
+    fn store(
+        &self,
+        state: &mut State<'a>,
+        script: u32,
+        place: &Place,
+        value: Value<'a>,
+    ) -> Result<(), Fault> {
+        if let Some((register, field, count)) = register(state.layout, place) {
             return state
                 .registers_mut(register)
-                .set(field, &place, count, value);
+                .set(field, place, count, value);
         }
-        self.variable_mut(state, script, slot)?.write(&place, value)
+        self.variable_mut(state, script, place.slot)?
+            .write(place, value)
     }
 
     fn variable_mut<'state>(
@@ -1164,6 +1177,15 @@ impl<'a> Program<'a> {
         script: u32,
         slot: u16,
     ) -> Result<&'state mut Variable<'a>, Fault> {
+        let layout = state.layout;
+        if [layout.parameters, layout.returns]
+            .into_iter()
+            .any(|base| slot.checked_sub(base).is_some_and(|offset| offset < 4))
+        {
+            return Err(Fault::Unsupported(
+                "whole-variable operation on a call register",
+            ));
+        }
         let location = (script, slot);
         if state.frame.locals.contains_key(&location) {
             return state
