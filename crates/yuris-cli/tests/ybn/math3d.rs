@@ -3,6 +3,7 @@ use super::{Command, Temp, inline_script, run_bundle, script_with_arguments, suc
 const COMMANDS: &[u8] = b"LET\0\0MATH3D\0\x02INT\0\0\0FLT\0\0\0_\0\x01\0\0\0END\0\0";
 const INT: [u8; 2] = 1000u16.to_le_bytes();
 const FLT: [u8; 2] = 1001u16.to_le_bytes();
+const PI: [u8; 6] = *b"H\x03\0@\x0a\0";
 
 #[derive(Default)]
 struct Fixture {
@@ -174,5 +175,20 @@ fn math3d_with_either_operand_absent_preserves_the_array() {
                 "YSTB {version}, supplied operand {operands}"
             );
         }
+    }
+}
+
+#[test]
+fn system_pi_is_a_read_only_double_in_every_supported_version() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut vm = Fixture::default();
+        vm.emit(2, &[(0, &PI)]);
+        vm.emit(0, &[(0, &PI), (0, &integer(0))]);
+        vm.emit(2, &[(0, &PI)]);
+        assert_eq!(
+            vm.run(version, &[0, 0]),
+            "3.141592653589793\n3.141592653589793\n",
+            "YSTB {version}"
+        );
     }
 }

@@ -1367,6 +1367,9 @@ impl<'a> Program<'a> {
             return Ok(Value::Integer(value));
         }
         if place.selection == Selection::Scalar && place.prefix == b'@' {
+            if slot == 10 {
+                return Ok(Value::Float(std::f64::consts::PI));
+            }
             if slot == state.layout.left_button {
                 let left_button = match state.left_button {
                     Some((clock, value)) if clock == state.clock_ms => value,
@@ -1502,6 +1505,9 @@ impl<'a> Program<'a> {
         place: &Place,
         value: Value<'a>,
     ) -> Result<(), Fault> {
+        if place.slot == 10 && place.prefix == b'@' && place.selection == Selection::Scalar {
+            return Ok(());
+        }
         if place.prefix == b'@'
             && let Some(live) = &mut state.live
             && live.write(place.slot, &place.selection, &value)?

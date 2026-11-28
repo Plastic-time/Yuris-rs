@@ -262,6 +262,23 @@ the type's zero or empty value. The numeric `MATH RND` generator uses a
 fixed seed for replay. Other supported `MATH` variants use standard
 floating-point operations. [YU-RIS MATH](https://yu-ris.net/manual/yu-ris/html/math/math.html)
 
+`@10` is the read-only double constant π. The floating getter in each
+tested executable loads the same binary64 value (`0x400921fb54442d18`).
+The separate raw integer getter returns zero for that slot. The VM
+exposes the double to expressions, which can then convert it to an integer.
+
+| YSTB | Float getter and constant | Raw integer getter's slot-10 return | System `LET` branch |
+| --- | --- | --- | --- |
+| 247 | `0x410708 → 0x4755e8` | `0x410da1` | `0x42327c → 0x42381c → 0x4238e2` |
+| 290 | `0x4118e8 → 0x4a51d8` | `0x411fea` | `0x42f08e–0x42f120` |
+| 481 | `0x44a374 → 0x590e70` | `0x44b194` | `0x4467de–0x446820` |
+| 500 | `0x41acd8 → 0x55e1e8` | `0x41b33e` | `0x437df2–0x437e95` |
+| 555 | `0x447d58 → 0x579c68` | `0x448b00` | `0x443d80–0x443dc2` |
+
+**Observed.** The constant is loaded directly from the executable. A
+floating assignment to the slot returns without a write. **Derived.**
+Subsequent reads of `@10` keep the same double value.
+
 `MATH3D` projects a sprite's position and scale into four cells in its
 `FLT` operand. The VM performs the calculation for all hosts. See [MATH3D](math3d.md).
 
