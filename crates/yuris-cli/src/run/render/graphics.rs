@@ -103,7 +103,7 @@ impl Graphics {
                 self.change(site, cmd, assets)?;
                 used = &[
                     b"ID", b"NO", b"IDNO", b"FILE", b"X", b"Y", b"Z", b"A", b"E", b"SX", b"SY",
-                    b"MODE", b"LINT", b"LINT2",
+                    b"MODE", b"LINT", b"LINT2", b"MID", b"TID", b"TIDNO", b"T", b"TA",
                 ];
             }
             b"CGEND" => {
@@ -214,8 +214,8 @@ impl Graphics {
         cmd: &VisualCommand<'_>,
         assets: &mut Assets,
     ) -> io::Result<()> {
-        let id = command_id(cmd)?;
-        let (name, number) = self.layer_key(&id, number(cmd));
+        let name = command_id(cmd)?;
+        let (name, number) = self.layer_key(&name, number(cmd));
         let number = number.unwrap_or_default();
         let file = if cmd.operand(b"FILE").is_some() {
             Some(raw(cmd, b"FILE").ok_or_else(|| invalid("CG FILE needs a string"))?)
@@ -232,6 +232,19 @@ impl Graphics {
             (_, Some(asset), _) => Some(self.find_image(site, asset, assets)?),
             _ => None,
         };
+        let mask = if let Some(raw_id) = raw(cmd, b"MID").filter(|id| !id.is_empty()) {
+            let name = id(raw_id)?;
+            let (key, alias) = self.layer_key(&name, None);
+            self.scene
+                .get(key, alias.unwrap_or_default())
+                .and_then(|layer| layer.bitmap.clone())
+        } else {
+            None
+        };
+        let transition_id = raw(cmd, b"TID").map(id).transpose()?.map(|name| {
+            let (key, slot) = self.layer_key(&name, int(cmd, b"TIDNO"));
+            (!key.is_empty()).then(|| (key.to_owned(), slot.unwrap_or_default()))
+        });
         let mode = int(cmd, b"MODE").and_then(Blend::from_mode);
         if int(cmd, b"MODE").is_some() && mode.is_none() {
             self.stub(site, "CG MODE outside supported blend modes");
@@ -243,6 +256,17 @@ impl Graphics {
         if let Some(layer) = self.scene.get_mut(name, number, create)? {
             if let Some(bitmap) = bitmap {
                 layer.bitmap = Some(bitmap);
+            }
+            if let (Some(bitmap), Some(mask)) = (&mut layer.bitmap, mask.as_ref()) {
+                bitmap.replace_alpha(mask)?;
+            }
+            if let Some(key) = transition_id {
+                layer.transition.mask = key;
+            }
+            layer.transition.progress =
+                update(cmd, b"T", i64::from(layer.transition.progress))?.clamp(0, 256) as u16;
+            if let Some(precision) = int(cmd, b"TA") {
+                layer.transition.precision = transition_precision(precision, "CG TA")?;
             }
             layer.position.0 = update(cmd, b"X", layer.position.0)?;
             layer.position.1 = update(cmd, b"Y", layer.position.1)?;
@@ -620,6 +644,17 @@ pub(in crate::run) fn decode_text(bytes: &[u8]) -> io::Result<std::borrow::Cow<'
 pub(in crate::run) fn id(raw: &[u8]) -> io::Result<String> {
     let decoded = decode_text(raw)?.replace('\\', "/").to_ascii_lowercase();
     Ok(decoded.strip_prefix(":/w0/").unwrap_or(&decoded).to_owned())
+}
+
+fn transition_precision(value: i64, operand: &str) -> io::Result<u16> {
+    if (0..=256).contains(&value) {
+        Ok(value as u16)
+    } else {
+        Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            format!("{operand} must be in 0..=256 (got {value})"),
+        ))
+    }
 }
 
 pub(in crate::run) fn command_id(cmd: &VisualCommand<'_>) -> io::Result<String> {

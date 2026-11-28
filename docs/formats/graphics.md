@@ -155,11 +155,41 @@ title-bar message matrix need further verification. The desktop has the
 same image-effect, transition and text-control gaps as the headless pass
 below. It reports the graphics operands it reaches.
 
+## Software fades and masks
+
+**Observed (481 and 555).** `CG MID` copies the mask's blue channel
+to the target alpha at command time. A hidden mask is valid. A missing
+mask or one without a bitmap leaves the target alone. A size mismatch
+is an error. Erewhon compares dimensions at `0x42a077` and writes the
+alpha at `0x42a0ac`. Neko-nin uses `0x42017d–0x4201dc`.
+
+**Observed and derived (290, 481, 500 and 555).** Scripts advance regular
+fades with `CG A` and masked fades with `CG T`, often in a task that
+yields at `WAIT FRAME=1`. The renderer reads the current properties
+during each presentation. Erewhon stores `TID` and `TIDNO` at
+`0x42a0ed–0x42a19d`, checks the zero endpoint at `0x408d42`,
+and looks up the current mask again at `0x408f23`. A bound mask with
+`T=0` hides the layer. The default `T=256` uses ordinary opacity.
+In between, a missing mask uses ordinary opacity. A present mask must
+match the source dimensions. The mask can be hidden.
+
+**Observed and derived (481 and 555).** For mask blue channel `b`,
+Erewhon's lookup at `0x409128–0x409190` uses
+`clamp(((b * TA) >> 1) + (TA >> 1) * T - 128 * TA + T + 1, 0, 256)`.
+At `TA=256` the table is a hard cutoff at `b >= 256 - T`
+(`0x4092a9`). The table is multiplied by `A` and shifted right by 8.
+The scalar normal path skips weights at most 1. It interpolates
+opaque RGB at `0x41d3a8` and multiplies by source alpha before the
+16-bit shift at `0x41d44c`. Neko-nin uses `0x40641c` and
+`0x4137f0`. The host's scalar opaque-destination path uses those rules.
+Other destination alpha and supported blend modes use the shared
+software compositor.
+
 ## Stubs and open checks
 
 | Area | Stage A behavior |
 |---|---|
-| Masking, transitions and transforms | `MID`, `TID/T/TA`, hardware textures and the 3D or fractional `F*` operands are logged by command, keyword and first bytecode site. Static frames use ordinary layer opacity. Transition curves, external masks and transform pivots need engine reference captures. |
+| Textures and transforms | `MFILE`, hardware textures and unsupported 3D or fractional `F*` operands are logged by command, keyword and first bytecode site. Transform pivots and hardware sampler parity need engine reference captures. |
 | Image effects | Other blend modes keep the current mode and report the requested operation. `SIZE3/4/5` use the bilinear filter and each approximation is logged. Unknown `CGACT` effects such as `BLUR5`, `SAIDO`, `MEIDO`, `GRADATION` and extended source rectangles are logged. Missing optional images in the startup scripts get a transparent 1×1 surface and a diagnostic. An existing image that fails decoding stops the render at the caller. |
 | Font effects | Fontdue uses the installed outline. Font rotation, `BNO`, Ruby, inline controls, and native antialias, spacing, gradient and outline pixel parity remain open. `SET=1` uses a one-pixel outline. `SET=11` draws at the shadow position supplied by the script. |
 | Window and input | Headless capture uses the main logical canvas and the VM's scripted replay input. `WINDOW` uses `NO`, `CGID`, `SX` and `SY` for window 0. Other operands and other windows are logged. |

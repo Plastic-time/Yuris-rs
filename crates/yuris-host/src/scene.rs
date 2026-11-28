@@ -3,6 +3,7 @@ use std::io;
 use std::sync::Arc;
 
 use crate::composite::paint;
+use crate::transition::{Transition, draw_transition};
 use crate::{Blend, Pixel, Pixels, Rect, blit, crop, dimensions, resize, surface};
 
 #[derive(Clone)]
@@ -27,7 +28,7 @@ impl Bitmap {
         }
     }
 
-    fn pixel(&self, (x, y): (i64, i64)) -> Option<[u8; 4]> {
+    pub(crate) fn pixel(&self, (x, y): (i64, i64)) -> Option<[u8; 4]> {
         let (w, h) = self.size();
         if !(0..w).contains(&x) || !(0..h).contains(&y) {
             return None;
@@ -36,6 +37,13 @@ impl Bitmap {
             Self::Solid { color, .. } => *color,
             Self::Image(image) => image.get_pixel(x as u32, y as u32).0,
         })
+    }
+
+    pub(crate) fn has_transparency(&self) -> bool {
+        match self {
+            Self::Solid { color, .. } => color[3] != 255,
+            Self::Image(image) => image.pixels().any(|pixel| pixel[3] != 255),
+        }
     }
 
     pub fn pixels_mut(&mut self) -> io::Result<&mut Pixels> {
@@ -136,6 +144,7 @@ pub struct Layer {
     pub position: (i64, i64),
     pub clip: (Option<i64>, Option<i64>),
     pub opacity: u16,
+    pub transition: Transition,
     pub visible: bool,
     pub z: i64,
     pub blend: Blend,
@@ -150,6 +159,7 @@ impl Default for Layer {
             position: (0, 0),
             clip: (None, None),
             opacity: 256,
+            transition: Transition::default(),
             visible: true,
             z: 0,
             blend: Blend::Normal,
@@ -308,7 +318,15 @@ impl Scene {
             }
         }
         // A group copied to a bitmap uses its own origin as (0, 0).
-        draw_group(&groups, group, &mut out, (0, 0), clip, 128 * 1024 * 1024)?;
+        draw_group(
+            self,
+            &groups,
+            group,
+            &mut out,
+            (0, 0),
+            clip,
+            128 * 1024 * 1024,
+        )?;
         Ok(out)
     }
 }
@@ -324,9 +342,33 @@ fn local_point(layer: &Layer, point: (i64, i64)) -> Option<(i64, i64)> {
     Some((x, y))
 }
 
+fn draw_layer(
+    scene: &Scene,
+    layer: &Layer,
+    bitmap: &Bitmap,
+    out: &mut Pixels,
+    origin: (i64, i64),
+    bounds: Rect,
+) -> io::Result<()> {
+    let transition = &layer.transition;
+    let mask = transition
+        .mask
+        .as_ref()
+        .filter(|_| transition.progress < 256)
+        .and_then(|(name, number)| scene.get(name, *number))
+        .and_then(|layer| layer.bitmap.as_ref());
+    if let Some(mask) = mask {
+        draw_transition(layer, bitmap, mask, out, origin, bounds)?;
+    } else {
+        bitmap.draw(out, origin, bounds, layer.opacity, layer.blend);
+    }
+    Ok(())
+}
+
 type Groups<'a> = BTreeMap<&'a str, Vec<(&'a str, &'a Layer)>>;
 
 fn draw_group(
+    scene: &Scene,
     groups: &Groups<'_>,
     group: &str,
     out: &mut Pixels,
@@ -336,7 +378,7 @@ fn draw_group(
 ) -> io::Result<()> {
     if let Some(members) = groups.get(group) {
         for &(id, member) in members {
-            if !member.visible || member.opacity == 0 {
+            if !member.visible || member.opacity == 0 || member.transition.hidden() {
                 continue;
             }
             let origin = (
@@ -357,7 +399,7 @@ fn draw_group(
             }
             if !id.ends_with('/') || !groups.contains_key(id) {
                 if let Some(bitmap) = &member.bitmap {
-                    bitmap.draw(out, origin, bounds, member.opacity, member.blend);
+                    draw_layer(scene, member, bitmap, out, origin, bounds)?;
                 }
                 continue;
             }
@@ -380,6 +422,7 @@ fn draw_group(
                 bitmap.draw(&mut combined, relative, local, 256, Blend::Normal);
             }
             draw_group(
+                scene,
                 groups,
                 id,
                 &mut combined,
@@ -387,14 +430,14 @@ fn draw_group(
                 local,
                 scratch_bytes - bytes,
             )?;
-            blit(
+            draw_layer(
+                scene,
+                member,
+                &combined.into(),
                 out,
-                &combined,
                 (bounds.left, bounds.top),
                 bounds,
-                member.opacity,
-                member.blend,
-            );
+            )?;
         }
     }
     Ok(())

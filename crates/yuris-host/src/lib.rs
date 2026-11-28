@@ -4,6 +4,7 @@ mod bitmap;
 mod composite;
 mod font;
 mod scene;
+mod transition;
 
 pub use bitmap::{
     MAX_FILE_BYTES, Pixel, Pixels, crop, decode, dimensions, image_extension, image_signature,
@@ -12,3 +13,4 @@ pub use bitmap::{
 pub use composite::{Blend, Rect, blit};
 pub use font::{FontCharset, Fonts, TextStyle};
 pub use scene::{Bitmap, Layer, Scene, Stacking};
+pub use transition::Transition;
