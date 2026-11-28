@@ -104,8 +104,8 @@ impl Graphics {
                 self.change(site, cmd, assets)?;
                 used = &[
                     b"ID", b"NO", b"IDNO", b"FILE", b"X", b"Y", b"Z", b"A", b"E", b"SX", b"SY",
-                    b"MODE", b"LINT", b"LINT2", b"MID", b"TID", b"TIDNO", b"T", b"TA", b"TEX",
-                    b"FID", b"F",
+                    b"MODE", b"LINT", b"LINT2", b"MID", b"TID", b"TIDNO", b"TNO", b"T", b"TA",
+                    b"TEX", b"FID", b"F",
                 ];
             }
             b"CGEND" => {
@@ -226,9 +226,10 @@ impl Graphics {
         };
         let clip = [b"SX".as_slice(), b"SY"].map(|key| int(cmd, key));
         let bitmap = match (self.version, file, clip) {
-            // The 247 FILE path can replace its default 1×1 blank with an
-            // explicitly sized surface before CGACT draws into it.
-            (247, Some(b""), [Some(width), Some(height)]) if !name.ends_with('/') => {
+            // A sized empty file allocates a writable black bitmap.
+            (247 | 481 | 500 | 555, Some(b""), [Some(width), Some(height)])
+                if !name.ends_with('/') =>
+            {
                 Some(Bitmap::solid(width, height, [0, 0, 0, 255])?)
             }
             (_, Some(asset), _) => Some(self.find_image(site, asset, assets)?),
@@ -244,7 +245,8 @@ impl Graphics {
             None
         };
         let transition_id = raw(cmd, b"TID").map(id).transpose()?.map(|name| {
-            let (key, slot) = self.layer_key(&name, int(cmd, b"TIDNO"));
+            let (key, slot) =
+                self.layer_key(&name, int(cmd, b"TIDNO").or_else(|| int(cmd, b"TNO")));
             (!key.is_empty()).then(|| (key.to_owned(), slot.unwrap_or_default()))
         });
         let texture_target = raw(cmd, b"FID").map(id).transpose()?.map(|name| {
@@ -353,22 +355,24 @@ impl Graphics {
         };
         let first = bitmap(&first)?;
         let second = bitmap(&second)?;
-        let level = int(cmd, b"SET").unwrap_or_default();
-        let level = u8::try_from(level.min(255))
-            .map_err(|_| invalid("CGACT transition SET must be nonnegative"))?;
+        let level = int(cmd, b"SET").unwrap_or_default().min(255);
         let mask;
         let fade = if masked {
             mask = bitmap(&third)?;
             BitmapFade::Masked {
                 mask: &mask,
-                level,
+                level: u8::try_from(level)
+                    .map_err(|_| invalid("CGACT TRANSITION2 SET must be nonnegative"))?,
                 precision: transition_precision(
                     int(cmd, b"SET2").unwrap_or_default(),
                     "CGACT SET2",
                 )?,
             }
         } else {
-            BitmapFade::Crossfade(level)
+            if level < -1 {
+                return Err(invalid("CGACT TRANSITION SET must be at least -1"));
+            }
+            BitmapFade::Crossfade(level as i16)
         };
         let mut result = bitmap(&destination)?;
         let origin = (
@@ -393,8 +397,8 @@ impl Graphics {
     fn act(&mut self, site: Site, cmd: &VisualCommand<'_>) -> io::Result<()> {
         for op in [b"TRANSITION".as_slice(), b"TRANSITION2"] {
             match int(cmd, op) {
-                None | Some(0) => {}
-                Some(1) => return self.fade_bitmaps(site, cmd, op),
+                None => {}
+                Some(0 | 1) => return self.fade_bitmaps(site, cmd, op),
                 Some(value) => {
                     return Err(io::Error::new(
                         io::ErrorKind::InvalidData,

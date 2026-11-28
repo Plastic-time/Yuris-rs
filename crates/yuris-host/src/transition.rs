@@ -37,7 +37,7 @@ impl Transition {
 
 /// CGACT selects one of two bitmap operations by keyword.
 pub enum BitmapFade<'a> {
-    Crossfade(u8),
+    Crossfade(i16),
     Masked {
         mask: &'a Bitmap,
         level: u8,
@@ -94,7 +94,7 @@ impl Bitmap {
             }
         };
         let alpha = match fade {
-            BitmapFade::Crossfade(level) => i32::from(level) + 1,
+            BitmapFade::Crossfade(level) => i32::from(level.clamp(-1, 255)) + 1,
             BitmapFade::Masked { .. } => 0,
         };
         let target = self.pixels_mut()?;

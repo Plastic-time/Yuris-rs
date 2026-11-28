@@ -185,11 +185,20 @@ opaque RGB at `0x41d3a8` and multiplies by source alpha before the
 Other destination alpha and supported blend modes use the shared
 software compositor.
 
+**Observed (481, 500 and 555).** `CG FILE="" SX=... SY=...` also
+creates the sized opaque bitmap in these builds. Erewhon allocates
+it at `0x42a701–0x42a775` and fills it at `0x42b103`. euphoria uses
+`0x41da31–0x41da89` and `0x41e520`. Drapri uses
+`0x424d26–0x424d80` and `0x424de3`. Script transitions preallocate
+their destination this way and then clear its alpha before use.
+
 **Observed and derived (481).** The `CGACT` dispatch checks argument
-slots 36 and 37 at `0x42db58` and `0x42dbcc`. `TRANSITION` uses
+slots 36 and 37 at `0x42db58` and `0x42dbcc`. The native
+argument decoder accepts 0 and 1, and either supplied value selects
+the operation. `TRANSITION` uses
 `ID` and `ID2` as sources and writes into `ID3`. The call
 `0x42dbac → 0x43b36c` uses `min(255, SET)+1` as the second source
-weight out of 256. The scalar pixel path at `0x4030ce` interpolates the
+weight out of 256. The host accepts `SET=-1` for a zero weight. The scalar pixel path at `0x4030ce` interpolates the
 four bytes with a signed shift. `TRANSITION2` uses `ID3` as a blue
 mask and writes into `ID4` (`0x42dc30 → 0x43b53c`). It uses
 `256-min(255, SET)` for the reverse progress and `SET2` for the
