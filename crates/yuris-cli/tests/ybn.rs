@@ -89,8 +89,8 @@ fn script(code: &[[u8; 4]], descriptors: &[(u8, u32, u32)], resources: &[u8]) ->
 
 fn members() -> [(&'static str, Vec<u8>); 5] {
     let mut commands = file(b"YSCM");
-    commands.extend([4, 0, 0, 0, 0, 0, 0, 0]);
-    commands.extend(b"WORD\0\x01\0\x03\0GO\0\x01#\0\x02\0LET\0\x01V\0\0\0END\0\0");
+    commands.extend([5, 0, 0, 0, 0, 0, 0, 0]);
+    commands.extend(b"WORD\0\x01\0\x03\0GO\0\x01#\0\x02\0LET\0\x01V\0\0\0END\0\0IF\0\0");
     let mut labels = file(b"YSLB");
     labels.extend(1u32.to_le_bytes());
     labels.extend([0; 1024]);
@@ -221,6 +221,31 @@ fn disassembles_loose_and_packed_scripts_with_labels_and_variables() {
         ));
         assert_eq!(subset.trim(), "yst00002.ybn\t0x00000020\t11\tEND");
     }
+}
+
+#[test]
+fn prints_a_zero_size_branch_as_no_destination() {
+    let folder = Temp::new();
+    let mut files = members();
+    files[3].1 = script(
+        &[[4, 2, 0, 0], [3, 0, 0, 0], [3, 0, 0, 0], [3, 0, 0, 0]],
+        &[(0, 3, 0), (0, 0, 0x1f)],
+        &[0; 0x1f],
+    );
+    for (name, bytes) in &files {
+        fs::write(folder.0.join(name), bytes).unwrap();
+    }
+    let output = success(run(
+        "disasm",
+        &folder.0,
+        &[OsStr::new("--script"), OsStr::new("yst00001.ybn")],
+    ));
+    assert_eq!(
+        output.lines().next(),
+        Some(
+            "yst00001.ybn\t0x00000020\t11\tIF\targ0=[\"done\"]@0x0000002c(resource=0x0)\targ0=none(resource=0x1f)"
+        )
+    );
 }
 
 #[test]

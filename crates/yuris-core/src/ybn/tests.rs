@@ -137,6 +137,28 @@ fn reads_branch_and_return_metadata_separately_from_resource_slices() {
 }
 
 #[test]
+fn treats_a_zero_branch_size_as_no_destination() {
+    let data = commands();
+    let commands = Commands::read(&data).unwrap();
+    let code = [[2, 2, 0, 0], [3, 0, 0, 0]];
+    let args = [descriptor(0, 0, 0, 0, 0x1fb), descriptor(0, 0, 0, 1, 0)];
+    let data = bytecode(&code, &args, &[0; 0x1fb], &[1, 2], 7);
+    let script = Script::read(data, &commands, Some(7)).unwrap();
+    let branches = script.arguments(&script.instructions()[0]);
+    assert_eq!(branches[0].kind, ArgumentKind::Branch);
+    assert_eq!(branches[0].branch_target(), None);
+    assert_eq!(branches[0].offset, 0x1fb);
+    assert_eq!(branches[1].branch_target(), Some(1));
+    let word = descriptor(0, 0, 0, 3, 0);
+    let data = bytecode(&[[0, 1, 0, 0]], &[word], b"abc", &[1], 7);
+    let script = Script::read(data, &commands, Some(7)).unwrap();
+    assert_eq!(
+        script.arguments(&script.instructions()[0])[0].branch_target(),
+        None
+    );
+}
+
+#[test]
 fn supports_empty_scripts_and_uses_a_companion_key_for_argumentless_instructions() {
     let data = commands();
     let commands = Commands::read(&data).unwrap();

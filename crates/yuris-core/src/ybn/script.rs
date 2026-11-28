@@ -135,6 +135,14 @@ impl Argument {
             kind,
         })
     }
+
+    /// Destination instruction index of a branch descriptor.
+    /// IF and ELSE store size 0 when the branch has no destination, and no
+    /// branch can target instruction 0 because every target follows its
+    /// branching instruction.
+    pub fn branch_target(&self) -> Option<u32> {
+        (self.kind == ArgumentKind::Branch && self.size != 0).then_some(self.size)
+    }
 }
 
 #[derive(Debug, Eq, PartialEq)]

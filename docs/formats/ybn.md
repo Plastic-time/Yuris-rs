@@ -66,7 +66,7 @@ definition exists. The binary reader preserves both tag bytes.
 | --- | --- |
 | WORD, type 0 | Derived. Raw Shift-JIS text. Every byte and record boundary matched the reference text stream. |
 | Nonzero type and the observed type-0 INT, F_INT and F_STR declarations | Derived. The resource slice contains expression tokens. |
-| Type-0 IF, ELSE and LOOP | Derived. The size word is a destination instruction index. The offset word is a resource position. The validated index includes the corresponding LOOPEND for every observed LOOP descriptor. |
+| Type-0 IF, ELSE and LOOP | Derived. A nonzero size word is a destination instruction index. Size 0 means the branch has no destination: 4,841 of 6,752 IF and all 967 ELSE instructions in Erewhon carry one, and no LOOP does. Instruction 0 can never be a destination because every destination follows its branch. The offset word is a resource position. The validated index includes the corresponding LOOPEND for every observed LOOP descriptor. |
 | Type-0 RETURNCODE | Observed. The two words occur as metadata rather than a text or expression range. The reader keeps both words and the ID. Their complete semantics remain inferred. |
 
 ### Expression tokens

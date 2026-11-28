@@ -151,18 +151,21 @@ fn write_argument(
             let expression = format_expression(bytes, id, label_operand, names)?;
             write!(out, "{expression}")?;
         }
-        ArgumentKind::Branch => {
-            let labels = names.at(id, argument.size);
-            if !labels.is_empty() {
-                write_labels(out, labels)?;
+        ArgumentKind::Branch => match argument.branch_target() {
+            Some(target) => {
+                let labels = names.at(id, target);
+                if !labels.is_empty() {
+                    write_labels(out, labels)?;
+                }
+                write!(
+                    out,
+                    "@0x{:08x}(resource=0x{:x})",
+                    byte_offset(target),
+                    argument.offset
+                )?;
             }
-            write!(
-                out,
-                "@0x{:08x}(resource=0x{:x})",
-                byte_offset(argument.size),
-                argument.offset
-            )?;
-        }
+            None => write!(out, "none(resource=0x{:x})", argument.offset)?,
+        },
         ArgumentKind::Descriptor => {
             write!(
                 out,
