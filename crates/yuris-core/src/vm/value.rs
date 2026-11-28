@@ -114,6 +114,42 @@ pub(super) enum Operand<'a> {
     IndexBase(u8, u16),
 }
 
+#[derive(Default)]
+struct Stack<'a> {
+    inline: [Option<Operand<'a>>; 3],
+    overflow: Vec<Operand<'a>>,
+    len: usize,
+}
+
+impl<'a> Stack<'a> {
+    fn push(&mut self, operand: Operand<'a>) -> Result<(), Fault> {
+        if let Some(slot) = self.inline.get_mut(self.len) {
+            *slot = Some(operand);
+        } else {
+            self.overflow.try_reserve(1).map_err(Fault::Allocation)?;
+            self.overflow.push(operand);
+        }
+        self.len += 1;
+        Ok(())
+    }
+
+    fn pop(&mut self) -> Result<Operand<'a>, Fault> {
+        self.len = self
+            .len
+            .checked_sub(1)
+            .ok_or(Fault::Invalid("expression operand stack"))?;
+        match self.inline.get_mut(self.len) {
+            Some(slot) => slot.take(),
+            None => self.overflow.pop(),
+        }
+        .ok_or(Fault::Invalid("expression operand stack"))
+    }
+
+    fn is_empty(&self) -> bool {
+        self.len == 0
+    }
+}
+
 impl<'a> Operand<'a> {
     pub(super) fn value(
         self,
@@ -138,7 +174,7 @@ pub(super) fn evaluate<'a>(
     bytes: &'a [u8],
     mut read: impl FnMut(&Place) -> Result<Value<'a>, Fault>,
 ) -> Result<Operand<'a>, Fault> {
-    let mut stack = Vec::new();
+    let mut stack = Stack::default();
     let mut tokens = Expression::new(bytes);
     while let Some(token) = tokens.next() {
         let operand = match token.map_err(|_| Fault::Invalid("expression framing"))? {
@@ -161,7 +197,7 @@ pub(super) fn evaluate<'a>(
             Token::Operator("index") => {
                 let mut indices = Vec::new();
                 loop {
-                    match pop(&mut stack)? {
+                    match stack.pop()? {
                         Operand::IndexBase(prefix, slot) => {
                             indices.reverse();
                             break Operand::Place(Place {
@@ -178,7 +214,7 @@ pub(super) fn evaluate<'a>(
                 }
             }
             Token::Operator(op @ ("neg" | "number" | "string")) => {
-                let arg = pop(&mut stack)?.value(&mut read)?;
+                let arg = stack.pop()?.value(&mut read)?;
                 Operand::Value(match op {
                     "neg" => match arg {
                         Value::Integer(value) => Value::Integer(value.wrapping_neg()),
@@ -189,8 +225,8 @@ pub(super) fn evaluate<'a>(
                 })
             }
             Token::Operator(op) => {
-                let rhs = pop(&mut stack)?.value(&mut read)?;
-                let lhs = pop(&mut stack)?.value(&mut read)?;
+                let rhs = stack.pop()?.value(&mut read)?;
+                let lhs = stack.pop()?.value(&mut read)?;
                 Operand::Value(binary(op, lhs, rhs)?)
             }
             Token::Raw { opcode, .. } => return Err(Fault::Token(opcode)),
@@ -199,10 +235,9 @@ pub(super) fn evaluate<'a>(
             return Ok(operand);
         }
         // An operand needs at least one framed token in the argument.
-        stack.try_reserve(1).map_err(Fault::Allocation)?;
-        stack.push(operand);
+        stack.push(operand)?;
     }
-    let result = pop(&mut stack)?;
+    let result = stack.pop()?;
     if !stack.is_empty() {
         return Err(Fault::Invalid("expression result"));
     }
@@ -231,12 +266,6 @@ fn string_literal(bytes: &[u8]) -> Result<Bytes<'_>, Fault> {
         }
     }
     Bytes::owned(value)
-}
-
-fn pop<'a>(stack: &mut Vec<Operand<'a>>) -> Result<Operand<'a>, Fault> {
-    stack
-        .pop()
-        .ok_or(Fault::Invalid("expression operand stack"))
 }
 
 pub(super) fn binary<'a>(

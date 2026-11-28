@@ -223,12 +223,12 @@ impl<'a> Program<'a> {
         let mut pc = self
             .label_pc(self.label(b"SYSTEM_START").map_err(entry)?)
             .map_err(entry)?;
-        let version = self
+        let mut script_id = pc.script;
+        let mut script = self
             .scripts
-            .get(&pc.script)
-            .ok_or_else(|| entry(Fault::MissingScript(pc.script)))?
-            .header
-            .version;
+            .get(&script_id)
+            .ok_or_else(|| entry(Fault::MissingScript(script_id)))?;
+        let version = script.header.version;
         let mut labels = HashMap::new();
         let mut folded_labels = HashMap::new();
         labels
@@ -286,10 +286,13 @@ impl<'a> Program<'a> {
             .map(|script| script.id)
             .collect();
         for step in 0..=STEP_LIMIT {
-            let script = self
-                .scripts
-                .get(&pc.script)
-                .ok_or_else(|| entry(Fault::MissingScript(pc.script)))?;
+            if pc.script != script_id {
+                script_id = pc.script;
+                script = self
+                    .scripts
+                    .get(&script_id)
+                    .ok_or_else(|| entry(Fault::MissingScript(script_id)))?;
+            }
             let Some(instruction) = script.instructions().get(pc.index) else {
                 return Err(entry(Fault::Invalid("fallthrough at end of script")));
             };
@@ -1355,9 +1358,8 @@ impl<'a> State<'a> {
 
 fn instruction_index(script: &Script, id: u32, address: u32) -> Result<usize, Fault> {
     script
-        .instructions()
-        .binary_search_by_key(&address, |inst| script.instruction_address(inst))
-        .map_err(|_| Fault::Address(id, address))
+        .index_at_address(address)
+        .ok_or(Fault::Address(id, address))
 }
 
 fn named_argument<'a>(

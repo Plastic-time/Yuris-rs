@@ -383,6 +383,17 @@ impl Script {
         }
     }
 
+    pub(crate) fn index_at_address(&self, address: u32) -> Option<usize> {
+        if self.header.is_inline() {
+            return self
+                .instructions
+                .binary_search_by_key(&address, |inst| self.instruction_address(inst))
+                .ok();
+        }
+        let index = usize::try_from(address).ok()?;
+        (index < self.instructions.len()).then_some(index)
+    }
+
     pub fn branch_byte_offset(&self, address: u32) -> u64 {
         self.header.byte_offset(address)
     }
