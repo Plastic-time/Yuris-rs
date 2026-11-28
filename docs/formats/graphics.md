@@ -101,6 +101,12 @@ bars. The paint handler copies the completed client in one `BitBlt`.
 A busy image buffer leaves the previous frame up. Repeated requests for
 the same size, position or frame style avoid moving or resizing the HWND.
 
+**Desktop host.** Alt and F10 reach the input round without opening the
+Win32 system menu. Alt+F4 goes through the game's close handling.
+The host moves or resizes a normal window while it has mouse capture.
+Each mouse message returns to the outer loop, which keeps running the VM
+and presenting frames during the drag.
+
 **Observed and derived (247, 481, 500, 555).** `CGINFO ONMOUSE` returns
 the RGB pixel and `ONMOUSE2` returns alpha. The query returns `-1` outside
 the image. A transparent pixel can return `0` for alpha. The 481 sampling

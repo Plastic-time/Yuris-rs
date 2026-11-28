@@ -11,7 +11,7 @@ use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetKeyboardState, ReleaseCapture, SetCapture, SetFocus,
+    GetCapture, GetKeyboardState, ReleaseCapture, SetCapture, SetFocus, VK_F4, VK_F10,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::BOOL;
@@ -70,6 +70,55 @@ impl Drop for ClientBuffer {
     }
 }
 
+#[derive(Clone, Copy)]
+struct Drag {
+    part: u32,
+    origin: POINT,
+    last: POINT,
+    rect: RECT,
+}
+
+impl Drag {
+    fn rect(self, at: POINT, min_width: i32, min_height: i32) -> RECT {
+        let dx = at.x - self.origin.x;
+        let dy = at.y - self.origin.y;
+        let mut rect = self.rect;
+        if self.part == HTCAPTION {
+            rect.left += dx;
+            rect.right += dx;
+            rect.top += dy;
+            rect.bottom += dy;
+            return rect;
+        }
+        match self.part {
+            HTLEFT | HTTOPLEFT | HTBOTTOMLEFT => {
+                rect.left = (rect.left + dx).min(rect.right - min_width);
+            }
+            HTRIGHT | HTTOPRIGHT | HTBOTTOMRIGHT => {
+                rect.right = (rect.right + dx).max(rect.left + min_width);
+            }
+            _ => {}
+        }
+        match self.part {
+            HTTOP | HTTOPLEFT | HTTOPRIGHT => {
+                rect.top = (rect.top + dy).min(rect.bottom - min_height);
+            }
+            HTBOTTOM | HTBOTTOMLEFT | HTBOTTOMRIGHT => {
+                rect.bottom = (rect.bottom + dy).max(rect.top + min_height);
+            }
+            _ => {}
+        }
+        rect
+    }
+}
+
+fn message_point(lparam: LPARAM) -> POINT {
+    POINT {
+        x: i32::from(lparam as i16),
+        y: i32::from((lparam >> 16) as i16),
+    }
+}
+
 #[derive(Default)]
 struct Events {
     close: Cell<bool>,
@@ -77,6 +126,7 @@ struct Events {
     key_pressed: Cell<Option<u8>>,
     mouse_pressed: Cell<Option<u8>>,
     buttons: Cell<u8>,
+    drag: Cell<Option<Drag>>,
     cursor: Cell<HCURSOR>,
     hide_cursor: Cell<bool>,
     block_screensaver: Cell<bool>,
@@ -89,6 +139,8 @@ struct Events {
     previous_pixel: Cell<Option<COLORREF>>,
     #[cfg(test)]
     intervening_writes: Cell<u32>,
+    #[cfg(test)]
+    modal_defaults: Cell<Option<u32>>,
 }
 
 /// Owns one HWND and its message data on the thread that created it.
@@ -650,6 +702,16 @@ unsafe extern "system" fn window_proc(
                     SetCursor(cursor(events));
                     return 1;
                 }
+                // The game loop owns the message pump. Win32 system menus
+                // and native move/size loops would suspend its rounds.
+                WM_SYSCOMMAND
+                    if matches!(
+                        (wparam as u32) & 0xfff0,
+                        SC_KEYMENU | SC_MOUSEMENU | SC_MOVE | SC_SIZE
+                    ) =>
+                {
+                    return 0;
+                }
                 WM_SYSCOMMAND
                     if events.block_screensaver.get()
                         && matches!((wparam as u32) & 0xfff0, SC_SCREENSAVE | SC_MONITORPOWER) =>
@@ -662,6 +724,70 @@ unsafe extern "system" fn window_proc(
                 }
                 WM_KEYDOWN | WM_SYSKEYDOWN => {
                     events.key_pressed.set(u8::try_from(wparam).ok());
+                    if msg == WM_SYSKEYDOWN {
+                        if wparam == usize::from(VK_F4) && lparam & (1 << 29) != 0 {
+                            events.close.set(true);
+                        }
+                        return 0;
+                    }
+                    if wparam == usize::from(VK_F10) {
+                        return 0;
+                    }
+                }
+                WM_SYSKEYUP | WM_SYSCHAR => return 0,
+                WM_KEYUP if wparam == usize::from(VK_F10) => return 0,
+                WM_NCLBUTTONDOWN if matches!(wparam as u32, HTCAPTION | HTLEFT..=HTBOTTOMRIGHT) => {
+                    let mut rect = RECT::default();
+                    if IsZoomed(hwnd) == 0
+                        && IsIconic(hwnd) == 0
+                        && GetWindowRect(hwnd, &mut rect) != 0
+                    {
+                        let origin = message_point(lparam);
+                        events.drag.set(Some(Drag {
+                            part: wparam as u32,
+                            origin,
+                            last: origin,
+                            rect,
+                        }));
+                        SetCapture(hwnd);
+                    }
+                    return 0;
+                }
+                WM_MOUSEMOVE if let Some(mut drag) = events.drag.get() => {
+                    let mut cursor = message_point(lparam);
+                    if ClientToScreen(hwnd, &mut cursor) != 0
+                        && (cursor.x, cursor.y) != (drag.last.x, drag.last.y)
+                    {
+                        drag.last = cursor;
+                        events.drag.set(Some(drag));
+                        let rect = drag.rect(
+                            cursor,
+                            GetSystemMetrics(SM_CXMINTRACK),
+                            GetSystemMetrics(SM_CYMINTRACK),
+                        );
+                        SetWindowPos(
+                            hwnd,
+                            null_mut(),
+                            rect.left,
+                            rect.top,
+                            rect.right - rect.left,
+                            rect.bottom - rect.top,
+                            SWP_NOZORDER | SWP_NOACTIVATE,
+                        );
+                    }
+                    return 0;
+                }
+                WM_LBUTTONUP if events.drag.take().is_some() => {
+                    if GetCapture() == hwnd {
+                        ReleaseCapture();
+                    }
+                    return 0;
+                }
+                WM_KILLFOCUS | WM_CANCELMODE => {
+                    if events.drag.take().is_some() && GetCapture() == hwnd {
+                        ReleaseCapture();
+                    }
+                    events.buttons.set(0);
                 }
                 WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_LBUTTONDBLCLK
                 | WM_RBUTTONDBLCLK | WM_MBUTTONDBLCLK => {
@@ -685,7 +811,10 @@ unsafe extern "system" fn window_proc(
                         ReleaseCapture();
                     }
                 }
-                WM_KILLFOCUS | WM_CAPTURECHANGED => events.buttons.set(0),
+                WM_CAPTURECHANGED => {
+                    events.drag.set(None);
+                    events.buttons.set(0);
+                }
                 WM_ERASEBKGND => return 1,
                 WM_PAINT => {
                     paint(hwnd, events);
@@ -699,6 +828,18 @@ unsafe extern "system" fn window_proc(
                     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 }
                 _ => {}
+            }
+            // A regression must report entry to the native modal loop instead
+            // of letting DefWindowProc block the test thread.
+            #[cfg(test)]
+            if let Some(count) = events.modal_defaults.get()
+                && (matches!(msg, WM_SYSKEYDOWN | WM_SYSKEYUP | WM_NCLBUTTONDOWN)
+                    || matches!(msg, WM_KEYDOWN | WM_KEYUP) && wparam == usize::from(VK_F10)
+                    || msg == WM_SYSCOMMAND
+                        && matches!(wparam as u32, SC_KEYMENU | SC_MOVE | SC_SIZE))
+            {
+                events.modal_defaults.set(Some(count + 1));
+                return 0;
             }
         }
         DefWindowProcW(hwnd, msg, wparam, lparam)
@@ -833,6 +974,70 @@ mod tests {
         assert!(window.take_close());
         assert!(!window.take_close());
         assert_eq!(window.client_size().unwrap(), (320, 200));
+    }
+
+    #[test]
+    fn system_keys_and_caption_drag_return_to_the_message_pump() {
+        let window = Window::open("YU-RIS nonmodal window test", (320, 200)).unwrap();
+        window.events.modal_defaults.set(Some(0));
+        let send = |msg, wparam, lparam| unsafe {
+            SendMessageW(window.handle, msg, wparam, lparam);
+        };
+        let packed = |x: i32, y: i32| ((y as u16 as u32) << 16 | x as u16 as u32) as isize;
+        send(WM_SYSKEYDOWN, 0x12, 0); // Alt stays visible to the VM.
+        assert_eq!(window.take_key(), Some(0x12));
+        send(WM_SYSKEYUP, 0x12, 0);
+        send(WM_KEYDOWN, usize::from(VK_F10), 0); // F10 also arrives as an ordinary key.
+        assert_eq!(window.take_key(), Some(0x79));
+        send(WM_KEYUP, usize::from(VK_F10), 0);
+        send(WM_SYSCOMMAND, SC_KEYMENU as usize, 0);
+        send(WM_SYSCOMMAND, SC_MOVE as usize, 0);
+        send(WM_SYSCOMMAND, SC_SIZE as usize, 0);
+
+        let (x, y) = window.position().unwrap();
+        let start = POINT {
+            x: x + 100,
+            y: y + 16,
+        };
+        send(
+            WM_NCLBUTTONDOWN,
+            HTCAPTION as usize,
+            packed(start.x, start.y),
+        );
+        assert_eq!(window.events.modal_defaults.get(), Some(0));
+
+        let mut next = POINT {
+            x: start.x + 30,
+            y: start.y + 21,
+        };
+        assert_ne!(unsafe { ScreenToClient(window.handle, &mut next) }, 0);
+        send(WM_MOUSEMOVE, 1, packed(next.x, next.y));
+        assert_eq!(window.position().unwrap(), (x + 30, y + 21));
+        send(WM_LBUTTONUP, 0, packed(next.x, next.y));
+        send(WM_MOUSEMOVE, 0, packed(next.x + 10, next.y + 5));
+        assert_eq!(window.position().unwrap(), (x + 30, y + 21));
+        assert_eq!(window.take_button(), None);
+
+        let (x, y) = window.position().unwrap();
+        let (w, h) = window.client_size().unwrap();
+        let edge = window.rect(false).unwrap();
+        send(
+            WM_NCLBUTTONDOWN,
+            HTBOTTOMRIGHT as usize,
+            packed(edge.right - 1, edge.bottom - 1),
+        );
+        let mut next = POINT {
+            x: edge.right + 29,
+            y: edge.bottom + 19,
+        };
+        assert_ne!(unsafe { ScreenToClient(window.handle, &mut next) }, 0);
+        send(WM_MOUSEMOVE, 1, packed(next.x, next.y));
+        send(WM_LBUTTONUP, 0, packed(next.x, next.y));
+        assert_eq!(window.client_size().unwrap(), (w + 30, h + 20));
+        assert_eq!(window.position().unwrap(), (x, y));
+
+        send(WM_SYSKEYDOWN, usize::from(VK_F4), 1 << 29);
+        assert!(window.take_close());
     }
 
     #[test]
