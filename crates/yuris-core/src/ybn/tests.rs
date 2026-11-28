@@ -1,0 +1,372 @@
+use super::*;
+
+fn header(kind: Kind) -> Vec<u8> {
+    let mut bytes = kind.magic().as_bytes().to_vec();
+    bytes.extend(481u32.to_le_bytes());
+    bytes
+}
+
+fn commands() -> Vec<u8> {
+    let mut bytes = header(Kind::Commands);
+    bytes.extend(6u32.to_le_bytes());
+    bytes.extend(0u32.to_le_bytes());
+    bytes.extend(b"WORD\0\x01\0\x03\0LET\0\x01V\0\x00\x02IF\0\0END\0\0RETURNCODE\0\0INT\0\0");
+    bytes
+}
+
+fn descriptor(id: u16, kind: u8, assignment: u8, size: u32, offset: u32) -> [u8; 12] {
+    let [i, j] = id.to_le_bytes();
+    let [a, b, c, d] = size.to_le_bytes();
+    let [e, f, g, h] = offset.to_le_bytes();
+    [i, j, kind, assignment, a, b, c, d, e, f, g, h]
+}
+
+fn bytecode(
+    code: &[[u8; 4]],
+    args: &[[u8; 12]],
+    resources: &[u8],
+    lines: &[u32],
+    key: u32,
+) -> Vec<u8> {
+    let mut bytes = header(Kind::Script);
+    let code_bytes = code.as_flattened();
+    let arg_bytes = args.as_flattened();
+    let line_bytes: Vec<u8> = lines.iter().flat_map(|line| line.to_le_bytes()).collect();
+    let parts = [code_bytes, arg_bytes, resources, line_bytes.as_slice()];
+    bytes.extend((code.len() as u32).to_le_bytes());
+    for part in parts {
+        bytes.extend((part.len() as u32).to_le_bytes());
+    }
+    bytes.extend([0; 4]);
+    let mask = key.to_le_bytes();
+    for part in parts {
+        bytes.extend(
+            part.iter()
+                .zip(mask.iter().cycle())
+                .map(|(byte, key)| byte ^ key),
+        );
+    }
+    bytes
+}
+
+#[test]
+fn recovers_nonzero_and_plaintext_keys_and_decodes_all_sections() {
+    let data = commands();
+    let commands = Commands::read(&data).unwrap();
+    let code = [[0, 1, 0, 0], [1, 1, 0x08, 0x80], [3, 0, 0, 0]];
+    let args = [descriptor(0, 0, 0, 3, 0), descriptor(0, 1, 1, 4, 3)];
+    let resources = b"\x82\xa0\x0aB\x01\0\xff";
+    for key in [0, 0x1234_abcd, 0xfedc_5678] {
+        let bytes = bytecode(&code, &args, resources, &[7, 12, 12], key);
+        assert_eq!(
+            Header::read(&bytes).unwrap(),
+            Header {
+                kind: Kind::Script,
+                version: 481
+            }
+        );
+        assert_eq!(ScriptHeader::derive_key(&bytes).unwrap(), Some(key));
+        let script = Script::read(bytes, &commands, None).unwrap();
+        assert_eq!(script.key, Some(key));
+        assert_eq!(script.header.line_bytes, 12);
+        assert_eq!(script.sections()[0], code.as_flattened());
+        assert_eq!(script.sections()[1], args.as_flattened());
+        assert_eq!(script.sections()[2], resources);
+        assert_eq!(
+            script.sections()[3],
+            &[7, 0, 0, 0, 12, 0, 0, 0, 12, 0, 0, 0]
+        );
+        let ins = script.instructions();
+        assert_eq!(ins[0].offset, 32);
+        assert_eq!(ins[1].offset, 36);
+        assert_eq!(ins[1].extra, 0x8008);
+        assert_eq!(ins[2].line, 12);
+        let word = &script.arguments(&ins[0])[0];
+        assert_eq!(word.kind, ArgumentKind::Text);
+        assert_eq!(script.argument_bytes(word).unwrap(), b"\x82\xa0\x0a");
+        let value = &script.arguments(&ins[1])[0];
+        assert_eq!(
+            (value.kind, value.assignment),
+            (ArgumentKind::Expression, 1)
+        );
+        assert_eq!(
+            Expression::new(script.argument_bytes(value).unwrap())
+                .next()
+                .unwrap()
+                .unwrap(),
+            Token::Integer(-1)
+        );
+        assert!(script.arguments(&ins[2]).is_empty());
+    }
+}
+
+#[test]
+fn reads_branch_and_return_metadata_separately_from_resource_slices() {
+    let data = commands();
+    let commands = Commands::read(&data).unwrap();
+    let code = [[2, 1, 0, 0], [4, 1, 0, 0], [5, 1, 0, 0], [3, 0, 0, 0]];
+    let args = [
+        descriptor(1, 0, 0, 3, 6),
+        descriptor(25, 0, 0, 1, u32::MAX),
+        descriptor(0, 0, 0, 6, 0),
+    ];
+    let data = bytecode(&code, &args, b"H\x03\0@\x07\0", &[5, 6, 7, 8], 42);
+    let script = Script::read(data, &commands, Some(42)).unwrap();
+    let ins = script.instructions();
+    for (i, kind) in [
+        ArgumentKind::Branch,
+        ArgumentKind::Descriptor,
+        ArgumentKind::Expression,
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let argument = &script.arguments(&ins[i])[0];
+        assert_eq!(argument.kind, kind);
+        if kind == ArgumentKind::Expression {
+            assert_eq!(
+                script.argument_bytes(argument),
+                Some(b"H\x03\0@\x07\0".as_slice())
+            );
+        } else {
+            assert!(script.argument_bytes(argument).is_none());
+        }
+    }
+    assert_eq!(script.arguments(&ins[0])[0].size, 3);
+    assert_eq!(script.arguments(&ins[1])[0].offset, u32::MAX);
+}
+
+#[test]
+fn supports_empty_scripts_and_uses_a_companion_key_for_argumentless_instructions() {
+    let data = commands();
+    let commands = Commands::read(&data).unwrap();
+    let empty = Script::read(bytecode(&[], &[], b"", &[], 0), &commands, None).unwrap();
+    assert!(empty.instructions().is_empty());
+    assert_eq!(empty.key, None);
+    let resource_only = bytecode(&[], &[], b"x", &[], 42);
+    assert!(matches!(
+        Script::read(resource_only, &commands, None),
+        Err(Error::MissingKey)
+    ));
+    let bytes = bytecode(&[[3, 0, 0, 0]], &[], b"", &[10], 0xff33_7788);
+    assert_eq!(ScriptHeader::derive_key(&bytes).unwrap(), None);
+    assert!(matches!(
+        Script::read(bytes.clone(), &commands, None),
+        Err(Error::MissingKey)
+    ));
+    let script = Script::read(bytes, &commands, Some(0xff33_7788)).unwrap();
+    assert_eq!(
+        (
+            script.instructions()[0].opcode,
+            script.instructions()[0].line
+        ),
+        (3, 10)
+    );
+}
+
+#[test]
+fn rejects_malformed_ystb_headers_and_descriptors() {
+    let data = commands();
+    let commands = Commands::read(&data).unwrap();
+    let code = [[0, 1, 0, 0]];
+    let bytes = bytecode(&code, &[descriptor(0, 0, 0, 1, 0)], b"x", &[2], 0);
+    for size in 0..bytes.len() {
+        assert!(ScriptHeader::read(&bytes[..size]).is_err(), "prefix {size}");
+    }
+    let mut invalid = bytes.clone();
+    invalid[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(matches!(
+        ScriptHeader::read(&invalid),
+        Err(Error::Invalid { .. })
+    ));
+    let mut invalid = bytes;
+    invalid[4..8].copy_from_slice(&500u32.to_le_bytes());
+    assert_eq!(Header::read(&invalid).unwrap().version, 500);
+    assert!(matches!(
+        ScriptHeader::read(&invalid),
+        Err(Error::UnsupportedVersion(500))
+    ));
+
+    for invalid in [
+        bytecode(&code, &[descriptor(0, 0, 0, 1, u32::MAX)], b"x", &[2], 0),
+        bytecode(&code, &[], b"x", &[2], 0),
+        bytecode(&[[0, 0, 0, 0]], &[descriptor(0, 0, 0, 1, 0)], b"x", &[2], 0),
+        bytecode(&[[255, 0, 0, 0]], &[], b"", &[2], 0),
+        bytecode(&[[2, 1, 0, 0]], &[descriptor(0, 0, 0, 2, 0)], b"", &[2], 0),
+    ] {
+        assert!(Script::read(invalid, &commands, Some(0)).is_err());
+    }
+}
+
+#[test]
+fn decodes_expression_literals_operators_and_references_with_raw_fallback() {
+    let bytes =
+        b"B\x01\0\xffW\x02\0\x34\x12M\x04\0'\x83\x5c'H\x03\0$\xfe\0+\0\0)\x01\0\0\0\x01\0\x77";
+    let tokens = Expression::new(bytes)
+        .collect::<Result<Vec<_>, _>>()
+        .unwrap();
+    assert_eq!(
+        tokens,
+        [
+            Token::Integer(-1),
+            Token::Integer(0x1234),
+            Token::String {
+                bytes: b"\x83\x5c",
+                delimiter: b'\''
+            },
+            Token::Variable {
+                form: VariableForm::Scalar,
+                prefix: b'$',
+                slot: 0xfe
+            },
+            Token::Operator("+"),
+            Token::Operator("index"),
+            Token::Raw {
+                opcode: 0,
+                payload: b"\x77"
+            },
+        ]
+    );
+    let mut truncated = Expression::new(b"M\xff\xff\"");
+    assert!(matches!(
+        truncated.next(),
+        Some(Err(Error::Truncated { .. }))
+    ));
+    assert!(truncated.next().is_none());
+}
+
+#[test]
+fn reads_yscm_names_type_bytes_and_opaque_trailer() {
+    let mut bytes = commands();
+    bytes.extend(b"extension");
+    let table = Commands::read(&bytes).unwrap();
+    let command = table.get(1).unwrap();
+    assert_eq!(command.name, b"LET");
+    let argument = &command.arguments[0];
+    assert_eq!(
+        (argument.name, argument.type_code, argument.flags),
+        (b"V".as_slice(), 0, 2)
+    );
+    assert_eq!(table.trailing, b"extension");
+    assert!(table.get(7).is_none());
+    bytes[8..12].copy_from_slice(&u32::MAX.to_le_bytes());
+    assert!(Commands::read(&bytes).is_err());
+    assert!(matches!(Labels::read(&bytes), Err(Error::WrongKind { .. })));
+}
+
+#[test]
+fn reads_label_buckets_locations_and_depths() {
+    let mut bytes = header(Kind::Labels);
+    bytes.extend(1u32.to_le_bytes());
+    bytes.extend([0; 1024]);
+    bytes.extend(b"\x04mark");
+    bytes.extend(0x0102_0304u32.to_le_bytes());
+    bytes.extend(7u32.to_le_bytes());
+    bytes.extend(2u16.to_le_bytes());
+    bytes.extend([3, 4]);
+    let table = Labels::read(&bytes).unwrap();
+    let label = &table.labels[0];
+    assert_eq!(
+        (label.name, label.script_id, label.instruction),
+        (b"mark".as_slice(), 2, 7)
+    );
+    assert_eq!(
+        (label.checksum, label.if_depth, label.loop_depth),
+        (0x0102_0304, 3, 4)
+    );
+    assert_eq!(table.buckets[44], 0);
+    assert!(Labels::read(&bytes[..bytes.len() - 1]).is_err());
+}
+
+#[test]
+fn reads_variable_scope_dimensions_and_initializers() {
+    let mut bytes = header(Kind::Variables);
+    bytes.extend(3u16.to_le_bytes());
+    bytes.extend([1, 1, 0, 0, 7, 0, 1, 1]);
+    bytes.extend(5u32.to_le_bytes());
+    bytes.extend((-9i64).to_le_bytes());
+    bytes.extend([2, 0, 3, 0, 8, 0, 2, 0]);
+    bytes.extend(1.25f64.to_le_bytes());
+    bytes.extend([3, 2, 2, 0, 10, 0, 3, 0]);
+    let expression = b"M\x03\0\"X\"";
+    bytes.extend((expression.len() as u16).to_le_bytes());
+    bytes.extend(expression);
+    let table = Variables::read(&bytes).unwrap();
+    let var = &table.variables[0];
+    assert_eq!(
+        (var.scope, var.slot, var.extension),
+        (VariableScope::Global, 7, 1)
+    );
+    assert_eq!(var.dimensions, [5]);
+    assert_eq!(var.initial, VariableInitial::Integer(-9));
+    assert_eq!(table.variables[1].script_id, 3);
+    assert_eq!(table.variables[1].initial, VariableInitial::Float(1.25));
+    assert_eq!(
+        table.variables[2].initial,
+        VariableInitial::StringExpression(expression)
+    );
+    bytes[10] = 0xff;
+    assert!(Variables::read(&bytes).is_err());
+}
+
+#[test]
+fn reads_errors_counts_config_and_script_index() {
+    let mut raw = header(Kind::Errors);
+    raw.extend([1, 0, 0, 0, 0, 0, 0, 0, 15, 0, 0, 0]);
+    raw.extend(b"example\0");
+    assert_eq!(
+        ErrorMessages::read(&raw).unwrap().messages,
+        [(15, b"example".as_slice())]
+    );
+    raw.pop();
+    assert!(ErrorMessages::read(&raw).is_err());
+
+    let mut raw = header(Kind::Counts);
+    raw.extend([7, 0, 0, 0, 4, 0, 0, 0]);
+    assert_eq!(
+        GlobalCounts::read(&raw).unwrap(),
+        GlobalCounts {
+            variables: 7,
+            texts: 4
+        }
+    );
+
+    let mut raw = header(Kind::Config);
+    for word in [0u32, 1, 800, 600, 1] {
+        raw.extend(word.to_le_bytes());
+    }
+    raw.extend([0; 48]);
+    raw.extend(b"\x03\0Demo");
+    let config = Config::read(&raw).unwrap();
+    assert_eq!(
+        (config.width, config.height, config.caption, config.trailing),
+        (800, 600, b"Dem".as_slice(), b"o".as_slice())
+    );
+    assert!(Config::read(&raw[..80]).is_err());
+
+    let mut raw = header(Kind::Index);
+    let name = b"folder\\main.yst";
+    for word in [1u32, 13, name.len() as u32] {
+        raw.extend(word.to_le_bytes());
+    }
+    raw.extend(name);
+    raw.extend(8u64.to_le_bytes());
+    for word in [6u32, 2, 15] {
+        raw.extend(word.to_le_bytes());
+    }
+    let table = ScriptIndex::read(&raw).unwrap();
+    let entry = &table.scripts[0];
+    assert_eq!(
+        (
+            entry.id,
+            entry.source_path,
+            entry.modified,
+            entry.variables,
+            entry.labels,
+            entry.texts
+        ),
+        (13, name.as_slice(), 8, 6, 2, 15)
+    );
+    raw.pop();
+    assert!(ScriptIndex::read(&raw).is_err());
+}

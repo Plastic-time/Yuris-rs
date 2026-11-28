@@ -32,6 +32,20 @@ Extraction creates new files and reports unsafe paths or existing destinations.
 If an entry fails, files extracted earlier in the command stay in the output directory.
 See the [YPF format notes](docs/formats/ypf.md) for version coverage.
 
+## YBN scripts
+
+```sh
+cargo run --bin yuris -- ybn info ysbin/yst00000.ybn
+cargo run --bin yuris -- ybn disasm ysbin --script yst00000.ybn
+cargo run --bin yuris -- ybn disasm bn.ypf
+```
+
+Disassembly prints the script filename, instruction byte offset, source
+line, command and arguments as tab-separated fields. The input supplies
+`ysc.ybn` for command names and can supply `ysl.ybn` and `ysv.ybn` for
+symbolic labels and variable slots. The reader decodes version 481.
+See the [YBN format notes](docs/formats/ybn.md) for field and token coverage.
+
 ## Milestones
 
 1. **M0 archives**: read YPF indexes and entries.

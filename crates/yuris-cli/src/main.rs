@@ -11,16 +11,22 @@ use std::process::ExitCode;
 use encoding_rs::SHIFT_JIS;
 use yuris_core::ypf::{Archive, Entry};
 
+mod ybn;
+
 const USAGE: &str = "\
 usage: yuris ypf list <archive.ypf>
-       yuris ypf extract <archive.ypf> <out-dir> [--name <entry>]";
+       yuris ypf extract <archive.ypf> <out-dir> [--name <entry>]
+       yuris ybn info <file>
+       yuris ybn disasm <ysbin-dir-or-ypf> [--script <name>]";
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
 fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let result = match args.as_slice() {
-        [help] | [_, help] if help == "--help" && (args.len() == 1 || args[0] == "ypf") => {
+        [help] | [_, help]
+            if help == "--help" && (args.len() == 1 || args[0] == "ypf" || args[0] == "ybn") =>
+        {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
         }
@@ -32,6 +38,17 @@ fn main() -> ExitCode {
             if ypf == "ypf" && extract_cmd == "extract" && flag == "--name" =>
         {
             extract(Path::new(input), Path::new(output), Some(name))
+        }
+        [group, command, input] if group == "ybn" && command == "info" => {
+            ybn::info(Path::new(input))
+        }
+        [group, command, input] if group == "ybn" && command == "disasm" => {
+            ybn::disassemble(Path::new(input), None)
+        }
+        [group, command, input, flag, name]
+            if group == "ybn" && command == "disasm" && flag == "--script" =>
+        {
+            ybn::disassemble(Path::new(input), Some(name))
         }
         _ => {
             eprintln!("{USAGE}");

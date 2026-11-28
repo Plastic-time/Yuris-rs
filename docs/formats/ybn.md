@@ -1,0 +1,113 @@
+# YBN script files
+
+**Observed (481).** Every YBN file in the
+[Erewhon sample record](../games/erewhon.md) uses version 481 (`0x1E1`).
+The magic and version occupy the first eight bytes. Multibyte numbers in
+the structures below are little-endian. The reader decodes 481 and the
+`info` command can identify the magic and version of other known YBN types.
+
+## YSTB compiled script
+
+| Offset | Width | Field | Evidence (481) |
+| ---: | ---: | --- | --- |
+| 0 | 4 | `YSTB` | Observed. Signature. |
+| 4 | 4 | Version | Observed. 481. |
+| 8 | 4 | Instruction count | Derived from the instruction and line-section record counts. |
+| 12 | 4 | Instruction bytes | Derived. Four bytes per instruction. |
+| 16 | 4 | Argument descriptor bytes | Derived. Twelve bytes per descriptor. |
+| 20 | 4 | Resource bytes | Derived from the bounds of all referenced text and expressions. |
+| 24 | 4 | Source-line bytes | Derived. One four-byte line number per instruction. |
+| 28 | 4 | Reserved | Observed. Zero in every sampled script. |
+
+**Derived (481).** The four sections start at byte 32 in the order of
+their lengths above. They exactly fill the rest of every sampled file.
+An instruction stores the `u8` opcode, the `u8` argument count and a
+`u16` extra field. Opcode indexes into YSCM. Instruction arguments consume
+descriptors in order. The corresponding `u32` in the fourth section
+gives the source-line number.
+
+**Inferred (481).** The command-specific interpretation of the extra word
+is incomplete. Published notes associate it with call and return
+parameters. The disassembler shows the entire nonzero value.
+[YSTB record notes](https://github.com/shimamura-sakura/yuris_decompiler/blob/main/yuris_note.md).
+
+### XOR
+
+**Derived (481).** The four sections each restart the same four-byte
+repeating XOR mask at their first byte. The first argument in each
+argument-bearing sampled script has resource offset zero before XOR.
+The encrypted offset word at byte 8 of that descriptor therefore gives
+the key in file order. This recovered the key for 415 scripts per bundle.
+The three argumentless scripts use the key recovered consistently from
+their companion scripts. A core caller can provide the key explicitly.
+
+**Observed (481).** The five distinct bundles contain two keys when read
+as little-endian words, `0xdde82464` and `0xb1008f0b`. The v1.02
+download and package updates have byte-identical companion tables and
+identical disassembly after XOR. Their script keys differ. Neither key
+appears as a literal four-byte word in either byte order in the two
+installed executables checked.
+
+**Derived (481).** The header version and companion tables alone cannot
+select the key. The reader uses the known first offset and validates
+decoded opcodes, descriptor counts and resource ranges.
+**Inferred (481).** How the compiler chooses the key and how the game
+runtime obtains it remain open.
+
+### Arguments
+
+**Derived (481).** Each descriptor contains a `u16` argument ID followed
+by a type byte, an assignment byte, a `u32` size and a `u32` offset.
+For regular value arguments, size and offset select a byte range in the
+resource section. YSCM supplies the argument name where a corresponding
+definition exists. The binary reader preserves both tag bytes.
+
+| Descriptor use | Evidence (481) |
+| --- | --- |
+| WORD, type 0 | Derived. Raw Shift-JIS text. Every byte and record boundary matched the reference text stream. |
+| Nonzero type and the observed type-0 INT, F_INT and F_STR declarations | Derived. The resource slice contains expression tokens. |
+| Type-0 IF, ELSE and LOOP | Derived. The size word is a destination instruction index. The offset word is a resource position. The validated index includes the corresponding LOOPEND for every observed LOOP descriptor. |
+| Type-0 RETURNCODE | Observed. The two words occur as metadata rather than a text or expression range. The reader keeps both words and the ID. Their complete semantics remain inferred. |
+
+### Expression tokens
+
+**Derived (481).** A token starts with an opcode byte and a `u16` payload
+length. All 4,422,461 sampled tokens in 2,824,998 instruction arguments
+fit the shapes below. The decoder keeps the declared byte range, and the
+disassembler prints the tokens in stack order.
+
+| Opcode bytes | Payload |
+| --- | --- |
+| `B`, `W`, `I`, `L` | Signed integers of width one, two, four or eight bytes. |
+| `F` | Eight-byte floating-point value. |
+| `M` | String bytes framed by matching single or double quotes. Both delimiter forms occur. |
+| `H`, `V`, `v` | One reference marker and a `u16` variable slot. These select a scalar, an index base or an array reference. |
+| `)` | One zero byte. Ends an array index sequence. |
+| `!` `%` `&` `*` `+` `,` `-` `/` `<` `=` `>` `A` `O` `R` `S` `Z` `^` `i` `s` `\|` | Empty payload. Operators, sign change, conversions and index separator. |
+
+**Inferred (481).** Operator names are consistent with the published
+expression notes. Evaluation, conversions, string escape semantics,
+reference-marker scoping and command-specific descriptor behavior remain
+to be verified for a VM. The decoder preserves framed unknown tokens.
+A malformed expression is rendered as its raw bytes.
+[Expression VM notes](https://github.com/arcusmaximus/VNTranslationTools/blob/main/VNTextPatch.Shared/Scripts/Yuris/Notes.txt).
+
+## Companion tables
+
+**Derived (481).** These layouts account for all table bytes except the
+explicitly retained extensions. Names and strings are kept as bytes in
+core and decoded as Shift-JIS when displayed.
+
+| File and signature | Layout and remaining questions (481) |
+| --- | --- |
+| `ysc.ybn`, YSCM | `u32` command count and reserved word. Each command has a NUL-terminated name and a `u8` argument count. Each argument has a NUL-terminated name, a type code and a flag byte. Both tag values and the 1,045 trailing bytes are preserved. The per-command type/flag semantics and trailer layout remain inferred. |
+| `ysl.ybn`, YSLB | `u32` count and 256 `u32` bucket starts keyed by the high byte of the label hash. Each label has a `u8` name length, the name, `u32` hash, `u32` instruction index, `u16` script ID and two depth bytes. The depth interpretations come from the published notes. The CLI annotates defined labels and branch targets by location and resolves unique literal GO/GOSUB operands by name. |
+| `ysv.ybn`, YSVR | `u16` count. Each entry contains a scope byte (1 global, 2 static, 3 folder), extension byte, `u16` script ID and slot, type byte, `u8` dimension count and `u32` dimensions. Type 0 has no initializer, 1 is `i64`, 2 is `f64` and 3 is a `u16` length plus expression bytes. The extension meaning remains unknown. The table has numeric slots. The CLI shows a scope-qualified name for an unambiguous match and the raw slot otherwise. |
+| `yse.ybn`, YSER | `u32` count and reserved word, then `u32` IDs paired with NUL-terminated error strings. |
+| `yst.ybn`, YSTD | Two `u32` global totals, variables and texts. The complete compiler bookkeeping behind the totals remains inferred. |
+| `yscfg.ybn`, YSCF | Five `u32` words for reserved, compilation, width, height and enable settings. Eight image slot bytes, four sound slot bytes, nine `u32` settings words and a `u16` caption length precede the caption. The trailing eight bytes in later bundles are preserved. The runtime semantics of the settings and the trailer remain inferred. |
+| `yst_list.ybn`, YSTL | `u32` count, then script ID, path length and path bytes, `u64` modification time and three `u32` counts for variables, labels and texts. Eight of the 426 slots have no corresponding compiled file. |
+
+Format references for the record fields and expressions.
+[VNTranslationTools notes](https://github.com/arcusmaximus/VNTranslationTools/blob/main/VNTextPatch.Shared/Scripts/Yuris/Notes.txt) ([MIT](https://github.com/arcusmaximus/VNTranslationTools/blob/main/LICENSE)),
+[yuris_decompiler notes](https://github.com/shimamura-sakura/yuris_decompiler/blob/main/yuris_note.md) ([MIT](https://github.com/shimamura-sakura/yuris_decompiler/blob/main/LICENSE)).

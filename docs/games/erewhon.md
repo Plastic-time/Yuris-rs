@@ -58,3 +58,38 @@ program-stream pack start code (`00 00 01 BA`).
 | `pac/op.ypf` | 103520260 | 1427bb5b17a50292eb2b6aa6a5ae2f520b7f8fd581b256676572849f861ff6c9 | 2 |
 | `trailer_chs.ypf` | 48617472 | c8b4efa603c2827fdcd47a59235e1cdabab7a580d42b2d9f749a90a52f47d51e | 4 |
 | `pac/trailer.ypf` | 53587972 | c364df74372d4c617b18c7352db9f864a2994283719f8b9a326d4ad1a403a3e8 | 2 |
+
+## YBN scripts
+
+Eight copies of `bn.ypf` hold scripts. Each includes 418 YSTB files and
+seven companion tables, all at version 481.
+
+| Build or archive variant | `bn.ypf` SHA-256 prefix | Copies | YSTB version | Scripts per copy | Instructions per copy | WORD records per copy |
+| --- | --- | ---: | ---: | ---: | ---: | ---: |
+| v1.00 script set | `290cde9eea44` | 1 | 481 | 418 | 182452 | 39629 |
+| v1.01 script set and update | `1c85c3c1319c` | 2 | 481 | 418 | 183590 | 39626 |
+| Japanese installation and bundled patch copy | `7ab04a144708` | 2 | 481 | 418 | 183590 | 39626 |
+| v1.02 download update | `c7fbfb01ef42` | 1 | 481 | 418 | 183656 | 39625 |
+| v1.02 package update and Chinese installation | `b9cfefe07f77` | 2 | 481 | 418 | 183656 | 39625 |
+
+The parser and CLI agree with the headers for all 3,344 script files.
+All 317,008 WORD records (14,781,631 bytes) match the raw bytes returned
+by MeguLit `words` in order. Instruction counts agree with `ystb` for
+3,320 files. Each of the eight archive copies has the same three
+argumentless scripts where the oracle returns an empty list.
+
+| Script | Instructions in archive and CLI | MeguLit `ystb` | Copies |
+| --- | ---: | ---: | ---: |
+| `yst00116.ybn` | 1 | 0 | 8 |
+| `yst00138.ybn` | 2 | 0 | 8 |
+| `yst00167.ybn` | 2 | 0 | 8 |
+
+| Pair | Files with changed extracted YSTB bytes | Files with changed disassembly |
+| --- | ---: | ---: |
+| v1.00 to v1.01 | 169 | 169 |
+| v1.01 to v1.02 package update | 9 | 9 |
+| v1.02 download to v1.02 package update | 418 | 0 |
+
+All ten pairs of distinct bundles produced identical disassembly for
+scripts with byte-identical extracted files. The two v1.02 bundles have
+different XOR masks and the same disassembly.

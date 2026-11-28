@@ -1,0 +1,232 @@
+use std::ffi::OsStr;
+use std::fs;
+use std::path::{Path, PathBuf};
+use std::process::{Command, Output};
+use std::sync::atomic::{AtomicUsize, Ordering};
+
+const KEY: u32 = 0x71cc_9320;
+
+struct Temp(PathBuf);
+
+impl Temp {
+    fn new() -> Self {
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+        let base = std::env::temp_dir().canonicalize().unwrap();
+        loop {
+            let index = NEXT.fetch_add(1, Ordering::Relaxed);
+            let path = base.join(format!("yuris-ybn-{}-{index}", std::process::id()));
+            match fs::create_dir(&path) {
+                Ok(()) => return Self(path),
+                Err(error) if error.kind() == std::io::ErrorKind::AlreadyExists => {}
+                Err(error) => panic!("cannot create YBN test directory: {error}"),
+            }
+        }
+    }
+}
+
+impl Drop for Temp {
+    fn drop(&mut self) {
+        let _ = fs::remove_dir_all(&self.0);
+    }
+}
+
+fn run(action: &str, input: &Path, tail: &[&OsStr]) -> Output {
+    Command::new(env!("CARGO_BIN_EXE_yuris"))
+        .args(["ybn", action])
+        .arg(input)
+        .args(tail)
+        .output()
+        .unwrap()
+}
+
+fn success(output: Output) -> String {
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    String::from_utf8(output.stdout).unwrap()
+}
+
+fn file(magic: &[u8; 4]) -> Vec<u8> {
+    let mut bytes = magic.to_vec();
+    bytes.extend(481u32.to_le_bytes());
+    bytes
+}
+
+fn script(code: &[[u8; 4]], descriptors: &[(u8, u32, u32)], resources: &[u8]) -> Vec<u8> {
+    let mut bytes = file(b"YSTB");
+    for word in [
+        code.len() as u32,
+        4 * code.len() as u32,
+        12 * descriptors.len() as u32,
+        resources.len() as u32,
+        4 * code.len() as u32,
+        0,
+    ] {
+        bytes.extend(word.to_le_bytes());
+    }
+    let mut args = Vec::new();
+    for &(kind, size, offset) in descriptors {
+        args.extend([0, 0, kind, 0]);
+        args.extend(size.to_le_bytes());
+        args.extend(offset.to_le_bytes());
+    }
+    let lines: Vec<u8> = (11u32..11 + code.len() as u32)
+        .flat_map(u32::to_le_bytes)
+        .collect();
+    let key = KEY.to_le_bytes();
+    for section in [code.as_flattened(), &args, resources, &lines] {
+        bytes.extend(
+            section
+                .iter()
+                .zip(key.iter().cycle())
+                .map(|(byte, key)| byte ^ key),
+        );
+    }
+    bytes
+}
+
+fn members() -> [(&'static str, Vec<u8>); 5] {
+    let mut commands = file(b"YSCM");
+    commands.extend([4, 0, 0, 0, 0, 0, 0, 0]);
+    commands.extend(b"WORD\0\x01\0\x03\0GO\0\x01#\0\x02\0LET\0\x01V\0\0\0END\0\0");
+    let mut labels = file(b"YSLB");
+    labels.extend(1u32.to_le_bytes());
+    labels.extend([0; 1024]);
+    labels.extend(b"\x04done");
+    labels.extend(0u32.to_le_bytes());
+    labels.extend(3u32.to_le_bytes());
+    labels.extend([1, 0, 0, 0]);
+    let mut variables = file(b"YSVR");
+    variables.extend([1, 0, 1, 1, 0, 0, 7, 0, 1, 0]);
+    variables.extend(0i64.to_le_bytes());
+    let main = script(
+        &[[0, 1, 0, 0], [1, 1, 0, 0], [2, 1, 0, 0], [3, 0, 0, 0]],
+        &[(0, 3, 0), (3, 9, 3), (1, 6, 12)],
+        b"\x82\xa0\x0aM\x06\0\"done\"H\x03\0@\x07\0",
+    );
+    let no_args = script(&[[3, 0, 0, 0]], &[], b"");
+    [
+        ("ysc.ybn", commands),
+        ("ysl.ybn", labels),
+        ("ysv.ybn", variables),
+        ("yst00001.ybn", main),
+        ("yst00002.ybn", no_args),
+    ]
+}
+
+fn write_archive(destination: &Path, members: &[(&str, Vec<u8>)]) {
+    let names: Vec<_> = members
+        .iter()
+        .map(|(name, _)| format!("ysbin\\{name}"))
+        .collect();
+    let index_end = 32 + names.iter().map(|name| 27 + name.len()).sum::<usize>();
+    let mut bytes = b"YPF\0".to_vec();
+    bytes.extend(481u32.to_le_bytes());
+    bytes.extend((members.len() as u32).to_le_bytes());
+    bytes.extend((index_end as u32).to_le_bytes());
+    bytes.resize(32, 0);
+    let mut offset = index_end as u64;
+    for (name, (_, member)) in names.iter().zip(members) {
+        bytes.extend(0u32.to_le_bytes());
+        let length = if name.len() == 13 {
+            19
+        } else {
+            name.len() as u8
+        };
+        bytes.push(!length);
+        bytes.extend(name.bytes().map(|byte| byte ^ 0xff));
+        bytes.extend([0, 0]);
+        bytes.extend((member.len() as u32).to_le_bytes());
+        bytes.extend((member.len() as u32).to_le_bytes());
+        bytes.extend(offset.to_le_bytes());
+        bytes.extend(0u32.to_le_bytes());
+        offset += member.len() as u64;
+    }
+    for (_, member) in members {
+        bytes.extend(member);
+    }
+    fs::write(destination, bytes).unwrap();
+}
+
+#[test]
+fn info_displays_header_sizes_and_the_key_origin() {
+    let folder = Temp::new();
+    let path = folder.0.join("story.ybn");
+    let entries = members();
+    fs::write(&path, &entries[3].1).unwrap();
+    let out = success(run("info", &path, &[]));
+    for row in [
+        "format\tYSTB",
+        "version\t481",
+        "instructions\t4",
+        "instruction_bytes\t16",
+        "argument_bytes\t36",
+        "resource_bytes\t18",
+        "line_bytes\t16",
+        "xor_key\t0x71cc9320",
+    ] {
+        assert!(
+            out.lines().any(|line| line == row),
+            "missing {row:?} in {out}"
+        );
+    }
+    fs::write(&path, &entries[4].1).unwrap();
+    let out = success(run("info", &path, &[]));
+    assert!(out.contains("xor_key\tunavailable from this file"));
+}
+
+#[test]
+fn disassembles_loose_and_packed_scripts_with_labels_and_variables() {
+    let folder = Temp::new();
+    let loose = folder.0.join("ysbin");
+    fs::create_dir(&loose).unwrap();
+    let entries = members();
+    for (name, bytes) in &entries {
+        fs::write(loose.join(name), bytes).unwrap();
+    }
+    let packed = folder.0.join("story.ypf");
+    write_archive(&packed, &entries);
+
+    let output = success(run("disasm", &loose, &[]));
+    assert_eq!(output, success(run("disasm", &packed, &[])));
+    assert_eq!(
+        output.lines().collect::<Vec<_>>(),
+        [
+            "yst00001.ybn\t0x00000020\t11\tWORD\targ0=\"あ\\n\"",
+            "yst00001.ybn\t0x00000024\t12\tGO\t#=label(\"done\")",
+            "yst00001.ybn\t0x00000028\t13\tLET\tV=[@global[7]]",
+            "yst00001.ybn\t0x0000002c\t14\tEND\tlabels=[\"done\"]",
+            "yst00002.ybn\t0x00000020\t11\tEND",
+        ]
+    );
+    for input in [&loose, &packed] {
+        let subset = success(run(
+            "disasm",
+            input,
+            &[OsStr::new("--script"), OsStr::new("YST00002.YBN")],
+        ));
+        assert_eq!(subset.trim(), "yst00002.ybn\t0x00000020\t11\tEND");
+    }
+}
+
+#[test]
+fn reports_missing_scripts_and_truncated_resources() {
+    let folder = Temp::new();
+    let mut files = members();
+    files[3].1.pop();
+    for (name, bytes) in &files {
+        fs::write(folder.0.join(name), bytes).unwrap();
+    }
+    let missing = run(
+        "disasm",
+        &folder.0,
+        &[OsStr::new("--script"), OsStr::new("missing.ybn")],
+    );
+    assert!(!missing.status.success());
+    assert!(String::from_utf8_lossy(&missing.stderr).contains("no YBN script named"));
+    let invalid = run("disasm", &folder.0, &[]);
+    assert!(!invalid.status.success());
+    assert!(String::from_utf8_lossy(&invalid.stderr).contains("truncated YBN"));
+}
