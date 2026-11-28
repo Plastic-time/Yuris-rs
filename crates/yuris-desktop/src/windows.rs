@@ -11,7 +11,7 @@ use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetCapture, GetKeyboardState, ReleaseCapture, SetCapture, SetFocus, VK_F4, VK_F10,
+    GetCapture, GetKeyboardState, ReleaseCapture, SetCapture, SetFocus, VK_ESCAPE, VK_F4, VK_F10,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::BOOL;
@@ -82,6 +82,8 @@ struct Drag {
     // Where this drag last left the window. A different rectangle means that
     // something else has moved or resized it since.
     placed: RECT,
+    // The drag began on a maximized window.
+    zoomed: bool,
 }
 
 fn same_rect(a: &RECT, b: &RECT) -> bool {
@@ -119,6 +121,43 @@ impl Drag {
             _ => {}
         }
         rect
+    }
+
+    // Takes the window out of its maximized state with the cursor at the same
+    // proportion of the caption, as the native move loop does.
+    unsafe fn restore(&mut self, hwnd: HWND) {
+        unsafe {
+            ShowWindow(hwnd, SW_RESTORE);
+            let mut normal = RECT::default();
+            if GetWindowRect(hwnd, &mut normal) == 0 {
+                return;
+            }
+            let (width, height) = (normal.right - normal.left, normal.bottom - normal.top);
+            let full = (self.rect.right - self.rect.left).max(1);
+            let left = self.last.x - (self.origin.x - self.rect.left) * width / full;
+            let top = self.last.y - (self.origin.y - self.rect.top);
+            self.origin = self.last;
+            self.rect = RECT {
+                left,
+                top,
+                right: left + width,
+                bottom: top + height,
+            };
+        }
+    }
+}
+
+unsafe fn place(hwnd: HWND, rect: &RECT) {
+    unsafe {
+        SetWindowPos(
+            hwnd,
+            null_mut(),
+            rect.left,
+            rect.top,
+            rect.right - rect.left,
+            rect.bottom - rect.top,
+            SWP_NOZORDER | SWP_NOACTIVATE,
+        );
     }
 }
 
@@ -788,6 +827,20 @@ unsafe extern "system" fn window_proc(
                     events.wheel.set((wparam >> 16) as i16);
                     return 0;
                 }
+                WM_KEYDOWN
+                    if wparam == usize::from(VK_ESCAPE)
+                        && let Some(drag) = events.drag.take() =>
+                {
+                    if GetCapture() == hwnd {
+                        ReleaseCapture();
+                    }
+                    if drag.zoomed {
+                        ShowWindow(hwnd, SW_MAXIMIZE);
+                    } else {
+                        place(hwnd, &drag.rect);
+                    }
+                    return 0;
+                }
                 WM_KEYDOWN | WM_SYSKEYDOWN => {
                     events.key_pressed.set(u8::try_from(wparam).ok());
                     if msg == WM_SYSKEYDOWN {
@@ -831,7 +884,8 @@ unsafe extern "system" fn window_proc(
                 }
                 WM_NCLBUTTONDOWN if matches!(wparam as u32, HTCAPTION | HTLEFT..=HTBOTTOMRIGHT) => {
                     let mut rect = RECT::default();
-                    if IsZoomed(hwnd) == 0
+                    let zoomed = IsZoomed(hwnd) != 0;
+                    if (!zoomed || wparam as u32 == HTCAPTION)
                         && IsIconic(hwnd) == 0
                         && GetWindowRect(hwnd, &mut rect) != 0
                     {
@@ -842,6 +896,7 @@ unsafe extern "system" fn window_proc(
                             last: origin,
                             rect,
                             placed: rect,
+                            zoomed,
                         }));
                         SetCapture(hwnd);
                     }
@@ -861,21 +916,21 @@ unsafe extern "system" fn window_proc(
                         && (cursor.x, cursor.y) != (drag.last.x, drag.last.y)
                     {
                         drag.last = cursor;
+                        if drag.zoomed && IsZoomed(hwnd) != 0 {
+                            if (cursor.x - drag.origin.x).abs() <= GetSystemMetrics(SM_CXDRAG)
+                                && (cursor.y - drag.origin.y).abs() <= GetSystemMetrics(SM_CYDRAG)
+                            {
+                                return 0;
+                            }
+                            drag.restore(hwnd);
+                        }
                         events.drag.set(Some(drag));
                         let rect = drag.rect(
                             cursor,
                             GetSystemMetrics(SM_CXMINTRACK),
                             GetSystemMetrics(SM_CYMINTRACK),
                         );
-                        SetWindowPos(
-                            hwnd,
-                            null_mut(),
-                            rect.left,
-                            rect.top,
-                            rect.right - rect.left,
-                            rect.bottom - rect.top,
-                            SWP_NOZORDER | SWP_NOACTIVATE,
-                        );
+                        place(hwnd, &rect);
                         // Read it back: the system may apply its own limits.
                         if let Some(mut drag) = events.drag.get()
                             && GetWindowRect(hwnd, &mut actual) != 0
@@ -1384,6 +1439,83 @@ mod tests {
     }
 
     #[test]
+    fn dragging_the_caption_of_a_maximized_window_restores_it_under_the_cursor() {
+        use_hidden_desktop();
+        let window = Window::open("YU-RIS maximized drag test", (420, 300)).unwrap();
+        window.show(true);
+        let size = |rect: RECT| (rect.right - rect.left, rect.bottom - rect.top);
+        let normal = size(window.rect(false).unwrap());
+        unsafe { ShowWindow(window.handle, SW_MAXIMIZE) };
+        let full = window.rect(false).unwrap();
+        let start = POINT {
+            x: full.left + size(full).0 * 3 / 4,
+            y: full.top + 16,
+        };
+        let move_to = |dx, dy| unsafe {
+            let mut at = POINT {
+                x: start.x + dx,
+                y: start.y + dy,
+            };
+            assert_ne!(ScreenToClient(window.handle, &mut at), 0);
+            drag_to(&window, at.x, at.y);
+        };
+        let press = || unsafe {
+            let at = packed(start.x, start.y);
+            SendMessageW(window.handle, WM_NCLBUTTONDOWN, HTCAPTION as usize, at);
+        };
+
+        // A press that stays in place is a click, not a drag.
+        press();
+        move_to(1, 0);
+        assert!(window.maximized());
+        unsafe { SendMessageW(window.handle, WM_LBUTTONUP, 0, 0) };
+        assert!(window.maximized());
+
+        press();
+        move_to(60, 40);
+        assert!(!window.maximized());
+        let rect = window.rect(false).unwrap();
+        assert_eq!(size(rect), normal);
+        // The cursor keeps its place along the caption.
+        let left = start.x + 60 - normal.0 * 3 / 4;
+        assert!((rect.left - left).abs() <= 1, "{} {left}", rect.left);
+        assert_eq!(rect.top, start.y + 40 - 16);
+        move_to(70, 45);
+        let next = window.rect(false).unwrap();
+        assert_eq!((next.left, next.top), (rect.left + 10, rect.top + 5));
+        assert_eq!(size(next), normal);
+
+        // Escape gives up the drag and maximizes again.
+        let key = |msg| unsafe {
+            SendMessageW(window.handle, msg, usize::from(VK_ESCAPE), 0);
+        };
+        key(WM_KEYDOWN);
+        assert!(window.maximized());
+        assert!(same_rect(&window.rect(false).unwrap(), &full));
+        assert!(window.events.drag.get().is_none());
+        assert_eq!(window.take_key(), None);
+        // Outside a drag the script sees the key.
+        key(WM_KEYDOWN);
+        assert_eq!(window.take_key(), Some(VK_ESCAPE as u8));
+    }
+
+    #[test]
+    fn escape_returns_a_dragged_window_to_where_it_was() {
+        let window = Window::open("YU-RIS escape drag test", (320, 200)).unwrap();
+        let before = window.rect(false).unwrap();
+        for part in [HTCAPTION, HTBOTTOMRIGHT] {
+            let at = packed(before.left + 60, before.top + 16);
+            unsafe { SendMessageW(window.handle, WM_NCLBUTTONDOWN, part as usize, at) };
+            drag_to(&window, 120, 90);
+            assert!(!same_rect(&window.rect(false).unwrap(), &before));
+            unsafe { SendMessageW(window.handle, WM_KEYDOWN, VK_ESCAPE as usize, 0) };
+            assert!(same_rect(&window.rect(false).unwrap(), &before));
+            drag_to(&window, 160, 120);
+            assert!(same_rect(&window.rect(false).unwrap(), &before));
+        }
+    }
+
+    #[test]
     fn every_border_moves_only_its_own_edges() {
         // Left, top, right and bottom movement for a drag by (dx, dy).
         for (part, [left, top, right, bottom]) in [
@@ -1441,6 +1573,7 @@ mod tests {
                 last: POINT { x: 0, y: 0 },
                 rect,
                 placed: rect,
+                zoomed: false,
             };
             let rect = drag.rect(POINT { x: dx, y: dy }, 150, 60);
             [rect.left, rect.top, rect.right, rect.bottom]
