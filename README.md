@@ -1,6 +1,6 @@
 # yuris-rs
 
-A clean-room Rust reimplementation of the YU-RIS visual novel engine.
+A Rust reimplementation of the YU-RIS visual novel engine.
 
 **Status:** early. Nothing runs a game yet. See [Milestones](#milestones).
 
@@ -15,6 +15,22 @@ a copy of the game you own.
 | `yuris-cli` | `yuris` command: inspect, unpack, disassemble, trace. |
 
 Host crates for windows, rendering and audio arrive with milestone M3.
+
+## YPF archives
+
+```sh
+cargo run --bin yuris -- ypf list archive.ypf
+cargo run --bin yuris -- ypf extract archive.ypf output
+cargo run --bin yuris -- ypf extract archive.ypf output --name 'folder\example.bin'
+```
+
+List prints tab-separated fields in archive order. Each line contains the
+name, packed size, unpacked size, compressed flag, offset, name checksum and
+entry checksum. Sizes and offsets are in bytes. Checksums are hexadecimal.
+`--name` selects one case-sensitive Shift-JIS name in its original spelling.
+Extraction creates new files and reports unsafe paths or existing destinations.
+If an entry fails, files extracted earlier in the command stay in the output directory.
+See the [YPF format notes](docs/formats/ypf.md) for version coverage.
 
 ## Milestones
 
@@ -31,14 +47,6 @@ Host crates for windows, rendering and audio arrive with milestone M3.
 - [`docs/formats/`](docs/formats/): file formats. Each claim is marked as
   observed, derived, or inferred.
 - [`docs/games/`](docs/games/): tested titles, file hashes, results.
-
-## Clean-room policy
-
-- Formats are documented from the files themselves and from black-box behavior.
-- Code from GPL or otherwise incompatible projects is not copied. Other tools may
-  be used to cross-check outputs.
-- Tests use synthetic fixtures. Game files, extracted assets and screenshots of
-  game content are never committed.
 
 ## License
 

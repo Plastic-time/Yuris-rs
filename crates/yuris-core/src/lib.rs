@@ -1,4 +1,4 @@
-//! Core of a clean-room YU-RIS engine reimplementation.
+//! Core of a YU-RIS engine reimplementation.
 //!
 //! This crate reads the files a player already owns: YPF archives, YBN
 //! scripts and their command tables. It depends only on the standard library
@@ -8,3 +8,6 @@
 //! Nothing here contains game data. Tests use synthetic fixtures.
 
 #![forbid(unsafe_code)]
+
+pub mod ypf;
+mod zlib;

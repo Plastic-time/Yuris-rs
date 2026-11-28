@@ -1,0 +1,84 @@
+# YPF archives
+
+## Standalone version 481 (0x1E1)
+
+**Observed (481).** The 32 archives listed in the [Erewhon sample record](../games/erewhon.md)
+all use this header. Integers are little-endian. Offsets are absolute from
+the start of the archive.
+
+| Offset | Size | Field | Evidence in version 481 |
+| ---: | ---: | --- | --- |
+| `0x00` | 4 | Signature | Observed. `59 50 46 00` (`YPF\0`). |
+| `0x04` | 4 | Version | Observed. All samples report `481`. |
+| `0x08` | 4 | Entry count | Derived. It agrees with the number of complete records and the reference list. |
+| `0x0C` | 4 | Index end | Derived. This is the absolute byte offset after the last record and the lowest payload offset in every sample. |
+| `0x10` | 16 | Unidentified | Observed. The index records start at `0x20`. |
+
+**Derived (481).** Exactly the declared number of variable-length records
+fills the range from `0x20` up to the index end in every sample. A record
+has the following fields in order.
+
+| Size | Field | Evidence in version 481 |
+| ---: | --- | --- |
+| 4 | Name checksum | Observed word. Interpretation derived from the cross-build comparison below. |
+| 1 | Encoded name length | Derived. Complement the byte, then apply the swaps below. |
+| length | Encoded name | Derived. XOR every byte with `0xFF` to obtain the raw name. |
+| 1 | File type | Observed values `0`, `2` and `6`. The reader exposes the value without interpreting it. |
+| 1 | Compression flag | Derived. `0` gives stored bytes of equal packed and unpacked sizes. `1` gives a zlib stream. |
+| 4 | Unpacked size | Derived from the output byte counts. |
+| 4 | Packed size | Derived from the payload ranges and zlib stream lengths. |
+| 8 | Payload offset | Observed low 32-bit offset followed by four zero bytes in all samples. An unsigned 64-bit offset is inferred. |
+| 4 | Entry checksum | Observed word. Interpretation derived from the cross-build comparison below. |
+
+**Derived (481).** The paired byte values below are swapped in either
+direction after the bitwise complement. Values outside the pairs are kept.
+The ten confirmed pairs collectively appear across the 48,554 checked records.
+
+| Evidence | Pairs (decimal) |
+| --- | --- |
+| Derived from version 481 index boundaries and decoded names | 6 ↔ 53, 12 ↔ 16, 13 ↔ 19, 17 ↔ 25, 21 ↔ 27, 28 ↔ 30, 32 ↔ 35, 38 ↔ 41, 44 ↔ 47, 46 ↔ 50 |
+| Inferred for version 481 from GARbro's fallback table | 3 ↔ 72, 9 ↔ 11 |
+
+**Derived (481).** The masked names become Shift-JIS byte strings. Their
+displayed spellings agree with the black-box list, including 1,554 records
+containing non-ASCII bytes. The core keeps byte identity. The CLI converts
+names to Unicode for listing and filesystem paths. `--name` encodes the
+argument as Shift-JIS and compares the resulting bytes exactly.
+
+**Observed (481).** The v1.00 and v1.01 `bn.ypf` indexes share 425 raw names.
+All 425 prefix words are identical. The 252 entries with identical unpacked
+SHA-256 values also have identical suffix words. The suffix words differ
+for all 173 entries whose data changed. CRC-32 and Adler-32 of the decoded
+name and packed or unpacked data did not identify the two YPF algorithms.
+
+**Derived (481).** These correlations support labeling the prefix and
+suffix as the name and entry checksums. The reader reports both as stored.
+It verifies the separate Adler-32 trailer from the zlib specification and
+the decoded byte count.
+[RFC 1950](https://www.rfc-editor.org/rfc/rfc1950),
+[RFC 1951](https://www.rfc-editor.org/rfc/rfc1951).
+
+**Inferred (481).** A synthetic index record exercises nonzero high offset
+bits with a declared source extent above 4 GiB. Real archives above that
+boundary are still unverified.
+
+## Other versions reported by GARbro
+
+**Inferred for this project.** GARbro documents or handles archive
+versions 222 (`0xDE`), 247 (`0xF7`), 290 (`0x122`), 300 (`0x12C`),
+406 (`0x196`) and 500 (`0x1F4`). The older common record has a 32-bit
+offset directly followed by the checksum. Its fallback rules give version
+222 eight extra record bytes, and the version range starting at `0x1D9`
+four extra bytes. It also describes different name-length tables and
+title-specific name masks. These variants have no local samples. The
+reader accepts standalone version 481 only.
+[GARbro YPF format code](https://github.com/morkt/GARbro/blob/master/ArcFormats/YuRis/ArcYPF.cs),
+[MIT license](https://github.com/morkt/GARbro/blob/master/LICENSE).
+
+## Verification
+
+The Erewhon archive indexes and entries were compared with the black-box
+MeguLit YPF reader. See the [sample record](../games/erewhon.md) for counts,
+file hashes and the oracle revision. GARbro's format details were consulted
+for the swap-table entries outside the sample coverage, the older offset
+layout and the checksum conventions used by its writer.
