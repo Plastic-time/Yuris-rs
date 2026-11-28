@@ -348,3 +348,13 @@ fn rejects_version_481_names_whose_checksums_identify_no_mask() {
         Err(Error::Index("filename checksums do not identify a mask"))
     ));
 }
+
+#[test]
+fn names_a_file_shorter_than_the_header() {
+    for size in [0, 1, 31] {
+        assert!(matches!(
+            Archive::open(Cursor::new(vec![1; size])),
+            Err(Error::Index("file is shorter than the 32-byte header"))
+        ));
+    }
+}

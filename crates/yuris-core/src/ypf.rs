@@ -99,6 +99,9 @@ impl<R: Read + Seek> Archive<R> {
     pub fn open(mut source: R) -> Result<Self, Error> {
         let file_size = source.seek(SeekFrom::End(0))?;
         source.rewind()?;
+        if file_size < 32 {
+            return Err(Error::Index("file is shorter than the 32-byte header"));
+        }
         let mut source = BufReader::with_capacity(file_size.min(8192) as usize, source);
         let magic = read_array(&mut source)?;
         if &magic != b"YPF\0" {
