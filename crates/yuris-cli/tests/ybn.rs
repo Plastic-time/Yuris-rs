@@ -640,6 +640,26 @@ fn restarts_the_idle_bound_at_each_dialogue_record() {
 }
 
 #[test]
+fn reports_normal_run_stops_on_stderr() {
+    let folder = Temp::new();
+    loop_bundle(&folder.0, Some(2), Some(b"x"));
+    for (options, reason) in [
+        (&[][..], "stopped: END"),
+        (&["--max-lines", "1"][..], "stopped: line limit"),
+    ] {
+        let output = Command::new(env!("CARGO_BIN_EXE_yuris"))
+            .arg("run")
+            .arg(&folder.0)
+            .args(options)
+            .output()
+            .unwrap();
+        assert!(output.status.success());
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains(reason), "{stderr}");
+    }
+}
+
+#[test]
 fn names_the_last_instruction_when_a_script_falls_off_its_end() {
     let folder = Temp::new();
     let pac = folder.0.join("pac");
@@ -774,4 +794,7 @@ fn submits_terminal_and_replayed_choices_to_the_script_callback() {
         success(play().args(["--choices", "1"]).output().unwrap()),
         "left\n"
     );
+    let unanswered = play().stdin(Stdio::null()).output().unwrap();
+    assert!(String::from_utf8_lossy(&unanswered.stderr).contains("stopped: choice"));
+    assert_eq!(success(unanswered), "");
 }

@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 
 use encoding_rs::SHIFT_JIS;
-use yuris_core::vm::{Effect, Host, LayerOperation, Limits, Program, Site};
+use yuris_core::vm::{Effect, Host, LayerOperation, Limits, Program, Site, Stop};
 use yuris_core::ybn::{
     Argument, ArgumentKind, Command, Commands, Config, Labels, Script, ScriptIndex, Variables,
 };
@@ -131,7 +131,12 @@ pub(crate) fn preview(game: &Path, options: &[OsString]) -> Result<()> {
     {
         writeln!(host.stderr, "unimplemented {command}: 1")?;
     }
-    result?;
+    let reason = match result? {
+        Stop::End => "END",
+        Stop::LineLimit => "line limit",
+        Stop::Choice => "choice awaiting input",
+    };
+    writeln!(host.stderr, "stopped: {reason}")?;
     Ok(())
 }
 
