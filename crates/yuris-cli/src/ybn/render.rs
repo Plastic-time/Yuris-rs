@@ -4,8 +4,8 @@ use std::io::Write;
 
 use encoding_rs::SHIFT_JIS;
 use yuris_core::ybn::{
-    Argument, ArgumentKind, Commands, Expression, Labels, Script, ScriptIndex, Token, VariableForm,
-    VariableInitial, VariableScope, Variables,
+    Argument, ArgumentKind, Commands, Expression, Labels, Script, ScriptIndex, ScriptIndexEntry,
+    Token, VariableForm, VariableInitial, VariableScope, Variables,
 };
 
 use crate::Result;
@@ -106,10 +106,23 @@ impl<'a> Names<'a> {
     }
 
     fn variable(&self, script: u32, slot: u16) -> String {
+        let folder = match self.folder(script) {
+            Folder::Path(path) => {
+                let mut matches = ScriptIndexEntry::folders(path)
+                    .filter_map(|folder| self.folders.get(&(Folder::Path(folder), slot)));
+                let first = matches.next();
+                if matches.next().is_some() {
+                    Some(&None)
+                } else {
+                    first
+                }
+            }
+            own => self.folders.get(&(own, slot)),
+        };
         match (
             self.globals.contains(&slot),
             self.statics.get(&(script, slot)),
-            self.folders.get(&(self.folder(script), slot)),
+            folder,
         ) {
             (true, None, None) => format!("global[{slot}]"),
             (false, Some(true), None) => format!("static[{script}:{slot}]"),

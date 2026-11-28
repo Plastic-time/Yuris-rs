@@ -284,7 +284,17 @@ impl<'a> ScriptIndexEntry<'a> {
     /// Source directory of the script, which shares folder-scope variables.
     /// A path without a separator is in the root folder, the empty name.
     pub fn folder(&self) -> &'a [u8] {
-        let path = self.source_path;
+        Self::parent(self.source_path)
+    }
+
+    /// Candidate owners for a folder-scoped declaration, from nearest to root.
+    pub fn folders(path: &[u8]) -> impl Iterator<Item = &[u8]> {
+        std::iter::successors(Some(path), |path| {
+            (!path.is_empty()).then(|| Self::parent(path))
+        })
+    }
+
+    fn parent(path: &[u8]) -> &[u8] {
         let mut end = 0;
         let mut index = 0;
         while let Some(&byte) = path.get(index) {

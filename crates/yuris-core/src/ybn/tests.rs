@@ -636,4 +636,13 @@ fn finds_a_script_folder_without_splitting_shift_jis_characters() {
         };
         assert_eq!(entry.folder(), folder, "{path:x?}");
     }
+    assert_eq!(
+        ScriptIndexEntry::folders(b"data\x5c\x83\x5c/cgload").collect::<Vec<_>>(),
+        [
+            b"data\x5c\x83\x5c/cgload".as_slice(),
+            b"data\x5c\x83\x5c",
+            b"data",
+            b""
+        ]
+    );
 }
