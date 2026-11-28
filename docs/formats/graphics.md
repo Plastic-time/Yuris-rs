@@ -88,6 +88,24 @@ only a secondary window. The 481 and 555 message handlers write the
 script request at `0x45cb49` and `0x45d51b` respectively. The original
 script can clear it and run its own confirmation path.
 
+**Observed (481, 500 and 555).** Mode 0 lets the script handle the
+minimize button. Erewhon writes window index plus one to `@118`
+at `0x45cbc5` and tests `MINMODE` at `0x45cbca`. Drapri does the
+same at `0x45d597–0x45d5a2`. A nonzero mode permits the OS action.
+euphoria sets its `@66` latch to one only when mode 0 blocks the
+action (`0x449758–0x449775`). The script can clear these latches.
+Erewhon uses a separate `@117` latch for the maximize button.
+
+**Observed (481 and 555).** `WINDOW MAXIMIZE` is a toggle. Erewhon's handler at
+`0x4590a0–0x459107` and Drapri's at `0x456abd–0x456b21` test
+operand presence and post maximize or restore based on the current state. It does not read the operand's
+value, so an explicit zero also issues the toggle. `MAXMODE=0`
+blocks the resulting maximize action and records the request.
+`WINDOW MINIMIZE` reads its numeric value and takes the restore path
+for zero. Erewhon minimizes and hides at value 1 and minimizes at 2
+(`0x458ff0–0x45909b`, `0x459377`). Drapri minimizes at 1 and
+minimizes and hides at 2 (`0x456a4e–0x456ab8`, `0x456d82–0x456dda`).
+
 **Derived (481 and 555).** The Win32 host keeps the logical canvas and
 the real client separate. It presents the shared software scene in a
 centered viewport and maps pointer coordinates using signed integer

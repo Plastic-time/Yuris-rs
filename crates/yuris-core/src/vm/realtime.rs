@@ -27,6 +27,9 @@ pub struct InputFrame {
     pub key_pressed: Option<u8>,
     pub mouse_pressed: Option<u8>,
     pub close_requested: bool,
+    /// One-based window numbers for the latest native button requests.
+    pub maximize_requested: Option<u8>,
+    pub minimize_requested: Option<u8>,
 }
 
 pub(super) struct Live {
@@ -46,6 +49,8 @@ pub(super) struct Live {
     display_size: (i64, i64),
     close_slot: u16,
     close_requested: i64,
+    maximize_requested: i64,
+    minimize_requested: i64,
     key_pressed: i64,
     mouse_pressed: i64,
 }
@@ -87,6 +92,8 @@ impl Live {
             display_size: (0, 0),
             close_slot: display_slot + if matches!(version, 247 | 290) { 3 } else { 4 },
             close_requested: 0,
+            maximize_requested: 0,
+            minimize_requested: 0,
             key_pressed: 0,
             mouse_pressed: 0,
         })
@@ -104,6 +111,12 @@ impl Live {
         }
         if input.close_requested {
             self.close_requested = 1;
+        }
+        if let Some(window) = input.maximize_requested {
+            self.maximize_requested = i64::from(window);
+        }
+        if let Some(window) = input.minimize_requested {
+            self.minimize_requested = i64::from(window);
         }
         input.keys[0] = self
             .key_map
@@ -159,6 +172,14 @@ impl Live {
         if slot == self.close_slot {
             return Some(self.close_requested);
         }
+        if self.close_slot == self.display_slot + 4 {
+            if slot == self.display_slot + 2 {
+                return Some(self.maximize_requested);
+            }
+            if slot == self.display_slot + 3 {
+                return Some(self.minimize_requested);
+            }
+        }
         if slot == self.display_slot {
             return Some(self.display_size.0);
         }
@@ -203,6 +224,10 @@ impl Live {
             return Ok(false);
         } else if slot == self.close_slot {
             &mut self.close_requested
+        } else if self.close_slot == self.display_slot + 4 && slot == self.display_slot + 2 {
+            &mut self.maximize_requested
+        } else if self.close_slot == self.display_slot + 4 && slot == self.display_slot + 3 {
+            &mut self.minimize_requested
         } else if slot == self.fixed.0 - 2 {
             &mut self.key_pressed
         } else if slot == self.fixed.0 - 1 {
@@ -237,6 +262,8 @@ mod tests {
             key_pressed: None,
             mouse_pressed: None,
             close_requested: false,
+            maximize_requested: None,
+            minimize_requested: None,
         }
     }
 
@@ -273,6 +300,8 @@ mod tests {
         first.key_pressed = Some(13);
         first.mouse_pressed = Some(4);
         first.close_requested = true;
+        first.maximize_requested = Some(1);
+        first.minimize_requested = Some(3);
         live.advance(first);
         live.advance(input(&[], true));
         let scalar = Selection::Scalar;
@@ -282,7 +311,7 @@ mod tests {
         assert_eq!(live.read(134, &scalar), Some(-3));
         assert_eq!(live.read(135, &scalar), Some(64));
         assert_eq!(live.read(140, &scalar), Some(8));
-        for (slot, value) in [(119, 1), (145, 13), (146, 4)] {
+        for (slot, value) in [(117, 1), (118, 3), (119, 1), (145, 13), (146, 4)] {
             assert_eq!(live.read(slot, &scalar), Some(value));
             live.write(slot, &scalar, &Value::Integer(0)).unwrap();
             assert_eq!(live.read(slot, &scalar), Some(0));

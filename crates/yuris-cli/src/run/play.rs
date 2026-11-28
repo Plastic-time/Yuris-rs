@@ -266,6 +266,8 @@ impl Play {
         let mut keys = [false; 256];
         let mut key_pressed = None;
         let mut mouse_pressed = None;
+        let mut maximize_requested = None;
+        let mut minimize_requested = None;
         let mut moved = false;
         for (index, slot) in self.views.iter().enumerate() {
             let Some(view) = slot.as_ref() else {
@@ -285,6 +287,17 @@ impl Play {
             let wheel = view.native.take_wheel();
             let last_key = view.native.take_key();
             let last_button = view.native.take_button();
+            let window = index as u8 + 1;
+            if view.native.take_maximize() {
+                maximize_requested = Some(window);
+            }
+            if view.native.take_minimize() {
+                if self.graphics.version != 500 {
+                    minimize_requested = Some(window);
+                } else if view.min_mode == 0 {
+                    minimize_requested = Some(1);
+                }
+            }
             if view.native.active() {
                 let state = keyboard()?;
                 if self.accept_keyboard {
@@ -327,6 +340,8 @@ impl Play {
             key_pressed,
             mouse_pressed,
             close_requested: std::mem::take(&mut self.close_requested),
+            maximize_requested,
+            minimize_requested,
         }))
     }
 
@@ -499,8 +514,14 @@ impl Play {
             }
             view.close_mode = mode;
         }
-        view.max_mode = int(command, b"MAXMODE").unwrap_or(view.max_mode);
-        view.min_mode = int(command, b"MINMODE").unwrap_or(view.min_mode);
+        if let Some(mode) = int(command, b"MAXMODE") {
+            view.max_mode = i64::from(mode as i8);
+            view.native.set_maximize_mode(view.max_mode != 0);
+        }
+        if let Some(mode) = int(command, b"MINMODE") {
+            view.min_mode = i64::from(mode as i8);
+            view.native.set_minimize_mode(view.min_mode != 0);
+        }
         if let Some(enabled) = flag(command, b"RESIZE") {
             view.native.set_resizable(enabled)?;
         }
@@ -519,12 +540,17 @@ impl Play {
             }
             view.native.set_fullscreen(enabled == 1)?;
         }
-        if command.operand(b"MAXIMIZE").is_some() && !view.native.fullscreen() && view.max_mode != 0
-        {
-            view.native.toggle_maximize();
+        if command.operand(b"MAXIMIZE").is_some() && !view.native.fullscreen() {
+            view.native.toggle_maximize()?;
         }
-        if let Some(enabled) = flag(command, b"MINIMIZE") {
-            view.native.minimize(enabled);
+        if let Some(mode) = int(command, b"MINIMIZE") {
+            match (self.graphics.version, mode) {
+                (_, 0) => view.native.minimize(false, false),
+                (481, 1..) => view.native.minimize(true, mode != 2),
+                (555, 1..=2) => view.native.minimize(true, mode == 2),
+                (481 | 555, _) => {}
+                _ => view.native.minimize(true, false),
+            }
         }
         if let Some(enabled) = flag(command, b"E") {
             view.enabled = enabled;

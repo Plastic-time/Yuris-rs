@@ -122,6 +122,10 @@ fn message_point(lparam: LPARAM) -> POINT {
 #[derive(Default)]
 struct Events {
     close: Cell<bool>,
+    script_minimize: Cell<bool>,
+    script_maximize: Cell<bool>,
+    minimize_requested: Cell<bool>,
+    maximize_requested: Cell<bool>,
     wheel: Cell<i16>,
     key_pressed: Cell<Option<u8>>,
     mouse_pressed: Cell<Option<u8>>,
@@ -279,25 +283,47 @@ impl Window {
         unsafe { IsZoomed(self.handle) != 0 }
     }
 
-    pub fn minimize(&self, enabled: bool) {
+    pub fn minimize(&self, enabled: bool, hide: bool) {
         if self.minimized() != enabled {
             unsafe {
                 ShowWindow(self.handle, if enabled { SW_MINIMIZE } else { SW_RESTORE });
             }
         }
+        if enabled && hide {
+            self.show(false);
+        }
     }
 
-    pub fn toggle_maximize(&self) {
+    pub fn set_maximize_mode(&self, native: bool) {
+        self.events.script_maximize.set(!native);
+    }
+
+    pub fn set_minimize_mode(&self, native: bool) {
+        self.events.script_minimize.set(!native);
+    }
+
+    pub fn toggle_maximize(&self) -> io::Result<()> {
+        let command = if self.maximized() {
+            SC_RESTORE
+        } else {
+            SC_MAXIMIZE
+        };
         unsafe {
-            ShowWindow(
+            ok(PostMessageW(
                 self.handle,
-                if self.maximized() {
-                    SW_RESTORE
-                } else {
-                    SW_MAXIMIZE
-                },
-            );
+                WM_SYSCOMMAND,
+                command as usize,
+                0,
+            ))
         }
+    }
+
+    pub fn take_maximize(&self) -> bool {
+        self.events.maximize_requested.replace(false)
+    }
+
+    pub fn take_minimize(&self) -> bool {
+        self.events.minimize_requested.replace(false)
     }
 
     pub fn set_caption(&self, caption: &str) -> io::Result<()> {
@@ -712,12 +738,22 @@ unsafe extern "system" fn window_proc(
                 {
                     return 0;
                 }
-                WM_SYSCOMMAND
-                    if events.block_screensaver.get()
-                        && matches!((wparam as u32) & 0xfff0, SC_SCREENSAVE | SC_MONITORPOWER) =>
-                {
-                    return 0;
-                }
+                WM_SYSCOMMAND => match (wparam as u32) & 0xfff0 {
+                    SC_MAXIMIZE => {
+                        events.maximize_requested.set(true);
+                        if events.script_maximize.get() {
+                            return 0;
+                        }
+                    }
+                    SC_MINIMIZE => {
+                        events.minimize_requested.set(true);
+                        if events.script_minimize.get() {
+                            return 0;
+                        }
+                    }
+                    SC_SCREENSAVE | SC_MONITORPOWER if events.block_screensaver.get() => return 0,
+                    _ => {}
+                },
                 WM_MOUSEWHEEL => {
                     events.wheel.set((wparam >> 16) as i16);
                     return 0;
@@ -836,7 +872,10 @@ unsafe extern "system" fn window_proc(
                 && (matches!(msg, WM_SYSKEYDOWN | WM_SYSKEYUP | WM_NCLBUTTONDOWN)
                     || matches!(msg, WM_KEYDOWN | WM_KEYUP) && wparam == usize::from(VK_F10)
                     || msg == WM_SYSCOMMAND
-                        && matches!(wparam as u32, SC_KEYMENU | SC_MOVE | SC_SIZE))
+                        && matches!(
+                            wparam as u32,
+                            SC_KEYMENU | SC_MOVE | SC_SIZE | SC_MINIMIZE | SC_MAXIMIZE
+                        ))
             {
                 events.modal_defaults.set(Some(count + 1));
                 return 0;
@@ -974,6 +1013,32 @@ mod tests {
         assert!(window.take_close());
         assert!(!window.take_close());
         assert_eq!(window.client_size().unwrap(), (320, 200));
+    }
+
+    #[test]
+    fn window_modes_latch_requests_and_control_the_native_button_action() {
+        let window = Window::open("YU-RIS window mode test", (320, 200)).unwrap();
+        let send = |command| unsafe {
+            SendMessageW(window.handle, WM_SYSCOMMAND, command as usize, 0);
+        };
+        window.events.modal_defaults.set(Some(0));
+        window.set_minimize_mode(false);
+        window.set_maximize_mode(false);
+
+        send(SC_MINIMIZE);
+        assert!(window.take_minimize());
+        window.toggle_maximize().unwrap();
+        assert!(messages());
+        assert!(window.take_maximize());
+        assert_eq!(window.events.modal_defaults.get(), Some(0));
+
+        window.set_minimize_mode(true);
+        window.set_maximize_mode(true);
+        send(SC_MINIMIZE);
+        send(SC_MAXIMIZE);
+        assert!(window.take_minimize());
+        assert!(window.take_maximize());
+        assert_eq!(window.events.modal_defaults.get(), Some(2));
     }
 
     #[test]
