@@ -195,7 +195,9 @@ it at `0x42a701–0x42a775` and fills it at `0x42b103`. euphoria uses
 `0x424d26–0x424d80` and `0x424de3`. Script transitions preallocate
 their destination this way and then clear its alpha before use. Eroge
 290 follows the same rule at `0x41482b–0x414883` with the fill at
-`0x414b9e`.
+`0x414b9e`. In Erewhon `0x42a6eb–0x42a733` treat only the value -1 as an
+absent size, and `0x42a74b` refuses a width above 8192. A zero width or
+height passes both tests and allocates a bitmap without pixels.
 
 **Observed and derived (481).** The `CGACT` dispatch checks argument
 slots 36 and 37 at `0x42db58` and `0x42dbcc`. The native

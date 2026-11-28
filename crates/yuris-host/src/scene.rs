@@ -2,9 +2,10 @@ use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::sync::Arc;
 
+use crate::bitmap::extent;
 use crate::composite::paint;
 use crate::transition::{Transition, draw_texture, draw_transition};
-use crate::{Blend, Pixel, Pixels, Rect, blit, crop, dimensions, resize, surface};
+use crate::{Blend, Pixel, Pixels, Rect, blit, crop, resize, surface};
 
 #[derive(Clone)]
 pub enum Bitmap {
@@ -14,7 +15,7 @@ pub enum Bitmap {
 
 impl Bitmap {
     pub fn solid(width: i64, height: i64, color: [u8; 4]) -> io::Result<Self> {
-        dimensions(width, height)?;
+        extent(width, height)?;
         Ok(Self::Solid {
             size: (width, height),
             color,
@@ -523,6 +524,29 @@ impl GroupDraw<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_empty_bitmap_draws_nothing_and_accepts_every_bitmap_operation() {
+        for size in [(0, 5), (5, 0), (0, 0)] {
+            let mut empty = Bitmap::solid(size.0, size.1, [0, 0, 0, 255]).unwrap();
+            assert_eq!(empty.size(), size);
+            let mut out = surface(2, 2, [9; 4]).unwrap();
+            let clip = Rect::image(&out);
+            empty.draw(&mut out, (0, 0), clip, 256, Blend::Normal);
+            assert!(out.pixels().all(|pixel| pixel.0 == [9; 4]));
+            let grown = empty.cropped(Rect::new(-1, -1, 2, 2)).unwrap();
+            assert_eq!(grown.size(), (2, 2));
+            assert_eq!(grown.pixel((1, 1)), Some([0; 4]));
+            assert_eq!(empty.pixels_mut().unwrap().dimensions().0, size.0 as u32);
+            assert_eq!(empty.size(), size);
+            assert_eq!(empty.resized(3, 3, true).unwrap().size(), (3, 3));
+            let first = Bitmap::solid(1, 1, [1; 4]).unwrap();
+            let fade = crate::BitmapFade::Crossfade(9);
+            let mut target = Bitmap::solid(1, 1, [7; 4]).unwrap();
+            assert!(!target.apply_fade(&first, &empty, (0, 0), fade).unwrap());
+            assert_eq!(target.pixel((0, 0)), Some([7; 4]));
+        }
+    }
 
     #[test]
     fn hit_sample_keeps_transparent_pixels_and_respects_ancestor_geometry() {

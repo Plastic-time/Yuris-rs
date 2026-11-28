@@ -58,8 +58,16 @@ fn format(bytes: &[u8]) -> Option<ImageFormat> {
 }
 
 pub fn dimensions(width: i64, height: i64) -> io::Result<(u32, u32)> {
-    if width <= 0
-        || height <= 0
+    if width == 0 || height == 0 {
+        return Err(out_of_bounds(width, height));
+    }
+    extent(width, height)
+}
+
+/// Like [`dimensions`], for pixels in memory, where either side may be zero.
+pub(crate) fn extent(width: i64, height: i64) -> io::Result<(u32, u32)> {
+    if width < 0
+        || height < 0
         || width > i64::from(MAX_SIDE)
         || height > i64::from(MAX_SIDE)
         || width
@@ -67,14 +75,18 @@ pub fn dimensions(width: i64, height: i64) -> io::Result<(u32, u32)> {
             .and_then(|area| area.checked_mul(4))
             .is_none_or(|size| size as u64 > MAX_PIXEL_BYTES)
     {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!(
-                "image dimensions {width}x{height} exceed the 8192-pixel side or 64 MiB RGBA limit"
-            ),
-        ));
+        return Err(out_of_bounds(width, height));
     }
     Ok((width as u32, height as u32))
+}
+
+fn out_of_bounds(width: i64, height: i64) -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        format!(
+            "image dimensions {width}x{height} exceed the 8192-pixel side or 64 MiB RGBA limit"
+        ),
+    )
 }
 
 pub fn decode(bytes: &[u8]) -> io::Result<Pixels> {
@@ -107,7 +119,7 @@ pub fn decode(bytes: &[u8]) -> io::Result<Pixels> {
 }
 
 pub fn surface(width: i64, height: i64, color: [u8; 4]) -> io::Result<Pixels> {
-    let (width, height) = dimensions(width, height)?;
+    let (width, height) = extent(width, height)?;
     Ok(Pixels::from_pixel(width, height, Pixel(color)))
 }
 
@@ -204,7 +216,10 @@ mod tests {
         assert!(decode(&gif(8193, 2)).is_err());
         assert!(decode(&gif(8192, 8192)).is_err());
         assert!(surface(i64::MAX, 2, [0; 4]).is_err());
-        assert!(surface(1, 0, [0; 4]).is_err());
+        assert_eq!(surface(1, 0, [0; 4]).unwrap().dimensions(), (1, 0));
+        assert!(surface(0, i64::from(MAX_SIDE) + 1, [0; 4]).is_err());
+        assert!(surface(-1, 0, [0; 4]).is_err());
+        assert!(dimensions(1, 0).is_err());
     }
 
     #[test]
