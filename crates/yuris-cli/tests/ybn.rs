@@ -1394,6 +1394,63 @@ fn config_247() -> Vec<u8> {
 }
 
 #[test]
+fn render_247_draws_the_full_opaque_extent_of_a_sized_empty_cg() {
+    use yuris_host::{decode, save_png, surface};
+
+    let folder = Temp::new();
+    let table = b"CG\0\x05ID\0\x01\0FILE\0\x03\0SX\0\0\0SY\0\0\0Z\0\0\0WORD\0\x01\0\x03\0WAIT\0\x01FRAME\0\0\0LOOPEND\0\0END\0\0";
+    let code = [[0, 2], [0, 5], [1, 1], [2, 1], [3, 0], [4, 0]];
+    let mut data = Vec::new();
+    let args = [
+        (0, 3, b"M\x06\0\"base\"".as_slice()),
+        (1, 3, b"M\x0a\0\"base.png\""),
+        (0, 3, b"M\x05\0\"box\""),
+        (1, 3, b"M\x02\0\"\""),
+        (2, 1, b"B\x01\0\x03"),
+        (3, 1, b"B\x01\0\x02"),
+        (4, 1, b"B\x01\0\x01"),
+        (0, 0, b"line"),
+        (0, 1, b"B\x01\0\x01"),
+    ]
+    .map(|(id, kind, bytes)| {
+        let descriptor = (id, kind, bytes.len() as u32, data.len() as u32);
+        data.extend(bytes);
+        descriptor
+    });
+    let (script, positions) = inline_script(247, &code, args, &data);
+    let mut members = bundle(
+        247,
+        5,
+        table,
+        &[("SYSTEM_START", 0), ("es.CLICKWAIT", positions[3])],
+        &[0, 0],
+        script,
+    );
+    members.push(("yscfg.ybn", config_247()));
+    let pac = folder.0.join("pac");
+    fs::create_dir(&pac).unwrap();
+    write_archive(&pac.join("bn.ypf"), &members);
+    let red = [192, 24, 48, 255];
+    save_png(&folder.0.join("base.png"), &surface(6, 5, red).unwrap()).unwrap();
+
+    let out = folder.0.join("frame.png");
+    success(
+        Command::new(env!("CARGO_BIN_EXE_yuris"))
+            .arg("render")
+            .arg(&folder.0)
+            .args(["--at", "line:1", "--out"])
+            .arg(&out)
+            .output()
+            .unwrap(),
+    );
+    let frame = decode(&fs::read(out).unwrap()).unwrap();
+    assert_eq!(frame.get_pixel(0, 0).0, [0, 0, 0, 255]);
+    assert_eq!(frame.get_pixel(2, 1).0, [0, 0, 0, 255]);
+    assert_eq!(frame.get_pixel(3, 1).0, red);
+    assert_eq!(frame.get_pixel(2, 2).0, red);
+}
+
+#[test]
 fn render_refuses_a_line_target_that_never_reaches_a_click_wait() {
     let folder = Temp::new();
     let table = b"WORD\0\x01\0\x03\0END\0\0";
