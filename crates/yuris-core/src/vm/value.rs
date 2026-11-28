@@ -291,12 +291,20 @@ pub(super) fn binary<'a>(
             };
             Ok(Value::Integer(i64::from(result)))
         }
-        "&&" | "||" | "&" | "|" | "^" => {
+        "&&" | "||" => {
+            // The float evaluator compares its operands with zero before
+            // IF converts the result to an integer. Unordered values follow
+            // the zero branch of the x87 comparison.
+            let nonzero = |value: &Value<'_>| value.float().map(|n| n != 0.0 && !n.is_nan());
+            let a = nonzero(&lhs)?;
+            let b = nonzero(&rhs)?;
+            let result = if op == "&&" { a && b } else { a || b };
+            Ok(Value::Integer(i64::from(result)))
+        }
+        "&" | "|" | "^" => {
             let a = lhs.int()?;
             let b = rhs.int()?;
             let value = match op {
-                "&&" => i64::from(a != 0 && b != 0),
-                "||" => i64::from(a != 0 || b != 0),
                 "&" => a & b,
                 "|" => a | b,
                 _ => a ^ b,
@@ -373,6 +381,22 @@ mod tests {
             Value::Integer(5)
         );
         assert_eq!(value(b"B\x01\0\x12B\x01\0\0%\0\0"), Value::Integer(0));
+    }
+
+    #[test]
+    fn logical_operators_test_float_operands_before_truncation() {
+        let half = Value::Float(0.5);
+        let zero = Value::Float(-0.0);
+        assert_eq!(half.int().unwrap(), 0);
+        assert_eq!(
+            binary("&&", half.clone(), Value::Float(-0.5)).unwrap(),
+            Value::Integer(1)
+        );
+        assert_eq!(
+            binary("||", zero.clone(), half.clone()).unwrap(),
+            Value::Integer(1)
+        );
+        assert_eq!(binary("&&", zero, half).unwrap(), Value::Integer(0));
     }
 
     #[test]
