@@ -1,5 +1,6 @@
 //! `yuris`: command-line tools for YU-RIS game files.
 
+use std::collections::BTreeMap;
 use std::error::Error;
 use std::ffi::{OsStr, OsString};
 use std::fs::{self, File};
@@ -106,6 +107,7 @@ fn extract(input: &Path, output: &Path, selection: Option<&OsStr>) -> Result<()>
             .collect::<Result<Vec<_>>>()?
     };
 
+    check_output_paths(&files)?;
     fs::create_dir_all(output)?;
     let root = output.canonicalize()?;
     for (index, path) in files {
@@ -122,6 +124,25 @@ fn extract(input: &Path, output: &Path, selection: Option<&OsStr>) -> Result<()>
                     Err(format!("{message} (cannot remove the partial file: {cleanup})").into())
                 }
             };
+        }
+    }
+    Ok(())
+}
+
+fn check_output_paths(files: &[(usize, PathBuf)]) -> Result<()> {
+    let mut paths = BTreeMap::new();
+    for (_, path) in files {
+        let mut key = PathBuf::new();
+        let mut components = path.iter().peekable();
+        while let Some(component) = components.next() {
+            key.push(component.to_string_lossy().to_uppercase());
+            let directory = components.peek().is_some();
+            if paths
+                .insert(key.clone(), directory)
+                .is_some_and(|previous| !previous || !directory)
+            {
+                return Err(format!("output path collision at {}", path.display()).into());
+            }
         }
     }
     Ok(())

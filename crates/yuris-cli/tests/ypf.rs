@@ -160,6 +160,33 @@ fn rejects_traversal_and_unsafe_windows_names_before_writing() {
 }
 
 #[test]
+fn rejects_case_and_file_directory_collisions_before_writing() {
+    let dir = TestDir::new();
+    let cases: [[(&[u8], u8); 2]; 4] = [
+        [(b"a.txt", !5), (b"A.TXT", !5)],
+        [(b"A", !1), (b"a\\b", !72)],
+        [(b"a\\b", !72), (b"A", !1)],
+        [(b"sub/a.txt", !11), (b"SUB\\A.TXT", !11)],
+    ];
+    for [(left, left_size), (right, right_size)] in cases {
+        dir.input(&[
+            stored(b"safe.bin", !8),
+            stored(left, left_size),
+            stored(right, right_size),
+        ]);
+        let result = dir.command("extract").arg(dir.output()).output().unwrap();
+        assert!(!result.status.success());
+        assert!(!dir.output().exists(), "{result:?}");
+        assert!(String::from_utf8_lossy(&result.stderr).contains("output path collision"));
+    }
+    dir.input(&[stored(b"a\\x", !72), stored(b"a/y", !72)]);
+    let result = dir.command("extract").arg(dir.output()).output().unwrap();
+    assert!(result.status.success(), "{result:?}");
+    assert_eq!(fs::read(dir.output().join("a").join("x")).unwrap(), b"abc");
+    assert_eq!(fs::read(dir.output().join("a").join("y")).unwrap(), b"abc");
+}
+
+#[test]
 fn leaves_an_existing_file_intact() {
     let dir = TestDir::new();
     dir.input(&[stored(b"safe.bin", !8)]);
