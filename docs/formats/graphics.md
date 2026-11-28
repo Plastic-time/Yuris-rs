@@ -185,6 +185,20 @@ opaque RGB at `0x41d3a8` and multiplies by source alpha before the
 Other destination alpha and supported blend modes use the shared
 software compositor.
 
+**Observed and derived (481).** The `CGACT` dispatch checks argument
+slots 36 and 37 at `0x42db58` and `0x42dbcc`. `TRANSITION` uses
+`ID` and `ID2` as sources and writes into `ID3`. The call
+`0x42dbac → 0x43b36c` uses `min(255, SET)+1` as the second source
+weight out of 256. The scalar pixel path at `0x4030ce` interpolates the
+four bytes with a signed shift. `TRANSITION2` uses `ID3` as a blue
+mask and writes into `ID4` (`0x42dc30 → 0x43b53c`). It uses
+`256-min(255, SET)` for the reverse progress and `SET2` for the
+lookup precision. The two endpoints copy a source. In between,
+`0x43b8c6–0x43b983` writes `b - (((b-a)*w) >> 8)`, including alpha.
+`X/Y` set the destination origin. The host clips to its existing
+bitmap and checks that the sources and mask share dimensions.
+The following dispatch slot at `0x42dc50` is `XOR`.
+
 ## Stubs and open checks
 
 | Area | Stage A behavior |

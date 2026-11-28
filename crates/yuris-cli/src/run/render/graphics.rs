@@ -4,7 +4,8 @@ use std::io;
 use encoding_rs::SHIFT_JIS;
 use yuris_core::vm::{Site, VisualCommand};
 use yuris_host::{
-    Bitmap, Blend, FontCharset, Fonts, Pixels, Rect, Scene, Stacking, TextStyle, dimensions,
+    Bitmap, BitmapFade, Blend, FontCharset, Fonts, Pixels, Rect, Scene, Stacking, TextStyle,
+    dimensions,
 };
 
 use super::Assets;
@@ -298,7 +299,92 @@ impl Graphics {
         Ok(())
     }
 
+    fn fade_bitmaps(&mut self, site: Site, cmd: &VisualCommand<'_>, op: &[u8]) -> io::Result<()> {
+        let named = |field: &[u8], number: Option<i64>| {
+            let name = id(raw(cmd, field).ok_or_else(|| {
+                io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("CGACT {} needs {}", op.escape_ascii(), field.escape_ascii()),
+                )
+            })?)?;
+            let (key, alias) = self.layer_key(&name, number);
+            Ok::<_, io::Error>((key.to_owned(), alias.unwrap_or_default()))
+        };
+        let first = named(b"ID", number(cmd))?;
+        let second = named(b"ID2", int(cmd, b"IDNO2").or_else(|| int(cmd, b"NO2")))?;
+        let third = named(b"ID3", int(cmd, b"IDNO3").or_else(|| int(cmd, b"NO3")))?;
+        let masked = op == b"TRANSITION2";
+        let destination = if masked {
+            named(b"ID4", int(cmd, b"IDNO4").or_else(|| int(cmd, b"NO4")))?
+        } else {
+            third.clone()
+        };
+        let bitmap = |(name, number): &(String, i64)| {
+            self.scene
+                .get(name, *number)
+                .and_then(|layer| layer.bitmap.clone())
+                .ok_or_else(|| {
+                    io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!(
+                            "CGACT {} needs a bitmap at {name:?}, NO={number}",
+                            op.escape_ascii()
+                        ),
+                    )
+                })
+        };
+        let first = bitmap(&first)?;
+        let second = bitmap(&second)?;
+        let level = int(cmd, b"SET").unwrap_or_default();
+        let level = u8::try_from(level.min(255))
+            .map_err(|_| invalid("CGACT transition SET must be nonnegative"))?;
+        let mask;
+        let fade = if masked {
+            mask = bitmap(&third)?;
+            BitmapFade::Masked {
+                mask: &mask,
+                level,
+                precision: transition_precision(
+                    int(cmd, b"SET2").unwrap_or_default(),
+                    "CGACT SET2",
+                )?,
+            }
+        } else {
+            BitmapFade::Crossfade(level)
+        };
+        let mut result = bitmap(&destination)?;
+        let origin = (
+            int(cmd, b"X").unwrap_or_default(),
+            int(cmd, b"Y").unwrap_or_default(),
+        );
+        result.apply_fade(&first, &second, origin, fade)?;
+        if let Some(layer) = self.scene.get_mut(&destination.0, destination.1, false)? {
+            layer.bitmap = Some(result);
+        }
+        let mut used = vec![
+            op, b"ID", b"NO", b"IDNO", b"ID2", b"NO2", b"IDNO2", b"ID3", b"NO3", b"IDNO3", b"SET",
+            b"X", b"Y",
+        ];
+        if masked {
+            used.extend([b"ID4".as_slice(), b"NO4", b"IDNO4", b"SET2"]);
+        }
+        self.unused(site, cmd, &used);
+        self.budget()
+    }
+
     fn act(&mut self, site: Site, cmd: &VisualCommand<'_>) -> io::Result<()> {
+        for op in [b"TRANSITION".as_slice(), b"TRANSITION2"] {
+            match int(cmd, op) {
+                None | Some(0) => {}
+                Some(1) => return self.fade_bitmaps(site, cmd, op),
+                Some(value) => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        format!("CGACT {} expects 0 or 1 (got {value})", op.escape_ascii()),
+                    ));
+                }
+            }
+        }
         let src_id = command_id(cmd)?;
         let (src_id, src_number) = self.layer_key(&src_id, number(cmd));
         let src_number = src_number.unwrap_or_default();

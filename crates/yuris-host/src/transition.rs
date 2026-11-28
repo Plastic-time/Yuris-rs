@@ -26,12 +26,91 @@ impl Transition {
     }
 }
 
+/// CGACT selects one of two bitmap operations by keyword.
+pub enum BitmapFade<'a> {
+    Crossfade(u8),
+    Masked {
+        mask: &'a Bitmap,
+        level: u8,
+        precision: u16,
+    },
+}
+
 impl Bitmap {
     /// CG MID copies the mask at command time, including when it is hidden.
     pub fn replace_alpha(&mut self, mask: &Self) -> io::Result<()> {
         same_size(self, mask, "CG MID")?;
         for (x, y, target) in self.pixels_mut()?.enumerate_pixels_mut() {
             target[3] = mask.pixel((i64::from(x), i64::from(y))).unwrap()[2];
+        }
+        Ok(())
+    }
+
+    /// Composes the source bitmaps into the existing destination at X/Y.
+    /// Pixels outside the clipped destination rectangle keep their value.
+    pub fn apply_fade(
+        &mut self,
+        first: &Self,
+        second: &Self,
+        origin: (i64, i64),
+        fade: BitmapFade<'_>,
+    ) -> io::Result<()> {
+        let (width, height) = first.size();
+        let (target_width, target_height) = self.size();
+        let area = Rect::new(origin.0, origin.1, width, height).intersect(Rect::new(
+            0,
+            0,
+            target_width,
+            target_height,
+        ));
+        if area.left >= area.right || area.top >= area.bottom {
+            return Ok(());
+        }
+        same_size(first, second, "CGACT transition inputs")?;
+        let masked = match fade {
+            BitmapFade::Crossfade(_) => None,
+            BitmapFade::Masked {
+                mask,
+                level,
+                precision,
+            } => {
+                same_size(first, mask, "CGACT TRANSITION2 mask")?;
+                let weights = match level {
+                    0 => [256; 256],
+                    255 => [0; 256],
+                    _ => table(256 - u16::from(level), precision),
+                };
+                Some((mask, weights))
+            }
+        };
+        let alpha = match fade {
+            BitmapFade::Crossfade(level) => i32::from(level) + 1,
+            BitmapFade::Masked { .. } => 0,
+        };
+        let target = self.pixels_mut()?;
+        for y in area.top..area.bottom {
+            for x in area.left..area.right {
+                let point = (x - origin.0, y - origin.1);
+                let a = first.pixel(point).unwrap();
+                let b = second.pixel(point).unwrap();
+                let result = if let Some((mask, weights)) = &masked {
+                    let weight = weights[usize::from(mask.pixel(point).unwrap()[2])];
+                    if weight <= 1 {
+                        b
+                    } else {
+                        std::array::from_fn(|i| {
+                            let b = i32::from(b[i]);
+                            (b - (((b - i32::from(a[i])) * weight) >> 8)) as u8
+                        })
+                    }
+                } else {
+                    std::array::from_fn(|i| {
+                        let a = i32::from(a[i]);
+                        (a + (((i32::from(b[i]) - a) * alpha) >> 8)) as u8
+                    })
+                };
+                target.put_pixel(x as u32, y as u32, Pixel(result));
+            }
         }
         Ok(())
     }
@@ -111,6 +190,68 @@ mod tests {
             pixel[2] = value;
         }
         mask.into()
+    }
+
+    #[test]
+    fn cgact_crossfades_all_channels_and_clips_to_the_destination() {
+        let first = Bitmap::solid(2, 2, [200, 10, 20, 0]).unwrap();
+        let second = Bitmap::solid(2, 2, [1, 80, 120, 255]).unwrap();
+        let mut dest = Bitmap::solid(2, 2, [7; 4]).unwrap();
+        dest.apply_fade(&first, &second, (-1, 1), BitmapFade::Crossfade(127))
+            .unwrap();
+        assert_eq!(dest.pixel((0, 1)), Some([100, 45, 70, 127]));
+        assert_eq!(dest.pixel((1, 1)), Some([7; 4]));
+        assert_eq!(dest.pixel((0, 0)), Some([7; 4]));
+        dest.apply_fade(&first, &second, (0, 0), BitmapFade::Crossfade(255))
+            .unwrap();
+        assert_eq!(dest.pixel((1, 1)), Some([1, 80, 120, 255]));
+    }
+
+    #[test]
+    fn cgact_masked_transition_uses_a_separate_mask_and_destination() {
+        let first = Bitmap::solid(4, 1, [200, 10, 30, 20]).unwrap();
+        let second = Bitmap::solid(4, 1, [0, 10, 70, 220]).unwrap();
+        let mut dest = Bitmap::solid(4, 1, [0; 4]).unwrap();
+        let mask = test_mask();
+        dest.apply_fade(
+            &first,
+            &second,
+            (0, 0),
+            BitmapFade::Masked {
+                mask: &mask,
+                level: 128,
+                precision: 64,
+            },
+        )
+        .unwrap();
+        assert_eq!(dest.pixel((0, 0)), Some([0, 10, 70, 220]));
+        assert_eq!(dest.pixel((1, 0)), Some([26, 10, 65, 195]));
+        assert_eq!(dest.pixel((2, 0)), Some([101, 10, 50, 120]));
+        assert_eq!(dest.pixel((3, 0)), Some([200, 10, 30, 20]));
+        dest.apply_fade(
+            &first,
+            &second,
+            (0, 0),
+            BitmapFade::Masked {
+                mask: &mask,
+                level: 0,
+                precision: 256,
+            },
+        )
+        .unwrap();
+        assert_eq!(dest.pixel((0, 0)), Some([200, 10, 30, 20]));
+        dest.apply_fade(
+            &first,
+            &second,
+            (0, 0),
+            BitmapFade::Masked {
+                mask: &mask,
+                level: 255,
+                precision: 256,
+            },
+        )
+        .unwrap();
+        assert_eq!(dest.pixel((3, 0)), Some([0, 10, 70, 220]));
     }
 
     #[test]
