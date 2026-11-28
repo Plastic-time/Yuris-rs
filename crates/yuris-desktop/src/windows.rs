@@ -736,6 +736,11 @@ unsafe extern "system" fn window_proc(
                     SetCursor(cursor(events));
                     return 1;
                 }
+                // The default answer leaves a caption press unactivated and
+                // counts on the native move loop to activate the window.
+                WM_MOUSEACTIVATE if lparam as u16 == HTCAPTION as u16 => {
+                    return MA_ACTIVATE as LRESULT;
+                }
                 // The game loop owns the message pump. Win32 system menus
                 // and native move/size loops would suspend its rounds.
                 WM_SYSCOMMAND
@@ -1020,8 +1025,57 @@ mod tests {
         unsafe { windows_sys::Win32::Graphics::Gdi::FillRect(dc, rect, brush) }
     }
 
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn CreateDesktopW(
+            name: *const u16,
+            device: *const c_void,
+            mode: *const c_void,
+            flags: u32,
+            access: u32,
+            security: *const c_void,
+        ) -> *mut c_void;
+        fn SetThreadDesktop(desktop: *mut c_void) -> BOOL;
+    }
+
+    // Shown fixtures live on a desktop nobody switches to, so a test run
+    // neither flashes on the user's screen nor takes the focus.
+    fn use_hidden_desktop() {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = wide(&format!("yuris-tests-{}-{next}", std::process::id()));
+        unsafe {
+            let desktop = CreateDesktopW(name.as_ptr(), null(), null(), 0, 0x01ff, null());
+            assert!(!desktop.is_null(), "{}", io::Error::last_os_error());
+            ok(SetThreadDesktop(desktop)).unwrap();
+        }
+    }
+
+    fn packed(x: i32, y: i32) -> LPARAM {
+        ((y as u16 as u32) << 16 | x as u16 as u32) as isize
+    }
+
+    #[test]
+    fn caption_press_activates_the_window() {
+        let window = Window::open("YU-RIS caption activation test", (320, 200)).unwrap();
+        // The default answer for the caption is MA_NOACTIVATE: it counts on
+        // the native move loop, which this window does not enter.
+        for hit in [HTCAPTION, HTCLIENT, HTRIGHT] {
+            let answer = unsafe {
+                SendMessageW(
+                    window.handle,
+                    WM_MOUSEACTIVATE,
+                    window.handle as usize,
+                    packed(hit as i32, WM_LBUTTONDOWN as i32),
+                )
+            };
+            assert_eq!(answer, MA_ACTIVATE as isize, "hit test {hit}");
+        }
+    }
+
     #[test]
     fn real_wm_paint_presents_static_frames_without_filling_the_window_dc() {
+        use_hidden_desktop();
         let window = Window::open("YU-RIS paint regression", (160, 100)).unwrap();
         unsafe {
             ShowWindow(window.handle, SW_SHOWNOACTIVATE);
@@ -1098,7 +1152,6 @@ mod tests {
         let send = |msg, wparam, lparam| unsafe {
             SendMessageW(window.handle, msg, wparam, lparam);
         };
-        let packed = |x: i32, y: i32| ((y as u16 as u32) << 16 | x as u16 as u32) as isize;
         send(WM_SYSKEYDOWN, 0x12, 0); // Alt stays visible to the VM.
         assert_eq!(window.take_key(), Some(0x12));
         send(WM_SYSKEYUP, 0x12, 0);
