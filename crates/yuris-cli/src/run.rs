@@ -327,11 +327,13 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
         number: i64,
         command: LayerOperation<'_>,
     ) -> io::Result<Option<i64>> {
-        if let LayerOperation::Query(which) = command
-            && let Some(capture) = &self.capture
-            && let Some(result) = capture.layer_query(id, number, which)?
-        {
-            return Ok(Some(result));
+        // The render scene owns layer state. CG, CGACT and CGEND already
+        // reached it through `visual`.
+        if let Some(capture) = &self.capture {
+            return match command {
+                LayerOperation::Query(which) => capture.layer_query(id, number, which).map(Some),
+                LayerOperation::Change(_) | LayerOperation::Remove => Ok(None),
+            };
         }
         match command {
             LayerOperation::Change(_) => self.record_stub(b"CG drawing"),

@@ -35,6 +35,8 @@
 
 **Capture policy, not engine behavior.** The engine accepts title input at any time. The renderer takes the title frame once every layer's visibility, opacity, position, Z and clip are unchanged after the game clock advances. Several tasks can reach the title wait at the same clock, so those checks do not count as a frame. A title that keeps changing for 512 checks is an error. Bitmap contents are not compared. **Observed**, Drapri `yst00142.ybn:0x634`: `ES.TITLE.LOOPDIRECTION` lowers the `ES.TITLE.TIP.FADE` button layers by 6 each title loop until they reach zero, so its title frame is taken after that fade.
 
+**Derived.** The render scene is the only layer state in a render run. `CGINFO` reads `EXIST`, `X`, `Y`, `SX`, `SY`, `E`, `A`, `Z`, `LINT` and `LINT2` from it. A missing layer reads 0 in every field, as in the text VM. On all 18 sample frames, every query that found no scene layer also read 0 from the text VM's layer table.
+
 ## Text and Windows font selection
 
 **Observed.** `FONT` supplies the face, sizes, colors, bold, antialias and draw mode to `CGACT TEXT`. Separate `CGACT TEXT` passes with a color change and an XY offset draw shadows. Neko-nin `yst00040.ybn:0x2e8–0x314` also sets `TEXT SET=1` for the outline pass. Four-leaf's `yst00067.ybn` draws onto `TX.MESW`. Later E-ris versions have separate window, backing and text-space layers.

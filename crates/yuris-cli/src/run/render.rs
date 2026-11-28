@@ -183,25 +183,22 @@ impl Capture {
         self.graphics.command(site, &command, assets)
     }
 
-    pub(super) fn layer_query(
-        &self,
-        name: &[u8],
-        number: i64,
-        which: &[u8],
-    ) -> io::Result<Option<i64>> {
+    /// Answers `CGINFO` from the scene. A missing layer reads 0 in every
+    /// field, as in the text host.
+    pub(super) fn layer_query(&self, name: &[u8], number: i64, which: &[u8]) -> io::Result<i64> {
         let id = graphics::id(name)?;
         let (id, alias) = self
             .graphics
             .layer_key(&id, (number != 0).then_some(number));
         let Some(layer) = self.graphics.scene.get(id, alias.unwrap_or_default()) else {
-            return Ok(None);
+            return Ok(0);
         };
         let size = layer
             .bitmap
             .as_ref()
             .map(|image| image.size())
             .unwrap_or(self.graphics.size);
-        Ok(Some(match which {
+        Ok(match which {
             b"EXIST" => 1,
             b"X" => layer.position.0,
             b"Y" => layer.position.1,
@@ -212,8 +209,13 @@ impl Capture {
             b"Z" => layer.z,
             b"LINT" => layer.user_integers[0],
             b"LINT2" => layer.user_integers[1],
-            _ => return Ok(None),
-        }))
+            _ => {
+                return Err(io::Error::other(format!(
+                    "CGINFO {} is not a layer field the renderer tracks",
+                    which.escape_ascii()
+                )));
+            }
+        })
     }
 
     pub(super) fn finish(mut self, stop: Stop) -> Result<()> {
@@ -271,7 +273,7 @@ mod tests {
 
     fn set_opacity(capture: &mut Capture, opacity: u16) {
         let scene = &mut capture.graphics.scene;
-        scene.get_mut("LOGO", 0, true).unwrap().unwrap().opacity = opacity;
+        scene.get_mut("logo", 0, true).unwrap().unwrap().opacity = opacity;
     }
 
     #[test]
@@ -284,6 +286,18 @@ mod tests {
         // Another task at the same clock: no frame has passed yet.
         assert!(!capture.title_input_ready(250).unwrap());
         assert!(capture.title_input_ready(500).unwrap());
+    }
+
+    #[test]
+    fn cginfo_reads_the_scene_and_a_missing_layer_as_zero() {
+        let mut capture = title_capture();
+        set_opacity(&mut capture, 100);
+        assert_eq!(capture.layer_query(b"LOGO", 0, b"A").unwrap(), 100);
+        assert_eq!(capture.layer_query(b"LOGO", 0, b"EXIST").unwrap(), 1);
+        for field in [b"EXIST".as_slice(), b"X", b"SX", b"A", b"LINT2"] {
+            assert_eq!(capture.layer_query(b"MISSING", 0, field).unwrap(), 0);
+        }
+        assert!(capture.layer_query(b"LOGO", 0, b"WIDTH").is_err());
     }
 
     #[test]
