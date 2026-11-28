@@ -76,6 +76,7 @@ pub(crate) fn inflate(
         adler_a: 1,
         adler_b: 0,
     };
+    let mut fixed = None;
     loop {
         let last = bits.read(1)? != 0;
         match bits.read(2)? {
@@ -90,12 +91,19 @@ pub(crate) fn inflate(
                 }
             }
             1 => {
-                let mut lengths = [8; 288];
-                lengths[144..256].fill(9);
-                lengths[256..280].fill(7);
-                let literals = Huffman::new(&lengths, Tree::Literals)?;
-                let distances = Huffman::new(&[5; 32], Tree::Distances)?;
-                decode_codes(&mut bits, &mut output, &literals, &distances, window_size)?;
+                let (literals, distances) = match &fixed {
+                    Some(tables) => tables,
+                    None => {
+                        let mut lengths = [8; 288];
+                        lengths[144..256].fill(9);
+                        lengths[256..280].fill(7);
+                        fixed.insert((
+                            Huffman::new(&lengths, Tree::Literals)?,
+                            Huffman::new(&[5; 32], Tree::Distances)?,
+                        ))
+                    }
+                };
+                decode_codes(&mut bits, &mut output, literals, distances, window_size)?;
             }
             2 => {
                 let (literals, distances) = dynamic_trees(&mut bits)?;
@@ -154,6 +162,11 @@ struct Huffman {
 
 impl Huffman {
     fn new(lengths: &[u8], tree: Tree) -> Result<Self, Error> {
+        #[cfg(test)]
+        if tree == Tree::Literals && lengths.len() == 288 {
+            tests::FIXED_TREE_BUILDS.with(|count| count.set(count.get() + 1));
+        }
+
         let mut counts = [0; 16];
         let mut max_length = 0;
         for &length in lengths {
@@ -355,6 +368,11 @@ impl<W: Write> Output<'_, W> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::cell::Cell;
+
+    thread_local! {
+        pub(super) static FIXED_TREE_BUILDS: Cell<usize> = const { Cell::new(0) };
+    }
 
     fn check(packed: &[u8], expected: &[u8]) {
         let mut output = Vec::new();
@@ -367,6 +385,15 @@ mod tests {
         // zlib.compress(b"hello YPF", 0).
         let packed = b"\x78\x01\x01\x09\x00\xf6\xffhello YPF\x10\xf1\x03\x24";
         check(packed, b"hello YPF");
+    }
+
+    #[test]
+    fn reuses_fixed_trees_across_blocks() {
+        // Four non-final and one final fixed blocks, each with an EOB symbol.
+        let packed = b"\x78\x01\x02\x08\x20\x80\x00\x03\x00\x00\x00\x00\x01";
+        FIXED_TREE_BUILDS.set(0);
+        check(packed, b"");
+        assert_eq!(FIXED_TREE_BUILDS.get(), 1);
     }
 
     #[test]
