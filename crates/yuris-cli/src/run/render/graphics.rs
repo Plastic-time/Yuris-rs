@@ -516,7 +516,7 @@ impl Graphics {
         if let Some(name) = name {
             self.requested_face = decode_text(name)?.into_owned();
         }
-        let previous = (self.style.height, self.style.bold);
+        let previous = (self.style.height, self.style.bold, self.style.antialias);
         self.style.width = int(cmd, b"SX")
             .or_else(|| int(cmd, b"SIZE"))
             .unwrap_or(self.style.width);
@@ -542,7 +542,8 @@ impl Graphics {
             self.style.gradient = value != 0;
         }
         if name.is_some()
-            || !self.requested_face.is_empty() && previous != (self.style.height, self.style.bold)
+            || !self.requested_face.is_empty()
+                && previous != (self.style.height, self.style.bold, self.style.antialias)
         {
             self.resolve_face()?;
         }
@@ -564,9 +565,19 @@ impl Graphics {
             } else {
                 FontCharset::Default
             };
-            let (face, mapped) =
-                self.fonts
-                    .resolve(requested, self.style.height, self.style.bold, charset)?;
+            // The early glyph routines always open a 4x font. Later ones
+            // select that size only for antialiased glyphs.
+            let oversample = matches!(self.version, 247 | 290) || self.style.antialias;
+            let height = self
+                .style
+                .height
+                .saturating_mul(if oversample { 4 } else { 1 });
+            let (face, mapped) = self.fonts.resolve(
+                requested,
+                height,
+                self.version != 247 && self.style.bold,
+                charset,
+            )?;
             (face, if mapped { "GDI" } else { "installed" })
         };
         self.resolved_faces
