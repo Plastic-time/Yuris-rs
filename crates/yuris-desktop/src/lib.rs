@@ -57,11 +57,14 @@ impl Viewport {
         )
     }
 
-    /// Converts a logical pointer position back to client pixels.
+    /// Picks the first client pixel that reads back as the logical position
+    /// when the viewport is at least as large as the canvas.
     pub fn client_point(self, (x, y): (i64, i64), (w, h): (u32, u32)) -> (i32, i32) {
         let scale = |position: i64, logical: u32, physical: i32, offset: i32| {
-            let index = position.clamp(0, i64::from(logical.saturating_sub(1)));
-            (index * i64::from(physical) / i64::from(logical.max(1))) as i32 + offset
+            let index = position.clamp(0, i64::from(logical.saturating_sub(1))) as u64;
+            let pixels = physical.max(1) as u64;
+            let target = (index * pixels).div_ceil(u64::from(logical.max(1)));
+            offset + target.min(pixels - 1) as i32
         };
         (
             scale(x, w, self.width, self.x),
@@ -111,6 +114,38 @@ mod tests {
         assert_eq!(viewport.point((1800, 1200), logical), ((800, 600), false));
         assert_eq!(viewport.client_point((400, 300), logical), (1000, 600));
         assert!(Viewport::fit(logical, (0, 0)).is_none());
+    }
+
+    #[test]
+    fn cursor_warps_round_trip_every_logical_coordinate_when_upscaled() {
+        let logical = (800, 600);
+        for client in [(1000, 850), (1150, 750), (800, 600), (1600, 1200)] {
+            let viewport = Viewport::fit(logical, client).unwrap();
+            for x in 0..i64::from(logical.0) {
+                assert_eq!(
+                    viewport.point(viewport.client_point((x, 0), logical), logical),
+                    ((x, 0), true),
+                    "client {client:?}, logical x={x}",
+                );
+            }
+            for y in 0..i64::from(logical.1) {
+                assert_eq!(
+                    viewport.point(viewport.client_point((0, y), logical), logical),
+                    ((0, y), true),
+                    "client {client:?}, logical y={y}",
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn cursor_warps_keep_the_last_logical_coordinate_inside_a_smaller_viewport() {
+        let logical = (800, 600);
+        let viewport = Viewport::fit(logical, (500, 300)).unwrap();
+        let right = viewport.x + viewport.width - 1;
+        let bottom = viewport.y + viewport.height - 1;
+        assert_eq!(viewport.client_point((799, 599), logical), (right, bottom));
+        assert_eq!(viewport.point((right, bottom), logical), ((798, 598), true));
     }
 
     #[test]

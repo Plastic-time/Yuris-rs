@@ -101,6 +101,12 @@ bars. The paint handler copies the completed client in one `BitBlt`.
 A busy image buffer leaves the previous frame up. Repeated requests for
 the same size, position or frame style avoid moving or resizing the HWND.
 
+**Desktop host.** `MOUSE X/Y` rounds up to the first client pixel that
+reads back as the requested logical coordinate whenever the viewport has
+at least as many pixels as the canvas. In a smaller viewport some
+logical coordinates share a client pixel, and the warp stays within the
+viewport bounds.
+
 **Desktop host.** Alt and F10 reach the input round without opening the
 Win32 system menu. Alt+F4 goes through the game's close handling.
 The host moves or resizes a normal window while it has mouse capture.
