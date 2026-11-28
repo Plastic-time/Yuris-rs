@@ -13,6 +13,7 @@ use crate::{Result, open_archive};
 pub(super) const COMMANDS: &str = "ysc.ybn";
 pub(super) const LABELS: &str = "ysl.ybn";
 pub(super) const VARIABLES: &str = "ysv.ybn";
+pub(super) const INDEX: &str = "yst_list.ybn";
 
 pub(super) enum Source {
     Loose(BTreeMap<String, PathBuf>),
@@ -138,7 +139,7 @@ pub(super) fn script_id(name: &str) -> Option<u32> {
 
 fn member_name(name: &str) -> Option<String> {
     let name = name.to_ascii_lowercase();
-    (matches!(name.as_str(), COMMANDS | LABELS | VARIABLES) || script_id(&name).is_some())
+    (matches!(name.as_str(), COMMANDS | LABELS | VARIABLES | INDEX) || script_id(&name).is_some())
         .then_some(name)
 }
 

@@ -8,9 +8,11 @@ fn header(kind: Kind) -> Vec<u8> {
 
 fn commands() -> Vec<u8> {
     let mut bytes = header(Kind::Commands);
-    bytes.extend(6u32.to_le_bytes());
+    bytes.extend(7u32.to_le_bytes());
     bytes.extend(0u32.to_le_bytes());
-    bytes.extend(b"WORD\0\x01\0\x03\0LET\0\x01V\0\x00\x02IF\0\0END\0\0RETURNCODE\0\0INT\0\0");
+    bytes.extend(
+        b"WORD\0\x01\0\x03\0LET\0\x01V\0\x00\x02IF\0\0END\0\0RETURNCODE\0\0INT\0\0S_INT\0\0",
+    );
     bytes
 }
 
@@ -265,6 +267,84 @@ fn reads_branch_and_return_metadata_separately_from_resource_slices() {
 }
 
 #[test]
+fn reports_faulty_records_at_their_start() {
+    let data = commands();
+    let commands = Commands::read(&data).unwrap();
+    let opcode = bytecode(&[[3, 0, 0, 0], [255, 0, 0, 0]], &[], b"", &[1, 2], 0);
+    let slice = bytecode(&[[0, 1, 0, 0]], &[descriptor(0, 0, 0, 2, 0)], b"x", &[1], 0);
+    for (bytes, expected) in [(opcode, 0x24), (slice, 0x24)] {
+        match Script::read(bytes, &commands, Some(0)) {
+            Err(Error::Invalid { offset, .. }) => assert_eq!(offset, expected),
+            other => panic!("expected an invalid record, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn rejects_a_derived_key_that_does_not_match_the_argument_counts() {
+    let args = [descriptor(0, 0, 0, 1, 0)];
+    let good = bytecode(
+        &[[0, 1, 0, 0], [3, 0, 0, 0]],
+        &args,
+        b"x",
+        &[1, 2],
+        0x55aa_33cc,
+    );
+    assert_eq!(ScriptHeader::derive_key(&good).unwrap(), Some(0x55aa_33cc));
+    let bad = bytecode(
+        &[[0, 1, 0, 0], [3, 1, 0, 0]],
+        &args,
+        b"x",
+        &[1, 2],
+        0x55aa_33cc,
+    );
+    assert!(matches!(
+        ScriptHeader::derive_key(&bad),
+        Err(Error::Invalid { offset: 40, .. })
+    ));
+}
+
+#[test]
+fn decodes_type_zero_declaration_operands_as_checked_expressions() {
+    let data = commands();
+    let commands = Commands::read(&data).unwrap();
+    let resources = b"H\x03\0@\x07\0";
+    let code = [[6, 1, 0, 0]];
+    let data = bytecode(&code, &[descriptor(0, 0, 0, 6, 0)], resources, &[1], 9);
+    let script = Script::read(data, &commands, Some(9)).unwrap();
+    let operand = &script.arguments(&script.instructions()[0])[0];
+    assert_eq!(operand.kind, ArgumentKind::Expression);
+    assert_eq!(script.argument_bytes(operand), Some(resources.as_slice()));
+    let data = bytecode(&code, &[descriptor(0, 0, 0, 7, 0)], resources, &[1], 9);
+    assert!(matches!(
+        Script::read(data, &commands, Some(9)),
+        Err(Error::Invalid { .. })
+    ));
+}
+
+#[test]
+fn treats_a_zero_branch_size_as_no_destination() {
+    let data = commands();
+    let commands = Commands::read(&data).unwrap();
+    let code = [[2, 2, 0, 0], [3, 0, 0, 0]];
+    let args = [descriptor(0, 0, 0, 0, 0x1fb), descriptor(0, 0, 0, 1, 0)];
+    let data = bytecode(&code, &args, &[0; 0x1fb], &[1, 2], 7);
+    let script = Script::read(data, &commands, Some(7)).unwrap();
+    let branches = script.arguments(&script.instructions()[0]);
+    assert_eq!(branches[0].kind, ArgumentKind::Branch);
+    assert_eq!(branches[0].branch_target(), None);
+    assert_eq!(branches[0].offset, 0x1fb);
+    assert_eq!(branches[1].branch_target(), Some(1));
+    let word = descriptor(0, 0, 0, 3, 0);
+    let data = bytecode(&[[0, 1, 0, 0]], &[word], b"abc", &[1], 7);
+    let script = Script::read(data, &commands, Some(7)).unwrap();
+    assert_eq!(
+        script.arguments(&script.instructions()[0])[0].branch_target(),
+        None
+    );
+}
+
+#[test]
 fn supports_empty_scripts_and_uses_a_companion_key_for_argumentless_instructions() {
     let data = commands();
     let commands = Commands::read(&data).unwrap();
@@ -495,6 +575,30 @@ fn reads_errors_counts_config_and_script_index() {
         ),
         (13, name.as_slice(), 8, 6, 2, Some(15))
     );
+    assert_eq!(entry.folder(), b"folder");
     raw.pop();
     assert!(ScriptIndex::read(&raw).is_err());
+}
+
+#[test]
+fn finds_a_script_folder_without_splitting_shift_jis_characters() {
+    for (path, folder) in [
+        (
+            b"data\\script\\\x83\x5c\\a.yst".as_slice(),
+            b"data\\script\\\x83\x5c".as_slice(),
+        ),
+        (b"\x95\x5ca.yst", b""),
+        (b"a/b.yst", b"a"),
+        (b"a.yst", b""),
+    ] {
+        let entry = ScriptIndexEntry {
+            id: 0,
+            source_path: path,
+            modified: 0,
+            variables: 0,
+            labels: 0,
+            texts: Some(0),
+        };
+        assert_eq!(entry.folder(), folder, "{path:x?}");
+    }
 }

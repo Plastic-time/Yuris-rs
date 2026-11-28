@@ -86,7 +86,9 @@ impl ScriptHeader {
     }
 
     /// Recover the build's XOR key from a zero first resource offset.
-    /// The caller can supply a key directly for files without that invariant.
+    /// The key must also make the instruction argument counts add up to the
+    /// descriptor count. The caller can supply a key directly for files
+    /// without that invariant.
     pub fn derive_key(bytes: &[u8]) -> Result<Option<u32>, Error> {
         let header = Self::read(bytes)?;
         header.split_key(bytes)
@@ -98,9 +100,24 @@ impl ScriptHeader {
         }
         let mut reader = Reader::new(bytes);
         reader.take(HEADER_SIZE)?;
-        reader.take(self.instruction_bytes as usize)?;
+        let code = reader.take(self.instruction_bytes as usize)?;
+        let descriptors = reader.offset;
         reader.take(8)?;
-        Ok(Some(reader.u32()?))
+        let key = reader.u32()?;
+        let count_mask = key.to_le_bytes()[1];
+        let arguments: u64 = code
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[_, count, _, _]| u64::from(count ^ count_mask))
+            .sum();
+        if arguments * u64::from(ARGUMENT_SIZE) != u64::from(self.argument_bytes) {
+            return Err(Error::Invalid {
+                offset: descriptors,
+                reason: "derived key does not match the instruction argument counts",
+            });
+        }
+        Ok(Some(key))
     }
 
     pub fn is_inline(self) -> bool {
@@ -161,6 +178,11 @@ pub struct Argument {
 
 impl Argument {
     fn read(reader: &mut Reader<'_>, command: &[u8], header: ScriptHeader) -> Result<Self, Error> {
+        let start = reader.offset;
+        let invalid = |reason| Error::Invalid {
+            offset: start,
+            reason,
+        };
         let id = reader.u16()?;
         let value_type = reader.u8()?;
         let assignment = reader.u8()?;
@@ -170,11 +192,13 @@ impl Argument {
             }
             _ => (reader.u32()?, reader.u32()?),
         };
+        // YSCM gives these commands no argument types, so the command decides
+        // what a type-0 descriptor holds. Every other type-0 descriptor seen
+        // so far, including S_INT and S_STR declarations, is an expression.
         let kind = match (value_type, command) {
             (0, b"WORD") => ArgumentKind::Text,
             (0, b"IF" | b"ELSE" | b"LOOP") => ArgumentKind::Branch,
-            (0, b"F_INT" | b"F_STR" | b"INT") => ArgumentKind::Expression,
-            (0, _) => ArgumentKind::Descriptor,
+            (0, b"RETURNCODE") => ArgumentKind::Descriptor,
             _ => ArgumentKind::Expression,
         };
         match kind {
@@ -183,13 +207,13 @@ impl Argument {
                     .checked_add(size)
                     .is_none_or(|end| end > header.resource_bytes)
                 {
-                    return Err(reader.invalid("argument slice lies outside the resource section"));
+                    return Err(invalid("argument slice lies outside the resource section"));
                 }
             }
             ArgumentKind::Branch => {
                 let end = header.instruction_count.unwrap_or(header.instruction_bytes);
                 if size > end || offset > header.resource_bytes {
-                    return Err(reader.invalid("branch target lies outside the script"));
+                    return Err(invalid("branch target lies outside the script"));
                 }
             }
             ArgumentKind::Descriptor => {}
@@ -202,6 +226,14 @@ impl Argument {
             offset,
             kind,
         })
+    }
+
+    /// Destination instruction index of a branch descriptor.
+    /// IF and ELSE store size 0 when the branch has no destination, and no
+    /// branch can target instruction 0 because every target follows its
+    /// branching instruction.
+    pub fn branch_target(&self) -> Option<u32> {
+        (self.kind == ArgumentKind::Branch && self.size != 0).then_some(self.size)
     }
 }
 
@@ -271,9 +303,10 @@ impl Script {
             } else {
                 (code.u16()?, lines.u32()?)
             };
-            let command = commands
-                .get(opcode)
-                .ok_or_else(|| code.invalid("opcode has no YSCM command"))?;
+            let command = commands.get(opcode).ok_or(Error::Invalid {
+                offset: offset as usize,
+                reason: "opcode has no YSCM command",
+            })?;
 
             let first = arguments.len();
             let descriptor_reader = if header.is_inline() {

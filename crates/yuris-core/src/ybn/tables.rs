@@ -280,6 +280,28 @@ pub struct ScriptIndexEntry<'a> {
     pub texts: Option<u32>,
 }
 
+impl<'a> ScriptIndexEntry<'a> {
+    /// Source directory of the script, which shares folder-scope variables.
+    /// A path without a separator is in the root folder, the empty name.
+    pub fn folder(&self) -> &'a [u8] {
+        let path = self.source_path;
+        let mut end = 0;
+        let mut index = 0;
+        while let Some(&byte) = path.get(index) {
+            if matches!(byte, b'/' | b'\\') {
+                end = index;
+            }
+            // A Shift-JIS lead byte owns the next byte, which may be 0x5c.
+            index += if matches!(byte, 0x81..=0x9f | 0xe0..=0xfc) {
+                2
+            } else {
+                1
+            };
+        }
+        &path[..end]
+    }
+}
+
 impl<'a> ScriptIndex<'a> {
     pub fn read(bytes: &'a [u8]) -> Result<Self, Error> {
         let (mut reader, _, profile) = Reader::file(bytes, Kind::Index)?;

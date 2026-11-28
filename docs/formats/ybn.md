@@ -73,7 +73,10 @@ parameters. The disassembler shows the entire nonzero value.
 repeating XOR mask at their first byte. The first argument in each
 argument-bearing sampled script has resource offset zero before XOR.
 The encrypted offset word at byte 8 of that descriptor therefore gives
-the key in file order. This recovered the key for 415 scripts per bundle.
+the key in file order. A recovered key is accepted only when the decoded
+instruction argument counts add up to the descriptor count. This
+recovered and verified the key for 415 of 418 Erewhon scripts and 331
+of 333 Maggot baits scripts.
 The three argumentless scripts use the key recovered consistently from
 their companion scripts. A core caller can provide the key explicitly.
 
@@ -106,8 +109,8 @@ definition exists. The binary reader preserves both tag bytes.
 | Descriptor use | Evidence (481) |
 | --- | --- |
 | WORD, type 0 | Derived. Raw Shift-JIS text. Every byte and record boundary matched the reference text stream. |
-| Nonzero type and the observed type-0 INT, F_INT and F_STR declarations | Derived. The resource slice contains expression tokens. |
-| Type-0 IF, ELSE and LOOP | Derived. The size word is a destination instruction index. The offset word is a resource position. The validated index includes the corresponding LOOPEND for every observed LOOP descriptor. |
+| Nonzero type, and type 0 for every command not listed in another row | Derived. The resource slice contains expression tokens. YSCM gives no argument types for these commands. Observed type-0 users are INT, F_INT and F_STR in Erewhon, and S_INT (169) and S_STR (30) declarations in Maggot baits, whose operands decode without raw tokens. A type-0 descriptor of a command not seen yet is read as an expression and must fit the resource section. |
+| Type-0 IF, ELSE and LOOP | Derived. A nonzero size word is a destination instruction index. Size 0 means the branch has no destination: 4,841 of 6,752 IF and all 967 ELSE instructions in Erewhon carry one, and no LOOP does. Instruction 0 can never be a destination because every destination follows its branch. The offset word is a resource position. The validated index includes the corresponding LOOPEND for every observed LOOP descriptor. |
 | Type-0 RETURNCODE | Observed. The two words occur as metadata rather than a text or expression range. The reader keeps both words and the ID. Their complete semantics remain inferred. |
 
 ### Expression tokens
@@ -149,7 +152,7 @@ core and decoded as Shift-JIS when displayed.
 | --- | --- |
 | `ysc.ybn`, YSCM | `u32` command count and reserved word. Each command has a NUL-terminated name and a `u8` argument count. Each argument has a NUL-terminated name, a type code and a flag byte. Both tag values and the 1,045 trailing bytes are preserved. The per-command type/flag semantics and trailer layout remain inferred. |
 | `ysl.ybn`, YSLB | `u32` count and 256 `u32` bucket starts keyed by the high byte of the label hash. Each label has a `u8` name length, the name, `u32` hash, `u32` instruction index, `u16` script ID and two depth bytes. The depth interpretations come from the published notes. The CLI annotates defined labels and branch targets by location and resolves unique literal GO/GOSUB operands by name. |
-| `ysv.ybn`, YSVR | `u16` count. Each entry contains a scope byte (1 global, 2 static, 3 folder), extension byte, `u16` script ID and slot, type byte, `u8` dimension count and `u32` dimensions. Type 0 has no initializer, 1 is `i64`, 2 is `f64` and 3 is a `u16` length plus expression bytes. The extension meaning remains unknown. The table has numeric slots. The CLI shows a scope-qualified name for an unambiguous match and the raw slot otherwise. |
+| `ysv.ybn`, YSVR | `u16` count. Each entry contains a scope byte (1 global, 2 static, 3 folder), extension byte, `u16` script ID and slot, type byte, `u8` dimension count and `u32` dimensions. Type 0 has no initializer, 1 is `i64`, 2 is `f64` and 3 is a `u16` length plus expression bytes. The extension meaning remains unknown. The table has numeric slots. A folder variable is visible to every script whose YSTL source path has the same directory as its declaring script: in Erewhon and Maggot baits, all 3,401 and 976 uses outside the declaring script are in that directory and none are elsewhere. Directories are compared as exact Shift-JIS bytes. The CLI shows a scope-qualified name for an unambiguous match, naming the declaring script, and the raw slot otherwise. |
 | `yse.ybn`, YSER | `u32` count and reserved word, then `u32` IDs paired with NUL-terminated error strings. |
 | `yst.ybn`, YSTD | Two `u32` global totals, variables and texts. The complete compiler bookkeeping behind the totals remains inferred. |
 | `yscfg.ybn`, YSCF | Five `u32` words for reserved, compilation, width, height and enable settings. Eight image slot bytes, four sound slot bytes, nine `u32` settings words and a `u16` caption length precede the caption. The trailing eight bytes in later bundles are preserved. The runtime semantics of the settings and the trailer remain inferred. |

@@ -10,17 +10,19 @@ use yuris_core::ybn::{
 };
 
 use self::render::{Names, quoted, write_script};
-use self::source::{COMMANDS, LABELS, Source, VARIABLES, script_id};
+use self::source::{COMMANDS, INDEX, LABELS, Source, VARIABLES, script_id};
 use crate::Result;
 
 mod render;
 mod source;
 
 pub(super) fn info(path: &Path) -> Result<()> {
-    let bytes = fs::read(path)?;
-    let header = Header::read(&bytes)?;
+    let context = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
+    let bytes = fs::read(path).map_err(|error| context(&error))?;
+    let header = Header::read(&bytes).map_err(|error| context(&error))?;
     if !supports_version(header.version) {
-        return Err(yuris_core::ybn::Error::UnsupportedVersion(header.version).into());
+        let error = yuris_core::ybn::Error::UnsupportedVersion(header.version);
+        return Err(context(&error).into());
     }
     let mut out = BufWriter::new(io::stdout().lock());
     writeln!(
@@ -30,7 +32,7 @@ pub(super) fn info(path: &Path) -> Result<()> {
         header.version,
         bytes.len()
     )?;
-    write_details(&mut out, header.kind, &bytes)?;
+    write_details(&mut out, header.kind, &bytes).map_err(|error| context(&*error))?;
     out.flush()?;
     Ok(())
 }
@@ -146,7 +148,13 @@ pub(super) fn disassemble(path: &Path, selected: Option<&OsStr>) -> Result<()> {
         .map(Variables::read)
         .transpose()
         .map_err(|error| format!("{VARIABLES}: {error}"))?;
-    let names = Names::new(labels.as_ref(), variables.as_ref());
+    let index_bytes = source.read(INDEX)?;
+    let index = index_bytes
+        .as_deref()
+        .map(ScriptIndex::read)
+        .transpose()
+        .map_err(|error| format!("{INDEX}: {error}"))?;
+    let names = Names::new(labels.as_ref(), variables.as_ref(), index.as_ref());
 
     let mut sibling_keys = BTreeMap::new();
     let mut out = BufWriter::new(io::stdout().lock());
