@@ -1,0 +1,375 @@
+use std::collections::{BTreeMap, HashSet};
+use std::io;
+use std::sync::Arc;
+
+use crate::composite::paint;
+use crate::{Blend, Pixel, Pixels, Rect, blit, crop, dimensions, resize, surface};
+
+#[derive(Clone)]
+pub enum Bitmap {
+    Solid { size: (i64, i64), color: [u8; 4] },
+    Image(Arc<Pixels>),
+}
+
+impl Bitmap {
+    pub fn solid(width: i64, height: i64, color: [u8; 4]) -> io::Result<Self> {
+        dimensions(width, height)?;
+        Ok(Self::Solid {
+            size: (width, height),
+            color,
+        })
+    }
+
+    pub fn size(&self) -> (i64, i64) {
+        match self {
+            Self::Solid { size, .. } => *size,
+            Self::Image(image) => (image.width().into(), image.height().into()),
+        }
+    }
+
+    pub fn pixels_mut(&mut self) -> io::Result<&mut Pixels> {
+        if let Self::Solid {
+            size: (width, height),
+            color,
+        } = self
+        {
+            *self = Self::Image(Arc::new(surface(*width, *height, *color)?));
+        }
+        match self {
+            Self::Image(image) => Ok(Arc::make_mut(image)),
+            Self::Solid { .. } => unreachable!(),
+        }
+    }
+
+    pub fn resized(&self, width: i64, height: i64, smooth: bool) -> io::Result<Self> {
+        if (width, height) == self.size() {
+            return Ok(self.clone());
+        }
+        match self {
+            Self::Solid { color, .. } => Self::solid(width, height, *color),
+            Self::Image(image) => resize(image, width, height, smooth).map(Self::from),
+        }
+    }
+
+    pub fn cropped(&self, rect: Rect) -> io::Result<Self> {
+        let (width, height) = self.size();
+        let w = rect.right.saturating_sub(rect.left);
+        let h = rect.bottom.saturating_sub(rect.top);
+        if (rect.left, rect.top, w, h) == (0, 0, width, height) {
+            return Ok(self.clone());
+        }
+        if let Self::Solid { color, .. } = self
+            && (color[3] == 0
+                || rect.left >= 0 && rect.top >= 0 && rect.right <= width && rect.bottom <= height)
+        {
+            return Self::solid(w, h, *color);
+        }
+        match self {
+            Self::Image(image) => crop(image, rect.left, rect.top, w, h).map(Self::from),
+            Self::Solid { .. } => {
+                let mut image = surface(w, h, [0; 4])?;
+                let clip = Rect::image(&image);
+                self.draw(
+                    &mut image,
+                    (rect.left.saturating_neg(), rect.top.saturating_neg()),
+                    clip,
+                    256,
+                    Blend::Normal,
+                );
+                Ok(image.into())
+            }
+        }
+    }
+
+    pub fn draw(
+        &self,
+        target: &mut Pixels,
+        position: (i64, i64),
+        clip: Rect,
+        opacity: u16,
+        blend: Blend,
+    ) {
+        match self {
+            Self::Image(image) => blit(target, image, position, clip, opacity, blend),
+            Self::Solid { size, color } => {
+                if color[3] == 0 || opacity == 0 {
+                    return;
+                }
+                let area = Rect::new(position.0, position.1, size.0, size.1)
+                    .intersect(clip)
+                    .intersect(Rect::image(target));
+                for y in area.top..area.bottom {
+                    for x in area.left..area.right {
+                        paint(
+                            target.get_pixel_mut(x as u32, y as u32),
+                            Pixel(*color),
+                            opacity,
+                            blend,
+                        );
+                    }
+                }
+            }
+        }
+    }
+}
+
+impl From<Pixels> for Bitmap {
+    fn from(pixels: Pixels) -> Self {
+        Self::Image(Arc::new(pixels))
+    }
+}
+
+#[derive(Clone)]
+pub struct Layer {
+    pub bitmap: Option<Bitmap>,
+    pub source: Option<Arc<str>>,
+    pub position: (i64, i64),
+    pub clip: (Option<i64>, Option<i64>),
+    pub opacity: u16,
+    pub visible: bool,
+    pub z: i64,
+    pub blend: Blend,
+    pub user_integers: [i64; 2],
+    pub dialogue_ink: bool,
+    order: u64,
+}
+
+impl Default for Layer {
+    fn default() -> Self {
+        Self {
+            bitmap: None,
+            source: None,
+            position: (0, 0),
+            clip: (None, None),
+            opacity: 256,
+            visible: true,
+            z: 0,
+            blend: Blend::Normal,
+            user_integers: [0; 2],
+            dialogue_ink: false,
+            order: 0,
+        }
+    }
+}
+
+#[derive(Default)]
+pub struct Scene {
+    layers: BTreeMap<(String, i64), Layer>,
+    order: u64,
+}
+
+impl Scene {
+    pub fn layers(&self) -> impl Iterator<Item = (&str, i64, &Layer)> {
+        self.layers
+            .iter()
+            .map(|((name, number), layer)| (name.as_str(), *number, layer))
+    }
+
+    pub fn get(&self, name: &str, number: i64) -> Option<&Layer> {
+        self.layers.get(&(name.to_owned(), number))
+    }
+
+    pub fn get_mut(
+        &mut self,
+        name: &str,
+        number: i64,
+        create: bool,
+    ) -> io::Result<Option<&mut Layer>> {
+        let key = (name.to_owned(), number);
+        if create && !self.layers.contains_key(&key) {
+            if self.layers.len() >= 16_384 || name.len() > 4096 || name.matches('/').count() > 32 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "graphics layer limit",
+                ));
+            }
+            self.order = self.order.saturating_add(1);
+            self.layers.insert(
+                key.clone(),
+                Layer {
+                    order: self.order,
+                    ..Layer::default()
+                },
+            );
+        }
+        Ok(self.layers.get_mut(&key))
+    }
+
+    pub fn put(&mut self, name: &str, number: i64, mut layer: Layer) -> io::Result<()> {
+        if let Some(old) = self.get_mut(name, number, true)? {
+            layer.order = old.order;
+            *old = layer;
+        }
+        Ok(())
+    }
+
+    pub fn remove(&mut self, name: &str, number: Option<i64>) {
+        if let Some(n) = number {
+            self.layers.remove(&(name.to_owned(), n));
+        } else {
+            let keys: Vec<_> = self
+                .layers
+                .range((name.to_owned(), i64::MIN)..)
+                .take_while(|((id, _), _)| {
+                    id == name || name.ends_with('/') && id.starts_with(name)
+                })
+                .map(|(key, _)| key.clone())
+                .collect();
+            for key in keys {
+                self.layers.remove(&key);
+            }
+        }
+    }
+
+    /// Actual backing pixels. Layers sharing copies are counted once.
+    pub fn bitmap_bytes(&self) -> usize {
+        let mut seen = HashSet::new();
+        self.layers
+            .values()
+            .filter_map(|layer| match &layer.bitmap {
+                Some(Bitmap::Image(image)) if seen.insert(Arc::as_ptr(image)) => {
+                    Some(image.as_raw().len())
+                }
+                _ => None,
+            })
+            .sum()
+    }
+
+    pub fn frame(&self, group: &str, size: (i64, i64), clear: [u8; 4]) -> io::Result<Pixels> {
+        let mut out = surface(size.0, size.1, clear)?;
+        let clip = Rect::image(&out);
+        let mut groups: BTreeMap<&str, Vec<(&str, &Layer)>> = BTreeMap::new();
+        for ((id, _), layer) in &self.layers {
+            let name = id.trim_end_matches('/');
+            let parent = name.rfind('/').map_or("", |index| &id[..=index]);
+            if id.starts_with(":/") && parent == ":/" {
+                continue;
+            }
+            groups.entry(parent).or_default().push((id.as_str(), layer));
+        }
+        for members in groups.values_mut() {
+            members.sort_unstable_by_key(|(_, layer)| (layer.z, layer.order));
+        }
+        // A group copied to a bitmap uses its own origin as (0, 0).
+        draw_group(&groups, group, &mut out, (0, 0), clip, 128 * 1024 * 1024)?;
+        Ok(out)
+    }
+}
+
+type Groups<'a> = BTreeMap<&'a str, Vec<(&'a str, &'a Layer)>>;
+
+fn draw_group(
+    groups: &Groups<'_>,
+    group: &str,
+    out: &mut Pixels,
+    offset: (i64, i64),
+    clip: Rect,
+    scratch_bytes: i64,
+) -> io::Result<()> {
+    if let Some(members) = groups.get(group) {
+        for &(id, member) in members {
+            if !member.visible || member.opacity == 0 {
+                continue;
+            }
+            let origin = (
+                offset.0.saturating_add(member.position.0),
+                offset.1.saturating_add(member.position.1),
+            );
+            let mut bounds = clip;
+            if let Some(width) = member.clip.0 {
+                bounds.left = bounds.left.max(origin.0);
+                bounds.right = bounds.right.min(origin.0.saturating_add(width));
+            }
+            if let Some(height) = member.clip.1 {
+                bounds.top = bounds.top.max(origin.1);
+                bounds.bottom = bounds.bottom.min(origin.1.saturating_add(height));
+            }
+            if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
+                continue;
+            }
+            if !id.ends_with('/') || !groups.contains_key(id) {
+                if let Some(bitmap) = &member.bitmap {
+                    bitmap.draw(out, origin, bounds, member.opacity, member.blend);
+                }
+                continue;
+            }
+            let width = bounds.right - bounds.left;
+            let height = bounds.bottom - bounds.top;
+            let bytes = width * height * 4;
+            if bytes > scratch_bytes {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "nested layer sets exceed 128 MiB of scratch pixels",
+                ));
+            }
+            let mut combined = surface(width, height, [0; 4])?;
+            let local = Rect::image(&combined);
+            let relative = (
+                origin.0.saturating_sub(bounds.left),
+                origin.1.saturating_sub(bounds.top),
+            );
+            if let Some(bitmap) = &member.bitmap {
+                bitmap.draw(&mut combined, relative, local, 256, Blend::Normal);
+            }
+            draw_group(
+                groups,
+                id,
+                &mut combined,
+                relative,
+                local,
+                scratch_bytes - bytes,
+            )?;
+            blit(
+                out,
+                &combined,
+                (bounds.left, bounds.top),
+                bounds,
+                member.opacity,
+                member.blend,
+            );
+        }
+    }
+    Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn composites_z_order_visibility_and_group_alpha_after_children() {
+        let mut scene = Scene::default();
+        let back = scene.get_mut("background", 0, true).unwrap().unwrap();
+        back.bitmap = Some(Bitmap::solid(3, 2, [0, 0, 200, 255]).unwrap());
+        let group = scene.get_mut("group/", 0, true).unwrap().unwrap();
+        group.clip = (Some(1), Some(1));
+        group.position = (1, 0);
+        group.z = 1;
+        group.opacity = 128;
+        for (id, z, color) in [
+            ("group/front", 2, [200, 0, 0, 255]),
+            ("group/back", 1, [0, 200, 0, 255]),
+        ] {
+            let layer = scene.get_mut(id, 0, true).unwrap().unwrap();
+            layer.z = z;
+            layer.bitmap = Some(Bitmap::solid(3, 2, color).unwrap());
+        }
+        let pixels = scene.frame("", (3, 2), [0; 4]).unwrap();
+        assert_eq!(pixels.get_pixel(1, 0).0, [100, 0, 100, 255]);
+        assert_eq!(pixels.get_pixel(2, 0).0, [0, 0, 200, 255]);
+        scene.get_mut("group/", 0, false).unwrap().unwrap().visible = false;
+        let pixels = scene.frame("", (3, 2), [0; 4]).unwrap();
+        assert_eq!(pixels.get_pixel(1, 0).0, [0, 0, 200, 255]);
+    }
+
+    #[test]
+    fn opaque_groups_isolate_blends_from_the_frame_background() {
+        let mut scene = Scene::default();
+        scene.get_mut("set/", 0, true).unwrap().unwrap();
+        let leaf = scene.get_mut("set/image", 0, true).unwrap().unwrap();
+        leaf.bitmap = Some(Bitmap::solid(1, 1, [64, 80, 96, 255]).unwrap());
+        leaf.blend = Blend::Multiply;
+        let pixels = scene.frame("", (1, 1), [11, 22, 33, 255]).unwrap();
+        assert_eq!(pixels.get_pixel(0, 0).0, [64, 80, 96, 255]);
+    }
+}
