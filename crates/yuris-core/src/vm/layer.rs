@@ -1,6 +1,6 @@
 use super::native::Operands;
 use super::value::Value;
-use super::{Fault, Host, Program, Site, State, destination_bytes};
+use super::{Fault, Host, Program, State, destination_bytes};
 
 /// The part of a graphical layer that headless scripts can query.
 #[derive(Default)]
@@ -54,9 +54,7 @@ pub(super) fn visual<'a>(
     program: &Program<'a>,
     state: &State<'a>,
     input: &Operands<'a, '_>,
-    site: Site,
-    host: &mut impl Host,
-) -> Result<(), Fault> {
+) -> Result<VisualCommand<'a>, Fault> {
     let mut operands = Vec::new();
     operands
         .try_reserve_exact(input.args.len())
@@ -82,14 +80,10 @@ pub(super) fn visual<'a>(
             value,
         });
     }
-    host.visual(
-        site,
-        VisualCommand {
-            name: input.command.name,
-            operands,
-        },
-    )
-    .map_err(Fault::Host)
+    Ok(VisualCommand {
+        name: input.command.name,
+        operands,
+    })
 }
 
 pub(super) fn graphics<'a>(

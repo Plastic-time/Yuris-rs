@@ -136,6 +136,38 @@ producer resumes, so the renderer sees the finished buffer once.
 The `_` text expression and script writes to `$57` or `$58` leave the
 buffers alone. No evidence covers those either.
 
+### Desktop input and timing
+
+**Observed (247, 290, 481, 500, 555).** `YSCM` stores 37 terminated strings
+before a 256-byte mapping from fixed key aliases to virtual-key counters.
+Erewhon copies it at `0x45ef00–0x45ef36` and reads it at `0x44a76b`.
+Presses count `1, 2, …` and releases count `-1, -2, …`. The indexed
+getter uses the virtual-key code. The last fixed slot reads the aggregate
+keyboard state. The latest keyboard and mouse press are separate latches.
+The script can clear them or write a counter. Erewhon checks the sign of
+a write against the current physical state at `0x447038`.
+
+| YSTB | Main X/Y slots | Indexed key slot | Fixed key slots | Display width/height | Close request |
+|---|---|---:|---|---|---:|
+| 247 | 68 / 72 | 77 | 80–206 | 53 / 54 | 56 |
+| 290 | 70 / 74 | 79 | 82–208 | 55 / 56 | 58 |
+| 500 | 81, 82 / 86, 87 | 92 | 95–223 | 63 / 64 | 67 |
+| 481, 555 | 133, 134 / 138, 139 | 144 | 147–275 | 115 / 116 | 119 |
+
+**Observed (481 and 555).** `WAIT` takes a nonzero `FRAME` first and
+uses `TIME` only when `FRAME` is absent or zero. Native handlers are
+Erewhon `0x458320` and Drapri `0x455d58`. The native scheduler samples
+input before running a script round. It carries the fractional part of
+the 16.16 frame interval. The installed samples target 60 rounds per
+second. `@1[0]` reads the system tick count. `@1[1]` uses the game clock.
+
+**Derived (481 and 555).** The desktop maintains separate round and
+monotonic-millisecond deadlines. Each round samples input once and
+resumes the ready tasks in priority order. Keyboard, mouse and close
+state reach the title, option and dialogue callbacks through their
+script variables. The terminal replay input and virtual clock described
+below continue to drive `run` and `render`.
+
 ### Recognised E-ris labels
 
 The terminal finds its input hooks by label name. A name matches exactly,

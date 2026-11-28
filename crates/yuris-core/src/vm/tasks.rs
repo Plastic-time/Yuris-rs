@@ -4,6 +4,12 @@ use super::{Fault, Frame, Pc};
 
 const TASK_LIMIT: usize = 256;
 
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct Wake {
+    pub(super) millis: i64,
+    pub(super) frame: u64,
+}
+
 #[derive(Clone)]
 pub(super) struct Task {
     pub(super) name: Bytes<'static>,
@@ -18,7 +24,7 @@ pub(super) struct Context<'a> {
     pub(super) frame: Frame<'a>,
     pub(super) callers: Vec<Frame<'a>>,
     pub(super) arguments: Parameters<'a>,
-    pub(super) wake: i64,
+    pub(super) wake: Wake,
 }
 
 #[derive(Default)]
@@ -57,19 +63,32 @@ impl<'a> Scheduler<'a> {
             .retain(|c| !c.task.name.get().eq_ignore_ascii_case(id));
     }
 
-    pub(super) fn next(&mut self) -> Option<Context<'a>> {
+    pub(super) fn has_active(&self) -> bool {
+        self.contexts
+            .iter()
+            .any(|c| c.task.enabled && c.task.active)
+    }
+
+    pub(super) fn next(&mut self, round: Option<Wake>) -> Option<Context<'a>> {
         let (index, _) = self
             .contexts
             .iter()
             .enumerate()
             .filter(|(_, c)| c.task.enabled && c.task.active)
-            .min_by_key(|(_, c)| (c.wake, c.task.priority))?;
+            .filter(|(_, c)| {
+                round.is_none_or(|now| c.wake.frame <= now.frame && c.wake.millis <= now.millis)
+            })
+            .min_by_key(|(_, c)| {
+                // Realtime visits ready tasks in priority order. The virtual
+                // clock first jumps to the earliest wake time.
+                (round.map_or(c.wake.millis, |_| 0), c.task.priority)
+            })?;
         Some(self.contexts.remove(index))
     }
 }
 
 impl<'a> Context<'a> {
-    pub(super) fn fresh(task: Task, pc: Pc, arguments: Parameters<'a>, wake: i64) -> Self {
+    pub(super) fn fresh(task: Task, pc: Pc, arguments: Parameters<'a>, wake: Wake) -> Self {
         Self {
             task,
             pc,
@@ -108,14 +127,60 @@ mod tests {
                     },
                     pc,
                     Parameters::default(),
-                    wake,
+                    Wake {
+                        millis: wake,
+                        frame: 0,
+                    },
                 ))
                 .unwrap();
         }
         for expected in [b"first".as_slice(), b"second", b"later"] {
-            assert_eq!(scheduler.next().unwrap().task.name.get(), expected);
+            assert_eq!(scheduler.next(None).unwrap().task.name.get(), expected);
         }
-        assert!(scheduler.next().is_none());
+        assert!(scheduler.next(None).is_none());
         assert!(scheduler.get(b"HIDDEN").is_some());
+    }
+
+    #[test]
+    fn realtime_checks_both_deadlines_and_uses_priority_among_ready_tasks() {
+        let mut scheduler = Scheduler::default();
+        for (name, millis, frame, priority) in [
+            (b"frames".as_slice(), 20, 4, 0),
+            (b"millis", 51, 2, 1),
+            (b"ready", 30, 3, 2),
+            (b"priority", 40, 3, 0),
+        ] {
+            scheduler
+                .start(Context::fresh(
+                    Task {
+                        name: Bytes::Borrowed(name),
+                        enabled: true,
+                        active: true,
+                        priority,
+                    },
+                    Pc {
+                        script: 0,
+                        index: 0,
+                    },
+                    Parameters::default(),
+                    Wake { millis, frame },
+                ))
+                .unwrap();
+        }
+        let round = Some(Wake {
+            millis: 50,
+            frame: 3,
+        });
+        for expected in [b"priority".as_slice(), b"ready"] {
+            assert_eq!(scheduler.next(round).unwrap().task.name.get(), expected);
+        }
+        assert!(scheduler.next(round).is_none());
+        let next = Some(Wake {
+            millis: 67,
+            frame: 4,
+        });
+        for expected in [b"frames".as_slice(), b"millis"] {
+            assert_eq!(scheduler.next(next).unwrap().task.name.get(), expected);
+        }
     }
 }

@@ -16,6 +16,7 @@ mod file_text;
 mod interaction;
 mod layer;
 mod native;
+mod realtime;
 mod storage;
 mod tasks;
 mod text;
@@ -25,8 +26,10 @@ use control::Blocks;
 use interaction::{Input, Interaction};
 pub use layer::{LayerChange, LayerOperation, VisualCommand, VisualOperand};
 use native::Operands;
+use realtime::Live;
+pub use realtime::{InputFrame, Time};
 use storage::{Declarations, Variable};
-use tasks::{Context, Scheduler, Task};
+use tasks::{Context, Scheduler, Task, Wake};
 use value::{Bytes, Place, Selection, Value};
 
 /// Instructions a run may execute without printing dialogue or answering a
@@ -83,6 +86,11 @@ pub enum Effect {
     IntegerResult(i64),
 }
 
+pub enum VisualResult {
+    Integer(i64),
+    Text(Vec<u8>),
+}
+
 pub trait Host {
     fn word(&mut self, site: Site, text: &[u8]) -> io::Result<()>;
 
@@ -115,8 +123,32 @@ pub trait Host {
         false
     }
 
+    /// Real-time input uses the scripts' own button checks and callbacks.
+    fn real_time(&self) -> bool {
+        false
+    }
+
+    /// Pump window messages during long stretches of bytecode. None means
+    /// the user closed the application.
+    fn poll_time(&mut self) -> io::Result<Option<Time>> {
+        Ok(Some(Time::default()))
+    }
+
+    /// Present the previous round and wait for the next input sample.
+    fn next_frame(&mut self) -> io::Result<Option<InputFrame>> {
+        Ok(None)
+    }
+
     fn visual(&mut self, _site: Site, _command: VisualCommand<'_>) -> io::Result<()> {
         Ok(())
+    }
+
+    fn visual_query(
+        &mut self,
+        _site: Site,
+        _command: VisualCommand<'_>,
+    ) -> io::Result<VisualResult> {
+        Err(io::Error::other("no desktop query host"))
     }
 
     fn asset_size(&mut self, _name: &[u8], _folder: bool) -> io::Result<Option<u64>> {
@@ -159,6 +191,7 @@ pub enum Stop {
     Choice,
     /// The host asked to stop at this click wait (see [`Host::stop_at_click`]).
     ClickWait,
+    Closed,
 }
 
 #[derive(Debug)]
@@ -263,6 +296,7 @@ struct State<'a> {
     local_defaults: HashMap<(u32, u16), Value<'static>>,
     frame: Frame<'a>,
     clock_ms: i64,
+    live: Option<Live>,
     left_button: Option<(i64, i64)>,
     pending_click: Option<i64>,
     current: Task,
@@ -382,6 +416,11 @@ impl<'a> Program<'a> {
             local_defaults: scalar_defaults(self.scripts, self.commands).map_err(entry)?,
             frame: Frame::default(),
             clock_ms: 0,
+            live: if host.real_time() {
+                Some(Live::new(version, self.commands.trailing).map_err(entry)?)
+            } else {
+                None
+            },
             left_button: None,
             pending_click: None,
             current: Task {
@@ -394,6 +433,16 @@ impl<'a> Program<'a> {
             scheduler: Scheduler::default(),
             callers: Vec::new(),
         };
+        if let Some(live) = &mut state.live {
+            let Some(input) = host
+                .next_frame()
+                .map_err(|error| entry(Fault::Host(error)))?
+            else {
+                return Ok(Stop::Closed);
+            };
+            state.clock_ms = input.time.game_ms;
+            live.advance(input);
+        }
         let mut words = 0;
         let mut interaction = Interaction::new(self, state.layout);
         let mut presentation_wait: Option<(Pc, Bytes<'static>)> = None;
@@ -411,6 +460,7 @@ impl<'a> Program<'a> {
             .collect();
         let mut idle = 0usize;
         let mut progress = 0usize;
+        let mut round = 0;
         // The instruction that moved the program counter, named when the
         // next position cannot be fetched.
         let mut previous: Option<(Site, &[u8])> = None;
@@ -448,8 +498,10 @@ impl<'a> Program<'a> {
                 fault,
             };
             let seen = words + interaction.answers();
-            if seen != progress {
+            let now = state.live.as_ref().map_or(0, |live| live.frame);
+            if seen != progress || now != round {
                 progress = seen;
+                round = now;
                 idle = 0;
             }
             if idle == limits.idle_instructions.get() {
@@ -458,8 +510,17 @@ impl<'a> Program<'a> {
             idle += 1;
             // A legacy text task can poll the millisecond timer without a
             // WAIT instruction. The headless clock advances during that work.
-            if draws && version == 290 && idle.is_multiple_of(1024) {
-                state.clock_ms = state.clock_ms.saturating_add(1);
+            if idle == 1 || idle.is_multiple_of(1024) {
+                if let Some(live) = &mut state.live {
+                    let Some(time) = host.poll_time().map_err(|error| at(Fault::Host(error)))?
+                    else {
+                        return Ok(Stop::Closed);
+                    };
+                    live.time = time;
+                    state.clock_ms = time.game_ms;
+                } else if draws && version == 290 && idle.is_multiple_of(1024) {
+                    state.clock_ms = state.clock_ms.saturating_add(1);
+                }
             }
             host.instruction(site, command)
                 .map_err(|error| at(Fault::Host(error)))?;
@@ -495,9 +556,9 @@ impl<'a> Program<'a> {
                         .word_buffer
                         .finish(state.current.name.clone())
                         .map_err(at)?;
-                    let wake = state.clock_ms.saturating_add(FRAME_MS);
-                    let Some(next) = state.switch(pc, Some(wake)).map_err(at)? else {
-                        return Ok(Stop::End);
+                    let wake = state.frame_wait(1);
+                    let Some(next) = state.switch(pc, Some(wake), host).map_err(at)? else {
+                        return Ok(state.stop());
                     };
                     pc = next;
                 }
@@ -587,13 +648,30 @@ impl<'a> Program<'a> {
                             .pop()
                             .ok_or_else(|| at(Fault::Invalid("call stack")))?;
                         state.frame.results = results;
-                    } else if let Some(next) = state.switch(pc, None).map_err(at)? {
+                    } else if let Some(next) = state.switch(pc, None, host).map_err(at)? {
                         pc = next;
                     } else {
-                        return Ok(Stop::End);
+                        return Ok(state.stop());
                     }
                 }
                 b"END" if args.is_empty() => return Ok(Stop::End),
+                b"END" if state.live.is_some() && args.len() == 1 => {
+                    let input = Operands {
+                        script,
+                        id: pc.script,
+                        command,
+                        args,
+                    };
+                    if input.argument(b"RESTART").is_some() {
+                        if input.int(self, &state, b"RESTART", 0).map_err(at)? == 0 {
+                            return Ok(Stop::End);
+                        }
+                        return Err(at(Fault::Unsupported(
+                            "END RESTART with a nonzero argument",
+                        )));
+                    }
+                    return Err(at(Fault::Unsupported("END operand")));
+                }
                 b"IF" | b"ELSE" => {
                     if command.name == b"ELSE" && args.is_empty() {
                         continue;
@@ -720,6 +798,28 @@ impl<'a> Program<'a> {
                     .map_err(at)?;
                 }
                 b"WAIT" => {
+                    let input = Operands {
+                        script,
+                        id: pc.script,
+                        command,
+                        args,
+                    };
+                    if state.live.is_some() {
+                        let frames = input.int(self, &state, b"FRAME", 0).map_err(at)?;
+                        let millis = if frames == 0 {
+                            input.int(self, &state, b"TIME", 0).map_err(at)?
+                        } else {
+                            0
+                        };
+                        let Some(wake) = state.live_wait(frames, millis).map_err(at)? else {
+                            continue;
+                        };
+                        let Some(next) = state.switch(pc, Some(wake), host).map_err(at)? else {
+                            return Ok(state.stop());
+                        };
+                        pc = next;
+                        continue;
+                    }
                     let wait = Pc {
                         script: pc.script,
                         index: instruction.index as usize,
@@ -793,12 +893,6 @@ impl<'a> Program<'a> {
                     if request_button && host.stop_at_click() {
                         return Ok(Stop::ClickWait);
                     }
-                    let input = Operands {
-                        script,
-                        id: pc.script,
-                        command,
-                        args,
-                    };
                     let frames = input.int(self, &state, b"FRAME", 1).map_err(at)?.max(1);
                     let ms = input
                         .int(self, &state, b"TIME", frames.saturating_mul(FRAME_MS))
@@ -810,7 +904,17 @@ impl<'a> Program<'a> {
                             Some(state.pending_click.map_or(wake, |old| old.min(wake)));
                         state.frame.clicked = true;
                     }
-                    let Some(next) = state.switch(pc, Some(wake)).map_err(at)? else {
+                    let Some(next) = state
+                        .switch(
+                            pc,
+                            Some(Wake {
+                                millis: wake,
+                                frame: 0,
+                            }),
+                            host,
+                        )
+                        .map_err(at)?
+                    else {
                         return Ok(Stop::End);
                     };
                     pc = next;
@@ -822,8 +926,10 @@ impl<'a> Program<'a> {
                         command,
                         args,
                     };
-                    if let Some(next) = self.task(&mut state, pc, &input).map_err(at)? {
+                    if let Some(next) = self.task(&mut state, pc, &input, host).map_err(at)? {
                         pc = next;
+                    } else if state.live.as_ref().is_some_and(|live| live.closed) {
+                        return Ok(Stop::Closed);
                     }
                 }
                 b"TASKEND" => {
@@ -842,8 +948,8 @@ impl<'a> Program<'a> {
                             .map_err(at)?
                     };
                     if id.get().eq_ignore_ascii_case(state.current.name.get()) {
-                        let Some(next) = state.switch(pc, None).map_err(at)? else {
-                            return Ok(Stop::End);
+                        let Some(next) = state.switch(pc, None, host).map_err(at)? else {
+                            return Ok(state.stop());
                         };
                         pc = next;
                     } else {
@@ -922,7 +1028,8 @@ impl<'a> Program<'a> {
                         .map_err(at)?;
                 }
                 b"CGINFO"
-                    if state.layout.slots == 8
+                    if state.live.is_none()
+                        && state.layout.slots == 8
                         && (named_argument(command, args, b"ONMOUSE").is_some()
                             || named_argument(command, args, b"ONMOUSE2").is_some()) =>
                 {
@@ -1018,13 +1125,42 @@ impl<'a> Program<'a> {
                         command,
                         args,
                     };
-                    if draws
-                        && matches!(
-                            command.name,
-                            b"CG" | b"CGACT" | b"CGEND" | b"FONT" | b"TEXT" | b"WINDOW"
-                        )
+                    if state.live.is_some()
+                        && (command.name == b"WINDOWINFO"
+                            || command.name == b"DIALOG"
+                            || command.name == b"CGINFO"
+                                && (input.argument(b"ONMOUSE").is_some()
+                                    || input.argument(b"ONMOUSE2").is_some()))
                     {
-                        layer::visual(self, &state, &input, site, host).map_err(at)?;
+                        let query = layer::visual(self, &state, &input).map_err(at)?;
+                        let value = match host
+                            .visual_query(site, query)
+                            .map_err(|e| at(Fault::Host(e)))?
+                        {
+                            VisualResult::Integer(value) => Value::Integer(value),
+                            VisualResult::Text(bytes) => {
+                                Value::String(Bytes::owned(bytes).map_err(at)?)
+                            }
+                        };
+                        if input.argument(b"LET").is_some() {
+                            input.let_value(self, &mut state, value).map_err(at)?;
+                        }
+                        continue;
+                    }
+                    let live_command = state.live.is_some()
+                        && matches!(command.name, b"WINDOWEND" | b"SYSTEM" | b"INPUT" | b"MOUSE");
+                    if live_command
+                        || draws
+                            && matches!(
+                                command.name,
+                                b"CG" | b"CGACT" | b"CGEND" | b"FONT" | b"TEXT" | b"WINDOW"
+                            )
+                    {
+                        let visual = layer::visual(self, &state, &input).map_err(at)?;
+                        host.visual(site, visual).map_err(|e| at(Fault::Host(e)))?;
+                        if state.live.is_some() && (live_command || command.name == b"WINDOW") {
+                            continue;
+                        }
                     }
                     // TEXT CLEAR=1 empties the 247 WORD buffer. The command
                     // still goes to the host, which owns its other operands.
@@ -1202,6 +1338,14 @@ impl<'a> Program<'a> {
             }
             return self.read_value(state, script, &place, depth);
         }
+        if place.prefix == b'@'
+            && let Some(value) = state
+                .live
+                .as_ref()
+                .and_then(|live| live.read(slot, &place.selection))
+        {
+            return Ok(Value::Integer(value));
+        }
         if place.selection == Selection::Scalar && place.prefix == b'@' {
             if slot == state.layout.left_button {
                 let left_button = match state.left_button {
@@ -1229,7 +1373,13 @@ impl<'a> Program<'a> {
             && matches!(&place.selection, Selection::Cell(indices) if matches!(indices.as_slice(), [0] | [1]))
             && place.prefix == b'@'
         {
-            return Ok(Value::Integer(state.clock_ms));
+            let time = match &state.live {
+                Some(live) if matches!(&place.selection, Selection::Cell(index) if index == &[0]) => {
+                    live.time.system_ms
+                }
+                _ => state.clock_ms,
+            };
+            return Ok(Value::Integer(time));
         }
         if slot == state.layout.characters && place.prefix == b'$' {
             return storage::character(place);
@@ -1312,7 +1462,8 @@ impl<'a> Program<'a> {
             }
             _ => return Err(Fault::Unsupported("assignment operator")),
         };
-        if slot == state.layout.left_button
+        if state.live.is_none()
+            && slot == state.layout.left_button
             && place.prefix == b'@'
             && place.selection == Selection::Scalar
         {
@@ -1331,6 +1482,12 @@ impl<'a> Program<'a> {
         place: &Place,
         value: Value<'a>,
     ) -> Result<(), Fault> {
+        if place.prefix == b'@'
+            && let Some(live) = &mut state.live
+            && live.write(place.slot, &place.selection, &value)?
+        {
+            return Ok(());
+        }
         if let Some((register, field, count)) = register(state.layout, place) {
             return state
                 .registers_mut(register)
@@ -1385,6 +1542,7 @@ impl<'a> Program<'a> {
         state: &mut State<'a>,
         pc: Pc,
         input: &Operands<'a, '_>,
+        host: &mut impl Host,
     ) -> Result<Option<Pc>, Fault> {
         let id = match input.argument(b"ID") {
             Some(_) => input.value(self, state, b"ID")?.string()?,
@@ -1436,9 +1594,10 @@ impl<'a> Program<'a> {
                 state.task_arguments = arguments;
                 return Ok(Some(destination));
             }
+            let wake = state.now();
             state
                 .scheduler
-                .start(Context::fresh(task, destination, arguments, state.clock_ms))?;
+                .start(Context::fresh(task, destination, arguments, wake))?;
         } else {
             let task = if state.current.name.get().eq_ignore_ascii_case(id.get()) {
                 Some(&mut state.current)
@@ -1460,7 +1619,7 @@ impl<'a> Program<'a> {
                 }
             }
             if !state.current.enabled || !state.current.active || restart {
-                return state.switch(pc, Some(state.clock_ms));
+                return state.switch(pc, Some(state.now()), host);
             }
         }
         Ok(None)
@@ -1597,7 +1756,61 @@ impl<'a> State<'a> {
         Ok(())
     }
 
-    fn switch(&mut self, pc: Pc, wake: Option<i64>) -> Result<Option<Pc>, Fault> {
+    fn stop(&self) -> Stop {
+        if self.live.as_ref().is_some_and(|live| live.closed) {
+            Stop::Closed
+        } else {
+            Stop::End
+        }
+    }
+
+    fn now(&self) -> Wake {
+        self.live.as_ref().map_or(
+            Wake {
+                millis: self.clock_ms,
+                frame: 0,
+            },
+            |live| Wake {
+                millis: live.time.elapsed_ms,
+                frame: live.frame,
+            },
+        )
+    }
+
+    fn frame_wait(&self, frames: u64) -> Wake {
+        let now = self.now();
+        if self.live.is_some() {
+            Wake {
+                frame: now.frame.saturating_add(frames),
+                ..now
+            }
+        } else {
+            Wake {
+                millis: now.millis.saturating_add(FRAME_MS),
+                ..now
+            }
+        }
+    }
+
+    fn live_wait(&self, frames: i64, millis: i64) -> Result<Option<Wake>, Fault> {
+        if frames < 0 || millis < 0 {
+            return Err(Fault::Invalid("negative WAIT operand"));
+        }
+        if frames > 0 {
+            return Ok(Some(self.frame_wait(frames as u64)));
+        }
+        Ok((millis > 0).then(|| Wake {
+            millis: self.now().millis.saturating_add(millis),
+            ..self.frame_wait(1)
+        }))
+    }
+
+    fn switch(
+        &mut self,
+        pc: Pc,
+        wake: Option<Wake>,
+        host: &mut impl Host,
+    ) -> Result<Option<Pc>, Fault> {
         if let Some(wake) = wake {
             self.scheduler.start(Context {
                 task: self.current.clone(),
@@ -1608,10 +1821,27 @@ impl<'a> State<'a> {
                 wake,
             })?;
         }
-        let Some(next) = self.scheduler.next() else {
-            return Ok(None);
+        let next = loop {
+            let ready = self.live.as_ref().map(|_| self.now());
+            if let Some(next) = self.scheduler.next(ready) {
+                break next;
+            }
+            let Some(live) = &mut self.live else {
+                return Ok(None);
+            };
+            if !self.scheduler.has_active() {
+                return Ok(None);
+            }
+            let Some(input) = host.next_frame().map_err(Fault::Host)? else {
+                live.closed = true;
+                return Ok(None);
+            };
+            self.clock_ms = input.time.game_ms;
+            live.advance(input);
         };
-        self.clock_ms = self.clock_ms.max(next.wake);
+        if self.live.is_none() {
+            self.clock_ms = self.clock_ms.max(next.wake.millis);
+        }
         if self.pending_click.is_some_and(|wake| self.clock_ms >= wake) {
             self.pending_click = None;
             self.left_button = Some((self.clock_ms, 1));
