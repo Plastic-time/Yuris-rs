@@ -20,11 +20,21 @@ pub(super) struct Interaction<'a> {
     text_click_pending: bool,
     movie_click: Option<Menu>,
     legacy_setup: Option<Pc>,
-    legacy_flags: Option<(u32, u16)>,
+    legacy_flags: LegacyFlags,
     graphical_setup: Option<Pc>,
     graphical_pending: bool,
     mouse_option: Option<usize>,
     answers: usize,
+}
+
+/// Where a legacy text menu keeps its per-option disable flags.
+enum LegacyFlags {
+    /// The bundle has no `es.SEL.A`: every option is enabled.
+    Absent,
+    /// `es.SEL.A` assigns this script-local `@` array at the loop index.
+    Array(u32, u16),
+    /// `es.SEL.A` exists but its flag assignment has another shape.
+    Unrecognised,
 }
 
 struct Menu {
@@ -132,9 +142,13 @@ impl<'a> Interaction<'a> {
                 },
             ),
             legacy_setup,
-            legacy_flags: legacy_setup
-                .and_then(|_| find(b"es.SEL.A"))
-                .and_then(|pc| legacy_flag_array(program, pc, layout.loop_counter)),
+            legacy_flags: match legacy_setup.and_then(|_| find(b"es.SEL.A")) {
+                None => LegacyFlags::Absent,
+                Some(pc) => legacy_flag_array(program, pc, layout.loop_counter)
+                    .map_or(LegacyFlags::Unrecognised, |(script, slot)| {
+                        LegacyFlags::Array(script, slot)
+                    }),
+            },
             graphical_setup: find(b"es.SEL4.SET"),
             graphical_pending: false,
             mouse_option: None,
@@ -266,9 +280,14 @@ impl<'a> Interaction<'a> {
             }
         }
         if !self.options.is_empty() && self.mouse_option.is_none() {
+            if text && matches!(self.legacy_flags, LegacyFlags::Unrecognised) {
+                return Err(Fault::Unsupported(
+                    "es.SEL.A enable flags in an unrecognised form",
+                ));
+            }
             let mut enabled = Vec::new();
             for (index, caption) in &self.options {
-                if text && let Some((script, slot)) = self.legacy_flags {
+                if text && let LegacyFlags::Array(script, slot) = self.legacy_flags {
                     let place = Place {
                         slot,
                         prefix: b'@',

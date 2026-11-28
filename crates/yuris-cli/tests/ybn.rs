@@ -1101,8 +1101,9 @@ fn word_buffers_are_visible_to_the_renderer_before_the_producer_resumes() {
     assert_eq!(success(result), "a\nあ\nrendered\ncleared\n");
 }
 
-#[test]
-fn legacy_choices_omit_an_option_the_script_disables_after_setup() {
+/// Runs a legacy text menu whose `es.SEL.A` label sits at instruction
+/// `setter`. At 10 it is the flag LET; at 13 it is a bare RETURN.
+fn legacy_choice(setter: usize) -> std::process::Output {
     let folder = Temp::new();
     let table = b"GOSUB\0\x05#\0\x02\0PSTR\0\x03\0PSTR2\0\x03\0PINT\0\0\0PINT2\0\0\0LET\0\x02SET\0\0\0SET\0\0\0CGINFO\0\x04ID\0\0\0ONMOUSE\0\0\0NO\0\0\0LET\0\0\0IF\0\0WORD\0\x01\0\x03\0IFEND\0\0END\0\0RETURN\0\0LOOP\0\0LOOPEND\0\0";
     let code = [
@@ -1173,21 +1174,37 @@ fn legacy_choices_omit_an_option_the_script_disables_after_setup() {
         &[
             ("SYSTEM_START", 0),
             ("es.SEL.SET", positions[9]),
-            ("es.SEL.A", positions[10]),
+            ("es.SEL.A", positions[setter]),
         ],
         &variables,
         script,
     );
-    let output = Command::new(env!("CARGO_BIN_EXE_yuris"))
+    Command::new(env!("CARGO_BIN_EXE_yuris"))
         .arg("run")
         .arg(&folder.0)
         .args(["--choices", "1"])
         .output()
-        .unwrap();
+        .unwrap()
+}
+
+#[test]
+fn legacy_choices_omit_an_option_the_script_disables_after_setup() {
+    let output = legacy_choice(10);
     let prompt = String::from_utf8_lossy(&output.stderr).into_owned();
     assert!(prompt.contains("  1. Left"), "{prompt}");
     assert!(!prompt.contains("Right"), "{prompt}");
     assert_eq!(success(output), "enabled\n");
+}
+
+#[test]
+fn refuses_a_legacy_menu_whose_enable_flags_it_cannot_read() {
+    let output = legacy_choice(13);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("unsupported es.SEL.A enable flags in an unrecognised form"),
+        "{stderr}"
+    );
 }
 
 #[test]
