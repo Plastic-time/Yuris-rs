@@ -122,11 +122,18 @@ impl Drag {
     }
 }
 
+/// Sent by the shell to open the system menu. The SDK does not name it.
+const WM_POPUPSYSTEMMENU: u32 = 0x313;
+
 fn message_point(lparam: LPARAM) -> POINT {
     POINT {
         x: i32::from(lparam as i16),
         y: i32::from((lparam >> 16) as i16),
     }
+}
+
+fn point_message(at: POINT) -> LPARAM {
+    (u32::from(at.y as u16) << 16 | u32::from(at.x as u16)) as LPARAM
 }
 
 #[derive(Default)]
@@ -141,6 +148,8 @@ struct Events {
     mouse_pressed: Cell<Option<u8>>,
     buttons: Cell<u8>,
     drag: Cell<Option<Drag>>,
+    /// The caption button whose press this window is tracking.
+    pressed: Cell<Option<u32>>,
     cursor: Cell<HCURSOR>,
     hide_cursor: Cell<bool>,
     block_screensaver: Cell<bool>,
@@ -793,6 +802,33 @@ unsafe extern "system" fn window_proc(
                 }
                 WM_SYSKEYUP | WM_SYSCHAR => return 0,
                 WM_KEYUP if wparam == usize::from(VK_F10) => return 0,
+                WM_NCRBUTTONDOWN | WM_NCRBUTTONUP | WM_NCRBUTTONDBLCLK | WM_CONTEXTMENU
+                | WM_POPUPSYSTEMMENU => return 0,
+                WM_NCLBUTTONDOWN if wparam as u32 == HTSYSMENU => return 0,
+                WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK
+                    if matches!(wparam as u32, HTCLOSE | HTMINBUTTON | HTMAXBUTTON) =>
+                {
+                    let part = wparam as u32;
+                    if caption_command(hwnd, part).is_some() {
+                        events.drag.set(None);
+                        events.pressed.set(Some(part));
+                        SetCapture(hwnd);
+                    }
+                    return 0;
+                }
+                WM_LBUTTONUP if let Some(part) = events.pressed.take() => {
+                    if GetCapture() == hwnd {
+                        ReleaseCapture();
+                    }
+                    let mut at = message_point(lparam);
+                    if ClientToScreen(hwnd, &mut at) != 0
+                        && SendMessageW(hwnd, WM_NCHITTEST, 0, point_message(at)) == part as isize
+                        && let Some(command) = caption_command(hwnd, part)
+                    {
+                        PostMessageW(hwnd, WM_SYSCOMMAND, command as usize, point_message(at));
+                    }
+                    return 0;
+                }
                 WM_NCLBUTTONDOWN if matches!(wparam as u32, HTCAPTION | HTLEFT..=HTBOTTOMRIGHT) => {
                     let mut rect = RECT::default();
                     if IsZoomed(hwnd) == 0
@@ -852,7 +888,7 @@ unsafe extern "system" fn window_proc(
                 }
                 WM_RBUTTONDOWN | WM_RBUTTONUP | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN
                 | WM_MBUTTONUP | WM_MBUTTONDBLCLK
-                    if events.drag.get().is_some() =>
+                    if events.drag.get().is_some() || events.pressed.get().is_some() =>
                 {
                     return 0;
                 }
@@ -863,7 +899,8 @@ unsafe extern "system" fn window_proc(
                     return 0;
                 }
                 WM_KILLFOCUS | WM_CANCELMODE => {
-                    if events.drag.take().is_some() && GetCapture() == hwnd {
+                    let tracked = events.drag.take().is_some() | events.pressed.take().is_some();
+                    if tracked && GetCapture() == hwnd {
                         ReleaseCapture();
                     }
                     events.buttons.set(0);
@@ -893,6 +930,7 @@ unsafe extern "system" fn window_proc(
                 // Capturing the mouse again reports this window as the new owner.
                 WM_CAPTURECHANGED if lparam as HWND != hwnd => {
                     events.drag.set(None);
+                    events.pressed.set(None);
                     events.buttons.set(0);
                 }
                 WM_SIZE => {
@@ -923,6 +961,11 @@ unsafe extern "system" fn window_proc(
             #[cfg(test)]
             if let Some(count) = events.modal_defaults.get()
                 && (matches!(msg, WM_SYSKEYDOWN | WM_SYSKEYUP | WM_NCLBUTTONDOWN)
+                    || matches!(msg, WM_NCRBUTTONDOWN..=WM_NCRBUTTONDBLCLK)
+                    || matches!(
+                        msg,
+                        WM_NCLBUTTONDBLCLK | WM_CONTEXTMENU | WM_POPUPSYSTEMMENU
+                    )
                     || matches!(msg, WM_KEYDOWN | WM_KEYUP) && wparam == usize::from(VK_F10)
                     || msg == WM_SYSCOMMAND
                         && matches!(
@@ -935,6 +978,21 @@ unsafe extern "system" fn window_proc(
             }
         }
         DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+}
+
+// The command behind a caption button, if the window has it enabled.
+fn caption_command(hwnd: HWND, part: u32) -> Option<u32> {
+    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as WINDOW_STYLE;
+    match part {
+        HTCLOSE => Some(SC_CLOSE),
+        HTMINBUTTON if style & WS_MINIMIZEBOX != 0 => Some(SC_MINIMIZE),
+        HTMAXBUTTON if style & WS_MAXIMIZEBOX != 0 => Some(if unsafe { IsZoomed(hwnd) } != 0 {
+            SC_RESTORE
+        } else {
+            SC_MAXIMIZE
+        }),
+        _ => None,
     }
 }
 
@@ -1214,6 +1272,115 @@ mod tests {
         press_caption(&window);
         unsafe { SetCapture(other.handle) };
         assert!(window.events.drag.get().is_none());
+    }
+
+    // A screen point the window reports as `part` of its frame.
+    fn frame_point(window: &Window, part: u32) -> LPARAM {
+        let rect = window.rect(false).unwrap();
+        for y in rect.top..rect.bottom {
+            for x in (rect.left..rect.right).rev() {
+                let at = packed(x, y);
+                if unsafe { SendMessageW(window.handle, WM_NCHITTEST, 0, at) } == part as isize {
+                    return at;
+                }
+            }
+        }
+        panic!("no frame part {part}");
+    }
+
+    #[test]
+    fn no_frame_message_enters_a_native_modal_loop() {
+        let window = Window::open("YU-RIS frame loop test", (320, 200)).unwrap();
+        window.events.modal_defaults.set(Some(0));
+        let (x, y) = window.position().unwrap();
+        let caption = packed(x + 100, y + 16);
+        let buttons = [HTCLOSE, HTMINBUTTON, HTMAXBUTTON];
+        let mut sent = vec![
+            (WM_POPUPSYSTEMMENU, 0),
+            (WM_CONTEXTMENU, window.handle as usize),
+        ];
+        for part in [HTCAPTION, HTSYSMENU].into_iter().chain(buttons) {
+            for msg in [WM_NCRBUTTONDOWN, WM_NCRBUTTONUP, WM_NCRBUTTONDBLCLK] {
+                sent.push((msg, part as usize));
+            }
+        }
+        sent.push((WM_NCLBUTTONDOWN, HTSYSMENU as usize));
+        for part in buttons {
+            sent.push((WM_NCLBUTTONDOWN, part as usize));
+            sent.push((WM_NCLBUTTONDBLCLK, part as usize));
+        }
+        for (msg, wparam) in sent {
+            unsafe {
+                SendMessageW(window.handle, msg, wparam, caption);
+                SendMessageW(window.handle, WM_LBUTTONUP, 0, packed(-5000, -5000));
+            }
+            let count = window.events.modal_defaults.replace(Some(0));
+            assert_eq!(count, Some(0), "message {msg:#x}, part {wparam}");
+        }
+        assert!(messages());
+        assert!(!window.take_close());
+        assert!(!window.take_maximize());
+        assert_eq!(window.take_minimize(), None);
+    }
+
+    #[test]
+    fn caption_buttons_act_when_they_are_released_over_themselves() {
+        use_hidden_desktop();
+        let mut window = Window::open("YU-RIS caption button test", (420, 200)).unwrap();
+        window.show(true);
+        // Keep the window as it is and only latch the request.
+        window.set_minimize_mode(true);
+        window.set_maximize_mode(true);
+        let click = |window: &Window, part, release: u32| {
+            let press = frame_point(window, part);
+            let mut up = message_point(frame_point(window, release));
+            unsafe {
+                SendMessageW(window.handle, WM_NCLBUTTONDOWN, part as usize, press);
+                assert_ne!(ScreenToClient(window.handle, &mut up), 0);
+                SendMessageW(window.handle, WM_LBUTTONUP, 0, packed(up.x, up.y));
+            }
+            assert!(messages());
+            assert!(unsafe { GetCapture() }.is_null());
+            assert_eq!(window.take_button(), None);
+            (
+                window.take_close(),
+                window.take_minimize().is_some(),
+                window.take_maximize(),
+            )
+        };
+        assert_eq!(click(&window, HTCLOSE, HTCLOSE), (true, false, false));
+        assert_eq!(
+            click(&window, HTMINBUTTON, HTMINBUTTON),
+            (false, true, false)
+        );
+        assert_eq!(
+            click(&window, HTMAXBUTTON, HTMAXBUTTON),
+            (false, false, true)
+        );
+        for part in [HTCLOSE, HTMINBUTTON, HTMAXBUTTON] {
+            assert_eq!(click(&window, part, HTCAPTION), (false, false, false));
+        }
+        assert_eq!(click(&window, HTCLOSE, HTMINBUTTON), (false, false, false));
+
+        // Another window taking the capture cancels the press.
+        let other = Window::open("YU-RIS other window", (320, 200)).unwrap();
+        let press = frame_point(&window, HTCLOSE);
+        let mut up = message_point(press);
+        unsafe {
+            SendMessageW(window.handle, WM_NCLBUTTONDOWN, HTCLOSE as usize, press);
+            SetCapture(other.handle);
+            ScreenToClient(window.handle, &mut up);
+            SendMessageW(window.handle, WM_LBUTTONUP, 0, packed(up.x, up.y));
+        }
+        assert!(messages());
+        assert!(!window.take_close());
+
+        window.set_maximize_button(false).unwrap();
+        unsafe {
+            let at = packed(0, 0);
+            SendMessageW(window.handle, WM_NCLBUTTONDOWN, HTMAXBUTTON as usize, at);
+        }
+        assert!(window.events.pressed.get().is_none());
     }
 
     #[test]

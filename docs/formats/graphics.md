@@ -153,7 +153,8 @@ select the events that show the cursor again.
 [MOUSE](https://yu-ris.net/manual/yu-ris/html/system/mouse.html) · [WINDOWINFO](https://yu-ris.net/manual/yu-ris/html/window/windowinfo.html)
 
 **Open.** Exclusive display-mode switching, custom cursor graphics,
-gamepad input, region and drag images, and the full native sizing and
+gamepad input, region and drag images, the pressed look of a caption button,
+edge snapping while a caption is dragged, and the full native sizing and
 title-bar message matrix need further verification. The desktop has the
 same image-effect, transition and text-control gaps as the headless pass
 below. It reports the graphics operands it reaches.
