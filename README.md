@@ -58,6 +58,8 @@ Use the directory containing `pac/bn.ypf` or `pac/ysbin.ypf`.
 Dialogue goes to stdout. Choices and the coverage summary go to stderr.
 Enter the number of an option or pass a comma-separated replay sequence.
 Use `--max-lines` to stop after a fixed number of dialogue records.
+A run fails as stuck after 60 million instructions without dialogue or a
+choice; `--idle-limit N` changes that bound.
 `--trace` also writes each executed instruction to stderr.
 [Current VM coverage](docs/formats/vm.md)
 

@@ -559,6 +559,129 @@ fn answers_a_mouse_hover_query_with_not_over_into_a_call_register() {
     assert_eq!(success(output), "not over\n");
 }
 
+/// A bundle whose entry runs `LOOP count` around `body`, then `END`.
+fn loop_bundle(folder: &Path, count: Option<u8>, body: Option<&[u8]>) {
+    let pac = folder.join("pac");
+    fs::create_dir(&pac).unwrap();
+    let mut commands = file(b"YSCM");
+    commands.extend(4u32.to_le_bytes());
+    commands.extend(0u32.to_le_bytes());
+    commands.extend(b"WORD\0\x01\0\x03\0LOOP\0\0LOOPEND\0\0END\0\0");
+    let mut labels = file(b"YSLB");
+    labels.extend(1u32.to_le_bytes());
+    labels.extend([0; 1024]);
+    labels.push(12);
+    labels.extend(b"SYSTEM_START");
+    labels.extend(0u32.to_le_bytes());
+    labels.extend(0u32.to_le_bytes());
+    labels.extend([1, 0, 0, 0]);
+    let mut vars = file(b"YSVR");
+    vars.extend(0u16.to_le_bytes());
+    // The branch operand names the LOOPEND instruction.
+    let end = 1 + u32::from(body.is_some());
+    let mut code = vec![[1, 1 + u8::from(count.is_some()), 0, 0]];
+    let mut args = Vec::new();
+    let mut resources = Vec::new();
+    if let Some(count) = count {
+        args.push((0, 1, 4, 0));
+        resources.extend([b'B', 1, 0, count]);
+    }
+    args.push((0, 0, end, 0));
+    if let Some(body) = body {
+        code.push([0, 1, 0, 0]);
+        args.push((0, 0, body.len() as u32, resources.len() as u32));
+        resources.extend(body);
+    }
+    code.extend([[2, 0, 0, 0], [3, 0, 0, 0]]);
+    let main = script_with_arguments(&code, args.into_iter(), &resources);
+    write_archive(
+        &pac.join("bn.ypf"),
+        &[
+            ("ysc.ybn", commands),
+            ("ysl.ybn", labels),
+            ("ysv.ybn", vars),
+            ("yst00001.ybn", main),
+        ],
+    );
+}
+
+#[test]
+fn restarts_the_idle_bound_at_each_dialogue_record() {
+    let folder = Temp::new();
+    loop_bundle(&folder.0, Some(5), Some(b"x"));
+    let play = |limit: &str| {
+        Command::new(env!("CARGO_BIN_EXE_yuris"))
+            .arg("run")
+            .arg(&folder.0)
+            .args(["--idle-limit", limit])
+            .output()
+            .unwrap()
+    };
+    // Twelve instructions in all, never more than three between lines.
+    assert_eq!(success(play("3")), "x\nx\nx\nx\nx\n");
+
+    let stuck = Temp::new();
+    loop_bundle(&stuck.0, None, None);
+    let output = Command::new(env!("CARGO_BIN_EXE_yuris"))
+        .arg("run")
+        .arg(&stuck.0)
+        .args(["--idle-limit", "50"])
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains(
+            "ran 50 instructions without dialogue or a choice \
+             (no recognised title menu or story choice labels)"
+        ),
+        "{error}"
+    );
+}
+
+#[test]
+fn names_the_last_instruction_when_a_script_falls_off_its_end() {
+    let folder = Temp::new();
+    let pac = folder.0.join("pac");
+    fs::create_dir(&pac).unwrap();
+    let mut commands = file(b"YSCM");
+    commands.extend(1u32.to_le_bytes());
+    commands.extend(0u32.to_le_bytes());
+    commands.extend(b"WORD\0\x01\0\x03\0");
+    let mut labels = file(b"YSLB");
+    labels.extend(1u32.to_le_bytes());
+    labels.extend([0; 1024]);
+    labels.push(12);
+    labels.extend(b"SYSTEM_START");
+    labels.extend(0u32.to_le_bytes());
+    labels.extend(0u32.to_le_bytes());
+    labels.extend([1, 0, 0, 0]);
+    let mut vars = file(b"YSVR");
+    vars.extend(0u16.to_le_bytes());
+    let main = script(&[[0, 1, 0, 0]], &[(0, 4, 0)], b"last");
+    write_archive(
+        &pac.join("bn.ypf"),
+        &[
+            ("ysc.ybn", commands),
+            ("ysl.ybn", labels),
+            ("ysv.ybn", vars),
+            ("yst00001.ybn", main),
+        ],
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_yuris"))
+        .arg("run")
+        .arg(&folder.0)
+        .output()
+        .unwrap();
+    assert!(!output.status.success());
+    assert_eq!(String::from_utf8_lossy(&output.stdout), "last\n");
+    let error = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        error.contains("yst00001.ybn:0x20 WORD: invalid fallthrough at end of script"),
+        "{error}"
+    );
+}
+
 #[test]
 fn submits_terminal_and_replayed_choices_to_the_script_callback() {
     let folder = Temp::new();

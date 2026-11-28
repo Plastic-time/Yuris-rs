@@ -90,8 +90,14 @@ its own callback. Animations advance through the game's timer and sprite
 tasks. The graphics host tracks layer IDs, dimensions and enable state.
 Layers without explicit dimensions use the configured window size.
 
-The VM stops at 60 million instructions, an operand-free `END`, a requested
-`--max-lines` limit or an unresolved choice. It bounds call and control
+The VM stops at an operand-free `END`, a requested `--max-lines` limit or an
+unresolved choice. It fails as stuck after 60 million instructions without
+dialogue or a choice (`--idle-limit`); the count restarts at each dialogue
+record and each answered choice, so a long play-through is not cut off. The
+longest stretch measured on the nine samples was 24.8 million instructions,
+Erewhon's boot to its first line; later gaps stayed under 6.7 million. When a
+bundle lacks the title or story choice labels the terminal recognises, the
+error names them. It bounds call and control
 nesting at 64, the task queue at 256 and the unpacked script bundle at 64 MiB.
 Expression stack growth is bounded by the argument's framed tokens. Unsupported
 operations include the script and byte offset. The run summary counts

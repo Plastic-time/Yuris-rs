@@ -22,6 +22,7 @@ pub(super) struct Interaction<'a> {
     legacy_flags: Option<Pc>,
     legacy_enabled: [bool; 8],
     mouse_option: Option<usize>,
+    answers: usize,
 }
 
 struct Menu {
@@ -125,7 +126,27 @@ impl<'a> Interaction<'a> {
             legacy_flags: legacy_setup.and_then(|_| find(b"es.SEL.A")),
             legacy_enabled: [true; 8],
             mouse_option: None,
+            answers: 0,
         }
+    }
+
+    /// The input hooks this bundle lacks, named in the watchdog error so a
+    /// title whose E-ris labels differ is not mistaken for a slow script.
+    pub(super) fn unrecognised(&self) -> &'static str {
+        match (
+            self.title.is_some(),
+            self.story.is_some() || self.legacy_setup.is_some(),
+        ) {
+            (true, true) => "",
+            (true, false) => "story choice labels",
+            (false, true) => "title menu labels",
+            (false, false) => "title menu or story choice labels",
+        }
+    }
+
+    /// How many choices the host has answered, for the progress watchdog.
+    pub(super) fn answers(&self) -> usize {
+        self.answers
     }
 
     pub(super) fn visit(&mut self, destination: Pc) {
@@ -226,6 +247,7 @@ impl<'a> Interaction<'a> {
             let Some(option) = host.choose(site, &options).map_err(Fault::Host)? else {
                 return Ok(None);
             };
+            self.answers += 1;
             if !(1..=options.len()).contains(&option) {
                 return Err(Fault::Invalid("choice index"));
             }
@@ -254,7 +276,13 @@ impl<'a> Interaction<'a> {
         {
             self.title_opened = true;
             frame.clicked = true;
-            let action = choose(host, site, &[b"New game"], title.callback)?;
+            let action = choose(
+                &mut self.answers,
+                host,
+                site,
+                &[b"New game"],
+                title.callback,
+            )?;
             return Ok(match (action, self.title_button) {
                 (Input::Click(pc, _), Some(slot)) => Input::Button(pc, slot),
                 (action, _) => action,
@@ -265,7 +293,7 @@ impl<'a> Interaction<'a> {
             && (self.options_ready || story.wait == Some(pc))
         {
             let options: Vec<_> = self.options.iter().map(|(_, text)| text.get()).collect();
-            let action = choose(host, site, &options, story.callback)?;
+            let action = choose(&mut self.answers, host, site, &options, story.callback)?;
             self.options.clear();
             self.options_ready = false;
             return Ok(action);
@@ -350,14 +378,6 @@ fn first_button(program: &Program<'_>, callback: Pc) -> Option<Option<u16>> {
     Some(slot)
 }
 
-fn choose(host: &mut impl Host, site: Site, items: &[&[u8]], target: Pc) -> Result<Input, Fault> {
-    match host.choose(site, items).map_err(Fault::Host)? {
-        Some(answer) if (1..=items.len()).contains(&answer) => Ok(Input::Click(target, answer)),
-        Some(_) => Err(Fault::Invalid("choice index")),
-        None => Ok(Input::Stop),
-    }
-}
-
 fn string_parameter<'a>(
     registers: RegisterLayout,
     parameters: &Parameters<'a>,
@@ -373,5 +393,22 @@ fn string_parameter<'a>(
     match value {
         Value::String(bytes) => Ok(bytes),
         _ => Err(Fault::Invalid("string parameter register")),
+    }
+}
+
+fn choose(
+    answers: &mut usize,
+    host: &mut impl Host,
+    site: Site,
+    items: &[&[u8]],
+    target: Pc,
+) -> Result<Input, Fault> {
+    match host.choose(site, items).map_err(Fault::Host)? {
+        Some(answer) if (1..=items.len()).contains(&answer) => {
+            *answers += 1;
+            Ok(Input::Click(target, answer))
+        }
+        Some(_) => Err(Fault::Invalid("choice index")),
+        None => Ok(Input::Stop),
     }
 }

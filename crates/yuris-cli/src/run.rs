@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 
 use encoding_rs::SHIFT_JIS;
-use yuris_core::vm::{Effect, Host, LayerOperation, Program, Site};
+use yuris_core::vm::{Effect, Host, LayerOperation, Limits, Program, Site};
 use yuris_core::ybn::{
     Argument, ArgumentKind, Command, Commands, Config, Labels, Script, ScriptIndex, Variables,
 };
@@ -18,7 +18,7 @@ mod product;
 use assets::Assets;
 
 pub(crate) fn preview(game: &Path, options: &[OsString]) -> Result<()> {
-    let mut max_lines = NonZeroUsize::MAX;
+    let mut limits = Limits::default();
     let mut trace = false;
     let mut choices = None;
     let mut options = options.iter();
@@ -39,10 +39,16 @@ pub(crate) fn preview(game: &Path, options: &[OsString]) -> Result<()> {
                 );
             }
             Some("--max-lines") => {
-                max_lines = options
+                limits.max_lines = options
                     .next()
                     .and_then(|value| value.to_str()?.parse().ok())
                     .ok_or("--max-lines requires a positive integer")?;
+            }
+            Some("--idle-limit") => {
+                limits.idle_instructions = options
+                    .next()
+                    .and_then(|value| value.to_str()?.parse().ok())
+                    .ok_or("--idle-limit requires a positive integer")?;
             }
             _ => return Err(format!("unknown run option {option:?}").into()),
         }
@@ -107,7 +113,7 @@ pub(crate) fn preview(game: &Path, options: &[OsString]) -> Result<()> {
         commands: [false; 256],
         stubs: BTreeMap::new(),
     };
-    let result = program.run(&mut host, max_lines);
+    let result = program.run(&mut host, limits);
     host.stdout.flush()?;
     writeln!(
         host.stderr,

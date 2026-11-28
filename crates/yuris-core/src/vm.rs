@@ -29,7 +29,28 @@ use storage::{Declarations, Variable};
 use tasks::{Context, Scheduler, Task};
 use value::{Bytes, Place, Selection, Value};
 
-const STEP_LIMIT: usize = 60_000_000;
+/// Instructions a run may execute without printing dialogue or answering a
+/// choice. The longest stretch measured on the nine samples was 24.8 million
+/// (Erewhon's boot), so a script that loops past this is treated as stuck.
+pub const IDLE_LIMIT: NonZeroUsize = NonZeroUsize::new(60_000_000).unwrap();
+
+/// Where a run stops on its own.
+#[derive(Clone, Copy, Debug)]
+pub struct Limits {
+    /// Stop after this many dialogue records.
+    pub max_lines: NonZeroUsize,
+    /// Fail after this many instructions without dialogue or a choice.
+    pub idle_instructions: NonZeroUsize,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            max_lines: NonZeroUsize::MAX,
+            idle_instructions: IDLE_LIMIT,
+        }
+    }
+}
 const CALL_LIMIT: usize = 64;
 const FRAME_MS: i64 = 250;
 
@@ -143,7 +164,7 @@ pub enum Fault {
     Invalid(&'static str),
     Variable(u16),
     Index { slot: u16, index: i64, length: u32 },
-    StepLimit,
+    StepLimit(usize, &'static str),
     CallLimit,
     Allocation(TryReserveError),
     Host(io::Error),
@@ -170,7 +191,13 @@ impl fmt::Display for Error {
                 index,
                 length,
             } => write!(f, "index {index} of slot {slot} is outside length {length}"),
-            Fault::StepLimit => write!(f, "reached the {STEP_LIMIT} instruction limit"),
+            Fault::StepLimit(limit, unrecognised) => {
+                write!(f, "ran {limit} instructions without dialogue or a choice")?;
+                if !unrecognised.is_empty() {
+                    write!(f, " (no recognised {unrecognised})")?;
+                }
+                Ok(())
+            }
             Fault::CallLimit => write!(f, "reached the {CALL_LIMIT} call depth limit"),
             Fault::Allocation(error) => write!(f, "cannot allocate VM state: {error}"),
             Fault::Host(error) => write!(f, "{error}"),
@@ -263,7 +290,8 @@ impl<'a> State<'a> {
 }
 
 impl<'a> Program<'a> {
-    pub fn run(&self, host: &mut impl Host, max_lines: NonZeroUsize) -> Result<Stop, Error> {
+    pub fn run(&self, host: &mut impl Host, limits: Limits) -> Result<Stop, Error> {
+        let max_lines = limits.max_lines;
         let entry = |fault| Error {
             instruction: None,
             fault,
@@ -333,16 +361,28 @@ impl<'a> Program<'a> {
             })
             .map(|script| script.id)
             .collect();
-        for step in 0..=STEP_LIMIT {
+        let mut idle = 0usize;
+        let mut progress = 0usize;
+        // The instruction that moved the program counter, named when the
+        // next position cannot be fetched.
+        let mut previous: Option<(Site, &[u8])> = None;
+        let after = |previous: Option<(Site, &[u8])>, fault| Error {
+            instruction: previous.map(|(site, name)| (site, name.escape_ascii().to_string())),
+            fault,
+        };
+        loop {
             if pc.script != script_id {
                 script_id = pc.script;
                 script = self
                     .scripts
                     .get(&script_id)
-                    .ok_or_else(|| entry(Fault::MissingScript(script_id)))?;
+                    .ok_or_else(|| after(previous, Fault::MissingScript(script_id)))?;
             }
             let Some(instruction) = script.instructions().get(pc.index) else {
-                return Err(entry(Fault::Invalid("fallthrough at end of script")));
+                return Err(after(
+                    previous,
+                    Fault::Invalid("fallthrough at end of script"),
+                ));
             };
             let site = Site {
                 script: pc.script,
@@ -350,17 +390,24 @@ impl<'a> Program<'a> {
                 line: instruction.line,
                 opcode: instruction.opcode,
             };
-            let command = self
-                .commands
-                .get(instruction.opcode)
-                .ok_or_else(|| entry(Fault::Invalid("command table for script")))?;
+            let command = self.commands.get(instruction.opcode).ok_or_else(|| Error {
+                instruction: Some((site, format!("opcode {}", instruction.opcode))),
+                fault: Fault::Invalid("command table for script"),
+            })?;
+            previous = Some((site, command.name));
             let at = |fault| Error {
                 instruction: Some((site, command.name.escape_ascii().to_string())),
                 fault,
             };
-            if step == STEP_LIMIT {
-                return Err(at(Fault::StepLimit));
+            let seen = words + interaction.answers();
+            if seen != progress {
+                progress = seen;
+                idle = 0;
             }
+            if idle == limits.idle_instructions.get() {
+                return Err(at(Fault::StepLimit(idle, interaction.unrecognised())));
+            }
+            idle += 1;
             host.instruction(site, command)
                 .map_err(|error| at(Fault::Host(error)))?;
             let args = script.arguments(instruction);
@@ -892,7 +939,6 @@ impl<'a> Program<'a> {
                 }
             }
         }
-        Err(entry(Fault::StepLimit))
     }
 
     fn label(&self, name: &[u8]) -> Result<&Label<'a>, Fault> {
