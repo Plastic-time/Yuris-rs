@@ -1,0 +1,49 @@
+# 竜姫ぐーたらいふ
+
+2020 Japanese download release. Archive listing, extraction and script disassembly were verified on this build.
+
+## YPF archives
+
+Listed and extracted 9 archives with 16,416 entries. The names, sizes and extracted SHA-256 values for 299 entries match MeguLit.
+
+MeguLit returned an empty archive result for `pac/bgm.ypf`, `pac/cg.ypf`, `pac/cgsys.ypf`, `pac/sc.ypf`, `pac/se.ypf`, `pac/sse.ypf`, `pac/svo.ypf`, `pac/vo.ypf`. An independent reading of their indexes and payloads matched all 16,117 extracted hashes.
+
+| Archive | Bytes | SHA-256 | YPF version | Entries |
+| --- | ---: | --- | ---: | ---: |
+| `pac/bgm.ypf` | 38018830 | 77cccf2e43119fb8441ad20f6549d493558ff52e13a0bf067211273b330801bf | 500 | 25 |
+| `pac/bn.ypf` | 1422518 | 8734e27d462647168af620b7ae9c6176359033582daa98913565f048a65152e8 | 500 | 299 |
+| `pac/cg.ypf` | 1798067030 | eff5f2a4abb5da047d03fc52dad73d1b3831de78d736687da6aee99a7828aac1 | 500 | 10582 |
+| `pac/cgsys.ypf` | 13577488 | cb11908d580a8e70bc9da9605034f16bf491edbde21fa15ca87efa92ea33e6d7 | 500 | 933 |
+| `pac/sc.ypf` | 255179 | c056e3d7f86a71cdb7861f66056a29cd4fdb55298e7f0dcbf52ef0b6ca97d949 | 500 | 37 |
+| `pac/se.ypf` | 36311703 | 73984a7ff3bb8a913c1857bd4d225ae90d412f205e0eec636779751515a2578d | 500 | 745 |
+| `pac/sse.ypf` | 41261 | 73ca63891623cef3981870e9c5f4ecb8fc6721763ff8e616c6854b2813fedbcb | 500 | 6 |
+| `pac/svo.ypf` | 4323041 | f3f737ab423c43b23d4a9396410d84cbf31762318b19d08dbaed8b8f06984c49 | 500 | 216 |
+| `pac/vo.ypf` | 175398545 | ac6ac60944dd5b867c45cf62bb7d83b4f85698ca1af3dd69f942487d7c338184 | 500 | 3573 |
+
+### Other files with a .ypf suffix
+
+| File | Bytes | SHA-256 | Type |
+| --- | ---: | --- | --- |
+| `pac/op.ypf` | 114598119 | 2445f0510b0cc3dc56fef1c169e3557a014648133aeff95a05f103334642d91b | ASF media |
+
+## YBN scripts
+
+`pac/bn.ypf` contains 292 YSTB version 555 files and seven companion tables. The parser and CLI agree on 81,105 instructions.
+Both readers found zero raw WORD records in this build.
+
+The following files have an empty argument section. MeguLit returns zero instructions for each. Their headers and the CLI give the counts below.
+
+| Script | Instructions |
+| --- | ---: |
+| `yst00067.ybn` | 3 |
+| `yst00073.ybn` | 1 |
+| `yst00074.ybn` | 1 |
+| `yst00075.ybn` | 1 |
+| `yst00076.ybn` | 1 |
+| `yst00077.ybn` | 1 |
+| `yst00107.ybn` | 1 |
+| `yst00122.ybn` | 2 |
+| `yst00197.ybn` | 2 |
+| `yst00271.ybn` | 2 |
+| `yst00278.ybn` | 2 |
+| `yst00279.ybn` | 2 |
