@@ -9,6 +9,9 @@ use std::process::{Command, Output};
 use sha2::{Digest, Sha256};
 use yuris_core::ypf::Archive;
 
+#[path = "graphics_games/mod.rs"]
+mod graphics_games;
+
 struct ErewhonBuild {
     archive: &'static str,
     listing: &'static str,
