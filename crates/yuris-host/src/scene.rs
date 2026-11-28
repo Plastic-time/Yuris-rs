@@ -217,6 +217,11 @@ impl Scene {
         self.layers.get(&(name.to_owned(), number))
     }
 
+    fn bitmap_at(&self, key: &Option<(String, i64)>) -> Option<&Bitmap> {
+        let (name, number) = key.as_ref()?;
+        self.get(name, *number)?.bitmap.as_ref()
+    }
+
     pub fn get_mut(
         &mut self,
         name: &str,
@@ -388,20 +393,13 @@ fn draw_layer(
     bounds: Rect,
 ) -> io::Result<()> {
     let transition = &layer.transition;
-    let mask = transition
-        .mask
-        .as_ref()
-        .and_then(|(name, number)| scene.get(name, *number))
-        .and_then(|layer| layer.bitmap.as_ref());
+    let mask = scene.bitmap_at(&transition.mask);
     if transition.texture.enabled {
         if let Some(mask) = mask.filter(|_| transition.precision > 0) {
             return draw_texture(layer, bitmap, Some(mask), None, out, origin, bounds);
         }
-        if let Some((name, number)) = &transition.texture.target
-            && transition.texture.progress > 0
-            && let Some(other) = scene
-                .get(name, *number)
-                .and_then(|layer| layer.bitmap.as_ref())
+        if transition.texture.progress > 0
+            && let Some(other) = scene.bitmap_at(&transition.texture.target)
         {
             return draw_texture(layer, bitmap, None, Some(other), out, origin, bounds);
         }
@@ -457,15 +455,15 @@ impl GroupDraw<'_> {
                     continue;
                 }
                 let effect = &member.transition;
-                let varying_mask = effect.mask.is_some()
+                let varying_mask = self.scene.bitmap_at(&effect.mask).is_some()
                     && if effect.texture.enabled {
                         effect.precision > 0
                     } else {
                         effect.progress < 256
                     };
                 let varying_texture = effect.texture.enabled
-                    && effect.texture.target.is_some()
-                    && effect.texture.progress > 0;
+                    && effect.texture.progress > 0
+                    && self.scene.bitmap_at(&effect.texture.target).is_some();
                 // A mask samples the whole group in its original coordinates.
                 let area = if varying_mask || varying_texture {
                     Rect::new(
@@ -547,6 +545,30 @@ mod tests {
             let mut target = Bitmap::solid(1, 1, [7; 4]).unwrap();
             assert!(!target.apply_fade(&first, &empty, (0, 0), fade).unwrap());
             assert_eq!(target.pixel((0, 0)), Some([7; 4]));
+        }
+    }
+
+    #[test]
+    fn a_group_without_a_mask_bitmap_draws_like_an_ordinary_group() {
+        let mut scene = Scene::default();
+        scene.get_mut("bare", 0, true).unwrap().unwrap();
+        let image = scene.get_mut("set/image", 0, true).unwrap().unwrap();
+        image.bitmap = Some(Bitmap::solid(1, 1, [200, 100, 0, 255]).unwrap());
+        for name in ["absent", "bare"] {
+            for textured in [false, true] {
+                let group = scene.get_mut("set/", 0, true).unwrap().unwrap();
+                // Sampling a mask over this extent would exceed the scratch limit.
+                group.clip = (Some(7000), Some(7000));
+                group.opacity = 128;
+                group.transition.mask = Some((name.to_owned(), 0));
+                group.transition.progress = 128;
+                group.transition.precision = 64;
+                group.transition.texture.enabled = textured;
+                group.transition.texture.target = Some((name.to_owned(), 0));
+                group.transition.texture.progress = 128;
+                let pixels = scene.frame("", (1, 1), [0, 0, 0, 255]).unwrap();
+                assert_eq!(pixels.get_pixel(0, 0).0, [100, 50, 0, 255]);
+            }
         }
     }
 
