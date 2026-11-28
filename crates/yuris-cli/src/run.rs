@@ -387,7 +387,7 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
     ) -> io::Result<VisualResult> {
         match &mut self.display {
             #[cfg(windows)]
-            Some(Display::Desktop(play)) => play.query(&_command),
+            Some(Display::Desktop(play)) => play.query(_site, &_command),
             _ => Err(io::Error::other("no desktop query host")),
         }
     }

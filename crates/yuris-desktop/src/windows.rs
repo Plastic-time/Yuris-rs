@@ -620,18 +620,22 @@ impl Window {
         }
         {
             let mut cached = self.events.image.borrow_mut();
-            let image = cached.get_or_insert_with(|| Image {
+            let mut first = Image {
                 size,
                 bgra: Vec::new(),
-            });
-            image.size = size;
-            image.bgra.clear();
+            };
+            let image = cached.as_mut().unwrap_or(&mut first);
             image
                 .bgra
-                .try_reserve_exact(rgba.len())
+                .try_reserve_exact(rgba.len().saturating_sub(image.bgra.len()))
                 .map_err(io::Error::other)?;
+            image.size = size;
+            image.bgra.clear();
             for &[r, g, b, _] in rgba.as_chunks::<4>().0 {
                 image.bgra.extend_from_slice(&[b, g, r, 0]);
+            }
+            if cached.is_none() {
+                *cached = Some(first);
             }
             self.events.client_dirty.set(true);
         }

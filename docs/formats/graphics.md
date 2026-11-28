@@ -117,6 +117,10 @@ window keeps its own canvas. `FULLSCREEN`
 uses a borderless monitor-sized window on this host. The native 481 path
 at `0x459dfd → 0x41c42c` also changes the display mode.
 
+**Observed (481 and 555).** The `SYSTEM BACKGROUNDEXEC` write checks
+the main window's active flag. Erewhon branches past the write at
+`0x451b48`; Drapri has the equivalent at `0x44f9a8`.
+
 **Host presentation.** A memory DC holds the scaled image and its black
 bars. The paint handler copies the completed client in one `BitBlt`.
 A busy image buffer leaves the previous frame up. Repeated requests for

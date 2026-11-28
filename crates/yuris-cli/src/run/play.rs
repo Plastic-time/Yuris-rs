@@ -621,11 +621,48 @@ impl Play {
         Ok(())
     }
 
-    pub(super) fn query(&self, command: &VisualCommand<'_>) -> io::Result<VisualResult> {
+    pub(super) fn query(
+        &mut self,
+        site: Site,
+        command: &VisualCommand<'_>,
+    ) -> io::Result<VisualResult> {
         match command.name {
             b"WINDOWINFO" => self.window_info(command),
-            b"CGINFO" => self.hit(command),
-            b"DIALOG" => self.dialog(command),
+            b"CGINFO" => {
+                self.graphics.unused(
+                    site,
+                    command,
+                    &[
+                        b"ID",
+                        b"NO",
+                        b"IDNO",
+                        b"ONMOUSE",
+                        b"ONMOUSE2",
+                        b"SET",
+                        b"SET2",
+                        b"LET",
+                    ],
+                );
+                self.hit(command)
+            }
+            b"DIALOG" => {
+                self.graphics.unused(
+                    site,
+                    command,
+                    &[
+                        b"STR",
+                        b"CAPTION",
+                        b"YESNOCANCEL",
+                        b"YESNO",
+                        b"OKCANCEL",
+                        b"INPUT",
+                        b"LETSTR",
+                        b"DEFBUTTON",
+                        b"LET",
+                    ],
+                );
+                self.dialog(command)
+            }
             _ => Err(io::Error::other("unknown desktop query")),
         }
     }
