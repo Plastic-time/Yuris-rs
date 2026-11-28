@@ -50,6 +50,12 @@ pub(super) enum Input {
     Button(Pc, u16),
 }
 
+pub(super) struct Advance<'a> {
+    pub(super) callback: Pc,
+    pub(super) arguments: Parameters<'a>,
+    pub(super) pending_presentation: bool,
+}
+
 impl<'a> Interaction<'a> {
     pub(super) fn new(program: &Program<'a>, layout: RegisterLayout) -> Self {
         let find = |name: &[u8]| program.label_pc(program.label(name).ok()?).ok();
@@ -378,12 +384,16 @@ impl<'a> Interaction<'a> {
         frame: &mut Frame<'a>,
         pc: Pc,
         layout: RegisterLayout,
-    ) -> Result<Option<(Pc, Parameters<'a>)>, Fault> {
+    ) -> Result<Option<Advance<'a>>, Fault> {
         if self.text_click_pending
             && let Some((_, click)) = self.text_click
         {
             self.text_click_pending = false;
-            return Ok(Some((click, Parameters::default())));
+            return Ok(Some(Advance {
+                callback: click,
+                arguments: Parameters::default(),
+                pending_presentation: true,
+            }));
         }
         if frame.clicked {
             return Ok(None);
@@ -392,7 +402,11 @@ impl<'a> Interaction<'a> {
             && frame.entry == Some(wait)
         {
             frame.clicked = true;
-            return Ok(Some((click, Parameters::default())));
+            return Ok(Some(Advance {
+                callback: click,
+                arguments: Parameters::default(),
+                pending_presentation: false,
+            }));
         }
         if let Some(menu) = &self.movie_click
             && menu.wait == Some(pc)
@@ -410,7 +424,11 @@ impl<'a> Interaction<'a> {
                 let mut parameters = Parameters::default();
                 parameters.put(b"PINT", b"P", layout, Value::Integer(1))?;
                 frame.clicked = true;
-                return Ok(Some((menu.callback, parameters)));
+                return Ok(Some(Advance {
+                    callback: menu.callback,
+                    arguments: parameters,
+                    pending_presentation: false,
+                }));
             }
         }
         Ok(None)

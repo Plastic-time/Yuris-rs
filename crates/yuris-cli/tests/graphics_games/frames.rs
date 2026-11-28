@@ -16,7 +16,6 @@ struct FrameExpectations {
     hashes: [&'static str; 2],
     choices: &'static [&'static str],
     face: &'static str,
-    first_line_preview: bool,
 }
 
 const EXPECTED: [FrameExpectations; 8] = [
@@ -28,7 +27,6 @@ const EXPECTED: [FrameExpectations; 8] = [
         ],
         choices: &["--choices", "1,1"],
         face: MS_GOTHIC,
-        first_line_preview: false,
     },
     FrameExpectations {
         size: (800, 600),
@@ -38,47 +36,42 @@ const EXPECTED: [FrameExpectations; 8] = [
         ],
         choices: &[],
         face: EROGE_GDI,
-        first_line_preview: false,
     },
     FrameExpectations {
         size: (800, 600),
         hashes: [
             "0e6482856132f7bd10c31d5f2176dedee77233202ded75adcbaf6e41032fcc78",
-            "7036fed915041e1d90888b36fd03c1b1eb29df6e085012f1befdb647138d5321",
+            "b455a9d5567e1b23f26be934a615275c0d51a5e89f10488d3acbb4f49149d685",
         ],
         choices: &[],
         face: MS_GOTHIC,
-        first_line_preview: false,
     },
     FrameExpectations {
         size: (1152, 720),
         hashes: [
             "a9f48dfea41b40d2f46760e317b359656fa4f3ed7e51fb1191f1ed080667df0e",
-            "84c24ec1d22cb1ad1562d5e1025f94b2ec703a3ebe2e91e5d4d719c7fe2dd1b0",
+            "7ed6038e04b5e654b9efc5a4610406e544420679e1780f0bdcabcd112a4c1b55",
         ],
         choices: &[],
         face: MS_GOTHIC,
-        first_line_preview: true,
     },
     FrameExpectations {
         size: (1728, 1080),
         hashes: [
             "f1a05cc8684d419f802e8172d2c398b67db05fca5528ab39d4e72754afadf8fa",
-            "24ebf380a5e26ce61f01fce7057dcb8a59cfbb547e6f31f25a92b1be3833fe15",
+            "890e5ce117c94c38cbb4068772d79e824c225f35a1ed364d3449b9a9a794d465",
         ],
         choices: &[],
         face: MS_GOTHIC,
-        first_line_preview: false,
     },
     FrameExpectations {
         size: (1280, 720),
         hashes: [
             "c5cf909a1e15439f39f524cc950f49265b85897c0e3427b54cbfc952f240cd43",
-            "c4c4aa2f32d6637489605d7019d372d28a021380294396cf5109452ac714a7b2",
+            "8ad4a1c24acb763cc359784a2263082b066516e1ee90841633065ca46c67b8dd",
         ],
         choices: &[],
         face: MS_GOTHIC,
-        first_line_preview: false,
     },
     FrameExpectations {
         size: (1920, 1080),
@@ -88,17 +81,15 @@ const EXPECTED: [FrameExpectations; 8] = [
         ],
         choices: &[],
         face: MS_GOTHIC,
-        first_line_preview: false,
     },
     FrameExpectations {
         size: (1152, 720),
         hashes: [
             "7c7154a0bbf6d654952a9edc437481adbc24868d6c65049d9320737aa530f62d",
-            "6fd7d8e999d193d5dd8e95ed71b29cf6a2a01557591d38c8c2a58b365dc7913f",
+            "2d6d6c2f558664c6a3e65d38e6a6d5e56e81b085c27fd1a9ce0a9effa54836e7",
         ],
         choices: &[],
         face: MS_GOTHIC,
-        first_line_preview: false,
     },
 ];
 
@@ -140,14 +131,6 @@ fn verify_frames(game: &Path, expected: &FrameExpectations) {
         args.extend_from_slice(expected.choices);
         let result = run(game, &["render"], &args);
         let stderr = String::from_utf8(result.stderr).unwrap();
-        assert_eq!(
-            stderr
-                .lines()
-                .any(|line| line.starts_with("dialogue preview")),
-            target == "line:1" && expected.first_line_preview,
-            "{} {target}",
-            game.display()
-        );
         let faces: Vec<_> = stderr
             .lines()
             .filter(|line| line.starts_with("font resolved "))
@@ -192,11 +175,10 @@ fn erewhon_title_and_first_line_match_their_rgba_hashes() {
         size: (1152, 720),
         hashes: [
             "6975b950e8523975ef721ee6a9725f82f3a25ea8cd4b33ffb91d94047ceb3eb0",
-            "01e8346a5eeeda8a7ed8d048ef8654f12133eefcb4afdd4f8472495fc2206b1d",
+            "1c863fe81cd5f17f9ecddfe7ff05b7d8759ea6d174072854decfb7f4b98a7478",
         ],
         choices: &[],
         face: MS_GOTHIC,
-        first_line_preview: true,
     };
     verify_frames(&find_game(&root, "bn.ypf"), &expected);
 }

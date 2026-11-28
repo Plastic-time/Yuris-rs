@@ -1,6 +1,5 @@
 use std::collections::{BTreeMap, BTreeSet, HashMap};
 use std::io;
-use std::sync::Arc;
 
 use encoding_rs::SHIFT_JIS;
 use yuris_core::vm::{Site, VisualCommand};
@@ -14,15 +13,14 @@ const SCENE_BYTES: usize = 768 * 1024 * 1024;
 pub(super) struct Graphics {
     pub scene: Scene,
     pub size: (i64, i64),
-    pub root: String,
-    pub fonts: Fonts,
-    pub style: TextStyle,
+    root: String,
+    fonts: Fonts,
+    style: TextStyle,
     pub stubs: BTreeMap<String, (Site, usize)>,
     pub resolved_faces: BTreeSet<(String, String, &'static str)>,
-    pub substitutes: BTreeMap<String, String>,
+    substitutes: BTreeMap<String, String>,
     cache: HashMap<Vec<u8>, Option<Bitmap>>,
     cache_bytes: usize,
-    pub dialogue_draws: usize,
     pub version: u32,
     requested_face: String,
 }
@@ -41,7 +39,6 @@ impl Graphics {
             stubs: BTreeMap::new(),
             resolved_faces: BTreeSet::new(),
             substitutes,
-            dialogue_draws: 0,
             version: 0,
             requested_face: String::new(),
         })
@@ -49,24 +46,6 @@ impl Graphics {
 
     pub fn draw(&self) -> io::Result<Pixels> {
         self.scene.frame(&self.root, self.size, [0, 0, 0, 255])
-    }
-
-    pub fn has_visible_dialogue(&self) -> bool {
-        self.scene.layers().any(|(id, _, layer)| {
-            if !layer.dialogue_ink
-                || !layer.visible
-                || layer.opacity == 0
-                || !id.starts_with(&self.root)
-            {
-                return false;
-            }
-            let Some(bitmap) = &layer.bitmap else {
-                return false;
-            };
-            let (x, y) = layer.position;
-            let (w, h) = bitmap.size();
-            x < self.size.0 && y < self.size.1 && x.saturating_add(w) > 0 && y.saturating_add(h) > 0
-        })
     }
 
     pub fn stub(&mut self, site: Site, name: impl Into<String>) {
@@ -215,11 +194,6 @@ impl Graphics {
         if let Some(layer) = self.scene.get_mut(name, number, create)? {
             if let Some(bitmap) = bitmap {
                 layer.bitmap = Some(bitmap);
-                layer.dialogue_ink = false;
-                layer.source = file
-                    .map(decode_text)
-                    .transpose()?
-                    .map(|s| Arc::from(s.replace('\\', "/").to_ascii_lowercase()));
             }
             layer.position.0 = update(cmd, b"X", layer.position.0)?;
             layer.position.1 = update(cmd, b"Y", layer.position.1)?;
@@ -293,8 +267,6 @@ impl Graphics {
                 let mut source = source;
                 if op == b"SWAP2" {
                     std::mem::swap(&mut source.bitmap, &mut destination.bitmap);
-                    std::mem::swap(&mut source.source, &mut destination.source);
-                    std::mem::swap(&mut source.dialogue_ink, &mut destination.dialogue_ink);
                     self.scene.put(src_id, src_number, source)?;
                     self.scene.put(dst_id, dst_number, destination)?;
                 } else {
@@ -322,8 +294,6 @@ impl Graphics {
         } else {
             destination.unwrap_or_default()
         };
-        result.dialogue_ink =
-            source.dialogue_ink || matches!(op, b"MERGE" | b"MERGE2") && result.dialogue_ink;
         let (w, h) = bitmap.size();
         let param = |name| int(cmd, name).unwrap_or_default();
         let region = |default_w, default_h| Rect {
@@ -401,12 +371,6 @@ impl Graphics {
                     _ => old[..3].iter_mut().for_each(|c| *c = 255 - *c),
                 };
                 let whole = (area.left, area.top, area.right, area.bottom) == (0, 0, w, h);
-                if whole
-                    && (matches!(op, b"RECTPAINT" | b"RECTPAINT3")
-                        || op == b"RECTPAINT2" && set as u8 == 0)
-                {
-                    result.dialogue_ink = false;
-                }
                 if whole && op == b"RECTPAINT3" {
                     bitmap = Bitmap::solid(w, h, rgba)?;
                 } else if let Bitmap::Solid { color, .. } = &mut bitmap
@@ -485,15 +449,6 @@ impl Graphics {
                         }
                         self.fonts.draw(image, &text, (x, y), &self.style)?;
                     }
-                    if src_id.contains("mesw")
-                        || source
-                            .source
-                            .as_deref()
-                            .is_some_and(|s| s.contains("txspace"))
-                    {
-                        self.dialogue_draws += 1;
-                        result.dialogue_ink = true;
-                    }
                 } else {
                     self.unused(site, cmd, &used);
                     return Ok(());
@@ -502,9 +457,6 @@ impl Graphics {
             _ => (),
         }
         result.bitmap = Some(bitmap);
-        if !matches!(op, b"MERGE" | b"MERGE2") {
-            result.source = source.source;
-        }
         self.scene.put(dst_id, dst_number, result)?;
         self.budget()?;
         self.unused(site, cmd, &used);

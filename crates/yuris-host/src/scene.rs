@@ -122,7 +122,6 @@ impl From<Pixels> for Bitmap {
 #[derive(Clone)]
 pub struct Layer {
     pub bitmap: Option<Bitmap>,
-    pub source: Option<Arc<str>>,
     pub position: (i64, i64),
     pub clip: (Option<i64>, Option<i64>),
     pub opacity: u16,
@@ -130,7 +129,6 @@ pub struct Layer {
     pub z: i64,
     pub blend: Blend,
     pub user_integers: [i64; 2],
-    pub dialogue_ink: bool,
     order: u64,
 }
 
@@ -138,7 +136,6 @@ impl Default for Layer {
     fn default() -> Self {
         Self {
             bitmap: None,
-            source: None,
             position: (0, 0),
             clip: (None, None),
             opacity: 256,
@@ -146,7 +143,6 @@ impl Default for Layer {
             z: 0,
             blend: Blend::Normal,
             user_integers: [0; 2],
-            dialogue_ink: false,
             order: 0,
         }
     }

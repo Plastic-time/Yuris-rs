@@ -190,7 +190,8 @@ impl<O, E> TextHost<'_, O, E> {
 impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
     fn word(&mut self, _site: Site, text: &[u8]) -> io::Result<()> {
         if let Some(capture) = &mut self.capture {
-            return capture.word(text);
+            capture.word();
+            return Ok(());
         }
         let text = SHIFT_JIS
             .decode_without_bom_handling_and_without_replacement(text)

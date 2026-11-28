@@ -393,6 +393,7 @@ impl<'a> Program<'a> {
         };
         let mut words = 0;
         let mut interaction = Interaction::new(self, state.layout);
+        let mut presentation_wait: Option<(Pc, Bytes<'static>)> = None;
         let definitions: HashSet<_> = self
             .script_index
             .into_iter()
@@ -720,9 +721,21 @@ impl<'a> Program<'a> {
                         script: pc.script,
                         index: instruction.index as usize,
                     };
-                    let action = interaction
-                        .input(wait, &mut state.frame, site, host)
-                        .map_err(at)?;
+                    if presentation_wait
+                        .as_ref()
+                        .is_some_and(|(checkpoint, task)| {
+                            *checkpoint == wait && task.get() == state.current.name.get()
+                        })
+                    {
+                        return Ok(Stop::LineLimit);
+                    }
+                    let action = if presentation_wait.is_some() {
+                        Input::None
+                    } else {
+                        interaction
+                            .input(wait, &mut state.frame, site, host)
+                            .map_err(at)?
+                    };
                     let click = match action {
                         Input::Click(destination, option) => {
                             Some((destination, Value::Integer(option as i64)))
@@ -752,18 +765,29 @@ impl<'a> Program<'a> {
                         pc = destination;
                         continue;
                     }
-                    if let Some((click, arguments)) = interaction
-                        .advance(&mut state.frame, wait, state.layout)
-                        .map_err(at)?
+                    if presentation_wait.is_none()
+                        && let Some(advance) = interaction
+                            .advance(&mut state.frame, wait, state.layout)
+                            .map_err(at)?
                     {
                         if host.stop_at_click() {
-                            return Ok(Stop::LineLimit);
+                            if !advance.pending_presentation {
+                                return Ok(Stop::LineLimit);
+                            }
+                            // The text task has queued the window state. Let
+                            // the scene loop apply it before taking the frame.
+                            presentation_wait = Some((wait, state.current.name.clone()));
+                        } else {
+                            state
+                                .call(pc, advance.callback, advance.arguments)
+                                .map_err(at)?;
+                            pc = advance.callback;
+                            continue;
                         }
-                        state.call(pc, click, arguments).map_err(at)?;
-                        pc = click;
-                        continue;
                     }
-                    if interaction.requests_button(wait) && host.stop_at_click() {
+                    let request_button =
+                        presentation_wait.is_none() && interaction.requests_button(wait);
+                    if request_button && host.stop_at_click() {
                         return Ok(Stop::LineLimit);
                     }
                     let input = Operands {
@@ -778,7 +802,7 @@ impl<'a> Program<'a> {
                         .map_err(at)?
                         .max(1);
                     let wake = state.clock_ms.saturating_add(ms);
-                    if !state.frame.clicked && interaction.requests_button(wait) {
+                    if !state.frame.clicked && request_button {
                         state.pending_click =
                             Some(state.pending_click.map_or(wake, |old| old.min(wake)));
                         state.frame.clicked = true;
