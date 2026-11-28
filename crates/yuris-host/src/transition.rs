@@ -587,6 +587,41 @@ mod tests {
     }
 
     #[test]
+    fn copying_a_clipped_group_keeps_the_canvas_extent_of_its_children() {
+        let mut scene = Scene::default();
+        let mask = scene.get_mut("mask", 0, true).unwrap().unwrap();
+        mask.visible = false;
+        mask.bitmap = Some(test_mask());
+        let outer = scene.get_mut("outer/", 0, true).unwrap().unwrap();
+        outer.clip = (Some(2), Some(1));
+        let inner = scene.get_mut("outer/inner/", 0, true).unwrap().unwrap();
+        inner.transition = Transition {
+            mask: Some(("mask".to_owned(), 0)),
+            progress: 128,
+            precision: 256,
+            ..Transition::default()
+        };
+        let image = scene.get_mut("outer/inner/image", 0, true).unwrap();
+        image.unwrap().bitmap = Some(Bitmap::solid(4, 1, [200, 10, 0, 255]).unwrap());
+
+        // The unclipped inner group has the canvas extent, 4x1, in both.
+        let drawn = scene.frame("", (4, 1), [0, 0, 0, 255]).unwrap();
+        let copied = scene.copy_group("outer/", (2, 1), (4, 1)).unwrap();
+        assert_eq!(copied.dimensions(), (2, 1));
+        assert_eq!(drawn.get_pixel(0, 0).0, [0, 0, 0, 255]);
+        assert_eq!(copied.get_pixel(0, 0).0, [0; 4]);
+        // Blue is 124 and 125 here, below the threshold of 256 - 128.
+        assert_eq!(copied.get_pixel(1, 0).0, [0; 4]);
+
+        let inner = scene.get_mut("outer/inner/", 0, false).unwrap().unwrap();
+        inner.position.0 = -2;
+        // Moved left, the group shows the mask's bright half: 128 and 132.
+        let copied = scene.copy_group("outer/", (2, 1), (4, 1)).unwrap();
+        assert_eq!(copied.get_pixel(0, 0).0, [200, 10, 0, 255]);
+        assert_eq!(copied.get_pixel(1, 0).0, [200, 10, 0, 255]);
+    }
+
+    #[test]
     fn mid_marks_opaque_pixels_for_native_alpha_interpolation() {
         let mut scene = Scene::default();
         let mask = Bitmap::solid(1, 1, [0, 0, 255, 255]).unwrap();

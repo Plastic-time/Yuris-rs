@@ -313,6 +313,27 @@ impl Scene {
     }
 
     pub fn frame(&self, group: &str, size: (i64, i64), clear: [u8; 4]) -> io::Result<Pixels> {
+        self.compose(group, size, size, clear)
+    }
+
+    /// Draws a group with its own origin as (0, 0). Unclipped groups inside
+    /// it still extend over the canvas, not over the copied surface.
+    pub fn copy_group(
+        &self,
+        group: &str,
+        size: (i64, i64),
+        canvas: (i64, i64),
+    ) -> io::Result<Pixels> {
+        self.compose(group, size, canvas, [0; 4])
+    }
+
+    fn compose(
+        &self,
+        group: &str,
+        size: (i64, i64),
+        canvas: (i64, i64),
+        clear: [u8; 4],
+    ) -> io::Result<Pixels> {
         let mut out = surface(size.0, size.1, clear)?;
         let clip = Rect::image(&out);
         let mut groups: BTreeMap<&str, Vec<(&str, &Layer)>> = BTreeMap::new();
@@ -336,11 +357,10 @@ impl Scene {
                 }
             }
         }
-        // A group copied to a bitmap uses its own origin as (0, 0).
         GroupDraw {
             scene: self,
             groups: &groups,
-            canvas: size,
+            canvas,
         }
         .draw(group, &mut out, (0, 0), clip, 128 * 1024 * 1024)?;
         Ok(out)

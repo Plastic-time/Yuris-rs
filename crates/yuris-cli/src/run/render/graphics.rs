@@ -474,7 +474,7 @@ impl Graphics {
                 source.clip.0.unwrap_or(self.size.0),
                 source.clip.1.unwrap_or(self.size.1),
             );
-            self.scene.frame(src_id, size, [0; 4])?.into()
+            self.scene.copy_group(src_id, size, self.size)?.into()
         } else {
             self.stub(site, "CGACT source has no pixels");
             return Ok(());
