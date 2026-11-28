@@ -62,6 +62,12 @@ the decoded byte count.
 bits with a declared source extent above 4 GiB. Real archives above that
 boundary are still unverified.
 
+**Observed (481).** Entries can share a complete packed byte range. Of
+the 48,554 records across 32 archives, 690 reuse a range already claimed
+by another record in the same archive. They appear in the two copies each
+of `cg.ypf`, `cgsys.ypf`, `se.ypf` and `vo.ypf`. The distinct ranges in
+the sample have zero partial overlaps. The reader permits shared ranges.
+
 ## Other versions reported by GARbro
 
 **Inferred for this project.** GARbro documents or handles archive

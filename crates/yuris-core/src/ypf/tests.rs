@@ -176,6 +176,33 @@ fn rejects_oversize_and_overlapping_payload_ranges() {
 }
 
 #[test]
+fn reads_distinct_names_sharing_the_same_packed_range() {
+    let first = compressed(FIXED, 80);
+    let second = Record {
+        name: b"folder\\six.ok",
+        ..compressed(FIXED, 80)
+    };
+    let mut bytes = fixture(&[first, second]);
+    let index_end = 32 + 2 * (27 + 13);
+    let second_offset_field = 32 + 27 + 13 + 5 + 13 + 10;
+    bytes[second_offset_field..second_offset_field + 8]
+        .copy_from_slice(&(index_end as u64).to_le_bytes());
+    bytes.truncate(index_end + FIXED.len());
+
+    let mut archive = Archive::open(Cursor::new(bytes)).unwrap();
+    assert_ne!(
+        archive.entries()[0].raw_name(),
+        archive.entries()[1].raw_name()
+    );
+    assert_eq!(archive.entries()[0].offset, archive.entries()[1].offset);
+    for index in 0..2 {
+        let mut output = Vec::new();
+        archive.write_entry(index, &mut output).unwrap();
+        assert_eq!(output, b"ABCD".repeat(20));
+    }
+}
+
+#[test]
 fn preserves_high_offset_bits_when_the_source_is_long_enough() {
     let fields = 32 + 5 + PLAIN_NAME.len();
     let mut bytes = fixture(&[plain(b"payload")]);
