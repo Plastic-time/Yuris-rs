@@ -285,6 +285,40 @@ fn sample_openings_follow_the_first_choices() {
     );
 }
 
+#[test]
+fn sample_replays_continue_past_the_stage_b_stops() {
+    let Some(root) = game_dir(Some("")) else {
+        return;
+    };
+    let replay = ["1"; 40].join(",");
+    for (index, choices, digest) in [
+        (
+            0,
+            6,
+            "96338425b52e61568ed04ed3ef6f6fc3d3e85ada745e2a5be80835baccc9d684",
+        ),
+        (
+            1,
+            8,
+            "6e3e49e91f71692026be57ecf3b12dd0f961d241c1e2a24a6f41705f07425ddb",
+        ),
+        (
+            2,
+            6,
+            "c26f865d316ef1e4865fd57574b1c5e8f25f4609d53c5230ab95e26415e936fd",
+        ),
+        (
+            7,
+            1,
+            "b0126a79f9f0d58d3a6e180e978bc6824e11fc6c508d311ea0cd5e3c7fcabe95",
+        ),
+    ] {
+        let sample = &SAMPLES[index];
+        let game = find_game(&root.join(sample.directory), sample.name);
+        verify_opening(&game, &replay, 3_000, 3_000, choices, digest);
+    }
+}
+
 fn verify_opening(
     game: &Path,
     replay: &str,
@@ -312,6 +346,13 @@ fn verify_opening(
         "{}",
         game.display()
     );
+    if records == max_lines {
+        assert!(
+            lines(&opening.stderr).any(|line| line == b"stopped: line limit"),
+            "{}",
+            game.display()
+        );
+    }
     assert_eq!(
         format!("{:x}", Sha256::digest(&opening.stdout)),
         expected,

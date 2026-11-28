@@ -64,7 +64,11 @@ title can open the prompt again. For modern story choices the E-ris
 scripts supply option strings in the `ES.SEL.SET` parameter registers.
 The terminal dispatches the selected number to the compiled button handler
 at a `WAIT`. The legacy selector reads the `SEL.CG` hit test and the
-left-button state. Its `es.SEL.A` arguments determine the enabled options.
+left-button state. It reads the current disable array assigned by `es.SEL.A`
+when it opens the prompt. The 290 selector checks alpha with `ONMOUSE2`
+and reads the left button at `@82`. Its graphical selector creates numbered
+`SEL4.BTN.OFF` layers. The terminal lists the layers that exist and passes
+the original button number back through the hit test.
 The terminal stops when replay choices are exhausted or stdin
 closes at a prompt.
 
@@ -81,21 +85,31 @@ The E-ris scripts read a file index starting at 1.
 [YU-RIS TASK](https://yu-ris.net/manual/yu-ris/html/control/task.html)
 
 **Inferred.** The terminal advances one frame wait by 250 virtual
-milliseconds. This speeds up animation timers in a text session. The
-headless input state advances ordinary clicks and retains writes to the
-button count until time advances. An E-ris click wait can dispatch the
-bundle's compiled click callback. The 555 text path requests this callback
-after `es.TX.CLICK.PRE` returns. The movie selector's one-button mode uses
-its own callback. Animations advance through the game's timer and sprite
-tasks. The graphics host tracks layer IDs, dimensions and enable state.
+milliseconds. This speeds up animation timers in a text session. The VM
+queues a press at the loop wait in a recognised legacy click routine. The
+button count is 1 on the press tick, then counts released ticks from -1.
+Script writes stay visible within the tick. An E-ris click wait can also
+dispatch the compiled click callback. The 555 text path requests that
+callback after `es.TX.CLICK.PRE` returns. Both supported cut-in modes send
+the script's completion callback with button 1. Animations advance through
+the game's timer and sprite tasks. The graphics host tracks layer IDs,
+dimensions and enable state.
 Layers without explicit dimensions use the configured window size.
 
+**Observed (247).** `Four-leaf.exe` appends `WORD` bytes at `0x42bb8d`
+and records a flag per character at `0x42bbf4`. `$57` reads the bytes,
+and `$58` reads the flags through `0x410821` and `0x41080b`.
+`RETURNCODE` adds the end flag at `0x4262bf` and yields. The engine clears
+the buffers before resuming the producer at `0x402b7c`. The text VM gives
+the renderer task a turn before the producer resumes. Four-leaf's text
+task uses those flags to enter the path that drains its sprite queue.
+
 The VM stops at an operand-free `END`, a requested `--max-lines` limit or an
-unresolved choice. It fails as stuck after 60 million instructions without
-dialogue or a choice (`--idle-limit`); the count restarts at each dialogue
-record and each answered choice, so a long play-through is not cut off. The
-longest stretch measured on the nine samples was 24.8 million instructions,
-Erewhon's boot to its first line; later gaps stayed under 6.7 million. When a
+unresolved choice. The CLI reports the reason on stderr. It fails as stuck
+after 60 million instructions without dialogue or a choice
+(`--idle-limit`). The count restarts at each dialogue record and answered choice. The
+longest stretch measured for the Stage B openings was 24.8 million instructions,
+from Erewhon's boot to its first line. When a
 bundle lacks the title or story choice labels the terminal recognises, the
 error names them. It bounds call and control
 nesting at 64, the task queue at 256 and the unpacked script bundle at 64 MiB.
@@ -104,7 +118,8 @@ operations include the script and byte offset. The run summary counts
 executed instructions, distinct commands, dialogue, choices and host stubs.
 
 The opt-in suite checks script archive listings, extraction digests and
-disassembly counts. It replays a fixed opening for each title. The original
+disassembly counts. It replays a fixed opening for each title and checks
+longer replays through the four Stage C stop points. The original
 Erewhon `WORD` records agree byte for byte with MeguLit before terminal
 decoding. euphoria has 216 `WORD` records in `userdefine` scene definitions.
 The terminal excludes those definition records from the dialogue transcript.
@@ -118,6 +133,11 @@ negation and conversions, arithmetic, comparisons, logical operators and
 bitwise operators use the documented expression operators. String addition
 concatenates bytes. An index marker collects the preceding index values
 in source order. [YU-RIS basic syntax](https://yu-ris.net/manual/yu-ris/html/basic/basic.html)
+
+**Observed (247, 481, 500, 555).** `IF` truncates a floating result toward
+zero. Float operands of `&&` and `||` are compared with zero at their
+original precision. Integer division and remainder by zero write 0 to the
+expression result. Euphoria's zero paths are at `0x41c4ba` and `0x41c56e`.
 
 **Inferred.** Integer arithmetic wraps at 64 bits. Mixed numeric operations
 use floating point. Converting a string to a number reads a decimal value
@@ -208,9 +228,10 @@ at `0x45be34` counts bytes up to NUL and writes each length, including a
 trailing zero. The VM uses managed variable handles for these calls.
 `COM=22` at `0x45ab18` is a separate native tokenizer. The VM supplies the
 leading label and macro classification used by the compiled index builder.
-The remaining native token categories and `COM=24` enumeration details are
-inferred. The corresponding `drapri.exe` dispatch can be traced from the
-script filename pattern at `0x878b46`.
+The remaining native token categories are inferred. In `drapri.exe`,
+`COM=21` lists directory entries through `0x45a61d`. `COM=24` scans the
+archive index through `0x45bc00`. Both populate the name array `$14` and
+count `@15`. `COM=29` reads the resource-mode flag at `0x459e31`.
 
 ## Native stubs
 
@@ -220,32 +241,31 @@ script filename pattern at `0x878b46`.
 | `MATH3D` | Keep the supplied inputs and outputs. |
 | `FONT`, `WINDOW`, `SOUND`, `MOVIE`, `YMV` and their end commands | Skip rendering, sound and window effects. |
 | `WINDOWINFO` | Use configured width and height and report an active window. |
-| `CGINFO ONMOUSE`, `ONMOUSE2` | Return -1: no layer is under the cursor. |
+| `CGINFO ONMOUSE`, `ONMOUSE2` | Return -1 for a miss. The terminal synthesises a hit for the selected legacy button. |
 | `CGINFO`, `FONTINFO`, `SOUNDINFO`, `MOVIEINFO`, `YMVINFO`, `TEXTINFO` | Return neutral values outside the supported layer queries. |
 | `FILEINFO` | Check supported file and folder queries against the game data. Other queries return a neutral result. |
 | `SYSTEMINFO TEXTNUM`, `SAVEINFO`, `LOAD`, `SAVE`, `SAVEEND` | Use empty history and save state. |
 | `TASKINFO SCRIPTPOS`, `TEXTLINE`, `NEXTVOICE` | Return an empty saved position, zero text position and zero pending voice lines. |
 | `DIALOG` | Use the first confirmation result. |
 | `PRODUCT` | Use zero, an empty string or no effect for private subcommands without a confirmed result. |
-| `RETURNCODE`, `TEXT` settings, `ERROR`, `FILEACT`, `FPS`, `DEBUGLIST`, `INPUT`, `MOUSE`, `SYSTEM`, `MENU`, `MENUACT`, `MENUEND`, `MENUINFO` | Count unsupported presentation, policy and desktop-menu effects. |
+| Other `RETURNCODE` and `TEXT` behaviors, `ERROR`, `FILEACT`, `FPS`, `DEBUGLIST`, `INPUT`, `MOUSE`, `SYSTEM`, `MENU`, `MENUACT`, `MENUEND`, `MENUINFO` | Count unsupported presentation, policy and desktop-menu effects. |
 
 ## Fixed headless answers
 
-These values stand in for engine state the text session does not have. They
-are **inferred** from how the scripts use them; the engine executables have
-not yet confirmed them. Each one can change a branch, so each is listed here.
+The terminal supplies these values to let the scripts run without desktop
+devices. The original-engine column describes static evidence where available.
 
-| Where | Answer | Why |
+| Where | Terminal answer | Original engine |
 | --- | --- | --- |
-| `CGINFO ONMOUSE`, `ONMOUSE2` | -1 | Four-leaf treats -1 as "not over". euphoria and Maggot compare against hover thresholds that default to 0, so 0 would mark buttons as hovered. |
-| `@4` (all versions) | 1 | The bytecode treats 0 as "no sound device" and ends. |
-| `@1[0]`, `@1[1]` | The virtual clock in milliseconds | Timers and animations compare against it. One frame wait adds 250. |
-| The DirectX version slot | 9 | The scripts accept it as a usable renderer. |
-| Left button (`@` scalar in the layout) | 1 on every fourth 250 ms frame, otherwise 0, unless the script wrote it this frame | Click waits poll it; a periodic press moves them on. |
-| `PRODUCT COM=21`, `COM=24` in drapri | Write slots 14 and 15 | drapri's bytecode reads `$global[14]` and `@global[15]` after the call. |
-| `PRODUCT COM=29` | 0 | Selects one of two enumeration branches in drapri `yst00051`. |
-| `DIALOG ... LET` | 1 | Takes the first confirmation result; `DEFBUTTON` is ignored. |
-| Mouse X/Y | Unwritten globals read as 0, 0 | Inside the window; hit tests use `ONMOUSE` instead. |
+| `CGINFO ONMOUSE`, `ONMOUSE2` | -1 for a miss, 0 RGB or 255 alpha for a terminal-selected legacy button | A miss is -1. A hit returns RGB or alpha. |
+| `@4` (all versions) | 1 | Sound-device initialisation supplies 0 or 1. |
+| `@1[0]`, `@1[1]` | The virtual clock in milliseconds | `[0]` reads system uptime and `[1]` uses an engine start baseline. |
+| Display-depth guard slots | 9 to pass the script's `<= 8` guard | These slots return `GetDeviceCaps(BITSPIXEL)`. The engine reads the DirectX major version through `@3`. |
+| Left button | One press from a recognised wait or a menu hit, then a signed release count | The slot counts consecutive pressed or released frames. |
+| `PRODUCT COM=21`, `COM=24` in drapri | Write slots 14 and 15 from the host's asset list | COM=21 lists loose names. COM=24 lists archive paths. |
+| `PRODUCT COM=29` | 0 | The resource-mode flag selects an enumeration branch in Drapri `yst00051`. |
+| `DIALOG ... LET` | 1 | Win32 results map to one-based button positions. The native default comes from `DEFBUTTON`. |
+| Mouse X/Y | Default script values | The engine polls and scales signed client coordinates before input events. |
 
 Scripts under a source folder named `userdefine` define scenes with `WORD`
 records (216 in euphoria). The terminal does not print those records.

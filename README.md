@@ -55,7 +55,7 @@ cargo run --release --bin yuris -- run game-data-dir --choices 1,2,1 --max-lines
 ```
 
 Use the directory containing `pac/bn.ypf` or `pac/ysbin.ypf`.
-Dialogue goes to stdout. Choices and the coverage summary go to stderr.
+Dialogue goes to stdout. Choices, the coverage summary and the stop reason go to stderr.
 Enter the number of an option or pass a comma-separated replay sequence.
 Use `--max-lines` to stop after a fixed number of dialogue records.
 A run fails as stuck after 60 million instructions without dialogue or a
