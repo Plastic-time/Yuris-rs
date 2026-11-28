@@ -1158,12 +1158,18 @@ mod tests {
         drag_to(&window, 50, 50);
         assert_eq!(window.client_size().unwrap(), full);
 
-        let window = open();
-        press_caption(&window);
-        window.resize_client((640, 400)).unwrap();
-        drag_to(&window, 50, 50);
-        assert_eq!(window.client_size().unwrap(), (640, 400));
-        assert!(window.events.drag.get().is_none());
+        for size in [(640, 200), (320, 400)] {
+            let window = open();
+            press_caption(&window);
+            window.resize_client(size).unwrap();
+            let before = (window.position().unwrap(), window.client_size().unwrap());
+            drag_to(&window, 50, 50);
+            assert_eq!(
+                (window.position().unwrap(), window.client_size().unwrap()),
+                before
+            );
+            assert!(window.events.drag.get().is_none());
+        }
     }
 
     #[test]

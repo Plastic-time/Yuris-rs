@@ -528,6 +528,8 @@ mod tests {
     #[test]
     fn an_empty_bitmap_draws_nothing_and_accepts_every_bitmap_operation() {
         for size in [(0, 5), (5, 0), (0, 0)] {
+            assert!(Bitmap::solid(size.0, -1, [0; 4]).is_err());
+            assert!(Bitmap::solid(8193, size.1, [0; 4]).is_err());
             let mut empty = Bitmap::solid(size.0, size.1, [0, 0, 0, 255]).unwrap();
             assert_eq!(empty.size(), size);
             let mut out = surface(2, 2, [9; 4]).unwrap();

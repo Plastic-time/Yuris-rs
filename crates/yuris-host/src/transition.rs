@@ -371,6 +371,13 @@ mod tests {
         // SET=126 and SET=128 floor every pixel.
         assert_eq!(fade(126), [[0, 2, 6, 254]; 3]);
         assert_eq!(fade(128), [[0, 2, 6, 254]; 3]);
+
+        // Pairs count from the left edge of the clipped rectangle.
+        let mut shifted = Bitmap::solid(4, 2, [7; 4]).unwrap();
+        let fade = BitmapFade::Crossfade(127);
+        shifted.apply_fade(&first, &second, (1, 0), fade).unwrap();
+        let row = [0, 1, 2, 3].map(|x| shifted.pixel((x, 0)).unwrap());
+        assert_eq!(row, [[7; 4], pair, pair, odd]);
     }
 
     #[test]
@@ -435,6 +442,20 @@ mod tests {
         assert_eq!(dest.pixel((0, 1)), Some([42; 4]));
         assert_eq!(dest.pixel((1, 1)), Some([42; 4]));
         assert_eq!(dest.pixel((2, 1)), Some([7; 4]));
+
+        // The endpoints of TRANSITION2 read neither the mask nor the other
+        // source.
+        let full = Bitmap::solid(3, 2, [42; 4]).unwrap();
+        for (level, second, value) in [(0, &short, 0), (255, &full, 42)] {
+            let mut dest = Bitmap::solid(3, 2, [7; 4]).unwrap();
+            let fade = BitmapFade::Masked {
+                mask: &short,
+                level,
+                precision: 64,
+            };
+            assert!(dest.apply_fade(&first, second, (0, 0), fade).unwrap());
+            assert_eq!(dest.pixel((2, 1)), Some([value; 4]));
+        }
 
         // Only the clipped rectangle counts.
         let mut dest = Bitmap::solid(2, 2, [7; 4]).unwrap();

@@ -219,6 +219,7 @@ mod tests {
         assert_eq!(surface(1, 0, [0; 4]).unwrap().dimensions(), (1, 0));
         assert!(surface(0, i64::from(MAX_SIDE) + 1, [0; 4]).is_err());
         assert!(surface(-1, 0, [0; 4]).is_err());
+        assert!(surface(0, -1, [0; 4]).is_err());
         assert!(dimensions(1, 0).is_err());
     }
 
