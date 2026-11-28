@@ -56,6 +56,100 @@ const EREWHON_BUILDS: [ErewhonBuild; 5] = [
 ];
 const OPENING_SHA256: &str = "06d63d06bf53c80124620a0baf9ceb604c070b5b293b161ec863c47b3fa715cb";
 
+struct Sample {
+    directory: &'static str,
+    name: &'static str,
+    version: u32,
+    count: usize,
+    listing: &'static str,
+    extracted: &'static str,
+    instructions: usize,
+    words: usize,
+}
+
+const SAMPLES: [Sample; 8] = [
+    Sample {
+        directory: "four-leaf/game-files/SETUP",
+        name: "ysbin.ypf",
+        version: 247,
+        count: 105,
+        listing: "cd0717c18a08e079d8598ca08fab015923b76a4820adef0a9cea21fea487d8f9",
+        extracted: "f607b58888f90c32144812c2d82fe55fb27c3a6ae90ed92d3a785a6b3b6d1741",
+        instructions: 21_474,
+        words: 1_802,
+    },
+    Sample {
+        directory: "eroge/unpacked",
+        name: "bn.ypf",
+        version: 290,
+        count: 322,
+        listing: "d702ec649a167df890ac061ecf8e7730874640071898faf917cd83b3c7e5cb56",
+        extracted: "11e428adbfdc91c7b4e89a791d97c767169ac5d20bb74b72ce128be84dd54320",
+        instructions: 143_065,
+        words: 27_331,
+    },
+    Sample {
+        directory: "euphoria-disc/game-disc-1/data",
+        name: "bn.ypf",
+        version: 500,
+        count: 585,
+        listing: "97eb35c8865563278594507f356729818e82436e30b46e037fe172a3259fb478",
+        extracted: "e5847a1de177ec3075eb5e8a06bb01a7adff395f071c03cc15a7c653b24f7ab4",
+        instructions: 166_333,
+        words: 37_761,
+    },
+    Sample {
+        directory: "maggot-disc/disc-1/data",
+        name: "bn.ypf",
+        version: 490,
+        count: 341,
+        listing: "4b52779cee5c69c04b2f6ac548af40e18d3c7681b26f4428d4c7bfe8d3552db4",
+        extracted: "bd0df55950b2eb9ef8bdd776d7361d24ce1d1feecfc31d13b0342210d987ec32",
+        instructions: 132_987,
+        words: 18_988,
+    },
+    Sample {
+        directory: "fraternite-hd/game-files/FRATERNITE HD",
+        name: "bn.ypf",
+        version: 490,
+        count: 322,
+        listing: "1c4aa38ef472b78290f99bb6c320fe7707009cc2dedb0020c4a92383106da0f6",
+        extracted: "ae246a02990f8f421da1cd93aa1b4d163ad73a04e8a5ac5f84bec40393731b5d",
+        instructions: 128_877,
+        words: 23_214,
+    },
+    Sample {
+        directory: "neko-nin/disc-1/data",
+        name: "bn.ypf",
+        version: 500,
+        count: 356,
+        listing: "a7112513d4cddf35baf5c95bd211df72bba0a99f13e0cd3ff7588dd4157f8d96",
+        extracted: "d26dbdc56e71c9256d1ff7a5a932bb058e9e9dc412891943661532a2a9c25a23",
+        instructions: 102_342,
+        words: 0,
+    },
+    Sample {
+        directory: "drapri/unpacked",
+        name: "bn.ypf",
+        version: 500,
+        count: 299,
+        listing: "0ab0cd7eff93fd0a34913958ecada1ccafcd9febeddfa82785504bb0408fe583",
+        extracted: "ddf899d2c881ea14ad713a2261f2db8c88aff5f619aed6969f6baca0ca18bebf",
+        instructions: 81_105,
+        words: 0,
+    },
+    Sample {
+        directory: "sacrifice-villains/disc-1/data",
+        name: "bn.ypf",
+        version: 500,
+        count: 280,
+        listing: "63250eaf1992e671de4375d2a47f0c6205e9f66cbec80ef2a7de498067a4acbe",
+        extracted: "00f5d8b3d91de913ae1fc2968a7515f786a654a2af613f8c9bdd9a4c206c39a4",
+        instructions: 117_797,
+        words: 19_512,
+    },
+];
+
 fn game_dir(sample_subdir: Option<&str>) -> Option<PathBuf> {
     let variable = if sample_subdir.is_some() {
         "YURIS_SAMPLES"
@@ -99,6 +193,61 @@ fn lines(bytes: &[u8]) -> impl Iterator<Item = &[u8]> {
         .map(|line| line.strip_suffix(b"\n").unwrap_or(line))
 }
 
+fn find_game(directory: &Path, bundle: &str) -> PathBuf {
+    if directory.join("pac").join(bundle).is_file() {
+        return directory.to_owned();
+    }
+    let mut games = fs::read_dir(directory)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.join("pac").join(bundle).is_file());
+    let game = games
+        .next()
+        .unwrap_or_else(|| panic!("missing {bundle} below {}", directory.display()));
+    assert!(games.next().is_none(), "multiple matches for {bundle}");
+    game
+}
+
+#[test]
+fn sample_archives_and_disassembly() {
+    let Some(root) = game_dir(Some("")) else {
+        return;
+    };
+    for sample in &SAMPLES {
+        let game = find_game(&root.join(sample.directory), sample.name);
+        verify_bundle(&game.join("pac").join(sample.name), sample);
+    }
+}
+
+fn verify_bundle(bundle: &Path, sample: &Sample) {
+    let listing = run(bundle, &["ypf", "list"], &[]);
+    let mut archive = Archive::open(File::open(bundle).unwrap()).unwrap();
+    assert_eq!(archive.version(), sample.version);
+    assert_eq!(lines(&listing.stdout).count(), sample.count);
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&listing.stdout)),
+        sample.listing
+    );
+    assert_eq!(archive.entries().len(), sample.count);
+    let mut digest = Sha256::new();
+    let mut data = Vec::new();
+    for index in 0..archive.entries().len() {
+        data.clear();
+        archive.write_entry(index, &mut data).unwrap();
+        digest.update(Sha256::digest(&data));
+    }
+    assert_eq!(format!("{:x}", digest.finalize()), sample.extracted);
+
+    let disassembly = run(bundle, &["ybn", "disasm"], &[]);
+    assert_eq!(lines(&disassembly.stdout).count(), sample.instructions);
+    assert_eq!(
+        lines(&disassembly.stdout)
+            .filter(|line| line.split(|&byte| byte == b'\t').nth(3) == Some(b"WORD"))
+            .count(),
+        sample.words
+    );
+}
+
 #[test]
 fn erewhon_archive_disassembly_and_opening() {
     let Some(game) = game_dir(None) else {
@@ -111,31 +260,18 @@ fn erewhon_archive_disassembly_and_opening() {
         .find(|build| hash == build.archive)
         .unwrap_or_else(|| panic!("unrecognized Erewhon bn.ypf SHA-256 {hash}"));
 
-    let listing = run(&bundle, &["ypf", "list"], &[]);
-    let mut archive = Archive::open(File::open(&bundle).unwrap()).unwrap();
-    assert_eq!(archive.version(), 481);
-    assert_eq!(lines(&listing.stdout).count(), 425);
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&listing.stdout)),
-        build.listing
-    );
-    assert_eq!(archive.entries().len(), 425);
-    let mut digest = Sha256::new();
-    let mut data = Vec::new();
-    for index in 0..archive.entries().len() {
-        data.clear();
-        archive.write_entry(index, &mut data).unwrap();
-        digest.update(Sha256::digest(&data));
-    }
-    assert_eq!(format!("{:x}", digest.finalize()), build.extracted);
-
-    let disassembly = run(&bundle, &["ybn", "disasm"], &[]);
-    assert_eq!(lines(&disassembly.stdout).count(), build.instructions);
-    assert_eq!(
-        lines(&disassembly.stdout)
-            .filter(|line| line.split(|&byte| byte == b'\t').nth(3) == Some(b"WORD"))
-            .count(),
-        build.words
+    verify_bundle(
+        &bundle,
+        &Sample {
+            directory: "",
+            name: "bn.ypf",
+            version: 481,
+            count: 425,
+            listing: build.listing,
+            extracted: build.extracted,
+            instructions: build.instructions,
+            words: build.words,
+        },
     );
 
     let opening = run(&game, &["run"], &["--max-lines", "20"]);
