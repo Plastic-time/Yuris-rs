@@ -35,6 +35,10 @@ impl<'a> Expression<'a> {
     pub fn new(bytes: &'a [u8]) -> Self {
         Self(Reader::new(bytes))
     }
+
+    pub(crate) fn is_empty(&self) -> bool {
+        self.0.remaining.is_empty()
+    }
 }
 
 impl<'a> Iterator for Expression<'a> {

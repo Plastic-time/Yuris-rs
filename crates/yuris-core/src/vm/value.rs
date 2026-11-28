@@ -79,7 +79,7 @@ impl<'a> Value<'a> {
         }
     }
 
-    fn converted_number(self) -> Self {
+    pub(super) fn converted_number(self) -> Self {
         let Self::String(bytes) = self else {
             return self;
         };
@@ -139,11 +139,12 @@ pub(super) fn evaluate<'a>(
     mut read: impl FnMut(&Place) -> Result<Value<'a>, Fault>,
 ) -> Result<Operand<'a>, Fault> {
     let mut stack = Vec::new();
-    for token in Expression::new(bytes) {
+    let mut tokens = Expression::new(bytes);
+    while let Some(token) = tokens.next() {
         let operand = match token.map_err(|_| Fault::Invalid("expression framing"))? {
             Token::Integer(value) => Operand::Value(Value::Integer(value)),
             Token::Float(value) => Operand::Value(Value::Float(value)),
-            Token::String { bytes, .. } => Operand::Value(Value::String(Bytes::Borrowed(bytes))),
+            Token::String { bytes, .. } => Operand::Value(Value::String(string_literal(bytes)?)),
             Token::Variable { form, prefix, slot } => match form {
                 VariableForm::IndexBase => Operand::IndexBase(prefix, slot),
                 VariableForm::Scalar | VariableForm::Array => Operand::Place(Place {
@@ -194,6 +195,9 @@ pub(super) fn evaluate<'a>(
             }
             Token::Raw { opcode, .. } => return Err(Fault::Token(opcode)),
         };
+        if stack.is_empty() && tokens.is_empty() {
+            return Ok(operand);
+        }
         // An operand needs at least one framed token in the argument.
         stack.try_reserve(1).map_err(Fault::Allocation)?;
         stack.push(operand);
@@ -203,6 +207,30 @@ pub(super) fn evaluate<'a>(
         return Err(Fault::Invalid("expression result"));
     }
     Ok(result)
+}
+
+fn string_literal(bytes: &[u8]) -> Result<Bytes<'_>, Fault> {
+    if !bytes.windows(2).any(|pair| pair == b"\\\\") {
+        return Ok(Bytes::Borrowed(bytes));
+    }
+    let mut value = Vec::new();
+    value
+        .try_reserve_exact(bytes.len())
+        .map_err(Fault::Allocation)?;
+    let mut cursor = 0;
+    while let Some(&byte) = bytes.get(cursor) {
+        value.push(byte);
+        cursor += 1;
+        if let Some(&next) = bytes.get(cursor) {
+            if matches!(byte, 0x81..=0x9f | 0xe0..=0xfc) {
+                value.push(next);
+                cursor += 1;
+            } else if byte == b'\\' && next == b'\\' {
+                cursor += 1;
+            }
+        }
+    }
+    Bytes::owned(value)
 }
 
 fn pop<'a>(stack: &mut Vec<Operand<'a>>) -> Result<Operand<'a>, Fault> {
@@ -305,5 +333,11 @@ mod tests {
             panic!("expected a string");
         };
         assert_eq!(text.get(), b"\x82\xa0\x82\xa2");
+    }
+
+    #[test]
+    fn doubled_backslashes_respect_shift_jis_character_boundaries() {
+        assert_eq!(string_literal(b"a\\\\b").unwrap().get(), b"a\\b");
+        assert_eq!(string_literal(b"\x83\x5c\\").unwrap().get(), b"\x83\x5c\\");
     }
 }
