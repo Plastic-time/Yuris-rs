@@ -1952,6 +1952,74 @@ mod tests {
     use super::*;
 
     #[test]
+    fn bare_wait_stays_in_the_current_input_round() {
+        struct RealTimeHost(usize);
+
+        impl Host for RealTimeHost {
+            fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
+                Ok(())
+            }
+
+            fn real_time(&self) -> bool {
+                true
+            }
+
+            fn next_frame(&mut self) -> io::Result<Option<InputFrame>> {
+                self.0 += 1;
+                Ok(Some(InputFrame {
+                    time: Time::default(),
+                    display_size: (800, 600),
+                    cursors: [(0, 0, false); 4],
+                    keys: [false; 256],
+                    key_pressed: None,
+                    mouse_pressed: None,
+                    close_requested: false,
+                    maximize_requested: None,
+                    minimize_requested: None,
+                }))
+            }
+        }
+
+        let mut table = b"YSCM\xe1\x01\0\0\x02\0\0\0\0\0\0\0WAIT\0\0END\0\0".to_vec();
+        table.extend([0; 37 + 256]);
+        let commands = Commands::read(&table).unwrap();
+        let mut code = b"YSTB\xe1\x01\0\0".to_vec();
+        for word in [2u32, 8, 0, 0, 8, 0] {
+            code.extend(word.to_le_bytes());
+        }
+        code.extend([0, 0, 0, 0, 1, 0, 0, 0]);
+        code.extend([0; 8]);
+        let scripts = HashMap::from([(1, Script::read(code, &commands, Some(0)).unwrap())]);
+        let labels = Labels {
+            buckets: [0; 256],
+            labels: vec![Label {
+                name: b"SYSTEM_START",
+                checksum: 0,
+                instruction: 0,
+                script_id: 1,
+                if_depth: 0,
+                loop_depth: 0,
+            }],
+        };
+        let variables = Variables {
+            variables: Vec::new(),
+        };
+        let program = Program {
+            scripts: &scripts,
+            commands: &commands,
+            labels: &labels,
+            variables: &variables,
+            script_index: None,
+        };
+        let mut host = RealTimeHost(0);
+        assert_eq!(
+            program.run(&mut host, Limits::default()).unwrap(),
+            Stop::End
+        );
+        assert_eq!(host.0, 1, "only the starting input round is needed");
+    }
+
+    #[test]
     fn indexes_one_scalar_default_per_script_and_slot() {
         let commands = Commands::read(b"YSCM\xe1\x01\0\0\x02\0\0\0\0\0\0\0INT\0\0STR\0\0").unwrap();
         let make_script = |opcodes: [u8; 2]| {

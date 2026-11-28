@@ -164,8 +164,12 @@ it through that click handler (`yst00181.ybn:0x14c–0x150`,
 `yst00042.ybn:0x2f0–0x324`, `yst00006.ybn:0xa8`).
 
 **Observed (481 and 555).** `WAIT` takes a nonzero `FRAME` first and
-uses `TIME` only when `FRAME` is absent or zero. Native handlers are
-Erewhon `0x458320` and Drapri `0x455d58`. The native scheduler samples
+uses `TIME` only when `FRAME` is absent or zero. A bare `WAIT` does
+not yield. The 481 operand decoder at `0x4297d5` clears the presence
+table before marking supplied operands at `0x42987c`. Erewhon
+`0x458332–0x45839f` and Drapri `0x455d58–0x455dda` continue
+immediately when both operands are absent or zero. The native
+scheduler samples
 input before running a script round. It carries the fractional part of
 the 16.16 frame interval. The installed samples target 60 rounds per
 second. `@1[0]` reads the system tick count. `@1[1]` uses the game clock.
@@ -174,8 +178,10 @@ second. `@1[0]` reads the system tick count. `@1[1]` uses the game clock.
 monotonic-millisecond deadlines. Each round samples input once and
 resumes the ready tasks in priority order. Keyboard, mouse and close
 state reach the title, option and dialogue callbacks through their
-script variables. The terminal replay input and virtual clock described
-below continue to drive `run` and `render`.
+script variables. `WAIT TIME` uses the wall-clock deadline even
+if script execution pauses while inactive. The game clock in `@1[1]`
+excludes that pause. The headless replay scheduler retains its virtual
+one-frame default for a bare `WAIT`.
 
 ### Recognised E-ris labels
 
