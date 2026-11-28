@@ -150,6 +150,7 @@ fn run_bundle(
     command_count: u32,
     table: &[u8],
     entries: &[(&str, u32)],
+    variables: &[u8],
     script: Vec<u8>,
 ) {
     let header = |magic: &[u8; 4]| [*magic, version.to_le_bytes()].concat();
@@ -168,7 +169,7 @@ fn run_bundle(
         labels.extend([1, 0, 0, 0]);
     }
     let mut vars = header(b"YSVR");
-    vars.extend(0u16.to_le_bytes());
+    vars.extend(variables);
     let pac = folder.join("pac");
     fs::create_dir(&pac).unwrap();
     write_archive(
@@ -923,6 +924,7 @@ fn selects_a_legacy_option_through_alpha_hit_and_the_left_button() {
         8,
         table,
         &[("SYSTEM_START", 0), ("es.SEL.SET", positions[7])],
+        &[0, 0],
         script,
     );
     let result = Command::new(env!("CARGO_BIN_EXE_yuris"))
@@ -963,6 +965,7 @@ fn continues_a_cut_in_that_waits_for_the_second_input_mode() {
             ("ES.CSEL.SET", 2),
             ("ES.CSEL.BTN.SEL.ON", 6),
         ],
+        &[0, 0],
         script,
     );
     let result = Command::new(env!("CARGO_BIN_EXE_yuris"))
@@ -1025,6 +1028,7 @@ fn selects_an_existing_legacy_graphical_button_by_its_original_number() {
         9,
         table,
         &[("SYSTEM_START", 0), ("es.SEL4.SET", positions[8])],
+        &[0, 0],
         script,
     );
     let result = Command::new(env!("CARGO_BIN_EXE_yuris"))
@@ -1086,6 +1090,7 @@ fn word_buffers_are_visible_to_the_renderer_before_the_producer_resumes() {
         7,
         table,
         &[("SYSTEM_START", 0), ("RENDER", positions[8])],
+        &[0, 0],
         script,
     );
     let result = Command::new(env!("CARGO_BIN_EXE_yuris"))
@@ -1094,4 +1099,86 @@ fn word_buffers_are_visible_to_the_renderer_before_the_producer_resumes() {
         .output()
         .unwrap();
     assert_eq!(success(result), "a\nあ\nrendered\ncleared\n");
+}
+
+#[test]
+fn legacy_choices_use_the_flags_the_script_has_reset() {
+    let folder = Temp::new();
+    let table = b"GOSUB\0\x05#\0\x02\0PSTR\0\x03\0PSTR2\0\x03\0PINT\0\0\0PINT2\0\0\0LET\0\x02SET\0\0\0SET\0\0\0CGINFO\0\x04ID\0\0\0ONMOUSE\0\0\0NO\0\0\0LET\0\0\0IF\0\0WORD\0\x01\0\x03\0IFEND\0\0END\0\0RETURN\0\0LOOP\0\0LOOPEND\0\0";
+    let code = [
+        [0, 3],
+        [1, 2],
+        [0, 3],
+        [2, 4],
+        [3, 3],
+        [4, 1],
+        [5, 0],
+        [6, 0],
+        [7, 0],
+        [8, 2],
+        [1, 2],
+        [9, 0],
+        [7, 0],
+    ];
+    let mut data = Vec::new();
+    let mut args = Vec::new();
+    let mut operand = |id, kind, value: &[u8]| {
+        args.push((id, kind, value.len() as u32, data.len() as u32));
+        data.extend(value);
+    };
+    let zero = b"B\x01\0\0";
+    let one = b"B\x01\0\x01";
+    let flag = b"V\x03\0@\xe9\x03B\x01\0\x01)\x01\0\0";
+    let hover = b"V\x03\0@\xe9\x03B\x01\0\0)\x01\0\0";
+    operand(0, 3, b"M\x0a\0\"es.SEL.A\"");
+    operand(3, 1, zero);
+    operand(4, 1, one);
+    operand(0, 1, flag);
+    operand(1, 1, zero);
+    operand(0, 3, b"M\x0c\0\"es.SEL.SET\"");
+    operand(1, 3, b"M\x06\0\"Left\"");
+    operand(2, 3, b"M\x07\0\"Right\"");
+    operand(0, 3, b"M\x08\0\"SEL.CG\"");
+    operand(1, 1, one);
+    operand(2, 1, one);
+    operand(3, 1, hover);
+    operand(0, 1, &[hover.as_slice(), b"B\x01\0\0=\0\0"].concat());
+    operand(0, 0, b"");
+    operand(0, 0, b"");
+    operand(0, 0, b"enabled");
+    operand(0, 1, one);
+    operand(0, 0, b"");
+    operand(0, 1, b"V\x03\0@\xe9\x03H\x03\0@\x20\0)\x01\0\0");
+    operand(
+        1,
+        1,
+        b"B\x01\0\x01V\x03\0@\x22\0H\x03\0@\x20\0)\x01\0\0-\0\0",
+    );
+    let (_, positions) = inline_script(290, &code, args.iter().copied(), &data);
+    args[14].2 = positions[6];
+    args[17].2 = positions[11];
+    let (script, _) = inline_script(290, &code, args, &data);
+    let mut variables = vec![1, 0, 1, 0, 0, 0xe9, 3, 1, 1];
+    variables.extend(3u32.to_le_bytes());
+    variables.extend(0i64.to_le_bytes());
+    run_bundle(
+        &folder.0,
+        290,
+        10,
+        table,
+        &[
+            ("SYSTEM_START", 0),
+            ("es.SEL.SET", positions[8]),
+            ("es.SEL.A", positions[9]),
+        ],
+        &variables,
+        script,
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_yuris"))
+        .arg("run")
+        .arg(&folder.0)
+        .args(["--choices", "1"])
+        .output()
+        .unwrap();
+    assert_eq!(success(output), "enabled\n");
 }

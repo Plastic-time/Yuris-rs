@@ -352,7 +352,7 @@ impl<'a> Program<'a> {
             callers: Vec::new(),
         };
         let mut words = 0;
-        let mut interaction = Interaction::new(self, state.layout.file_text.is_some());
+        let mut interaction = Interaction::new(self, state.layout);
         let definitions: HashSet<_> = self
             .script_index
             .into_iter()
@@ -866,7 +866,9 @@ impl<'a> Program<'a> {
                         .map_err(at)?;
                     let number = input.int(self, &state, b"NO", 0).map_err(at)?;
                     let hit = interaction
-                        .mouse(site, id.get(), number, host)
+                        .mouse(site, id.get(), number, host, |script, place| {
+                            self.read(&state, script, place)
+                        })
                         .map_err(at)?;
                     let Some(hit) = hit else {
                         return Ok(Stop::Choice);

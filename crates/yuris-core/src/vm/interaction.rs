@@ -19,8 +19,7 @@ pub(super) struct Interaction<'a> {
     text_click_pending: bool,
     movie_click: Option<Menu>,
     legacy_setup: Option<Pc>,
-    legacy_flags: Option<Pc>,
-    legacy_enabled: [bool; 8],
+    legacy_flags: Option<(u32, u16)>,
     graphical_setup: Option<Pc>,
     graphical_pending: bool,
     mouse_option: Option<usize>,
@@ -41,7 +40,7 @@ pub(super) enum Input {
 }
 
 impl<'a> Interaction<'a> {
-    pub(super) fn new(program: &Program<'a>, external_text: bool) -> Self {
+    pub(super) fn new(program: &Program<'a>, layout: RegisterLayout) -> Self {
         let find = |name: &[u8]| program.label_pc(program.label(name).ok()?).ok();
         let wait = |entry: Pc| {
             let script = program.scripts.get(&entry.script)?;
@@ -113,7 +112,7 @@ impl<'a> Interaction<'a> {
             story,
             options: Vec::new(),
             options_ready: false,
-            narration: external_text.then(|| find(b"es.ScenarioAddText")).flatten(),
+            narration: layout.file_text.and_then(|_| find(b"es.ScenarioAddText")),
             dialogue_click: find(b"es.WA.SET").zip(advance),
             text_click: find(b"es.TX.CLICK.PRE").zip(advance),
             text_click_pending: false,
@@ -125,8 +124,9 @@ impl<'a> Interaction<'a> {
                 },
             ),
             legacy_setup,
-            legacy_flags: legacy_setup.and_then(|_| find(b"es.SEL.A")),
-            legacy_enabled: [true; 8],
+            legacy_flags: legacy_setup
+                .and_then(|_| find(b"es.SEL.A"))
+                .and_then(|pc| legacy_flag_array(program, pc, layout.loop_counter)),
             graphical_setup: find(b"es.SEL4.SET"),
             graphical_pending: false,
             mouse_option: None,
@@ -171,16 +171,6 @@ impl<'a> Interaction<'a> {
             self.options.clear();
             self.mouse_option = None;
         }
-        if self.legacy_flags == Some(destination) {
-            for (offset, enabled) in self.legacy_enabled.iter_mut().enumerate() {
-                let place = Place {
-                    slot: registers.parameters,
-                    prefix: b'@',
-                    selection: Selection::Cell(vec![offset as i64 + 1]),
-                };
-                *enabled = parameters.get(0, &place, registers.slots)?.int()? == 1;
-            }
-        }
         if self
             .story
             .as_ref()
@@ -194,11 +184,6 @@ impl<'a> Interaction<'a> {
                 let text = string_parameter(registers, parameters, index)?;
                 if text.get().is_empty() {
                     break;
-                }
-                if self.legacy_setup == Some(destination)
-                    && self.legacy_enabled.get(index - 1) == Some(&false)
-                {
-                    continue;
                 }
                 self.options.try_reserve(1).map_err(Fault::Allocation)?;
                 self.options.push((index, text));
@@ -247,6 +232,7 @@ impl<'a> Interaction<'a> {
         layer: &[u8],
         number: i64,
         host: &mut impl Host,
+        read: impl Fn(u32, &Place) -> Result<Value<'a>, Fault>,
     ) -> Result<Option<bool>, Fault> {
         let graphical = self.graphical_pending && layer.eq_ignore_ascii_case(b"SEL4.BTN.OFF");
         let text = self.legacy_setup.is_some() && layer.eq_ignore_ascii_case(b"SEL.CG");
@@ -268,15 +254,32 @@ impl<'a> Interaction<'a> {
             }
         }
         if !self.options.is_empty() && self.mouse_option.is_none() {
-            let options: Vec<_> = self.options.iter().map(|(_, text)| text.get()).collect();
-            let Some(option) = host.choose(site, &options).map_err(Fault::Host)? else {
+            let mut enabled = Vec::new();
+            for (index, caption) in &self.options {
+                if text && let Some((script, slot)) = self.legacy_flags {
+                    let place = Place {
+                        slot,
+                        prefix: b'@',
+                        selection: Selection::Cell(vec![*index as i64]),
+                    };
+                    if read(script, &place)?.int()? != 0 {
+                        continue;
+                    }
+                }
+                enabled.push((*index, caption.get()));
+            }
+            if enabled.is_empty() {
+                return Ok(Some(false));
+            }
+            let captions: Vec<_> = enabled.iter().map(|(_, text)| *text).collect();
+            let Some(option) = host.choose(site, &captions).map_err(Fault::Host)? else {
                 return Ok(None);
             };
             self.answers += 1;
-            if !(1..=options.len()).contains(&option) {
+            if !(1..=enabled.len()).contains(&option) {
                 return Err(Fault::Invalid("choice index"));
             }
-            self.mouse_option = Some(self.options[option - 1].0);
+            self.mouse_option = Some(enabled[option - 1].0);
         }
         let hit = usize::try_from(number)
             .ok()
@@ -368,6 +371,36 @@ impl<'a> Interaction<'a> {
         }
         Ok(None)
     }
+}
+
+// The legacy setter assigns each disable flag at the current loop index.
+// Read that array at the hit test because the script also resets its cells.
+fn legacy_flag_array(program: &Program<'_>, entry: Pc, loop_counter: u16) -> Option<(u32, u16)> {
+    let script = program.scripts.get(&entry.script)?;
+    for instruction in &script.instructions()[entry.index..] {
+        match program.commands.get(instruction.opcode)?.name {
+            b"RETURN" => return None,
+            b"LET" => {
+                let arg = script.arguments(instruction).first()?;
+                let mut dest = Expression::new(script.argument_bytes(arg)?);
+                if let Some(Ok(Token::Variable {
+                    form: VariableForm::IndexBase,
+                    prefix: b'@',
+                    slot,
+                })) = dest.next()
+                    && matches!(dest.next(), Some(Ok(Token::Variable {
+                        form: VariableForm::Scalar, prefix: b'@', slot
+                    })) if slot == loop_counter)
+                    && matches!(dest.next(), Some(Ok(Token::Operator("index"))))
+                    && dest.next().is_none()
+                {
+                    return Some((entry.script, slot));
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 fn first_button(program: &Program<'_>, callback: Pc) -> Option<Option<u16>> {
