@@ -1019,13 +1019,18 @@ unsafe extern "system" fn window_proc(
                     || matches!(msg, WM_NCRBUTTONDOWN..=WM_NCRBUTTONDBLCLK)
                     || matches!(
                         msg,
-                        WM_NCLBUTTONDBLCLK | WM_CONTEXTMENU | WM_POPUPSYSTEMMENU
+                        WM_NCLBUTTONDBLCLK | WM_CONTEXTMENU | WM_POPUPSYSTEMMENU | WM_SYSCHAR
                     )
                     || matches!(msg, WM_KEYDOWN | WM_KEYUP) && wparam == usize::from(VK_F10)
                     || msg == WM_SYSCOMMAND
                         && matches!(
-                            wparam as u32,
-                            SC_KEYMENU | SC_MOVE | SC_SIZE | SC_MINIMIZE | SC_MAXIMIZE
+                            wparam as u32 & 0xfff0,
+                            SC_KEYMENU
+                                | SC_MOUSEMENU
+                                | SC_MOVE
+                                | SC_SIZE
+                                | SC_MINIMIZE
+                                | SC_MAXIMIZE
                         ))
             {
                 events.modal_defaults.set(Some(count + 1));
@@ -1212,6 +1217,7 @@ mod tests {
             );
         }
         assert!(window.events.drag.get().is_some());
+        assert_eq!(unsafe { GetCapture() }, window.handle);
     }
 
     fn drag_to(window: &Window, x: i32, y: i32) {
@@ -1322,11 +1328,96 @@ mod tests {
         send(WM_LBUTTONUP);
         assert!(window.events.drag.get().is_none());
 
+        assert!(unsafe { GetCapture() }.is_null());
+
+        // A button held since before the drag does not keep it alive.
+        send(WM_RBUTTONDOWN);
+        press_caption(&window);
+        send(WM_LBUTTONUP);
+        assert!(window.events.drag.get().is_none());
+        assert_eq!(window.take_button(), Some(2));
+        window.events.buttons.set(0);
+
         // Losing the capture to another window still ends both.
         let other = Window::open("YU-RIS other window", (320, 200)).unwrap();
         press_caption(&window);
         unsafe { SetCapture(other.handle) };
         assert!(window.events.drag.get().is_none());
+        unsafe { ReleaseCapture() };
+
+        // So do the focus leaving and a cancelled mode, for drag and press.
+        for cancel in [WM_KILLFOCUS, WM_CANCELMODE] {
+            for part in [HTCAPTION, HTCLOSE] {
+                unsafe {
+                    let at = frame_point(&window, part);
+                    SendMessageW(window.handle, WM_NCLBUTTONDOWN, part as usize, at);
+                    assert_eq!(GetCapture(), window.handle);
+                }
+                send(cancel);
+                assert!(window.events.drag.get().is_none());
+                assert!(window.events.pressed.get().is_none());
+                assert!(unsafe { GetCapture() }.is_null());
+            }
+        }
+
+        // A minimized window has no caption to drag it by.
+        unsafe {
+            ShowWindow(window.handle, SW_SHOWMINNOACTIVE);
+            SendMessageW(window.handle, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+        }
+        assert!(window.events.drag.get().is_none());
+    }
+
+    #[test]
+    fn minimize_hides_only_when_asked_and_toggle_restores() {
+        use_hidden_desktop();
+        let mut window = Window::open("YU-RIS window state test", (320, 200)).unwrap();
+        window.show(true);
+        for hide in [false, true] {
+            window.minimize(true, hide);
+            assert!(window.minimized());
+            assert_eq!(window.visible(), !hide);
+            window.minimize(false, false);
+            assert!(!window.minimized());
+            window.show(true);
+        }
+        for maximized in [true, false] {
+            window.toggle_maximize().unwrap();
+            assert!(messages());
+            assert_eq!(window.maximized(), maximized);
+        }
+        // A maximized or full-screen window keeps its client size.
+        window.toggle_maximize().unwrap();
+        assert!(messages());
+        let full = window.client_size().unwrap();
+        window.resize_client((200, 100)).unwrap();
+        assert_eq!(window.client_size().unwrap(), full);
+        window.toggle_maximize().unwrap();
+        assert!(messages());
+        window.set_fullscreen(true).unwrap();
+        let full = window.client_size().unwrap();
+        window.resize_client((200, 100)).unwrap();
+        assert_eq!(window.client_size().unwrap(), full);
+    }
+
+    #[test]
+    fn the_client_answers_its_own_erase_and_follows_its_size() {
+        let window = Window::open("YU-RIS client buffer test", (40, 20)).unwrap();
+        let erased = unsafe { SendMessageW(window.handle, WM_ERASEBKGND, 0, 0) };
+        assert_eq!(erased, 1);
+        for size in [(40, 20), (160, 90), (80, 60)] {
+            window.resize_client(size).unwrap();
+            let wide = size.0.max(160) as i32;
+            unsafe {
+                let dc = GetDC(null_mut());
+                let target = ClientBuffer::new(dc, (wide, 90)).unwrap();
+                ReleaseDC(null_mut(), dc);
+                SendMessageW(window.handle, WM_PRINTCLIENT, target.dc as usize, 0);
+            }
+            let buffer = window.events.client.borrow();
+            let client = window.client_size().unwrap();
+            assert_eq!(buffer.as_ref().unwrap().size, client);
+        }
     }
 
     // A screen point the window reports as `part` of its frame.
@@ -1364,6 +1455,11 @@ mod tests {
             sent.push((WM_NCLBUTTONDOWN, part as usize));
             sent.push((WM_NCLBUTTONDBLCLK, part as usize));
         }
+        // The low four bits of a system command belong to the system.
+        for command in [SC_KEYMENU, SC_MOUSEMENU, SC_MOVE, SC_SIZE] {
+            sent.extend([0, 1, 2, 8].map(|low| (WM_SYSCOMMAND, (command | low) as usize)));
+        }
+        sent.push((WM_SYSCHAR, 0x20));
         for (msg, wparam) in sent {
             unsafe {
                 SendMessageW(window.handle, msg, wparam, caption);
@@ -1384,13 +1480,17 @@ mod tests {
         let mut window = Window::open("YU-RIS caption button test", (420, 200)).unwrap();
         window.show(true);
         // Keep the window as it is and only latch the request.
-        window.set_minimize_mode(true);
-        window.set_maximize_mode(true);
+        window.set_minimize_mode(false);
+        window.set_maximize_mode(false);
         let click = |window: &Window, part, release: u32| {
             let press = frame_point(window, part);
             let mut up = message_point(frame_point(window, release));
             unsafe {
                 SendMessageW(window.handle, WM_NCLBUTTONDOWN, part as usize, press);
+                assert_eq!(GetCapture(), window.handle);
+                SendMessageW(window.handle, WM_RBUTTONDOWN, 0, 0);
+                SendMessageW(window.handle, WM_RBUTTONUP, 0, 0);
+                assert_eq!(window.events.pressed.get(), Some(part));
                 assert_ne!(ScreenToClient(window.handle, &mut up), 0);
                 SendMessageW(window.handle, WM_LBUTTONUP, 0, packed(up.x, up.y));
             }
@@ -1424,11 +1524,20 @@ mod tests {
         unsafe {
             SendMessageW(window.handle, WM_NCLBUTTONDOWN, HTCLOSE as usize, press);
             SetCapture(other.handle);
+            // System commands are dropped while a window holds the capture.
+            ReleaseCapture();
             ScreenToClient(window.handle, &mut up);
             SendMessageW(window.handle, WM_LBUTTONUP, 0, packed(up.x, up.y));
         }
         assert!(messages());
         assert!(!window.take_close());
+
+        // The maximize button of a maximized window restores it.
+        window.set_maximize_mode(true);
+        for maximized in [true, false] {
+            let requested = click(&window, HTMAXBUTTON, HTMAXBUTTON).2;
+            assert_eq!((requested, window.maximized()), (maximized, maximized));
+        }
 
         window.set_maximize_button(false).unwrap();
         unsafe {
@@ -1490,6 +1599,7 @@ mod tests {
             SendMessageW(window.handle, msg, usize::from(VK_ESCAPE), 0);
         };
         key(WM_KEYDOWN);
+        assert!(unsafe { GetCapture() }.is_null());
         assert!(window.maximized());
         assert!(same_rect(&window.rect(false).unwrap(), &full));
         assert!(window.events.drag.get().is_none());
@@ -1497,6 +1607,13 @@ mod tests {
         // Outside a drag the script sees the key.
         key(WM_KEYDOWN);
         assert_eq!(window.take_key(), Some(VK_ESCAPE as u8));
+
+        // A maximized window has no borders to drag.
+        for part in [HTLEFT, HTTOP, HTBOTTOMRIGHT] {
+            let at = packed(start.x, start.y);
+            unsafe { SendMessageW(window.handle, WM_NCLBUTTONDOWN, part as usize, at) };
+            assert!(window.events.drag.get().is_none());
+        }
     }
 
     #[test]
@@ -1513,6 +1630,21 @@ mod tests {
             drag_to(&window, 160, 120);
             assert!(same_rect(&window.rect(false).unwrap(), &before));
         }
+
+        // Left of and above the client the coordinates are negative.
+        let mut at = POINT {
+            x: before.left + 30,
+            y: before.top + 6,
+        };
+        unsafe {
+            let start = packed(at.x + 40, at.y + 12);
+            SendMessageW(window.handle, WM_NCLBUTTONDOWN, HTCAPTION as usize, start);
+            assert_ne!(ScreenToClient(window.handle, &mut at), 0);
+        }
+        assert!(at.y < 0);
+        drag_to(&window, at.x - 60, at.y);
+        let after = window.position().unwrap();
+        assert_eq!(after, (before.left - 100, before.top - 12));
     }
 
     #[test]
@@ -1792,6 +1924,9 @@ mod tests {
         assert_eq!(window.client_size().unwrap(), (w + 30, h + 20));
         assert_eq!(window.position().unwrap(), (x, y));
 
+        // Without the Alt bit the window that has the focus is another one.
+        send(WM_SYSKEYDOWN, usize::from(VK_F4), 0);
+        assert!(!window.take_close());
         send(WM_SYSKEYDOWN, usize::from(VK_F4), 1 << 29);
         assert!(window.take_close());
     }
