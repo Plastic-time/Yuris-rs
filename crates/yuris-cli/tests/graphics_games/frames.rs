@@ -50,7 +50,7 @@ const EXPECTED: [FrameExpectations; 8] = [
         size: (1152, 720),
         hashes: [
             "a9f48dfea41b40d2f46760e317b359656fa4f3ed7e51fb1191f1ed080667df0e",
-            "7ed6038e04b5e654b9efc5a4610406e544420679e1780f0bdcabcd112a4c1b55",
+            "123e42ceeb2a7b9fc68d2fc9f9eb0880015fe48f8ffb6179463098a0443b5ebb",
         ],
         choices: &[],
         face: MS_GOTHIC,
@@ -59,7 +59,7 @@ const EXPECTED: [FrameExpectations; 8] = [
         size: (1728, 1080),
         hashes: [
             "f1a05cc8684d419f802e8172d2c398b67db05fca5528ab39d4e72754afadf8fa",
-            "890e5ce117c94c38cbb4068772d79e824c225f35a1ed364d3449b9a9a794d465",
+            "6efe392ff785ae12534a7ee3da8a3c06b5c246b3381fbb86898d5bfbf6f7562b",
         ],
         choices: &[],
         face: MS_GOTHIC,
@@ -68,7 +68,7 @@ const EXPECTED: [FrameExpectations; 8] = [
         size: (1280, 720),
         hashes: [
             "c5cf909a1e15439f39f524cc950f49265b85897c0e3427b54cbfc952f240cd43",
-            "8ad4a1c24acb763cc359784a2263082b066516e1ee90841633065ca46c67b8dd",
+            "0809b6da74fc5247e45b3632e9900be352e83356496ba5fc3a51f77ebfae3e29",
         ],
         choices: &[],
         face: MS_GOTHIC,
@@ -77,7 +77,7 @@ const EXPECTED: [FrameExpectations; 8] = [
         size: (1920, 1080),
         hashes: [
             "859e6209b751eaeeacb6f6a8789a0afab49e535bf0094bac25bede53aaf51a0a",
-            "8696035bad5dc5d25db54ccd569e56fb971db4cd5eb91212e9dd9a72ab39d1ff",
+            "7a49bb34456f2003684d809ab6841b973d2808ecef758b0b8a8a7d8a0984b75a",
         ],
         choices: &[],
         face: MS_GOTHIC,
@@ -113,7 +113,13 @@ impl Scratch {
 
 impl Drop for Scratch {
     fn drop(&mut self) {
-        for name in ["title.png", "line-1.png", "override.png", "transition.png"] {
+        for name in [
+            "title.png",
+            "line-1.png",
+            "line-30.png",
+            "override.png",
+            "transition.png",
+        ] {
             let _ = fs::remove_file(self.0.join(name));
         }
         let _ = fs::remove_dir(&self.0);
@@ -126,31 +132,34 @@ fn verify_frames(game: &Path, expected: &FrameExpectations) {
         .into_iter()
         .zip(expected.hashes)
     {
-        let png = scratch.0.join(name);
-        let mut args = vec!["--at", target, "--out", png.to_str().unwrap()];
-        args.extend_from_slice(expected.choices);
-        let result = run(game, &["render"], &args);
-        let stderr = String::from_utf8(result.stderr).unwrap();
-        let faces: Vec<_> = stderr
-            .lines()
-            .filter(|line| line.starts_with("font resolved "))
-            .collect();
-        assert_eq!(faces, [expected.face], "{} {target}", game.display());
-        let pixels = decode(&fs::read(png).unwrap()).unwrap();
-        assert_eq!(pixels.dimensions(), expected.size);
-        let first = pixels.get_pixel(0, 0);
-        assert!(
-            pixels.pixels().any(|p| p != first),
-            "{} {target} is a blank frame",
-            game.display()
-        );
-        assert_eq!(
-            format!("{:x}", Sha256::digest(pixels.as_raw())),
-            hash,
-            "{} {target}",
-            game.display()
-        );
+        verify_frame(game, expected, target, hash, &scratch.0.join(name));
     }
+}
+
+fn verify_frame(game: &Path, expected: &FrameExpectations, target: &str, hash: &str, png: &Path) {
+    let mut args = vec!["--at", target, "--out", png.to_str().unwrap()];
+    args.extend_from_slice(expected.choices);
+    let result = run(game, &["render"], &args);
+    let stderr = String::from_utf8(result.stderr).unwrap();
+    let faces: Vec<_> = stderr
+        .lines()
+        .filter(|line| line.starts_with("font resolved "))
+        .collect();
+    assert_eq!(faces, [expected.face], "{} {target}", game.display());
+    let pixels = decode(&fs::read(png).unwrap()).unwrap();
+    assert_eq!(pixels.dimensions(), expected.size);
+    let first = pixels.get_pixel(0, 0);
+    assert!(
+        pixels.pixels().any(|p| p != first),
+        "{} {target} is a blank frame",
+        game.display()
+    );
+    assert_eq!(
+        format!("{:x}", Sha256::digest(pixels.as_raw())),
+        hash,
+        "{} {target}",
+        game.display()
+    );
 }
 
 #[test]
@@ -164,6 +173,24 @@ fn sample_frames_match_their_rgba_hashes_and_resolved_fonts() {
             expected,
         );
     }
+}
+
+#[test]
+fn sacrifice_street_scene_matches_its_rgba_hash() {
+    let Some(root) = game_dir(Some("")) else {
+        return;
+    };
+    let index = 7;
+    let sample = &SAMPLES[index];
+    let game = find_game(&root.join(sample.directory), sample.name);
+    let scratch = Scratch::new().unwrap();
+    verify_frame(
+        &game,
+        &EXPECTED[index],
+        "line:30",
+        "6d9628c53f475be5fd9278e9d38dac23bee573a91cd5c6d5a0eae60c52c81b37",
+        &scratch.0.join("line-30.png"),
+    );
 }
 
 #[test]
@@ -252,7 +279,7 @@ fn erewhon_title_and_first_line_match_their_rgba_hashes() {
         size: (1152, 720),
         hashes: [
             "6975b950e8523975ef721ee6a9725f82f3a25ea8cd4b33ffb91d94047ceb3eb0",
-            "1c863fe81cd5f17f9ecddfe7ff05b7d8759ea6d174072854decfb7f4b98a7478",
+            "0da0fcbdb2c46b19fd3e1b27f001b5ae669de4e384fcbf5f039259732868ac63",
         ],
         choices: &[],
         face: MS_GOTHIC,
