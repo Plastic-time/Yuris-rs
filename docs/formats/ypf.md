@@ -69,15 +69,44 @@ of `cg.ypf`, `cgsys.ypf`, `se.ypf` and `vo.ypf`. The distinct ranges in
 the sample have zero partial overlaps. The reader permits shared ranges.
 
 ## Other versions reported by GARbro
+## Additional supported layouts
+
+**Observed and derived.** The same signature, count, file type, compression,
+size and checksum fields occur in the other sampled versions. The table
+below gives the interpretation of the word at byte 12, the offset width
+and the filename checksum algorithm validated against each index.
+
+| Version | Byte 12 | Offset | Name checksum | Length swaps | Observed mask |
+| ---: | --- | ---: | --- | --- | --- |
+| 247 | Index length after byte 32 | 4 bytes | Adler-32 | Common table without 3 ↔ 72 and 6 ↔ 53 | `0xFF` |
+| 290 | Index length after byte 32 | 4 bytes | CRC-32 | Common table | `0xBF` |
+| 481 | Absolute index end | 8 bytes | MurmurHash2, seed zero | Common table | `0xFF` |
+| 490 | Absolute index end | 8 bytes | MurmurHash2, seed zero | Common table | `0xFF` |
+| 500 | Absolute index end | 4 bytes | CRC-32 | Common table | `0xFF` |
+| 500 | Absolute index end | 8 bytes | MurmurHash2, seed zero | Modified common table | `0xC9` |
+
+**Derived (500 wide layout).** The modified table uses 3 ↔ 10, 17 ↔ 24
+and 20 ↔ 46 in place of 3 ↔ 72, 17 ↔ 25 and 46 ↔ 50.
+The other pairs stay the same. Index boundaries, checksums and read-back
+payloads distinguish the wide layout from the narrow variant in euphoria.
+**Inferred (247, 290, 481, 490, 500 narrow).** Common-table pairs outside
+the lengths exercised locally come from the published GARbro fallback
+tables.
+
+**Derived.** The reader tests the byte XOR masks against the complete
+set of name checksums. This recovers the observed masks from the index,
+including both profiles sharing version 500. Version 481 can fall back
+to the conventional `0xFF` mask when its name checksums provide no match.
+The trailing index word remains available as stored. Its algorithm is
+still unresolved.
+
+## Other reported versions
 
 **Inferred for this project.** GARbro documents or handles archive
-versions 222 (`0xDE`), 247 (`0xF7`), 290 (`0x122`), 300 (`0x12C`),
-406 (`0x196`) and 500 (`0x1F4`). The older common record has a 32-bit
-offset directly followed by the checksum. Its fallback rules give version
-222 eight extra record bytes, and the version range starting at `0x1D9`
-four extra bytes. It also describes different name-length tables and
-title-specific name masks. These variants have no local samples. The
-reader accepts standalone version 481 only.
+versions 222 (`0xDE`), 300 (`0x12C`) and 406 (`0x196`), for which this
+project has no sample coverage. Its fallback rules give version 222
+eight additional record bytes. Only the standalone layouts in the
+tables above are supported.
 [GARbro YPF format code](https://github.com/morkt/GARbro/blob/master/ArcFormats/YuRis/ArcYPF.cs),
 [MIT license](https://github.com/morkt/GARbro/blob/master/LICENSE).
 

@@ -1,4 +1,4 @@
-//! Read standalone YPF version 481 archives.
+//! Read standalone YPF archives.
 //!
 //! The archive owns a seekable source and keeps its index in memory. Entry
 //! names are bytes after undoing the archive's XOR mask.
@@ -11,9 +11,11 @@ use crate::zlib;
 
 pub use crate::zlib::Error as ZlibError;
 
-const VERSION: u32 = 481;
+mod layout;
+
+use layout::{Layout, OffsetWidth};
+
 const HEADER_SIZE: u64 = 32;
-const MIN_RECORD_SIZE: u64 = 28;
 
 #[derive(Debug)]
 pub enum Error {
@@ -31,7 +33,9 @@ impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
             Self::Io(error) => error.fmt(f),
-            Self::Signature(magic) => write!(f, "invalid YPF signature {:?}", magic.escape_ascii()),
+            Self::Signature(magic) => {
+                write!(f, "invalid YPF signature \"{}\"", magic.escape_ascii())
+            }
             Self::UnsupportedVersion(version) => write!(f, "unsupported YPF version {version}"),
             Self::Index(reason) => write!(f, "invalid YPF index ({reason})"),
             Self::Entry { index, reason } => write!(f, "invalid YPF entry {index} ({reason})"),
@@ -87,6 +91,7 @@ impl Entry {
 #[derive(Debug)]
 pub struct Archive<R> {
     source: BufReader<R>,
+    version: u32,
     entries: Vec<Entry>,
 }
 
@@ -100,43 +105,29 @@ impl<R: Read + Seek> Archive<R> {
             return Err(Error::Signature(magic));
         }
         let version = u32::from_le_bytes(read_array(&mut source)?);
-        if version != VERSION {
-            return Err(Error::UnsupportedVersion(version));
-        }
+        let layouts = layout::layouts(version).ok_or(Error::UnsupportedVersion(version))?;
         let count = u32::from_le_bytes(read_array(&mut source)?);
-        let data_start = u64::from(u32::from_le_bytes(read_array(&mut source)?));
+        let index_field = u32::from_le_bytes(read_array(&mut source)?);
         let _: [u8; 16] = read_array(&mut source)?;
-        let index_size = data_start
-            .checked_sub(HEADER_SIZE)
-            .filter(|_| data_start <= file_size)
-            .ok_or(Error::Index("table lies outside the archive"))?;
-        if u64::from(count) > index_size / MIN_RECORD_SIZE {
-            return Err(Error::Index("entry count exceeds table size"));
+        let mut failure = Error::Index("no matching layout");
+        for &layout in layouts {
+            match read_index(&mut source, file_size, count, index_field, layout) {
+                Ok(entries) => {
+                    return Ok(Self {
+                        source,
+                        version,
+                        entries,
+                    });
+                }
+                Err(error @ (Error::Io(_) | Error::Allocation(_))) => return Err(error),
+                Err(error) => failure = error,
+            }
         }
-
-        let mut index = (&mut source).take(index_size);
-        let mut entries = Vec::new();
-        for number in 0..count as usize {
-            let entry =
-                read_entry(&mut index, data_start, file_size, number).map_err(
-                    |error| match error {
-                        Error::Io(io) if io.kind() == io::ErrorKind::UnexpectedEof => {
-                            Error::Index("truncated record")
-                        }
-                        other => other,
-                    },
-                )?;
-            entries.try_reserve(1)?;
-            entries.push(entry);
-        }
-        if index.limit() != 0 {
-            return Err(Error::Index("unused bytes after the last record"));
-        }
-        Ok(Self { source, entries })
+        Err(failure)
     }
 
     pub fn version(&self) -> u32 {
-        VERSION
+        self.version
     }
 
     pub fn entries(&self) -> &[Entry] {
@@ -169,16 +160,63 @@ impl<R: Read + Seek> Archive<R> {
     }
 }
 
+fn read_index(
+    source: &mut (impl Read + Seek),
+    file_size: u64,
+    count: u32,
+    index_field: u32,
+    layout: Layout,
+) -> Result<Vec<Entry>, Error> {
+    let data_start = layout.data_start(index_field, HEADER_SIZE);
+    let index_size = data_start
+        .checked_sub(HEADER_SIZE)
+        .filter(|_| data_start <= file_size)
+        .ok_or(Error::Index("table lies outside the archive"))?;
+    if u64::from(count) > index_size / layout.min_record() {
+        return Err(Error::Index("entry count exceeds table size"));
+    }
+
+    source.seek(SeekFrom::Start(HEADER_SIZE))?;
+    let mut index = source.take(index_size);
+    let mut entries = Vec::new();
+    for number in 0..count as usize {
+        let entry =
+            read_entry(&mut index, data_start, file_size, number, layout).map_err(|error| {
+                match error {
+                    Error::Io(io) if io.kind() == io::ErrorKind::UnexpectedEof => {
+                        Error::Index("truncated record")
+                    }
+                    other => other,
+                }
+            })?;
+        entries.try_reserve(1)?;
+        entries.push(entry);
+    }
+    if index.limit() != 0 {
+        return Err(Error::Index("unused bytes after the last record"));
+    }
+    let mask = layout
+        .filename_mask(&entries)
+        .ok_or(Error::Index("filename checksums do not identify a mask"))?;
+    for entry in &mut entries {
+        for byte in &mut entry.name {
+            *byte ^= mask;
+        }
+    }
+    Ok(entries)
+}
+
 fn read_entry(
     reader: &mut impl Read,
     data_start: u64,
     file_size: u64,
     index: usize,
+    layout: Layout,
 ) -> Result<Entry, Error> {
     let invalid = |reason| Error::Entry { index, reason };
     let name_checksum = u32::from_le_bytes(read_array(reader)?);
     let [encoded_length] = read_array(reader)?;
-    let name_length = decode_length(encoded_length);
+    let name_length = layout.name_length(encoded_length);
     if name_length == 0 {
         return Err(invalid("empty name"));
     }
@@ -193,7 +231,10 @@ fn read_entry(
     };
     let unpacked_size = u32::from_le_bytes(read_array(reader)?);
     let packed_size = u32::from_le_bytes(read_array(reader)?);
-    let offset = u64::from_le_bytes(read_array(reader)?);
+    let offset = match layout.offset {
+        OffsetWidth::U32 => u64::from(u32::from_le_bytes(read_array(reader)?)),
+        OffsetWidth::U64 => u64::from_le_bytes(read_array(reader)?),
+    };
     let checksum = u32::from_le_bytes(read_array(reader)?);
     if offset < data_start
         || offset
@@ -208,7 +249,7 @@ fn read_entry(
 
     let mut name = Vec::new();
     name.try_reserve_exact(name_bytes.len())?;
-    name.extend(name_bytes.iter().map(|byte| byte ^ 0xff));
+    name.extend_from_slice(name_bytes);
     Ok(Entry {
         name,
         name_checksum,
@@ -225,33 +266,6 @@ fn read_array<const N: usize>(reader: &mut impl Read) -> io::Result<[u8; N]> {
     let mut bytes = [0; N];
     reader.read_exact(&mut bytes)?;
     Ok(bytes)
-}
-
-fn decode_length(encoded: u8) -> u8 {
-    const SWAPS: [(u8, u8); 12] = [
-        (3, 72),
-        (6, 53),
-        (9, 11),
-        (12, 16),
-        (13, 19),
-        (17, 25),
-        (21, 27),
-        (28, 30),
-        (32, 35),
-        (38, 41),
-        (44, 47),
-        (46, 50),
-    ];
-    let length = !encoded;
-    for (left, right) in SWAPS {
-        if length == left {
-            return right;
-        }
-        if length == right {
-            return left;
-        }
-    }
-    length
 }
 
 #[cfg(test)]
