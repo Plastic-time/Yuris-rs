@@ -8,9 +8,11 @@ fn header(kind: Kind) -> Vec<u8> {
 
 fn commands() -> Vec<u8> {
     let mut bytes = header(Kind::Commands);
-    bytes.extend(6u32.to_le_bytes());
+    bytes.extend(7u32.to_le_bytes());
     bytes.extend(0u32.to_le_bytes());
-    bytes.extend(b"WORD\0\x01\0\x03\0LET\0\x01V\0\x00\x02IF\0\0END\0\0RETURNCODE\0\0INT\0\0");
+    bytes.extend(
+        b"WORD\0\x01\0\x03\0LET\0\x01V\0\x00\x02IF\0\0END\0\0RETURNCODE\0\0INT\0\0S_INT\0\0",
+    );
     bytes
 }
 
@@ -134,6 +136,24 @@ fn reads_branch_and_return_metadata_separately_from_resource_slices() {
     }
     assert_eq!(script.arguments(&ins[0])[0].size, 3);
     assert_eq!(script.arguments(&ins[1])[0].offset, u32::MAX);
+}
+
+#[test]
+fn decodes_type_zero_declaration_operands_as_checked_expressions() {
+    let data = commands();
+    let commands = Commands::read(&data).unwrap();
+    let resources = b"H\x03\0@\x07\0";
+    let code = [[6, 1, 0, 0]];
+    let data = bytecode(&code, &[descriptor(0, 0, 0, 6, 0)], resources, &[1], 9);
+    let script = Script::read(data, &commands, Some(9)).unwrap();
+    let operand = &script.arguments(&script.instructions()[0])[0];
+    assert_eq!(operand.kind, ArgumentKind::Expression);
+    assert_eq!(script.argument_bytes(operand), Some(resources.as_slice()));
+    let data = bytecode(&code, &[descriptor(0, 0, 0, 7, 0)], resources, &[1], 9);
+    assert!(matches!(
+        Script::read(data, &commands, Some(9)),
+        Err(Error::Invalid { .. })
+    ));
 }
 
 #[test]

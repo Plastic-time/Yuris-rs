@@ -65,7 +65,7 @@ definition exists. The binary reader preserves both tag bytes.
 | Descriptor use | Evidence (481) |
 | --- | --- |
 | WORD, type 0 | Derived. Raw Shift-JIS text. Every byte and record boundary matched the reference text stream. |
-| Nonzero type and the observed type-0 INT, F_INT and F_STR declarations | Derived. The resource slice contains expression tokens. |
+| Nonzero type, and type 0 for every command not listed in another row | Derived. The resource slice contains expression tokens. YSCM gives no argument types for these commands. Observed type-0 users are INT, F_INT and F_STR in Erewhon, and S_INT (169) and S_STR (30) declarations in Maggot baits, whose operands decode without raw tokens. A type-0 descriptor of a command not seen yet is read as an expression and must fit the resource section. |
 | Type-0 IF, ELSE and LOOP | Derived. A nonzero size word is a destination instruction index. Size 0 means the branch has no destination: 4,841 of 6,752 IF and all 967 ELSE instructions in Erewhon carry one, and no LOOP does. Instruction 0 can never be a destination because every destination follows its branch. The offset word is a resource position. The validated index includes the corresponding LOOPEND for every observed LOOP descriptor. |
 | Type-0 RETURNCODE | Observed. The two words occur as metadata rather than a text or expression range. The reader keeps both words and the ID. Their complete semantics remain inferred. |
 
