@@ -160,6 +160,7 @@ pub(crate) fn draw_transition(
     layer: &Layer,
     source: &Bitmap,
     mask: &Bitmap,
+    byte_masks: bool,
     out: &mut Pixels,
     origin: (i64, i64),
     clip: Rect,
@@ -170,15 +171,23 @@ pub(crate) fn draw_transition(
     let weights = table(layer.transition.progress, layer.transition.precision)
         .map(|weight| (weight * i32::from(layer.opacity)) >> 8);
     let transparent = source.has_alpha();
+    let bytes = byte_masks && !transparent && layer.blend == Blend::Normal;
     for y in bounds.top..bounds.bottom {
         for x in bounds.left..bounds.right {
             let point = (x - origin.0, y - origin.1);
-            let weight = weights[usize::from(mask.pixel(point).unwrap()[2])];
+            let src = source.pixel(point).unwrap();
+            let level = mask.pixel(point).unwrap();
+            let dst = out.get_pixel_mut(x as u32, y as u32);
+            if bytes && dst[3] == 255 {
+                let offset = 3 * (x - bounds.left);
+                let row = 3 * (bounds.right - bounds.left);
+                blend_bytes(layer, &mut dst.0, src, level, offset, row - row % 4);
+                continue;
+            }
+            let weight = weights[usize::from(level[2])];
             if weight <= 1 {
                 continue;
             }
-            let src = source.pixel(point).unwrap();
-            let dst = out.get_pixel_mut(x as u32, y as u32);
             if dst[3] == 255 && layer.blend == Blend::Normal {
                 let coverage = weight * if transparent { i32::from(src[3]) } else { 256 };
                 for i in 0..3 {
@@ -191,6 +200,44 @@ pub(crate) fn draw_transition(
         }
     }
     Ok(())
+}
+
+// 247 walks the row as plain B, G, R bytes. At A=256 its MMX loop takes four
+// bytes at a time, up to `grouped`, and the byte loop takes the others.
+fn blend_bytes(
+    layer: &Layer,
+    dst: &mut [u8; 4],
+    src: [u8; 4],
+    mask: [u8; 4],
+    offset: i64,
+    grouped: i64,
+) {
+    let t = i32::from(layer.transition.progress);
+    let ta = i32::from(layer.transition.precision);
+    let base = (ta >> 1) * t + t - 128 * ta;
+    for (byte, i) in (offset..).zip([2, 1, 0]) {
+        let (d, s) = (i32::from(dst[i]), i32::from(src[i]));
+        if layer.opacity == 256 && byte < grouped {
+            // The two bases share one register pair, so a negative base
+            // borrows from the odd one.
+            let borrow = i32::from(base < 0 && byte % 2 == 1);
+            let level = i32::from(mask[i]) * (ta >> 1) + base - borrow;
+            let weight = level.clamp(0, 255) + 1;
+            dst[i] = (d + ((s * weight) >> 8) - ((d * weight) >> 8)) as u8;
+            continue;
+        }
+        let channel = if layer.opacity == 256 { i } else { 2 };
+        let weight = ((i32::from(mask[channel]) * ta) >> 1) + base;
+        if weight <= 1 {
+            continue;
+        }
+        let step = if layer.opacity == 256 {
+            d - s
+        } else {
+            (d - s) * i32::from(layer.opacity) / 256
+        };
+        dst[i] = (d - ((step * weight.min(256)) >> 8)) as u8;
+    }
 }
 
 /// Evaluates the two texture pixel shaders at corresponding texel centers.
@@ -661,6 +708,66 @@ mod tests {
         };
         let out = scene.frame("", (1, 1), [0, 0, 0, 255]).unwrap();
         assert_eq!(out.get_pixel(0, 0).0, [254, 254, 254, 255]);
+    }
+
+    #[test]
+    fn a_247_mask_weights_each_byte_of_the_row() {
+        let masked = |width: i64, source: [u8; 4], mask: [u8; 4], opacity, (t, ta)| {
+            let mut scene = Scene::default();
+            scene.byte_masks = true;
+            let layer = scene.get_mut("mask", 0, true).unwrap().unwrap();
+            layer.bitmap = Some(Bitmap::solid(width, 1, mask).unwrap());
+            layer.visible = false;
+            let layer = scene.get_mut("image", 0, true).unwrap().unwrap();
+            layer.bitmap = Some(Bitmap::solid(width, 1, source).unwrap());
+            layer.opacity = opacity;
+            layer.transition.mask = Some(("mask".to_owned(), 0));
+            layer.transition.progress = t;
+            layer.transition.precision = ta;
+            scene
+        };
+        let row = |scene: &Scene, width, clear| {
+            let pixels = scene.frame("", (width, 1), clear).unwrap();
+            pixels.pixels().map(|pixel| pixel.0).collect::<Vec<_>>()
+        };
+        let black = [0, 0, 0, 255];
+        let white = [255; 4];
+
+        // Both products round down before they are combined.
+        let scene = masked(4, [0, 3, 7, 255], [0; 4], 256, (128, 0));
+        assert_eq!(row(&scene, 4, [1, 1, 11, 255]), [[1, 2, 9, 255]; 4]);
+
+        // A negative base borrows from the odd bytes of every group of four.
+        // The bytes after the last group use the scalar weight.
+        let scene = masked(5, white, [248; 4], 256, (10, 128));
+        let (even, odd) = ([138, 137, 138, 255], [137, 138, 137, 255]);
+        let expected = [even, odd, even, odd, [138, 138, 138, 255]];
+        assert_eq!(row(&scene, 5, black), expected);
+
+        // Every mask channel weights its own byte, and a small weight keeps it.
+        let scene = masked(5, white, [248, 0, 250, 255], 256, (10, 128));
+        let expected = [
+            [138, 0, 255, 255],
+            [137, 0, 255, 255],
+            [138, 0, 255, 255],
+            [137, 0, 255, 255],
+            [138, 0, 255, 255],
+        ];
+        assert_eq!(row(&scene, 5, black), expected);
+
+        // A<256 takes one weight per pixel, from the blue byte.
+        let scene = masked(5, white, [0, 0, 248, 255], 128, (10, 128));
+        assert_eq!(row(&scene, 5, black), [[69, 69, 69, 255]; 5]);
+        let scene = masked(5, white, [0, 0, 250, 255], 128, (10, 128));
+        assert_eq!(row(&scene, 5, black), [[127, 127, 127, 255]; 5]);
+        let scene = masked(5, white, [255, 255, 0, 255], 128, (10, 128));
+        assert_eq!(row(&scene, 5, black), [black; 5]);
+
+        // The scalar bytes skip a weight of 1, and treat 256 and above as full.
+        let scene = masked(1, white, [0; 4], 256, (1, 0));
+        assert_eq!(row(&scene, 1, black), [black]);
+        let scene = masked(1, white, [250; 4], 256, (10, 128));
+        assert_eq!(row(&scene, 1, black), [white]);
     }
 
     #[test]

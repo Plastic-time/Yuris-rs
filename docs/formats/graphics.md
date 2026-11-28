@@ -181,12 +181,31 @@ Erewhon's lookup at `0x409128–0x409190` uses
 `clamp(((b * TA) >> 1) + (TA >> 1) * T - 128 * TA + T + 1, 0, 256)`.
 At `TA=256` the table is a hard cutoff at `b >= 256 - T`
 (`0x4092a9`). The table is multiplied by `A` and shifted right by 8.
+The same table is built at `0x41a72f–0x41a7ab` in 290 and
+`0x42318f–0x4231b5` in 500, and at `0x406497` in 555.
 The scalar normal path skips weights at most 1. It interpolates
 opaque RGB at `0x41d3a8` and multiplies by source alpha before the
 16-bit shift at `0x41d44c`. Neko-nin uses `0x40641c` and
 `0x4137f0`. The host's scalar opaque-destination path uses those rules.
 Other destination alpha and supported blend modes use the shared
 software compositor.
+
+**Observed and derived (247).** Four-leaf keeps 24-bit rows and a separate
+alpha plane. `0x42c923–0x42ca95` fills the row routines by `MODE` and
+`A>>8`. For a Normal layer without an alpha plane, each byte of the mask
+weights the byte at the same place in the row. With
+`base = (TA>>1)*T + T - 128*TA` the routine at `A=256` (`0x406b14`, whose
+pointer `0x491e60` holds the MMX loop `0x401cac` on an SSE processor) uses
+`w = clamp(m*(TA/2) + base, 0, 255) + 1` and writes
+`d + ((s*w)>>8) - ((d*w)>>8)`. It takes four bytes at a time. Two copies of
+`base` share one register pair (`0x401d06–0x401d1c`), so a negative base is
+one lower for the second and fourth byte. The bytes left over at the end of
+the row use `w = ((m*TA)>>1) + base`, skip `w <= 1` and write
+`d - (((d-s)*min(w,256))>>8)`. For `A<256`, `0x406b38` takes one weight per
+pixel from the blue byte and looks `(d-s)*A/256`, rounded toward zero, up in
+the table built at `0x4302cb–0x43032f`. **Open.** The alpha plane routines
+from `0x626e20` and the other modes are not reproduced. The host draws such
+a layer, and a masked layer set, with the later rules and reports a stub.
 
 **Observed (290, 481, 500 and 555).** `CG FILE="" SX=... SY=...` also
 creates the sized opaque bitmap in these builds. Erewhon allocates

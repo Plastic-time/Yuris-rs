@@ -4,7 +4,7 @@ use std::io;
 use encoding_rs::SHIFT_JIS;
 use yuris_core::vm::{Site, VisualCommand};
 use yuris_host::{
-    Bitmap, BitmapFade, Blend, FontCharset, Fonts, Pixels, Rect, Scene, Stacking, TextStyle,
+    Bitmap, BitmapFade, Blend, FontCharset, Fonts, Layer, Pixels, Rect, Scene, Stacking, TextStyle,
     dimensions,
 };
 
@@ -53,6 +53,7 @@ impl Graphics {
 
     pub fn script_version(&mut self, version: u32) {
         self.version = version;
+        self.scene.byte_masks = version == 247;
         self.scene.stacking = if matches!(version, 247 | 290) {
             Stacking::NewestBelow
         } else {
@@ -318,6 +319,17 @@ impl Graphics {
                 layer.clip.0 = clip[0].or(layer.clip.0);
                 layer.clip.1 = clip[1].or(layer.clip.1);
             }
+        }
+        if self.version == 247
+            && self
+                .scene
+                .get(name, number)
+                .is_some_and(|layer| uncovered_byte_mask(layer, name.ends_with('/')))
+        {
+            self.stub(
+                site,
+                "CG TID on a transparent, blended or grouped 247 layer",
+            );
         }
         if restack {
             self.scene.restack(name, number);
@@ -765,6 +777,16 @@ pub(in crate::run) fn id(raw: &[u8]) -> io::Result<String> {
     Ok(decoded.strip_prefix(":/w0/").unwrap_or(&decoded).to_owned())
 }
 
+// 247 draws these with row routines of their own. The host uses the later
+// versions' rules for them.
+fn uncovered_byte_mask(layer: &Layer, group: bool) -> bool {
+    layer.transition.mask.is_some()
+        && (1..256).contains(&layer.transition.progress)
+        && (group
+            || layer.blend != Blend::Normal
+            || layer.bitmap.as_ref().is_some_and(Bitmap::has_alpha))
+}
+
 fn transition_precision(value: i64, operand: &str) -> io::Result<u16> {
     if (0..=256).contains(&value) {
         Ok(value as u16)
@@ -813,4 +835,91 @@ fn rgb(color: i64) -> [u8; 3] {
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use yuris_core::vm::{VisualOperand, VisualResult};
+
+    const SITE: Site = Site {
+        script: 0,
+        offset: 0,
+        line: 0,
+        opcode: 0,
+    };
+
+    struct Bench {
+        graphics: Graphics,
+        assets: Assets,
+    }
+
+    impl Bench {
+        fn new(version: u32) -> Self {
+            let mut graphics = Graphics::new((64, 48), BTreeMap::new()).unwrap();
+            graphics.script_version(version);
+            let assets = Assets::new(&std::env::temp_dir()).unwrap();
+            Self { graphics, assets }
+        }
+
+        fn run(
+            &mut self,
+            name: &[u8],
+            text: &[(&str, &str)],
+            numbers: &[(&str, i64)],
+        ) -> io::Result<()> {
+            let text = text.iter().map(|(key, value)| {
+                VisualOperand::new(
+                    key.as_bytes(),
+                    VisualResult::Text(value.as_bytes().to_vec()),
+                )
+            });
+            let numbers = numbers.iter().map(|(key, value)| {
+                VisualOperand::new(key.as_bytes(), VisualResult::Integer(*value))
+            });
+            let command = VisualCommand {
+                name,
+                operands: text.chain(numbers).collect(),
+            };
+            self.graphics.command(SITE, &command, &mut self.assets)
+        }
+
+        fn cg(&mut self, text: &[(&str, &str)], numbers: &[(&str, i64)]) -> io::Result<()> {
+            self.run(b"CG", text, numbers)
+        }
+
+        fn stubs(&self) -> Vec<&str> {
+            self.graphics.stubs.keys().map(String::as_str).collect()
+        }
+
+        fn layer(&mut self, name: &str) -> &mut yuris_host::Layer {
+            self.graphics.scene.get_mut(name, 0, true).unwrap().unwrap()
+        }
+    }
+
+    #[test]
+    fn a_247_mask_on_a_layer_the_byte_rows_do_not_cover_is_reported() {
+        let report = |version, alpha, name: &str, mode, t| {
+            let mut bench = Bench::new(version);
+            bench.layer("mask").bitmap = Some(Bitmap::solid(2, 2, [9; 4]).unwrap());
+            bench.layer(name).bitmap = Some(Bitmap::solid(2, 2, [1, 2, 3, alpha]).unwrap());
+            let numbers = [("T", t), ("TA", 32), ("MODE", mode)];
+            bench
+                .cg(&[("ID", name), ("TID", "mask")], &numbers)
+                .unwrap();
+            bench
+                .stubs()
+                .iter()
+                .map(|name| name.to_string())
+                .collect::<Vec<_>>()
+        };
+        let stub = ["CG TID on a transparent, blended or grouped 247 layer"];
+        assert!(report(247, 255, "image", 0, 128).is_empty());
+        assert_eq!(report(247, 128, "image", 0, 128), stub);
+        assert_eq!(report(247, 255, "image", 1, 128), stub);
+        assert_eq!(report(247, 255, "set/", 0, 128), stub);
+        assert!(report(247, 128, "image", 0, 256).is_empty());
+        assert!(report(247, 128, "image", 0, 0).is_empty());
+        assert!(report(290, 128, "image", 0, 128).is_empty());
+    }
 }

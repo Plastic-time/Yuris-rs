@@ -1,6 +1,6 @@
 use super::native::Operands;
-use super::value::Value;
-use super::{Fault, Host, Program, State, destination_bytes};
+use super::value::{Bytes, Value};
+use super::{Fault, Host, Program, State, VisualResult, destination_bytes};
 
 /// The part of a graphical layer that headless scripts can query.
 #[derive(Default)]
@@ -31,7 +31,18 @@ pub struct VisualOperand<'a> {
     value: Option<Value<'a>>,
 }
 
-impl VisualOperand<'_> {
+impl<'a> VisualOperand<'a> {
+    pub fn new(name: &'a [u8], value: VisualResult) -> Self {
+        Self {
+            name,
+            assignment: 0,
+            value: Some(match value {
+                VisualResult::Integer(value) => Value::Integer(value),
+                VisualResult::Text(bytes) => Value::String(Bytes::Owned(bytes.into())),
+            }),
+        }
+    }
+
     pub fn integer(&self) -> Option<i64> {
         self.value.as_ref()?.int().ok()
     }

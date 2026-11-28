@@ -40,7 +40,7 @@ impl Bitmap {
         })
     }
 
-    pub(crate) fn has_alpha(&self) -> bool {
+    pub fn has_alpha(&self) -> bool {
         match self {
             Self::Solid { color, .. } => color[3] != 255,
             Self::Image { pixels, alpha } => *alpha || pixels.pixels().any(|pixel| pixel[3] != 255),
@@ -204,6 +204,8 @@ pub struct Scene {
     layers: BTreeMap<(String, i64), Layer>,
     order: u64,
     pub stacking: Stacking,
+    /// 247 evaluates masked layers per byte of its 24-bit rows.
+    pub byte_masks: bool,
 }
 
 impl Scene {
@@ -404,7 +406,7 @@ fn draw_layer(
             return draw_texture(layer, bitmap, None, Some(other), out, origin, bounds);
         }
     } else if let Some(mask) = mask.filter(|_| transition.progress < 256) {
-        return draw_transition(layer, bitmap, mask, out, origin, bounds);
+        return draw_transition(layer, bitmap, mask, scene.byte_masks, out, origin, bounds);
     }
     bitmap.draw(out, origin, bounds, layer.opacity, layer.blend);
     Ok(())
