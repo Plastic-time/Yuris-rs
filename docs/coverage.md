@@ -26,7 +26,7 @@ Measured or read at commit `1d718f6`. Rows are ordered by how much of the game t
 | 5 | No movies. | samples that use `MOVIE` or `YMV` | `MOVIE`, `YMV` and their queries | Read | M4 |
 | 6 | Saving and loading do nothing. `LOAD` with `LET` stores 0 in its destination, including array destinations (euphoria `yst00011:0x30`, `0x44`, `0x48`). | all samples that use them | `run.rs` `effect()` | Read. A zero-byte save file changes the fraternite `line:3` frame. No genuine save file has been tried. | M5 |
 | 7 | Menus, configuration and file operations do nothing. | samples that use them | `MENU`, `MENUINFO`, `FILEACT` | Read | M5 |
-| 8 | Expressions that use `@10` see 0 (45 references, every sample has one). The uses look like pi (sacrifice `yst00027:0x184`, `*@10*180/`). The meaning is inferred and needs native evidence. | all nine | engine slot 10 is not supplied | Read | M3 |
+| 8 | Expressions that use `@10` see 0 (57 references, every sample has one). The uses look like pi (sacrifice `yst00027:0x184`, `*@10*180/`). The meaning is inferred and needs native evidence. | all nine | engine slot 10 is not supplied | Read | M3 |
 | 9 | Colour filters, blur, mosaic, gradation and rotation are not drawn. | see the appendix | `CGACT` operands marked SKIP | Read | M3 |
 | 10 | Textured layers ignore scale and transform operands. `CG TEX` is accepted and then ignored in 500, with no report. | see the appendix | `CG` `TSX`, `TSY`, `FRX` and others; `graphics.rs` applies `TEX` only for 481 and 555 | Read | M3 |
 | 11 | Story text may lack its outline or shadow. | unknown | `FONT BNO` is skipped | Unchecked | M3 |
