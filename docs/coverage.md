@@ -29,11 +29,11 @@ Measured or read at commit `1d718f6`. Rows are ordered by how much of the game t
 | 8 | Expressions that use `@10` see 0 (57 references, every sample has one). The uses look like pi (sacrifice `yst00027:0x184`, `*@10*180/`). The meaning is inferred and needs native evidence. | all nine | engine slot 10 is not supplied | Read | M3 |
 | 9 | Colour filters, blur, mosaic, gradation and rotation are not drawn. | see the appendix | `CGACT` operands marked SKIP | Read | M3 |
 | 10 | Textured layers ignore scale and transform operands. `CG TEX` is accepted and then ignored in 500, with no report. | see the appendix | `CG` `TSX`, `TSY`, `FRX` and others; `graphics.rs` applies `TEX` only for 481 and 555 | Read | M3 |
-| 11 | Story text may lack its outline or shadow. | unknown | `FONT BNO` is skipped | Unchecked | M3 |
+| 11 | Story text has no outline or shadow and is hard to read over pictures (seen in maggot and fraternite at `line:30` once row 1 is fixed; eroge is hard to read too and reaches none of these stubs, so its cause is unknown). | the six 481 and 555 samples, eroge | `CGACT TEXT SET`, `CGACT BLUR5` and `FONT BNO` are skipped (maggot to `line:30`: 4794, 1598 and 15990 times) | Seen. That these three draw the outline is inferred from the scripts. | M3 |
 | 12 | Ruby is not drawn. | unknown | `WORD` inline controls are not inventoried | Read | M3 |
 | 13 | Random choices follow one fixed sequence on every start. | samples that use `MATH RND` | `vm.rs` sets the generator state to 1 | Read | M3 |
 | 14 | Cost after row 1 is fixed. The `line:30` render takes 17.0 s instead of 4.8 s in fraternite. | fraternite, others less | software compositing | Measured once | M3 |
-| 15 | `yuris render` never prints the stub list, so row 1 left no trace in its output. | tool | `run.rs`, `Display::Capture` returns first | Seen | M3 |
+| 15 | `yuris render` prints the graphics stubs and leaves out the VM stubs such as `MATH3D`, so row 1 left no trace in its output. | tool | `run.rs`, `Display::Capture` returns before `host.stubs` is printed | Seen | M3 |
 
 The next sections are the appendix. They count scripts and say nothing about what reaches the screen.
 
