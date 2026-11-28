@@ -203,14 +203,30 @@ argument decoder accepts 0 and 1, and either supplied value selects
 the operation. `TRANSITION` uses
 `ID` and `ID2` as sources and writes into `ID3`. The call
 `0x42dbac → 0x43b36c` uses `min(255, SET)+1` as the second source
-weight out of 256. The host accepts `SET=-1` for a zero weight. The scalar pixel path at `0x4030ce` interpolates the
-four bytes with a signed shift. `TRANSITION2` uses `ID3` as a blue
+weight out of 256. The host accepts `SET=-1` for a zero weight. The row routine
+interpolates the four bytes with a signed shift. Its midpoint is the
+exception described below. `TRANSITION2` uses `ID3` as a blue
 mask and writes into `ID4` (`0x42dc30 → 0x43b53c`). It uses
 `256-min(255, SET)` for the reverse progress and `SET2` for the
 lookup precision. The two endpoints copy a source. In between,
 `0x43b8c6–0x43b983` writes `b - (((b-a)*w) >> 8)`, including alpha.
 `X/Y` set the destination origin. The following dispatch slot at
 `0x42dc50` is `XOR`.
+
+**Observed (290, 481, 500 and 555).** The start-up code fills a pointer
+with one of several row routines, by CPU tier. In 481 the pointer is
+`0x5d34a0`. Tier 1 stores `0x402fe0` at `0x40362a`. Tiers 2 and 3 store
+`0x402d7c` at `0x403737` and `0x403844`. `0x43b4de` calls it once per
+row with four bytes per pixel. The routine takes eight bytes at a time,
+and the remaining bytes go through the byte loop at `0x402fae`. Below
+and above weight 128 the eight-byte loops multiply with `PMULHW`.
+**Derived.** Those two loops equal the byte loop for every input.
+**Observed.** At weight 128 (`SET=127`) the tier 2 and 3 routine
+averages with `PAVGB`, which rounds up: `0x402c49` in 290, `0x402efd`
+in 481 and 555, and `0x402ba5` in 500. The byte loop rounds down, so an
+odd last pixel differs from the others. Tier 1 adds two halved values
+at `0x40317a`. The host follows tiers 2 and 3. The 247 command
+table has no `TRANSITION` operand.
 
 **Observed and derived (481 and 555).** For plain `TRANSITION`, the
 native routine clips the first source rectangle against the existing

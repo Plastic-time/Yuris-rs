@@ -108,6 +108,9 @@ impl Bitmap {
             BitmapFade::Crossfade(level) => i32::from(level.clamp(-1, 255)) + 1,
             BitmapFade::Masked { .. } => 0,
         };
+        // The row routine takes eight bytes at a time. At the midpoint its SSE
+        // build averages them with PAVGB, which rounds up.
+        let paired = area.right - (area.right - area.left) % 2;
         let target = self.pixels_mut()?;
         for y in area.top..area.bottom {
             for x in area.left..area.right {
@@ -124,6 +127,8 @@ impl Bitmap {
                             (b - (((b - i32::from(a[i])) * weight) >> 8)) as u8
                         })
                     }
+                } else if alpha == 128 && x < paired {
+                    std::array::from_fn(|i| ((u16::from(a[i]) + u16::from(b[i]) + 1) >> 1) as u8)
                 } else {
                     std::array::from_fn(|i| {
                         let a = i32::from(a[i]);
@@ -335,6 +340,24 @@ mod tests {
         dest.apply_fade(&first, &second, (0, 0), BitmapFade::Crossfade(255))
             .unwrap();
         assert_eq!(dest.pixel((1, 1)), Some([1, 80, 120, 255]));
+    }
+
+    #[test]
+    fn cgact_crossfade_rounds_up_at_the_midpoint_for_whole_pixel_pairs() {
+        let first = Bitmap::solid(3, 2, [0, 1, 4, 254]).unwrap();
+        let second = Bitmap::solid(3, 2, [1, 4, 9, 255]).unwrap();
+        let mut dest = Bitmap::solid(3, 2, [7; 4]).unwrap();
+        let mut fade = |level| {
+            dest.apply_fade(&first, &second, (0, 0), BitmapFade::Crossfade(level))
+                .unwrap();
+            [0, 1, 2].map(|x| dest.pixel((x, 1)).unwrap())
+        };
+        // SET=127: PAVGB covers pixels 0 and 1, the byte loop the odd one.
+        let (pair, odd) = ([1, 3, 7, 255], [0, 2, 6, 254]);
+        assert_eq!(fade(127), [pair, pair, odd]);
+        // SET=126 and SET=128 floor every pixel.
+        assert_eq!(fade(126), [[0, 2, 6, 254]; 3]);
+        assert_eq!(fade(128), [[0, 2, 6, 254]; 3]);
     }
 
     #[test]
