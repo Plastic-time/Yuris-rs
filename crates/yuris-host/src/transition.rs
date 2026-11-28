@@ -58,13 +58,14 @@ impl Bitmap {
 
     /// Composes the source bitmaps into the existing destination at X/Y.
     /// Pixels outside the clipped destination rectangle keep their value.
+    /// Returns whether every pixel read lies inside its bitmap.
     pub fn apply_fade(
         &mut self,
         first: &Self,
         second: &Self,
         origin: (i64, i64),
         fade: BitmapFade<'_>,
-    ) -> io::Result<()> {
+    ) -> io::Result<bool> {
         let (width, height) = first.size();
         let (target_width, target_height) = self.size();
         let area = Rect::new(origin.0, origin.1, width, height).intersect(Rect::new(
@@ -74,73 +75,85 @@ impl Bitmap {
             target_height,
         ));
         if area.left >= area.right || area.top >= area.bottom {
-            return Ok(());
+            return Ok(true);
         }
-        let masked = match fade {
-            BitmapFade::Crossfade(_) => {
-                // The engine clips the first source to the destination, then
-                // uses each source's own stride for the resulting rectangle.
-                let (width, height) = second.size();
-                if area.right - origin.0 > width || area.bottom - origin.1 > height {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "CGACT TRANSITION second source does not cover the clipped rectangle",
-                    ));
-                }
-                None
-            }
+        let mix = match fade {
+            BitmapFade::Crossfade(level) => Mix::Even(i32::from(level.clamp(-1, 255)) + 1),
+            BitmapFade::Masked { level: 0, .. } => Mix::First,
+            BitmapFade::Masked { level: 255, .. } => Mix::Second,
             BitmapFade::Masked {
                 mask,
                 level,
                 precision,
-            } => {
-                same_size(first, second, "CGACT transition inputs")?;
-                same_size(first, mask, "CGACT TRANSITION2 mask")?;
-                let weights = match level {
-                    0 => [256; 256],
-                    255 => [0; 256],
-                    _ => table(256 - u16::from(level), precision),
-                };
-                Some((mask, weights))
-            }
-        };
-        let alpha = match fade {
-            BitmapFade::Crossfade(level) => i32::from(level.clamp(-1, 255)) + 1,
-            BitmapFade::Masked { .. } => 0,
+            } => Mix::Masked(mask, Box::new(table(256 - u16::from(level), precision))),
         };
         // The row routine takes eight bytes at a time. At the midpoint its SSE
         // build averages them with PAVGB, which rounds up.
         let paired = area.right - (area.right - area.left) % 2;
+        let mut covered = true;
         let target = self.pixels_mut()?;
         for y in area.top..area.bottom {
             for x in area.left..area.right {
                 let point = (x - origin.0, y - origin.1);
                 let a = first.pixel(point).unwrap();
-                let b = second.pixel(point).unwrap();
-                let result = if let Some((mask, weights)) = &masked {
-                    let weight = weights[usize::from(mask.pixel(point).unwrap()[2])];
-                    if weight <= 1 {
-                        b
-                    } else {
-                        std::array::from_fn(|i| {
-                            let b = i32::from(b[i]);
-                            (b - (((b - i32::from(a[i])) * weight) >> 8)) as u8
+                let b = linear(second, point);
+                let result = match &mix {
+                    Mix::First => Some(a),
+                    Mix::Second => b,
+                    Mix::Even(128) if x < paired => b.map(|b| average(a, b)),
+                    Mix::Even(weight) => b.map(|b| interpolate(a, b, *weight)),
+                    Mix::Masked(mask, weights) => {
+                        b.zip(linear(mask, point)).map(|(b, [_, _, blue, _])| {
+                            match weights[usize::from(blue)] {
+                                ..=1 => b,
+                                weight => retreat(b, a, weight),
+                            }
                         })
                     }
-                } else if alpha == 128 && x < paired {
-                    std::array::from_fn(|i| ((u16::from(a[i]) + u16::from(b[i]) + 1) >> 1) as u8)
-                } else {
-                    std::array::from_fn(|i| {
-                        let a = i32::from(a[i]);
-                        (a + (((i32::from(b[i]) - a) * alpha) >> 8)) as u8
-                    })
                 };
-                target.put_pixel(x as u32, y as u32, Pixel(result));
+                match result {
+                    Some(pixel) => target.put_pixel(x as u32, y as u32, Pixel(pixel)),
+                    None => covered = false,
+                }
             }
         }
         self.mark_alpha();
-        Ok(())
+        Ok(covered)
     }
+}
+
+enum Mix<'a> {
+    First,
+    Second,
+    Even(i32),
+    Masked(&'a Bitmap, Box<[i32; 256]>),
+}
+
+fn interpolate(from: [u8; 4], to: [u8; 4], weight: i32) -> [u8; 4] {
+    std::array::from_fn(|i| {
+        let start = i32::from(from[i]);
+        (start + (((i32::from(to[i]) - start) * weight) >> 8)) as u8
+    })
+}
+
+// TRANSITION2 subtracts the shifted difference, so it rounds the other way.
+fn retreat(from: [u8; 4], to: [u8; 4], weight: i32) -> [u8; 4] {
+    std::array::from_fn(|i| {
+        let start = i32::from(from[i]);
+        (start - (((start - i32::from(to[i])) * weight) >> 8)) as u8
+    })
+}
+
+fn average(a: [u8; 4], b: [u8; 4]) -> [u8; 4] {
+    std::array::from_fn(|i| ((u16::from(a[i]) + u16::from(b[i]) + 1) >> 1) as u8)
+}
+
+// The engine finds a row from the bitmap's own width and reads on from there,
+// so a narrow bitmap continues into its next row.
+fn linear(bitmap: &Bitmap, (x, y): (i64, i64)) -> Option<[u8; 4]> {
+    let (width, _) = bitmap.size();
+    let index = y.checked_mul(width)?.checked_add(x)?;
+    bitmap.pixel((index.checked_rem(width)?, index / width))
 }
 
 pub(crate) fn draw_transition(
@@ -372,20 +385,62 @@ mod tests {
     }
 
     #[test]
-    fn cgact_crossfade_checks_only_the_second_source_pixels_it_reads() {
+    fn cgact_sources_continue_into_their_next_row_and_stop_at_their_end() {
+        // Rows are found from each bitmap's own width, and no size is checked.
+        // A 2x3 source read as 3x2 gives its pixels 0-2 and then 2-4.
+        let narrow = Bitmap::from(Pixels::from_fn(2, 3, |x, y| {
+            Pixel([(10 * (x + 2 * y)) as u8; 4])
+        }));
         let first = Bitmap::solid(3, 2, [0; 4]).unwrap();
-        let second = Bitmap::solid(2, 2, [42; 4]).unwrap();
-        let mut clipped = Bitmap::solid(2, 2, [7; 4]).unwrap();
-        clipped
-            .apply_fade(&first, &second, (0, 0), BitmapFade::Crossfade(255))
-            .unwrap();
-        assert_eq!(clipped.pixel((1, 1)), Some([42; 4]));
+        let fades = [
+            BitmapFade::Crossfade(255),
+            BitmapFade::Masked {
+                mask: &first,
+                level: 255,
+                precision: 0,
+            },
+        ];
+        for fade in fades {
+            let mut dest = Bitmap::solid(3, 2, [7; 4]).unwrap();
+            assert!(dest.apply_fade(&first, &narrow, (0, 0), fade).unwrap());
+            for (index, value) in [0, 10, 20, 20, 30, 40].into_iter().enumerate() {
+                let point = (index as i64 % 3, index as i64 / 3);
+                assert_eq!(dest.pixel(point), Some([value; 4]), "{point:?}");
+            }
+        }
+
+        // The mask is found the same way.
+        let mask = Bitmap::from(Pixels::from_fn(2, 3, |x, y| {
+            Pixel([0, 0, if x + 2 * y == 2 { 255 } else { 0 }, 255])
+        }));
+        let second = Bitmap::solid(3, 2, [90; 4]).unwrap();
         let mut dest = Bitmap::solid(3, 2, [7; 4]).unwrap();
-        assert!(
-            dest.apply_fade(&first, &second, (0, 0), BitmapFade::Crossfade(255))
-                .is_err()
-        );
-        assert_eq!(dest.pixel((1, 1)), Some([7; 4]));
+        let fade = BitmapFade::Masked {
+            mask: &mask,
+            level: 128,
+            precision: 256,
+        };
+        assert!(dest.apply_fade(&first, &second, (0, 0), fade).unwrap());
+        for (index, value) in [90, 90, 0, 0, 90, 90].into_iter().enumerate() {
+            let point = (index as i64 % 3, index as i64 / 3);
+            assert_eq!(dest.pixel(point), Some([value; 4]), "{point:?}");
+        }
+
+        // Past the last pixel there is nothing to read. Those destination
+        // pixels stay, and the caller learns about it.
+        let short = Bitmap::solid(2, 2, [42; 4]).unwrap();
+        let mut dest = Bitmap::solid(3, 2, [7; 4]).unwrap();
+        let fade = BitmapFade::Crossfade(255);
+        assert!(!dest.apply_fade(&first, &short, (0, 0), fade).unwrap());
+        assert_eq!(dest.pixel((0, 1)), Some([42; 4]));
+        assert_eq!(dest.pixel((1, 1)), Some([42; 4]));
+        assert_eq!(dest.pixel((2, 1)), Some([7; 4]));
+
+        // Only the clipped rectangle counts.
+        let mut dest = Bitmap::solid(2, 2, [7; 4]).unwrap();
+        let fade = BitmapFade::Crossfade(255);
+        assert!(dest.apply_fade(&first, &short, (0, 0), fade).unwrap());
+        assert_eq!(dest.pixel((1, 1)), Some([42; 4]));
     }
 
     #[test]

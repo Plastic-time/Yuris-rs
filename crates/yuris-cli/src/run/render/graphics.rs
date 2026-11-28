@@ -377,7 +377,9 @@ impl Graphics {
             int(cmd, b"X").unwrap_or_default(),
             int(cmd, b"Y").unwrap_or_default(),
         );
-        result.apply_fade(&first, &second, origin, fade)?;
+        if !result.apply_fade(&first, &second, origin, fade)? {
+            self.stub(site, "CGACT TRANSITION reads past the end of a source");
+        }
         if let Some(layer) = self.scene.get_mut(&destination.0, destination.1, false)? {
             layer.bitmap = Some(result);
         }

@@ -234,11 +234,16 @@ destination. It then reads each source row using that bitmap's own
 stride. 481 uses `0x43b36c`. Drapri 555 dispatches at
 `0x427ef1–0x427f3f` to `0x439ab8`. The clip helper at `0x406560` is
 called at `0x439b48`, and the row offsets are computed separately at
-`0x439c00–0x439c2a`. The host requires the second source to cover the
-clipped rectangle. This accepts Drapri's `yst00172:0x338`, where
+`0x439c00–0x439c2a`. This accepts Drapri's `yst00172:0x338`, where
 the first source is 2075×2923 and the second source and destination
-are 2076×2923. The last destination column stays outside the operation.
-`TRANSITION2` retains its existing bounds checks. REA evidence for
+are 2076×2923. The last destination column stays outside the operation. **Observed (481).** `TRANSITION2` finds its rows the same
+way for both sources and the mask, at `0x43b736–0x43b77a`. At `SET=0` it
+copies only the first source (`0x43b7ea`) and at `SET=255` only the
+second (`0x43b627`). Neither handler compares the second source or the
+mask with the rectangle. A narrower bitmap therefore continues into its
+next row. **Unknown.** Past its last pixel the original reads whatever
+memory follows. The host leaves those destination pixels alone and
+reports a stub. REA evidence for
 555 is `ev_ccdd1e6a979138b602b932207cebbb937d1d30b3ed9d5a8f8ff6c293bce94cf8`
 and `ev_31065c957d2a6389418fc66f706711132aacfdb247d30decba21dbb2240b0c8d`.
 
