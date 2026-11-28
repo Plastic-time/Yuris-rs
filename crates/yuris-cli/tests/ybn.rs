@@ -1101,6 +1101,70 @@ fn word_buffers_are_visible_to_the_renderer_before_the_producer_resumes() {
     assert_eq!(success(result), "a\nあ\nrendered\ncleared\n");
 }
 
+/// Prints `a`, runs `TEXT CLEAR=1` (with a `LET` result when `result`
+/// is set), then prints `cleared` if `$57` reads empty.
+fn text_clear(result: bool) -> std::process::Output {
+    let folder = Temp::new();
+    let table = b"WORD\0\x01\0\x03\0TEXT\0\x02CLEAR\0\0\0LET\0\0\0IF\0\0IFEND\0\0END\0\0";
+    let code = [
+        [0, 1],
+        [1, 1 + u8::from(result)],
+        [2, 3],
+        [0, 1],
+        [3, 0],
+        [4, 0],
+    ];
+    let mut data = Vec::new();
+    let mut args = Vec::new();
+    let mut operand = |id, kind, value: &[u8]| {
+        args.push((id, kind, value.len() as u32, data.len() as u32));
+        data.extend(value);
+    };
+    operand(0, 0, b"a");
+    operand(0, 1, b"B\x01\0\x01");
+    if result {
+        operand(1, 1, b"H\x03\0@\0\0");
+    }
+    operand(0, 1, b"H\x03\0$\x39\0M\x02\0\"\"=\0\0");
+    operand(0, 0, b"");
+    operand(0, 0, b"");
+    operand(0, 0, b"cleared");
+    let end = args.len() - 2;
+    let (_, positions) = inline_script(247, &code, args.iter().copied(), &data);
+    args[end].2 = positions[4];
+    let (script, _) = inline_script(247, &code, args, &data);
+    run_bundle(
+        &folder.0,
+        247,
+        5,
+        table,
+        &[("SYSTEM_START", 0)],
+        &[0, 0],
+        script,
+    );
+    Command::new(env!("CARGO_BIN_EXE_yuris"))
+        .arg("run")
+        .arg(&folder.0)
+        .output()
+        .unwrap()
+}
+
+#[test]
+fn text_clear_empties_the_word_buffer() {
+    assert_eq!(success(text_clear(false)), "a\ncleared\n");
+}
+
+#[test]
+fn text_clear_still_refuses_a_result_it_cannot_produce() {
+    let output = text_clear(true);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("TEXT: unsupported command or operands"),
+        "{stderr}"
+    );
+}
+
 /// Runs a legacy text menu whose `es.SEL.A` label sits at instruction
 /// `setter`. At 10 it is the flag LET; at 13 it is a bare RETURN.
 fn legacy_choice(setter: usize) -> std::process::Output {

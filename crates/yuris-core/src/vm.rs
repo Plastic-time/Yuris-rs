@@ -454,20 +454,6 @@ impl<'a> Program<'a> {
                     };
                     pc = next;
                 }
-                b"TEXT"
-                    if state.layout.word_text.is_some()
-                        && named_argument(command, args, b"CLEAR").is_some() =>
-                {
-                    let input = Operands {
-                        script,
-                        id: pc.script,
-                        command,
-                        args,
-                    };
-                    if input.int(self, &state, b"CLEAR", 0).map_err(at)? == 1 {
-                        state.word_buffer.clear();
-                    }
-                }
                 b"_" => {
                     let [arg] = args else {
                         return Err(at(Fault::Invalid("text expression operands")));
@@ -953,6 +939,15 @@ impl<'a> Program<'a> {
                         command,
                         args,
                     };
+                    // TEXT CLEAR=1 empties the 247 WORD buffer. The command
+                    // still goes to the host, which owns its other operands.
+                    if command.name == b"TEXT"
+                        && state.layout.word_text.is_some()
+                        && input.argument(b"CLEAR").is_some()
+                        && input.int(self, &state, b"CLEAR", 0).map_err(at)? == 1
+                    {
+                        state.word_buffer.clear();
+                    }
                     if matches!(command.name, b"CG" | b"CGACT" | b"CGEND" | b"CGINFO")
                         && layer::graphics(self, &mut state, &input, host).map_err(at)?
                     {
