@@ -217,7 +217,9 @@ handle textured layers. In Erewhon `TEX=1` marks such a layer at
 `0x4140bb–0x414188`, and `CG F` writes crossfade progress at
 `0x42ae61`. The mask shader reads its red sample and scales source
 alpha by `A/256 × saturate(T × (TA+2)/512 − TA × red/2)` for
-normalized red. The other shader mixes both RGBA samples with `F/256`
+normalized red. A resolved mask with `TA>0` takes priority at both
+endpoints. An unresolved texture reference leaves the ordinary draw
+available. The other shader mixes both RGBA samples with `F/256`
 and modulates the result alpha. The parameter writes are at
 `0x416f52–0x417029` and `0x416e10–0x416e8e`. The host evaluates
 these equations on the CPU for explicit textured layers with aligned

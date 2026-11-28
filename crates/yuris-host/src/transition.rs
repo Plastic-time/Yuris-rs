@@ -31,7 +31,7 @@ impl Default for Transition {
 
 impl Transition {
     pub(crate) fn hidden(&self) -> bool {
-        self.mask.is_some() && self.progress == 0
+        !self.texture.enabled && self.mask.is_some() && self.progress == 0
     }
 }
 
@@ -287,6 +287,13 @@ mod tests {
             .unwrap()
             .unwrap()
             .transition
+            .progress = 256;
+        assert_eq!(pixel(&scene), [200, 60, 100, 100]);
+        scene
+            .get_mut("image", 0, false)
+            .unwrap()
+            .unwrap()
+            .transition
             .mask = None;
         assert_eq!(pixel(&scene), [120, 80, 128, 96]);
         scene
@@ -297,6 +304,11 @@ mod tests {
             .texture
             .progress = 256;
         assert_eq!(pixel(&scene), [40, 100, 156, 92]);
+        scene.remove("other", None);
+        let image = scene.get_mut("image", 0, false).unwrap().unwrap();
+        image.transition.mask = Some(("missing mask".to_owned(), 0));
+        image.transition.progress = 0;
+        assert_eq!(pixel(&scene), [200, 60, 100, 100]);
     }
 
     #[test]

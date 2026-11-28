@@ -370,7 +370,6 @@ fn draw_layer(
     let mask = transition
         .mask
         .as_ref()
-        .filter(|_| transition.progress < 256)
         .and_then(|(name, number)| scene.get(name, *number))
         .and_then(|layer| layer.bitmap.as_ref());
     if transition.texture.enabled {
@@ -380,23 +379,17 @@ fn draw_layer(
         if let Some((name, number)) = &transition.texture.target
             && transition.texture.progress > 0
         {
-            let other = scene
+            if let Some(other) = scene
                 .get(name, *number)
                 .and_then(|layer| layer.bitmap.as_ref())
-                .ok_or_else(|| {
-                    io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("CG FID needs a bitmap at {name:?}, NO={number}"),
-                    )
-                })?;
-            return draw_texture(layer, bitmap, None, Some(other), out, origin, bounds);
+            {
+                return draw_texture(layer, bitmap, None, Some(other), out, origin, bounds);
+            }
         }
+    } else if let Some(mask) = mask.filter(|_| transition.progress < 256) {
+        return draw_transition(layer, bitmap, mask, out, origin, bounds);
     }
-    if let Some(mask) = mask {
-        draw_transition(layer, bitmap, mask, out, origin, bounds)?;
-    } else {
-        bitmap.draw(out, origin, bounds, layer.opacity, layer.blend);
-    }
+    bitmap.draw(out, origin, bounds, layer.opacity, layer.blend);
     Ok(())
 }
 
@@ -445,7 +438,12 @@ impl GroupDraw<'_> {
                     continue;
                 }
                 let effect = &member.transition;
-                let varying_mask = effect.mask.is_some() && effect.progress < 256;
+                let varying_mask = effect.mask.is_some()
+                    && if effect.texture.enabled {
+                        effect.precision > 0
+                    } else {
+                        effect.progress < 256
+                    };
                 let varying_texture = effect.texture.enabled
                     && effect.texture.target.is_some()
                     && effect.texture.progress > 0;
