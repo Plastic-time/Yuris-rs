@@ -155,6 +155,8 @@ pub enum Stop {
     End,
     LineLimit,
     Choice,
+    /// The host asked to stop at this click wait (see [`Host::stop_at_click`]).
+    ClickWait,
 }
 
 #[derive(Debug)]
@@ -727,7 +729,7 @@ impl<'a> Program<'a> {
                             *checkpoint == wait && task.get() == state.current.name.get()
                         })
                     {
-                        return Ok(Stop::LineLimit);
+                        return Ok(Stop::ClickWait);
                     }
                     let action = if presentation_wait.is_some() {
                         Input::None
@@ -772,7 +774,7 @@ impl<'a> Program<'a> {
                     {
                         if host.stop_at_click() {
                             if !advance.pending_presentation {
-                                return Ok(Stop::LineLimit);
+                                return Ok(Stop::ClickWait);
                             }
                             // The text task has queued the window state. Let
                             // the scene loop apply it before taking the frame.
@@ -788,7 +790,7 @@ impl<'a> Program<'a> {
                     let request_button =
                         presentation_wait.is_none() && interaction.requests_button(wait);
                     if request_button && host.stop_at_click() {
-                        return Ok(Stop::LineLimit);
+                        return Ok(Stop::ClickWait);
                     }
                     let input = Operands {
                         script,

@@ -154,6 +154,7 @@ fn execute(
         Stop::End => "END",
         Stop::LineLimit => "line limit",
         Stop::Choice => "choice awaiting input",
+        Stop::ClickWait => "click wait",
     };
     writeln!(host.stderr, "stopped: {reason}")?;
     Ok(())

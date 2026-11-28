@@ -177,11 +177,17 @@ impl Capture {
     }
 
     pub(super) fn finish(mut self, stop: Stop) -> Result<()> {
-        if !(matches!(self.options.target, Target::Title) && self.reached_title
-            || self.line_ready())
-        {
+        let reached = match self.options.target {
+            Target::Title => self.reached_title && stop == Stop::Choice,
+            Target::Line(_) => self.line_ready() && stop == Stop::ClickWait,
+        };
+        if !reached {
+            let wait = match self.options.target {
+                Target::Title => "the title menu",
+                Target::Line(_) => "a click wait",
+            };
             return Err(format!(
-                "render target was not reached ({stop:?}, {} dialogue records)",
+                "render target was not reached at {wait} ({stop:?}, {} dialogue records)",
                 self.words
             )
             .into());

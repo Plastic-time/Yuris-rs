@@ -153,6 +153,20 @@ fn run_bundle(
     variables: &[u8],
     script: Vec<u8>,
 ) {
+    let members = bundle(version, command_count, table, entries, variables, script);
+    let pac = folder.join("pac");
+    fs::create_dir(&pac).unwrap();
+    write_archive(&pac.join("bn.ypf"), &members);
+}
+
+fn bundle(
+    version: u32,
+    command_count: u32,
+    table: &[u8],
+    entries: &[(&str, u32)],
+    variables: &[u8],
+    script: Vec<u8>,
+) -> Vec<(&'static str, Vec<u8>)> {
     let header = |magic: &[u8; 4]| [*magic, version.to_le_bytes()].concat();
     let mut commands = header(b"YSCM");
     commands.extend(command_count.to_le_bytes());
@@ -170,17 +184,12 @@ fn run_bundle(
     }
     let mut vars = header(b"YSVR");
     vars.extend(variables);
-    let pac = folder.join("pac");
-    fs::create_dir(&pac).unwrap();
-    write_archive(
-        &pac.join("bn.ypf"),
-        &[
-            ("ysc.ybn", commands),
-            ("ysl.ybn", labels),
-            ("ysv.ybn", vars),
-            ("yst00001.ybn", script),
-        ],
-    );
+    vec![
+        ("ysc.ybn", commands),
+        ("ysl.ybn", labels),
+        ("ysv.ybn", vars),
+        ("yst00001.ybn", script),
+    ]
 }
 
 fn members() -> [(&'static str, Vec<u8>); 5] {
@@ -1370,4 +1379,47 @@ fn click_wait_sees_one_press_and_a_release_without_periodic_presses() {
         .output()
         .unwrap();
     assert_eq!(success(output), "pressed\nreleased\n");
+}
+
+/// A 64x48 window in the version 247 configuration layout.
+fn config_247() -> Vec<u8> {
+    let mut config = b"YSCF".to_vec();
+    config.extend(247u32.to_le_bytes());
+    config.resize(20, 0);
+    config.extend(64u32.to_le_bytes());
+    config.extend(48u32.to_le_bytes());
+    config.resize(48, 0);
+    config.extend([0, 0]);
+    config
+}
+
+#[test]
+fn render_refuses_a_line_target_that_never_reaches_a_click_wait() {
+    let folder = Temp::new();
+    let table = b"WORD\0\x01\0\x03\0END\0\0";
+    let code = [[0, 1], [0, 1], [1, 0]];
+    let mut data = Vec::new();
+    let mut args = Vec::new();
+    for text in [b"a".as_slice(), b"b"] {
+        args.push((0, 0, text.len() as u32, data.len() as u32));
+        data.extend(text);
+    }
+    let (script, _) = inline_script(247, &code, args, &data);
+    let mut members = bundle(247, 2, table, &[("SYSTEM_START", 0)], &[0, 0], script);
+    members.push(("yscfg.ybn", config_247()));
+    let pac = folder.0.join("pac");
+    fs::create_dir(&pac).unwrap();
+    write_archive(&pac.join("bn.ypf"), &members);
+    let out = folder.0.join("frame.png");
+    let output = Command::new(env!("CARGO_BIN_EXE_yuris"))
+        .arg("render")
+        .arg(&folder.0)
+        .args(["--at", "line:1", "--out"])
+        .arg(&out)
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(!output.status.success(), "{stderr}");
+    assert!(stderr.contains("not reached at a click wait"), "{stderr}");
+    assert!(!out.exists());
 }
