@@ -888,6 +888,9 @@ unsafe extern "system" fn window_proc(
                     events.drag.set(None);
                     events.buttons.set(0);
                 }
+                WM_SIZE => {
+                    InvalidateRect(hwnd, null(), 0);
+                }
                 WM_ERASEBKGND => {
                     #[cfg(test)]
                     events.erase_requests.set(events.erase_requests.get() + 1);
@@ -1169,6 +1172,41 @@ mod tests {
                 before
             );
             assert!(window.events.drag.get().is_none());
+        }
+    }
+
+    #[test]
+    fn a_size_change_repaints_the_whole_client() {
+        use_hidden_desktop();
+        let window = Window::open("YU-RIS resize repaint test", (320, 200)).unwrap();
+        window.show(true);
+        window
+            .present((2, 1), &[255, 0, 0, 255, 0, 0, 255, 255])
+            .unwrap();
+        // The picture is scaled to the client, so pixels that stay exposed
+        // are stale as well.
+        for (dx, dy) in [(200, 0), (-200, 0), (0, 120), (0, -120)] {
+            assert!(messages());
+            unsafe {
+                let mut rect = RECT::default();
+                assert_ne!(UpdateWindow(window.handle), 0);
+                assert_eq!(GetUpdateRect(window.handle, null_mut(), 0), 0);
+                ok(GetWindowRect(window.handle, &mut rect)).unwrap();
+                ok(SetWindowPos(
+                    window.handle,
+                    null_mut(),
+                    0,
+                    0,
+                    rect.right - rect.left + dx,
+                    rect.bottom - rect.top + dy,
+                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                ))
+                .unwrap();
+                let (mut update, mut client) = (RECT::default(), RECT::default());
+                assert_ne!(GetUpdateRect(window.handle, &mut update, 0), 0);
+                ok(GetClientRect(window.handle, &mut client)).unwrap();
+                assert!(same_rect(&update, &client), "resize by {dx}, {dy}");
+            }
         }
     }
 
