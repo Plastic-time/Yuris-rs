@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use yuris_core::vm::{Limits, Site, Stop, VisualCommand};
-use yuris_host::save_png;
+use yuris_host::{Stacking, save_png};
 
 use super::{Assets, execute, parse_choices};
 use crate::Result;
@@ -124,6 +124,13 @@ impl Capture {
 
     pub(super) fn script_version(&mut self, version: u32) {
         self.graphics.version = version;
+        // Equal-Z insertion compares Z only. 247 and 290 insert before the
+        // equal run; 481, 500 and 555 insert after it.
+        self.graphics.scene.stacking = if matches!(version, 247 | 290) {
+            Stacking::NewestBelow
+        } else {
+            Stacking::NewestAbove
+        };
     }
 
     /// The title frame is taken once the layers are unchanged after the game

@@ -3,7 +3,9 @@ use std::io;
 
 use encoding_rs::SHIFT_JIS;
 use yuris_core::vm::{Site, VisualCommand};
-use yuris_host::{Bitmap, Blend, FontCharset, Fonts, Pixels, Rect, Scene, TextStyle, dimensions};
+use yuris_host::{
+    Bitmap, Blend, FontCharset, Fonts, Pixels, Rect, Scene, Stacking, TextStyle, dimensions,
+};
 
 use super::Assets;
 
@@ -194,13 +196,21 @@ impl Graphics {
         let clip = [b"SX".as_slice(), b"SY"].map(|key| int(cmd, key));
         let create =
             file.is_some() || name.ends_with('/') && clip.into_iter().any(|part| part.is_some());
+        let mut restack = false;
+        let same_z_restacks = self.scene.stacking == Stacking::NewestAbove;
         if let Some(layer) = self.scene.get_mut(name, number, create)? {
             if let Some(bitmap) = bitmap {
                 layer.bitmap = Some(bitmap);
             }
             layer.position.0 = update(cmd, b"X", layer.position.0)?;
             layer.position.1 = update(cmd, b"Y", layer.position.1)?;
-            layer.z = update(cmd, b"Z", layer.z)?;
+            if cmd.operand(b"Z").is_some() {
+                let z = update(cmd, b"Z", layer.z)?;
+                // 481 and 555 insert the layer again even for the same Z.
+                // 247 keeps its place unless Z changes.
+                restack = z != layer.z || same_z_restacks;
+                layer.z = z;
+            }
             layer.opacity = update(cmd, b"A", i64::from(layer.opacity))?.clamp(0, 256) as u16;
             layer.visible = update(cmd, b"E", i64::from(layer.visible))? != 0;
             layer.user_integers[0] = update(cmd, b"LINT", layer.user_integers[0])?;
@@ -212,6 +222,9 @@ impl Graphics {
                 layer.clip.0 = clip[0].or(layer.clip.0);
                 layer.clip.1 = clip[1].or(layer.clip.1);
             }
+        }
+        if restack {
+            self.scene.restack(name, number);
         }
         if file.is_some() {
             self.budget()?;

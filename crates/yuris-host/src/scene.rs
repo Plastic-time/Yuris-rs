@@ -148,10 +148,21 @@ impl Default for Layer {
     }
 }
 
+/// Where a layer goes among siblings of equal Z when it is inserted.
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub enum Stacking {
+    /// After the existing equal-Z layers, so it draws on top.
+    #[default]
+    NewestAbove,
+    /// Before the existing equal-Z layers, so it draws below them.
+    NewestBelow,
+}
+
 #[derive(Default)]
 pub struct Scene {
     layers: BTreeMap<(String, i64), Layer>,
     order: u64,
+    pub stacking: Stacking,
 }
 
 impl Scene {
@@ -189,6 +200,15 @@ impl Scene {
             );
         }
         Ok(self.layers.get_mut(&key))
+    }
+
+    /// Inserts an existing layer again among its equal-Z siblings, as the
+    /// engine does when the scripts set its Z.
+    pub fn restack(&mut self, name: &str, number: i64) {
+        if let Some(layer) = self.layers.get_mut(&(name.to_owned(), number)) {
+            self.order = self.order.saturating_add(1);
+            layer.order = self.order;
+        }
     }
 
     pub fn put(&mut self, name: &str, number: i64, mut layer: Layer) -> io::Result<()> {
@@ -244,7 +264,16 @@ impl Scene {
             groups.entry(parent).or_default().push((id.as_str(), layer));
         }
         for members in groups.values_mut() {
-            members.sort_unstable_by_key(|(_, layer)| (layer.z, layer.order));
+            match self.stacking {
+                Stacking::NewestAbove => {
+                    members.sort_unstable_by_key(|(_, layer)| (layer.z, layer.order));
+                }
+                Stacking::NewestBelow => {
+                    members.sort_unstable_by_key(|(_, layer)| {
+                        (layer.z, std::cmp::Reverse(layer.order))
+                    });
+                }
+            }
         }
         // A group copied to a bitmap uses its own origin as (0, 0).
         draw_group(&groups, group, &mut out, (0, 0), clip, 128 * 1024 * 1024)?;
@@ -367,5 +396,28 @@ mod tests {
         leaf.blend = Blend::Multiply;
         let pixels = scene.frame("", (1, 1), [11, 22, 33, 255]).unwrap();
         assert_eq!(pixels.get_pixel(0, 0).0, [64, 80, 96, 255]);
+    }
+
+    #[test]
+    fn equal_z_layers_follow_the_stacking_and_restacking() {
+        let top = |stacking, restack: bool| {
+            let mut scene = Scene {
+                stacking,
+                ..Scene::default()
+            };
+            for (id, color) in [("a", [200, 0, 0, 255]), ("b", [0, 200, 0, 255])] {
+                let layer = scene.get_mut(id, 0, true).unwrap().unwrap();
+                layer.bitmap = Some(Bitmap::solid(1, 1, color).unwrap());
+            }
+            if restack {
+                scene.restack("a", 0);
+            }
+            scene.frame("", (1, 1), [0; 4]).unwrap().get_pixel(0, 0).0
+        };
+        let (a, b) = ([200, 0, 0, 255], [0, 200, 0, 255]);
+        assert_eq!(top(Stacking::NewestAbove, false), b);
+        assert_eq!(top(Stacking::NewestBelow, false), a);
+        assert_eq!(top(Stacking::NewestAbove, true), a);
+        assert_eq!(top(Stacking::NewestBelow, true), b);
     }
 }

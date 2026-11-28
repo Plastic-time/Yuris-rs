@@ -11,4 +11,4 @@ pub use bitmap::{
 };
 pub use composite::{Blend, Rect, blit};
 pub use font::{FontCharset, Fonts, TextStyle};
-pub use scene::{Bitmap, Layer, Scene};
+pub use scene::{Bitmap, Layer, Scene, Stacking};
