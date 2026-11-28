@@ -850,6 +850,12 @@ unsafe extern "system" fn window_proc(
                     }
                     return 0;
                 }
+                WM_RBUTTONDOWN | WM_RBUTTONUP | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN
+                | WM_MBUTTONUP | WM_MBUTTONDBLCLK
+                    if events.drag.get().is_some() =>
+                {
+                    return 0;
+                }
                 WM_LBUTTONUP if events.drag.take().is_some() => {
                     if GetCapture() == hwnd {
                         ReleaseCapture();
@@ -884,7 +890,8 @@ unsafe extern "system" fn window_proc(
                         ReleaseCapture();
                     }
                 }
-                WM_CAPTURECHANGED => {
+                // Capturing the mouse again reports this window as the new owner.
+                WM_CAPTURECHANGED if lparam as HWND != hwnd => {
                     events.drag.set(None);
                     events.buttons.set(0);
                 }
@@ -1173,6 +1180,40 @@ mod tests {
             );
             assert!(window.events.drag.get().is_none());
         }
+    }
+
+    #[test]
+    fn a_second_button_neither_ends_a_drag_nor_releases_the_first() {
+        use_hidden_desktop();
+        let window = Window::open("YU-RIS second button test", (320, 200)).unwrap();
+        window.show(true);
+        let send = |msg| unsafe {
+            SendMessageW(window.handle, msg, 0, packed(20, 20));
+        };
+        send(WM_LBUTTONDOWN);
+        assert_eq!(window.take_button(), Some(1));
+        send(WM_RBUTTONDOWN);
+        assert_eq!(window.buttons(), 3);
+        assert_eq!(window.take_button(), Some(2));
+        send(WM_RBUTTONUP);
+        assert_eq!(window.buttons(), 1);
+        send(WM_LBUTTONUP);
+        assert_eq!(window.buttons(), 0);
+
+        press_caption(&window);
+        for msg in [WM_RBUTTONDOWN, WM_RBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP] {
+            send(msg);
+            assert!(window.events.drag.get().is_some(), "{msg:#x}");
+            assert_eq!((window.buttons(), window.take_button()), (0, None));
+        }
+        send(WM_LBUTTONUP);
+        assert!(window.events.drag.get().is_none());
+
+        // Losing the capture to another window still ends both.
+        let other = Window::open("YU-RIS other window", (320, 200)).unwrap();
+        press_caption(&window);
+        unsafe { SetCapture(other.handle) };
+        assert!(window.events.drag.get().is_none());
     }
 
     #[test]
