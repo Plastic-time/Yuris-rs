@@ -816,7 +816,8 @@ impl<'a> Program<'a> {
                 }
                 b"CGINFO"
                     if state.layout.slots == 8
-                        && named_argument(command, args, b"ONMOUSE").is_some() =>
+                        && (named_argument(command, args, b"ONMOUSE").is_some()
+                            || named_argument(command, args, b"ONMOUSE2").is_some()) =>
                 {
                     let input = Operands {
                         script,
@@ -838,8 +839,13 @@ impl<'a> Program<'a> {
                     if hit {
                         state.left_button = Some((state.clock_ms, 1));
                     }
+                    let result = match (hit, input.argument(b"ONMOUSE2").is_some()) {
+                        (false, _) => -1,
+                        (true, false) => 0,
+                        (true, true) => 255,
+                    };
                     input
-                        .let_value(self, &mut state, Value::Integer(if hit { 0 } else { -1 }))
+                        .let_value(self, &mut state, Value::Integer(result))
                         .map_err(at)?;
                 }
                 b"FILEINFO"

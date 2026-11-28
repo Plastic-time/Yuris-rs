@@ -76,6 +76,7 @@ pub(super) fn for_version(version: u32) -> Option<Profile> {
             registers: RegisterLayout {
                 characters: 64,
                 directx: Some(54),
+                left_button: 82,
                 ..EARLY_REGISTERS
             },
             ..EARLY

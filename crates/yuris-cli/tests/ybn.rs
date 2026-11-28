@@ -105,6 +105,82 @@ fn script_with_arguments(
     bytes
 }
 
+fn inline_script(
+    code: &[[u8; 2]],
+    descriptors: impl IntoIterator<Item = (u16, u8, u32, u32)>,
+    resources: &[u8],
+) -> (Vec<u8>, Vec<u32>) {
+    let mut positions = Vec::new();
+    let mut instructions = Vec::new();
+    let mut descriptors = descriptors.into_iter();
+    for (line, header) in code.iter().enumerate() {
+        positions.push(instructions.len() as u32);
+        instructions.extend(header);
+        instructions.extend((line as u32 + 1).to_le_bytes());
+        for _ in 0..header[1] {
+            let (id, kind, size, offset) = descriptors.next().unwrap();
+            instructions.extend(id.to_le_bytes());
+            instructions.extend([kind, 0]);
+            instructions.extend(size.to_le_bytes());
+            instructions.extend(offset.to_le_bytes());
+        }
+    }
+    assert!(descriptors.next().is_none());
+    let mut bytes = b"YSTB".to_vec();
+    bytes.extend(290u32.to_le_bytes());
+    bytes.extend((instructions.len() as u32).to_le_bytes());
+    bytes.extend((resources.len() as u32).to_le_bytes());
+    bytes.extend((32 + instructions.len() as u32).to_le_bytes());
+    bytes.resize(32, 0);
+    for section in [instructions.as_slice(), resources] {
+        bytes.extend(
+            section
+                .iter()
+                .zip(KEY.to_le_bytes().into_iter().cycle())
+                .map(|(byte, key)| byte ^ key),
+        );
+    }
+    (bytes, positions)
+}
+
+fn run_bundle(
+    folder: &Path,
+    version: u32,
+    command_count: u32,
+    table: &[u8],
+    entries: &[(&str, u32)],
+    script: Vec<u8>,
+) {
+    let header = |magic: &[u8; 4]| [*magic, version.to_le_bytes()].concat();
+    let mut commands = header(b"YSCM");
+    commands.extend(command_count.to_le_bytes());
+    commands.extend(0u32.to_le_bytes());
+    commands.extend(table);
+    let mut labels = header(b"YSLB");
+    labels.extend((entries.len() as u32).to_le_bytes());
+    labels.extend([0; 1024]);
+    for &(name, target) in entries {
+        labels.push(name.len() as u8);
+        labels.extend(name.as_bytes());
+        labels.extend(0u32.to_le_bytes());
+        labels.extend(target.to_le_bytes());
+        labels.extend([1, 0, 0, 0]);
+    }
+    let mut vars = header(b"YSVR");
+    vars.extend(0u16.to_le_bytes());
+    let pac = folder.join("pac");
+    fs::create_dir(&pac).unwrap();
+    write_archive(
+        &pac.join("bn.ypf"),
+        &[
+            ("ysc.ybn", commands),
+            ("ysl.ybn", labels),
+            ("ysv.ybn", vars),
+            ("yst00001.ybn", script),
+        ],
+    );
+}
+
 fn members() -> [(&'static str, Vec<u8>); 5] {
     let mut commands = file(b"YSCM");
     commands.extend([5, 0, 0, 0, 0, 0, 0, 0]);
@@ -797,4 +873,62 @@ fn submits_terminal_and_replayed_choices_to_the_script_callback() {
     let unanswered = play().stdin(Stdio::null()).output().unwrap();
     assert!(String::from_utf8_lossy(&unanswered.stderr).contains("stopped: choice"));
     assert_eq!(success(unanswered), "");
+}
+
+#[test]
+fn selects_a_legacy_option_through_alpha_hit_and_the_left_button() {
+    let folder = Temp::new();
+    let table = b"GOSUB\0\x03#\0\x02\0PSTR\0\x03\0PSTR2\0\x03\0INT\0\x02SET\0\0\0SET\0\0\0CGINFO\0\x04ID\0\0\0ONMOUSE2\0\0\0NO\0\0\0LET\0\0\0IF\0\0WORD\0\x01\0\x03\0IFEND\0\0END\0\0RETURN\0\0";
+    let code = [
+        [0, 3],
+        [1, 2],
+        [2, 4],
+        [3, 3],
+        [4, 1],
+        [5, 0],
+        [6, 0],
+        [7, 0],
+    ];
+    let mut args = Vec::new();
+    let mut data = Vec::new();
+    let mut operand = |id, kind, value: &[u8]| {
+        args.push((id, kind, value.len() as u32, data.len() as u32));
+        data.extend(value);
+    };
+    let variable = b"H\x03\0@\xe8\x03";
+    operand(0, 3, b"M\x0c\0\"es.SEL.SET\"");
+    operand(1, 3, b"M\x06\0\"Left\"");
+    operand(2, 3, b"M\x07\0\"Right\"");
+    operand(0, 1, variable);
+    operand(1, 1, b"B\x01\0\0");
+    operand(0, 3, b"M\x08\0\"SEL.CG\"");
+    operand(1, 1, b"B\x01\0\x01");
+    operand(2, 1, b"B\x01\0\x02");
+    operand(3, 1, variable);
+    operand(
+        0,
+        1,
+        b"H\x03\0@\xe8\x03B\x01\0\0>\0\0H\x03\0@\x52\0B\x01\0\x01=\0\0&\0\0",
+    );
+    operand(0, 0, b"");
+    operand(0, 0, b"");
+    operand(0, 0, b"clicked");
+    let (_, positions) = inline_script(&code, args.iter().copied(), &data);
+    args[11].2 = positions[5];
+    let (script, _) = inline_script(&code, args, &data);
+    run_bundle(
+        &folder.0,
+        290,
+        8,
+        table,
+        &[("SYSTEM_START", 0), ("es.SEL.SET", positions[7])],
+        script,
+    );
+    let result = Command::new(env!("CARGO_BIN_EXE_yuris"))
+        .arg("run")
+        .arg(&folder.0)
+        .args(["--choices", "2"])
+        .output()
+        .unwrap();
+    assert_eq!(success(result), "clicked\n");
 }
