@@ -2049,6 +2049,157 @@ mod tests {
         assert_eq!(host.0, 1, "only the starting input round is needed");
     }
 
+    // Runs a script of operandless commands and records the headless frames.
+    struct Rounds {
+        draws: bool,
+        live: bool,
+        now: i64,
+        rounds: usize,
+        frames: Vec<i64>,
+        goal: usize,
+    }
+
+    impl Host for Rounds {
+        fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn draws(&self) -> bool {
+            self.draws
+        }
+
+        fn real_time(&self) -> bool {
+            self.live
+        }
+
+        fn headless_frame(&mut self, clock_ms: i64) -> io::Result<bool> {
+            self.frames.push(clock_ms);
+            Ok(self.frames.len() == self.goal)
+        }
+
+        fn effect(&mut self, _: &Command<'_>, _: &Script, _: &[Argument]) -> Effect {
+            Effect::Ignore
+        }
+
+        fn poll_time(&mut self) -> io::Result<Option<Time>> {
+            self.now += 50;
+            Ok(Some(Time {
+                elapsed_ms: self.now,
+                game_ms: self.now,
+                system_ms: self.now,
+            }))
+        }
+
+        fn next_frame(&mut self) -> io::Result<Option<InputFrame>> {
+            self.rounds += 1;
+            let time = self.poll_time()?.unwrap();
+            Ok(Some(InputFrame {
+                time,
+                display_size: (800, 600),
+                cursors: [(0, 0, false); 4],
+                keys: [false; 256],
+                key_pressed: None,
+                mouse_pressed: None,
+                close_requested: false,
+                maximize_requested: None,
+                minimize_requested: None,
+            }))
+        }
+    }
+
+    fn rounds(version: u16, code: &[u8], host: &mut Rounds) -> Stop {
+        let mut table = b"YSCM".to_vec();
+        table.extend(u32::from(version).to_le_bytes());
+        table.extend([3, 0, 0, 0, 0, 0, 0, 0]);
+        table.extend(b"WAIT\0\0END\0\0SHAKE\0\0");
+        table.extend([0; 37 + 256]);
+        let commands = Commands::read(&table).unwrap();
+        let mut bytes = b"YSTB".to_vec();
+        bytes.extend(u32::from(version).to_le_bytes());
+        if version < 300 {
+            let size = 6 * code.len() as u32;
+            for word in [size, 0, 32 + size] {
+                bytes.extend(word.to_le_bytes());
+            }
+            bytes.resize(32, 0);
+            for &opcode in code {
+                bytes.extend([opcode, 0, 1, 0, 0, 0]);
+            }
+        } else {
+            let count = code.len() as u32;
+            for word in [count, 4 * count, 0, 0, 4 * count, 0] {
+                bytes.extend(word.to_le_bytes());
+            }
+            for &opcode in code {
+                bytes.extend([opcode, 0, 0, 0]);
+            }
+            bytes.resize(bytes.len() + 4 * code.len(), 0);
+        }
+        let scripts = HashMap::from([(1, Script::read(bytes, &commands, Some(0)).unwrap())]);
+        let labels = Labels {
+            buckets: [0; 256],
+            labels: vec![Label {
+                name: b"SYSTEM_START",
+                checksum: 0,
+                instruction: 0,
+                script_id: 1,
+                if_depth: 0,
+                loop_depth: 0,
+            }],
+        };
+        let variables = Variables {
+            variables: Vec::new(),
+        };
+        let program = Program {
+            scripts: &scripts,
+            commands: &commands,
+            labels: &labels,
+            variables: &variables,
+            script_index: None,
+        };
+        program.run(host, Limits::default()).unwrap()
+    }
+
+    #[test]
+    fn a_headless_frame_is_taken_once_for_every_clock_value() {
+        const WAIT: u8 = 0;
+        const END: u8 = 1;
+        const SHAKE: u8 = 2;
+        let host = |draws, live, goal| Rounds {
+            draws,
+            live,
+            now: 0,
+            rounds: 0,
+            frames: Vec::new(),
+            goal,
+        };
+        let code = [SHAKE, WAIT, SHAKE, SHAKE, SHAKE, WAIT, SHAKE, SHAKE, END];
+        for version in [290, 481, 555] {
+            let mut headless = host(true, false, 0);
+            assert_eq!(rounds(version, &code, &mut headless), Stop::End);
+            assert_eq!(headless.frames, [0, FRAME_MS], "{version}");
+            assert_eq!(headless.rounds, 0);
+
+            let mut goal = host(true, false, 2);
+            assert_eq!(rounds(version, &code, &mut goal), Stop::Frame);
+
+            // Text output and the real-time window have no headless frames.
+            let mut text = host(false, false, 1);
+            assert_eq!(rounds(version, &code, &mut text), Stop::End);
+            assert!(text.frames.is_empty());
+        }
+        let mut window = host(true, true, 1);
+        let mut live = vec![SHAKE; 3000];
+        live.push(END);
+        assert_eq!(rounds(481, &live, &mut window), Stop::End);
+        assert!(window.frames.is_empty() && window.now > 50);
+
+        // The clock a busy 290 task advances is not a frame of its own.
+        let mut busy = host(true, false, 1);
+        assert_eq!(rounds(290, &live, &mut busy), Stop::End);
+        assert!(busy.frames.is_empty());
+    }
+
     #[test]
     fn indexes_one_scalar_default_per_script_and_slot() {
         let commands = Commands::read(b"YSCM\xe1\x01\0\0\x02\0\0\0\0\0\0\0INT\0\0STR\0\0").unwrap();
