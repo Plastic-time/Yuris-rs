@@ -124,7 +124,10 @@ the main window's active flag. Erewhon branches past the write at
 **Host presentation.** A memory DC holds the scaled image and its black
 bars. The paint handler copies the completed client in one `BitBlt`.
 A busy image buffer leaves the previous frame up. Repeated requests for
-the same size, position or frame style avoid moving or resizing the HWND.
+the same size, position or frame style avoid moving or resizing the HWND. The paint regression
+invalidates a real window with erase enabled. It counts its
+`WM_PAINT`, `WM_ERASEBKGND`, frame blits and any `FillRect` targeting
+the window DC. Fills of the memory DC are allowed.
 
 **Desktop host.** `MOUSE X/Y` rounds up to the first client pixel that
 reads back as the requested logical coordinate whenever the viewport has

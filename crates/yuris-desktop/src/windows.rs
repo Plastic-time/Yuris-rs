@@ -19,6 +19,9 @@ use windows_sys::w;
 
 use super::Viewport;
 
+#[cfg(test)]
+use tests::tracked_fill_rect as FillRect;
+
 struct Image {
     size: (u32, u32),
     bgra: Vec<u8>,
@@ -140,9 +143,9 @@ struct Events {
     #[cfg(test)]
     client_blits: Cell<(u32, u32)>,
     #[cfg(test)]
-    previous_pixel: Cell<Option<COLORREF>>,
+    client_paints: Cell<u32>,
     #[cfg(test)]
-    intervening_writes: Cell<u32>,
+    erase_requests: Cell<u32>,
     #[cfg(test)]
     modal_defaults: Cell<Option<u32>>,
 }
@@ -855,8 +858,14 @@ unsafe extern "system" fn window_proc(
                     events.drag.set(None);
                     events.buttons.set(0);
                 }
-                WM_ERASEBKGND => return 1,
+                WM_ERASEBKGND => {
+                    #[cfg(test)]
+                    events.erase_requests.set(events.erase_requests.get() + 1);
+                    return 1;
+                }
                 WM_PAINT => {
+                    #[cfg(test)]
+                    events.client_paints.set(events.client_paints.get() + 1);
                     paint(hwnd, events);
                     return 0;
                 }
@@ -974,16 +983,6 @@ unsafe fn paint_client(hwnd: HWND, dc: HDC, events: &Events) {
         }
         // The window sees one copy of the completed client, including its
         // bars. A failed borrow or composition leaves the previous frame up.
-        #[cfg(test)]
-        if events
-            .previous_pixel
-            .get()
-            .is_some_and(|previous| GetPixel(dc, size.0 / 2, size.1 / 2) != previous)
-        {
-            events
-                .intervening_writes
-                .set(events.intervening_writes.get() + 1);
-        }
         let copied = BitBlt(dc, 0, 0, size.0, size.1, buffer.dc, 0, 0, SRCCOPY);
         #[cfg(test)]
         if copied != 0 {
@@ -1002,6 +1001,50 @@ unsafe fn paint_client(hwnd: HWND, dc: HDC, events: &Events) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    thread_local! {
+        static WINDOW_FILLS: Cell<(HWND, u32)> = const { Cell::new((null_mut(), 0)) };
+    }
+
+    // Observe the DC that receives each fill at the GDI call boundary. A
+    // sample taken before BitBlt would miss a later write to the same DC.
+    pub(super) unsafe fn tracked_fill_rect(dc: HDC, rect: *const RECT, brush: HBRUSH) -> i32 {
+        WINDOW_FILLS.with(|fills| {
+            let (window, count) = fills.get();
+            if !window.is_null() && unsafe { WindowFromDC(dc) } == window {
+                fills.set((window, count + 1));
+            }
+        });
+        unsafe { windows_sys::Win32::Graphics::Gdi::FillRect(dc, rect, brush) }
+    }
+
+    #[test]
+    fn real_wm_paint_presents_static_frames_without_filling_the_window_dc() {
+        let window = Window::open("YU-RIS paint regression", (160, 100)).unwrap();
+        unsafe {
+            ShowWindow(window.handle, SW_SHOWNOACTIVATE);
+        }
+        let rgba = [60, 160, 224, 255].repeat(80 * 40);
+        window.present((80, 40), &rgba).unwrap();
+        let before = window.events.client_blits.get();
+        let paints = window.events.client_paints.get();
+        let erases = window.events.erase_requests.get();
+        WINDOW_FILLS.with(|fills| fills.set((window.handle, 0)));
+
+        for _ in 0..120 {
+            // BeginPaint will dispatch WM_ERASEBKGND for this update region.
+            assert_ne!(unsafe { InvalidateRect(window.handle, null(), 1) }, 0);
+            window.present((80, 40), &rgba).unwrap();
+        }
+
+        let window_fills = WINDOW_FILLS.with(|fills| fills.replace((null_mut(), 0)).1);
+        let after = window.events.client_blits.get();
+        assert_eq!(window.events.client_paints.get() - paints, 120);
+        assert_eq!(window.events.erase_requests.get() - erases, 120);
+        assert_eq!((after.0 - before.0, after.1 - before.1), (120, 0));
+        assert_eq!(window_fills, 0, "FillRect calls to the client window DC");
+        eprintln!("120 WM_PAINT and WM_ERASEBKGND pairs, 120 frame blits, 0 DC fills");
+    }
 
     #[test]
     fn hidden_hwnd_reads_its_client_size_and_latches_close() {
@@ -1110,7 +1153,7 @@ mod tests {
     }
 
     #[test]
-    fn a_static_client_blits_only_complete_frames_even_when_composition_is_busy() {
+    fn print_client_retains_pixels_when_composition_is_busy() {
         let window = Window::open("YU-RIS client presentation test", (320, 200)).unwrap();
         let target = unsafe {
             let dc = GetDC(window.handle);
@@ -1130,18 +1173,8 @@ mod tests {
         let rgba = [60, 160, 224, 255].repeat(100 * 50);
         window.present((100, 50), &rgba).unwrap();
         paint();
-        let before = window.events.client_blits.get();
-        for _ in 0..120 {
-            window.resize_client((320, 200)).unwrap();
-            window.present((100, 50), &rgba).unwrap();
-            window.events.previous_pixel.set(Some(0x00e0_a03c));
-            paint();
-            window.events.previous_pixel.set(None);
-        }
         let after = window.events.client_blits.get();
-        assert!(after.0 - before.0 >= 120);
-        assert_eq!(after.1 - before.1, 0);
-        assert_eq!(window.events.intervening_writes.get(), 0);
+        assert_eq!(after.1, 0);
         assert_eq!(unsafe { GetPixel(target.dc, 160, 100) }, 0x00e0_a03c);
         assert_eq!(unsafe { GetPixel(target.dc, 160, 0) }, 0);
 
@@ -1152,6 +1185,5 @@ mod tests {
         drop(busy);
         paint();
         assert_eq!(window.events.client_blits.get(), (after.0 + 1, after.1));
-        eprintln!("120 static client repaints, 0 blank blits, 0 intervening writes");
     }
 }
