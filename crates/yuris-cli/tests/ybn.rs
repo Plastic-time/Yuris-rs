@@ -1433,17 +1433,23 @@ fn render_247_draws_the_full_opaque_extent_of_a_sized_empty_cg() {
     let red = [192, 24, 48, 255];
     save_png(&folder.0.join("base.png"), &surface(6, 5, red).unwrap()).unwrap();
 
-    let out = folder.0.join("frame.png");
-    success(
-        Command::new(env!("CARGO_BIN_EXE_yuris"))
+    let capture = |target: &str| {
+        let out = folder.0.join("frame.png");
+        let result = Command::new(env!("CARGO_BIN_EXE_yuris"))
             .arg("render")
             .arg(&folder.0)
-            .args(["--at", "line:1", "--out"])
+            .args(["--at", target, "--out"])
             .arg(&out)
             .output()
-            .unwrap(),
-    );
-    let frame = decode(&fs::read(out).unwrap()).unwrap();
+            .unwrap();
+        if target == "frame:1" {
+            assert!(String::from_utf8_lossy(&result.stderr).contains("frame 1 at 0 virtual ms"));
+        }
+        success(result);
+        decode(&fs::read(out).unwrap()).unwrap()
+    };
+    let frame = capture("line:1");
+    assert_eq!(capture("frame:1"), frame);
     assert_eq!(frame.get_pixel(0, 0).0, [0, 0, 0, 255]);
     assert_eq!(frame.get_pixel(2, 1).0, [0, 0, 0, 255]);
     assert_eq!(frame.get_pixel(3, 1).0, red);

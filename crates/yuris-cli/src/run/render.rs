@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use yuris_core::vm::{Limits, Site, Stop, VisualCommand};
-use yuris_host::save_png;
+use yuris_host::{Transition, save_png};
 
 use super::{Assets, Output, execute, parse_choices};
 use crate::Result;
@@ -16,6 +16,7 @@ use graphics::Graphics;
 enum Target {
     Title,
     Line(NonZeroUsize),
+    Frame(NonZeroUsize),
 }
 
 pub(super) struct Options {
@@ -37,14 +38,20 @@ pub(crate) fn render(game: &Path, options: &[OsString]) -> Result<()> {
         match option.to_str() {
             Some("--choices") => choices = Some(parse_choices(value.to_str().unwrap_or_default())?),
             Some("--at") => {
-                target = Some(match value.to_str() {
-                    Some("title") => Target::Title,
-                    Some(line) => Target::Line(
-                        line.strip_prefix("line:")
-                            .and_then(|s| s.parse().ok())
-                            .ok_or("--at requires title or line:N with N > 0")?,
-                    ),
-                    None => return Err("--at requires title or line:N with N > 0".into()),
+                let target_value = value.to_str().unwrap_or_default();
+                let numbered = |prefix| {
+                    target_value
+                        .strip_prefix(prefix)
+                        .and_then(|n| n.parse().ok())
+                };
+                target = Some(if target_value == "title" {
+                    Target::Title
+                } else if let Some(line) = numbered("line:") {
+                    Target::Line(line)
+                } else if let Some(frame) = numbered("frame:") {
+                    Target::Frame(frame)
+                } else {
+                    return Err("--at requires title, line:N or frame:N with N > 0".into());
                 });
             }
             Some("--out") => out = Some(PathBuf::from(value)),
@@ -52,7 +59,7 @@ pub(crate) fn render(game: &Path, options: &[OsString]) -> Result<()> {
             _ => return Err(format!("unknown render option {option:?}").into()),
         }
     }
-    let target = target.ok_or("render requires --at title or --at line:N")?;
+    let target = target.ok_or("render requires --at title, line:N or frame:N")?;
     let mut limits = Limits::default();
     if let Target::Line(line) = target {
         limits.max_lines = line.checked_add(256).ok_or("line number is too large")?;
@@ -98,6 +105,7 @@ pub(super) struct Capture {
     title_waits: usize,
     title_layers: Option<Vec<LayerState>>,
     title_since: i64,
+    frames: usize,
 }
 
 /// The layer attributes that decide whether the title picture has settled.
@@ -109,6 +117,7 @@ type LayerState = (
     (i64, i64),
     i64,
     (Option<i64>, Option<i64>),
+    Transition,
 );
 
 /// Frames a title may keep animating its layers before the render gives up.
@@ -125,6 +134,7 @@ impl Capture {
             title_waits: 0,
             title_layers: None,
             title_since: 0,
+            frames: 0,
         })
     }
 
@@ -150,6 +160,7 @@ impl Capture {
                     layer.position,
                     layer.z,
                     layer.clip,
+                    layer.transition.clone(),
                 )
             })
             .collect();
@@ -170,6 +181,32 @@ impl Capture {
     pub(super) fn title_ready(&mut self) -> bool {
         self.reached_title = true;
         matches!(self.options.target, Target::Title)
+    }
+
+    pub(super) fn headless_frame(&mut self, clock_ms: i64) -> bool {
+        let Target::Frame(goal) = self.options.target else {
+            return false;
+        };
+        self.frames += 1;
+        if self.frames != goal.get() {
+            return false;
+        }
+        let masked = self
+            .graphics
+            .scene
+            .layers()
+            .filter(|(_, _, layer)| {
+                layer.visible
+                    && layer.opacity > 0
+                    && layer.transition.mask.is_some()
+                    && (1..256).contains(&layer.transition.progress)
+            })
+            .count();
+        eprintln!(
+            "frame {} at {clock_ms} virtual ms, {masked} active mask transitions",
+            self.frames
+        );
+        true
     }
 
     pub(super) fn line_ready(&self) -> bool {
@@ -202,11 +239,13 @@ impl Capture {
         let reached = match self.options.target {
             Target::Title => self.reached_title && stop == Stop::Choice,
             Target::Line(_) => self.line_ready() && stop == Stop::ClickWait,
+            Target::Frame(_) => stop == Stop::Frame,
         };
         if !reached {
             let wait = match self.options.target {
                 Target::Title => "the title menu",
                 Target::Line(_) => "a click wait",
+                Target::Frame(_) => "the requested virtual frame",
             };
             return Err(format!(
                 "render target was not reached at {wait} ({stop:?}, {} dialogue records)",
@@ -289,6 +328,23 @@ mod tests {
             assert_eq!(capture.layer_query(b"MISSING", 0, field).unwrap(), 0);
         }
         assert!(capture.layer_query(b"LOGO", 0, b"WIDTH").is_err());
+    }
+
+    #[test]
+    fn title_settlement_counts_progress_changes_even_at_fixed_opacity() {
+        let mut capture = title_capture();
+        set_opacity(&mut capture, 256);
+        assert!(!capture.title_input_ready(0).unwrap());
+        let layer = capture
+            .graphics
+            .scene
+            .get_mut("logo", 0, false)
+            .unwrap()
+            .unwrap();
+        layer.transition.mask = Some(("mask".to_owned(), 0));
+        layer.transition.progress = 128;
+        assert!(!capture.title_input_ready(250).unwrap());
+        assert!(capture.title_input_ready(500).unwrap());
     }
 
     #[test]

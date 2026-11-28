@@ -112,6 +112,12 @@ pub trait Host {
         Ok(true)
     }
 
+    /// Called after the tasks at one virtual timestamp finish, before
+    /// headless rendering executes the tasks due at the next timestamp.
+    fn headless_frame(&mut self, _clock_ms: i64) -> io::Result<bool> {
+        Ok(false)
+    }
+
     fn script_version(&mut self, _version: u32) {}
 
     /// A headless host can capture the completed scene before advancing it.
@@ -191,6 +197,8 @@ pub enum Stop {
     Choice,
     /// The host asked to stop at this click wait (see [`Host::stop_at_click`]).
     ClickWait,
+    /// The requested headless frame is ready (see [`Host::headless_frame`]).
+    Frame,
     Closed,
 }
 
@@ -468,7 +476,17 @@ impl<'a> Program<'a> {
             instruction: previous.map(|(site, name)| (site, name.escape_ascii().to_string())),
             fault,
         };
+        let mut presented_at = state.clock_ms;
         loop {
+            if draws && state.live.is_none() && state.clock_ms > presented_at {
+                if host
+                    .headless_frame(presented_at)
+                    .map_err(|error| after(previous, Fault::Host(error)))?
+                {
+                    return Ok(Stop::Frame);
+                }
+                presented_at = state.clock_ms;
+            }
             if pc.script != script_id {
                 script_id = pc.script;
                 script = self
@@ -520,6 +538,7 @@ impl<'a> Program<'a> {
                     state.clock_ms = time.game_ms;
                 } else if draws && version == 290 && idle.is_multiple_of(1024) {
                     state.clock_ms = state.clock_ms.saturating_add(1);
+                    presented_at = state.clock_ms;
                 }
             }
             host.instruction(site, command)

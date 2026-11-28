@@ -80,8 +80,10 @@ installed font selected for a requested face.
 ```sh
 cargo run --release --bin yuris -- render game-data-dir --at title --out title.png
 cargo run --release --bin yuris -- render game-data-dir --at line:1 --out line-1.png
+cargo run --release --bin yuris -- render game-data-dir --at frame:20 --out frame-20.png
 ```
 
+Frame numbers start at 1 and count completed virtual scheduling rounds.
 Use `--choices 1,2,1` to replay choices and `--font-substitute requested=installed` to choose a different installed face explicitly. The renderer prints the resolved faces and any stubbed graphics operands to stderr.
 [Graphics coverage](docs/formats/graphics.md)
 

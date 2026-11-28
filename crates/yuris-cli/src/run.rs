@@ -202,6 +202,7 @@ fn execute(
         Stop::LineLimit => "line limit",
         Stop::Choice => "choice awaiting input",
         Stop::ClickWait => "click wait",
+        Stop::Frame => "requested frame",
         Stop::Closed => "window closed",
     };
     writeln!(host.stderr, "stopped: {reason}")?;
@@ -327,6 +328,13 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
         match &mut self.display {
             Some(Display::Capture(capture)) => capture.title_input_ready(clock_ms),
             _ => Ok(true),
+        }
+    }
+
+    fn headless_frame(&mut self, clock_ms: i64) -> io::Result<bool> {
+        match &mut self.display {
+            Some(Display::Capture(capture)) => Ok(capture.headless_frame(clock_ms)),
+            _ => Ok(false),
         }
     }
 

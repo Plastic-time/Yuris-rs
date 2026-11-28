@@ -21,7 +21,7 @@ usage: yuris ypf list <archive.ypf>
        yuris ybn disasm <ysbin-dir-or-ypf> [--script <name>]
        yuris run <game-data-dir> [--choices 1,2,1] [--max-lines N] [--idle-limit N] [--trace]
        yuris play <game-data-dir> [--font-substitute requested=installed]
-       yuris render <game-data-dir> [--choices 1,2,1] --at title|line:N --out <file.png>
+       yuris render <game-data-dir> [--choices 1,2,1] --at title|line:N|frame:N --out <file.png>
                     [--font-substitute requested=installed]";
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
