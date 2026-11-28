@@ -11,7 +11,25 @@ pub(super) struct Profile {
     pub(super) script_index_text_count: bool,
     pub(super) dimensions_offset: usize,
     pub(super) caption_offset: usize,
+    pub(super) registers: RegisterLayout,
 }
+
+#[derive(Clone, Copy)]
+pub(crate) struct RegisterLayout {
+    pub(crate) loop_counter: u16,
+    pub(crate) parameters: u16,
+    pub(crate) returns: u16,
+    pub(crate) characters: u16,
+    pub(crate) slots: usize,
+}
+
+const EARLY_REGISTERS: RegisterLayout = RegisterLayout {
+    loop_counter: 32,
+    parameters: 34,
+    returns: 38,
+    characters: 62,
+    slots: 8,
+};
 
 const MODERN: Profile = Profile {
     script: ScriptLayout::Split,
@@ -19,6 +37,13 @@ const MODERN: Profile = Profile {
     script_index_text_count: true,
     dimensions_offset: 16,
     caption_offset: 76,
+    registers: RegisterLayout {
+        loop_counter: 48,
+        parameters: 53,
+        returns: 60,
+        characters: 127,
+        slots: 16,
+    },
 };
 const EARLY: Profile = Profile {
     script: ScriptLayout::Inline { return_word: false },
@@ -26,6 +51,7 @@ const EARLY: Profile = Profile {
     script_index_text_count: false,
     dimensions_offset: 20,
     caption_offset: 48,
+    registers: EARLY_REGISTERS,
 };
 
 pub(super) fn for_version(version: u32) -> Option<Profile> {
@@ -35,6 +61,10 @@ pub(super) fn for_version(version: u32) -> Option<Profile> {
             script: ScriptLayout::Inline { return_word: true },
             dimensions_offset: 16,
             caption_offset: 64,
+            registers: RegisterLayout {
+                characters: 64,
+                ..EARLY_REGISTERS
+            },
             ..EARLY
         },
         481 | 555 => MODERN,
@@ -42,8 +72,17 @@ pub(super) fn for_version(version: u32) -> Option<Profile> {
             variable_extension: false,
             script_index_text_count: false,
             caption_offset: 64,
+            registers: RegisterLayout {
+                characters: 75,
+                slots: 10,
+                ..EARLY_REGISTERS
+            },
             ..MODERN
         },
         _ => return None,
     })
+}
+
+pub(crate) fn registers(version: u32) -> Option<RegisterLayout> {
+    for_version(version).map(|profile| profile.registers)
 }

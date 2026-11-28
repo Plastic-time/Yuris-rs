@@ -7,12 +7,11 @@ use std::path::Path;
 use encoding_rs::SHIFT_JIS;
 use yuris_core::vm::{Effect, Host, PreviewCall, Program, Site};
 use yuris_core::ybn::{
-    Argument, ArgumentKind, Command, Commands, Expression, Labels, Script, Token, VariableForm,
-    Variables,
+    Argument, ArgumentKind, Command, Commands, Labels, Script, ScriptIndex, Variables,
 };
 
 use crate::Result;
-use crate::ybn::source::{COMMANDS, LABELS, Source, VARIABLES, script_id};
+use crate::ybn::source::{COMMANDS, INDEX, LABELS, Source, VARIABLES, script_id};
 
 const DEFAULT_LINES: NonZeroUsize = NonZeroUsize::new(20).unwrap();
 
@@ -50,6 +49,8 @@ pub(crate) fn preview(game: &Path, options: &[OsString]) -> Result<()> {
     let labels = Labels::read(&label_bytes)?;
     let variable_bytes = source.required(VARIABLES)?;
     let variables = Variables::read(&variable_bytes)?;
+    let index_bytes = source.read(INDEX)?;
+    let index = index_bytes.as_deref().map(ScriptIndex::read).transpose()?;
     let names = source.scripts();
     let mut scripts = HashMap::new();
     scripts.try_reserve(names.len())?;
@@ -63,6 +64,7 @@ pub(crate) fn preview(game: &Path, options: &[OsString]) -> Result<()> {
         commands: &commands,
         labels: &labels,
         variables: &variables,
+        script_index: index.as_ref(),
     };
     let mut host = TextHost {
         stdout: BufWriter::new(io::stdout().lock()),
@@ -162,7 +164,7 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
         action
     }
 
-    fn effect(&mut self, command: &Command<'_>, script: &Script, args: &[Argument]) -> Effect {
+    fn effect(&mut self, command: &Command<'_>, _script: &Script, args: &[Argument]) -> Effect {
         let uses = |name: &[u8]| {
             args.iter().any(|arg| {
                 command
@@ -183,36 +185,9 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
             b"RETURNCODE" if args.iter().all(|arg| arg.kind == ArgumentKind::Descriptor) => {
                 (Effect::Ignore, b"RETURNCODE".as_slice())
             }
-            b"_" if is_opening_break(script, args) => {
-                (Effect::Ignore, b"_ (opening break)".as_slice())
-            }
             _ => return Effect::Unsupported,
         };
         self.record_stub(name);
         effect
     }
-}
-
-fn is_opening_break(script: &Script, args: &[Argument]) -> bool {
-    let [arg] = args else {
-        return false;
-    };
-    let Some(bytes) = script.argument_bytes(arg) else {
-        return false;
-    };
-    let char_table = || Token::Variable {
-        form: VariableForm::IndexBase,
-        prefix: b'$',
-        slot: 127,
-    };
-    Expression::new(bytes).map(|token| token.ok()).eq([
-        char_table(),
-        Token::Integer(239),
-        Token::Operator("index"),
-        char_table(),
-        Token::Integer(243),
-        Token::Operator("index"),
-        Token::Operator("+"),
-    ]
-    .map(Some))
 }

@@ -13,7 +13,7 @@ use crate::{Result, open_archive};
 pub(crate) const COMMANDS: &str = "ysc.ybn";
 pub(crate) const LABELS: &str = "ysl.ybn";
 pub(crate) const VARIABLES: &str = "ysv.ybn";
-pub(super) const INDEX: &str = "yst_list.ybn";
+pub(crate) const INDEX: &str = "yst_list.ybn";
 
 pub(crate) enum Source {
     Loose(BTreeMap<String, PathBuf>),
@@ -61,7 +61,7 @@ impl Source {
         }
     }
 
-    pub(super) fn read(&mut self, name: &str) -> Result<Option<Vec<u8>>> {
+    pub(crate) fn read(&mut self, name: &str) -> Result<Option<Vec<u8>>> {
         match self {
             Self::Loose(files) => files
                 .get(name)

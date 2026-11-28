@@ -6,12 +6,17 @@ use std::io;
 use std::num::NonZeroUsize;
 
 use crate::ybn::{
-    Argument, ArgumentKind, Command, Commands, Expression, Label, Labels, Script, Token,
-    VariableInitial, VariableScope, Variables,
+    Argument, ArgumentKind, Command, Commands, Expression, Label, Labels, RegisterLayout, Script,
+    ScriptIndex, Token, Variables, registers,
 };
 
+mod calls;
+mod storage;
+mod text;
 mod value;
-use value::{Bytes, Place, Selection, Value};
+use calls::Parameters;
+use storage::{Declarations, Variable};
+use value::{Place, Selection, Value};
 
 const STEP_LIMIT: usize = 100_000;
 const CALL_LIMIT: usize = 128;
@@ -21,6 +26,7 @@ pub struct Program<'a> {
     pub commands: &'a Commands<'a>,
     pub labels: &'a Labels<'a>,
     pub variables: &'a Variables<'a>,
+    pub script_index: Option<&'a ScriptIndex<'a>>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -87,6 +93,7 @@ pub enum Fault {
     Token(u8),
     Invalid(&'static str),
     Variable(u16),
+    Index { slot: u16, index: i64, length: u32 },
     StepLimit,
     CallLimit,
     Allocation(TryReserveError),
@@ -108,7 +115,12 @@ impl fmt::Display for Error {
             Fault::Operator(operator) => write!(f, "unsupported operator {operator}"),
             Fault::Token(opcode) => write!(f, "unsupported expression token {opcode:#04x}"),
             Fault::Invalid(reason) => write!(f, "invalid {reason}"),
-            Fault::Variable(slot) => write!(f, "unresolved scalar variable {slot}"),
+            Fault::Variable(slot) => write!(f, "unresolved variable {slot}"),
+            Fault::Index {
+                slot,
+                index,
+                length,
+            } => write!(f, "index {index} of slot {slot} is outside length {length}"),
             Fault::StepLimit => write!(f, "reached the {STEP_LIMIT} instruction limit"),
             Fault::CallLimit => write!(f, "reached the {CALL_LIMIT} call depth limit"),
             Fault::Allocation(error) => write!(f, "cannot allocate VM state: {error}"),
@@ -128,12 +140,15 @@ struct Pc {
 #[derive(Default)]
 struct Frame<'a> {
     return_to: Option<Pc>,
-    locals: HashMap<(u32, u16), Value<'a>>,
+    locals: HashMap<(u32, u16), Variable<'a>>,
+    parameters: Parameters<'a>,
+    results: Parameters<'a>,
 }
 
-#[derive(Default)]
 struct State<'a> {
-    shared: HashMap<usize, Value<'a>>,
+    declarations: Declarations<'a>,
+    layout: RegisterLayout,
+    shared: HashMap<usize, Variable<'a>>,
     frame: Frame<'a>,
     callers: Vec<Frame<'a>>,
 }
@@ -147,7 +162,20 @@ impl<'a> Program<'a> {
         let mut pc = self
             .label_pc(self.label(b"SYSTEM_START").map_err(entry)?)
             .map_err(entry)?;
-        let mut state = State::default();
+        let version = self
+            .scripts
+            .get(&pc.script)
+            .ok_or_else(|| entry(Fault::MissingScript(pc.script)))?
+            .header
+            .version;
+        let mut state = State {
+            declarations: Declarations::new(self.variables, self.script_index).map_err(entry)?,
+            layout: registers(version)
+                .ok_or_else(|| entry(Fault::Unsupported("register layout")))?,
+            shared: HashMap::new(),
+            frame: Frame::default(),
+            callers: Vec::new(),
+        };
         let mut words = 0;
         for step in 0..=STEP_LIMIT {
             let script = self
@@ -193,6 +221,28 @@ impl<'a> Program<'a> {
                         return Ok(Stop::LineLimit);
                     }
                 }
+                b"_" => {
+                    let [arg] = args else {
+                        return Err(at(Fault::Invalid("text expression operands")));
+                    };
+                    let text = self
+                        .evaluate(
+                            &state,
+                            pc.script,
+                            expression_bytes(script, arg).map_err(at)?,
+                        )
+                        .and_then(Value::string)
+                        .map_err(at)?;
+                    let printable = text::printable(text.get()).map_err(at)?;
+                    if !printable.is_empty() {
+                        host.word(site, &printable)
+                            .map_err(|error| at(Fault::Host(error)))?;
+                        words += 1;
+                        if words == max_lines.get() {
+                            return Ok(Stop::LineLimit);
+                        }
+                    }
+                }
                 b"GO" | b"GOSUB" => {
                     let target = named_argument(command, args, b"#")
                         .ok_or_else(|| at(Fault::Invalid("jump operand")))?;
@@ -224,9 +274,9 @@ impl<'a> Program<'a> {
                             pc = self.label_pc(self.label(name).map_err(at)?).map_err(at)?;
                         }
                         PreviewCall::Bytecode => {
-                            if args.len() != 1 {
-                                return Err(at(Fault::Unsupported("GOSUB parameters")));
-                            }
+                            let parameters = self
+                                .call_parameters(&state, script, pc.script, command, args, false)
+                                .map_err(at)?;
                             if state.callers.len() == CALL_LIMIT {
                                 return Err(at(Fault::CallLimit));
                             }
@@ -236,6 +286,7 @@ impl<'a> Program<'a> {
                                 .map_err(|error| at(Fault::Allocation(error)))?;
                             let callee = Frame {
                                 return_to: Some(pc),
+                                parameters,
                                 ..Frame::default()
                             };
                             state
@@ -245,7 +296,10 @@ impl<'a> Program<'a> {
                         }
                     }
                 }
-                b"RETURN" if args.is_empty() => {
+                b"RETURN" => {
+                    let results = self
+                        .call_parameters(&state, script, pc.script, command, args, true)
+                        .map_err(at)?;
                     pc = state
                         .frame
                         .return_to
@@ -254,6 +308,7 @@ impl<'a> Program<'a> {
                         .callers
                         .pop()
                         .ok_or_else(|| at(Fault::Invalid("call stack")))?;
+                    state.frame.results = results;
                 }
                 b"END" if args.is_empty() => return Ok(Stop::End),
                 b"IF" => {
@@ -283,7 +338,7 @@ impl<'a> Program<'a> {
                     }
                 }
                 b"IFEND" if args.is_empty() => {}
-                b"LET" | b"STR" => {
+                b"LET" | b"INT" | b"FLT" | b"STR" | b"VAR" => {
                     let [destination, value] = args else {
                         return Err(at(Fault::Unsupported("assignment operand layout")));
                     };
@@ -297,9 +352,10 @@ impl<'a> Program<'a> {
                     self.assign(
                         &mut state,
                         pc.script,
-                        expression_bytes(script, destination).map_err(at)?,
+                        destination_bytes(script, destination).map_err(at)?,
                         value,
-                        command.name == b"STR",
+                        command.name,
+                        destination.assignment,
                     )
                     .map_err(at)?;
                 }
@@ -313,7 +369,8 @@ impl<'a> Program<'a> {
                             pc.script,
                             expression_bytes(script, dest).map_err(at)?,
                             Value::EMPTY,
-                            false,
+                            b"LET",
+                            0,
                         )
                         .map_err(at)?;
                     }
@@ -344,30 +401,6 @@ impl<'a> Program<'a> {
         Ok(Pc { script, index })
     }
 
-    fn declaration(
-        &self,
-        script: u32,
-        slot: u16,
-    ) -> Result<Option<(usize, &VariableInitial<'a>)>, Fault> {
-        let mut candidates = self
-            .variables
-            .variables
-            .iter()
-            .enumerate()
-            .filter(|(_, var)| {
-                var.slot == slot
-                    && (var.scope == VariableScope::Global
-                        || var.scope == VariableScope::Static && u32::from(var.script_id) == script)
-            });
-        match (candidates.next(), candidates.next()) {
-            (Some((index, var)), None) if var.dimensions.is_empty() => {
-                Ok(Some((index, &var.initial)))
-            }
-            (None, None) => Ok(None),
-            _ => Err(Fault::Variable(slot)),
-        }
-    }
-
     fn evaluate(
         &self,
         state: &State<'a>,
@@ -380,25 +413,35 @@ impl<'a> Program<'a> {
 
     fn read(&self, state: &State<'a>, script: u32, place: &Place) -> Result<Value<'a>, Fault> {
         let slot = place.slot;
-        if place.selection != Selection::Scalar || !matches!(place.prefix, b'@' | b'$') {
+        if !matches!(place.prefix, b'@' | b'$' | b'#' | b'`') {
             return Err(Fault::Unsupported("variable reference"));
         }
-        if let Some(value) = state.frame.locals.get(&(script, slot)) {
-            return Ok(value.clone());
+        if slot == state.layout.characters && place.prefix == b'$' {
+            return storage::character(place);
         }
-        let (index, initial) = self
-            .declaration(script, slot)?
+        if slot == state.layout.loop_counter && place.selection == Selection::Scalar {
+            return Ok(Value::Integer(0));
+        }
+        for (base, registers) in [
+            (state.layout.parameters, &state.frame.parameters),
+            (state.layout.returns, &state.frame.results),
+        ] {
+            if let Some(field) = slot.checked_sub(base).filter(|&offset| offset < 4) {
+                return registers.get(field, place, state.layout.slots);
+            }
+        }
+        if let Some(value) = state.frame.locals.get(&(script, slot)) {
+            return value.read(place);
+        }
+        let index = state
+            .declarations
+            .find(script, slot)?
             .ok_or(Fault::Variable(slot))?;
-        Ok(match (state.shared.get(&index), initial) {
-            (Some(value), _) => value.clone(),
-            (None, VariableInitial::Integer(value)) => Value::Integer(*value),
-            (None, VariableInitial::Float(value)) => Value::Float(*value),
-            (None, VariableInitial::StringExpression([])) => Value::EMPTY,
-            (None, VariableInitial::StringExpression(bytes)) => Value::String(Bytes::Borrowed(
-                literal_string(bytes).ok_or(Fault::Unsupported("string initializer"))?,
-            )),
-            _ => return Err(Fault::Unsupported("scalar initializer")),
-        })
+        if let Some(value) = state.shared.get(&index) {
+            return value.read(place);
+        }
+        storage::cell(state.declarations.dimensions(index), place)?;
+        state.declarations.initial(index)
     }
 
     fn assign(
@@ -407,44 +450,81 @@ impl<'a> Program<'a> {
         script: u32,
         destination: &'a [u8],
         value: Value<'a>,
-        declare: bool,
+        command: &[u8],
+        assignment: u8,
     ) -> Result<(), Fault> {
         let place =
             value::evaluate(destination, |place| self.read(state, script, place))?.place()?;
-        if place.selection != Selection::Scalar
-            || !matches!(
-                (place.prefix, &value),
-                (b'@', Value::Integer(_) | Value::Float(_)) | (b'$', Value::String(_))
-            )
-        {
-            return Err(Fault::Invalid("scalar assignment type"));
-        }
         let slot = place.slot;
         let location = (script, slot);
-        if let Some(local) = state.frame.locals.get_mut(&location) {
-            *local = value;
-        } else if let Some((index, initial)) = self.declaration(script, slot)? {
-            if !matches!(
-                (initial, &value),
-                (VariableInitial::Integer(_), Value::Integer(_))
-                    | (VariableInitial::Float(_), Value::Float(_))
-                    | (VariableInitial::StringExpression(_), Value::String(_))
-            ) {
-                return Err(Fault::Invalid("declared scalar type"));
-            }
-            state.shared.try_reserve(1).map_err(Fault::Allocation)?;
-            state.shared.insert(index, value);
-        } else if declare {
+        if command != b"LET" {
+            let default = match command {
+                b"INT" => Value::Integer(value.int()?),
+                b"FLT" => Value::Float(value.float()?),
+                b"STR" => Value::String(value.string()?),
+                _ => value,
+            };
+            let var = Variable::new(&storage::dimensions(&place)?, default)?;
             state
                 .frame
                 .locals
                 .try_reserve(1)
                 .map_err(Fault::Allocation)?;
-            state.frame.locals.insert(location, value);
-        } else {
-            return Err(Fault::Variable(slot));
+            state.frame.locals.insert(location, var);
+            return Ok(());
         }
+        let value = match assignment {
+            0 => value,
+            1 | 2 => value::binary(
+                if assignment == 1 { "+" } else { "-" },
+                self.read(state, script, &place)?,
+                value,
+            )?,
+            _ => return Err(Fault::Unsupported("assignment operator")),
+        };
+        if let Some(local) = state.frame.locals.get_mut(&location) {
+            return local.write(&place, value);
+        }
+        let index = state
+            .declarations
+            .find(script, slot)?
+            .ok_or(Fault::Variable(slot))?;
+        if let Some(variable) = state.shared.get_mut(&index) {
+            return variable.write(&place, value);
+        }
+        let mut variable = Variable::new(
+            state.declarations.dimensions(index),
+            state.declarations.initial(index)?,
+        )?;
+        variable.write(&place, value)?;
+        state.shared.try_reserve(1).map_err(Fault::Allocation)?;
+        state.shared.insert(index, variable);
         Ok(())
+    }
+
+    fn call_parameters(
+        &self,
+        state: &State<'a>,
+        script: &'a Script,
+        script_id: u32,
+        command: &Command<'_>,
+        args: &[Argument],
+        result: bool,
+    ) -> Result<Parameters<'a>, Fault> {
+        let mut values = Parameters::default();
+        for arg in args {
+            let name = command
+                .arguments
+                .get(usize::from(arg.id))
+                .ok_or(Fault::Invalid("call operand ID"))?
+                .name;
+            if name == b"#" && !result {
+                continue;
+            }
+            let value = self.evaluate(state, script_id, expression_bytes(script, arg)?)?;
+            values.put(name, result, state.layout, value)?;
+        }
+        Ok(values)
     }
 }
 
@@ -473,8 +553,15 @@ fn named_argument<'a>(
 }
 
 fn expression_bytes<'a>(script: &'a Script, arg: &Argument) -> Result<&'a [u8], Fault> {
-    if arg.kind != ArgumentKind::Expression || arg.assignment != 0 || arg.value_type > 3 {
-        return Err(Fault::Unsupported("expression argument type or assignment"));
+    if arg.assignment != 0 {
+        return Err(Fault::Unsupported("expression argument assignment"));
+    }
+    destination_bytes(script, arg)
+}
+
+fn destination_bytes<'a>(script: &'a Script, arg: &Argument) -> Result<&'a [u8], Fault> {
+    if arg.kind != ArgumentKind::Expression || arg.value_type > 3 {
+        return Err(Fault::Unsupported("expression argument type"));
     }
     script
         .argument_bytes(arg)

@@ -9,12 +9,11 @@ address and local values. Instruction targets use the address conventions in
 system scripts.
 
 The core evaluates signed 64-bit integers, double-precision floats and
-strings in their original Shift-JIS bytes. YSVR supplies global and
-script-static initial values. Frame-local
-declarations live in the current call frame. The rest of the value model
-covers arrays with checked dimensions and indices. Folder variables
-use the owning source folder from YSTL. Call parameters and return values will
-use typed slots within the active call frame.
+strings in their original Shift-JIS bytes. YSVR supplies initial values for
+global, static and folder variables. Folder variables use the source folder
+from YSTL. Frame-local declarations live in the current call frame. Array
+storage bounds-checks each index and allocates cells as scripts write them.
+Each call frame has typed slots for its incoming arguments and call results.
 
 The host receives raw dialogue and handles presentation, input and read-only
 asset access. The terminal host decodes dialogue for stdout. A choice will
@@ -57,7 +56,7 @@ Parameterized calls and their return slots remain open.
 | `es.WA.SET`, `es.SP.WA.SET`, `es.SP.NOP.SET` | Advance immediately. |
 | `es.SND`, `es.BGMMODE.FLAG.SET`, `es.MakeLog`, `es.GSD.SAVE` | Skip sound, gallery flags, logging and persistence. |
 | `TASKINFO SCRIPTPOS` | Assign an empty string to `LET`. The reached call stores a position for later use. |
-| `RETURNCODE` and the opening `_` control | Advance with no output. The latter matches the observed concatenation of string-table indices 239 and 243. |
+| `RETURNCODE` | Advance with no output. |
 
 Each executed override is counted on stderr. The preview stops at 20 WORD
 records by default, at an operand-free `END`, or on an error. Run limits are
@@ -67,9 +66,8 @@ Unsupported commands and expressions report the script and byte offset.
 The full title flow, general branches and loops, speaker handling, choices
 and external 555 text are outside the current execution subset.
 
-**Observed (481).** In the Japanese installation the default run reaches
-20 records in 153 instructions. A longer run emits 22 records and stops
-on a different `_` text control at `yst00181.ybn:0x254`.
+**Observed (481, stage A).** In the Japanese installation the preview
+reached 20 records in 153 instructions.
 
 The Erewhon regression covers five known script archives. It checks the
 archive listing hash, YPF payload hashes in archive order, disassembly counts
@@ -88,3 +86,22 @@ in source order. [YU-RIS basic syntax](https://yu-ris.net/manual/yu-ris/html/bas
 **Inferred.** Integer arithmetic wraps at 64 bits. Mixed numeric operations
 use floating point. Converting a string to a number reads a decimal value
 and yields zero for an unparseable string.
+
+## Call registers and text expressions
+
+**Derived (247, 290, 481, 500, 555).** The command table names the typed
+parameter and return lanes. Their slot offsets agree with same-family
+subroutines such as `es._strmid`. Parameters and results are one-based,
+and both are saved across nested calls. The bundle's variable table declares
+arrays of 9, 11 or 17 elements including the unused slot zero.
+[YU-RIS system variables](https://yu-ris.net/manual/yu-ris/html/basic/svariable.html)
+
+**Derived (290, 481, 500, 555).** `_` evaluates its operand and inserts the
+result as text. In the sampled bytecode the implementation of line controls
+uses a two-byte sequence assembled from the 256-entry character table.
+The table is at slot 64 in 290, 75 in 500 and 127 in 481 and 555.
+The same 256-entry string array is at slot 62 in 247. The terminal display
+ignores the three observed control sequences `ef f0`, `ef f2` and `ef f3`.
+The 500 sample also uses `_` to insert a regular array element, which is
+evaluated and printed like any other expression result.
+[YU-RIS text expressions](https://yu-ris.net/manual/yu-ris/html/basic/basic.html)

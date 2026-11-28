@@ -9,6 +9,7 @@ mod script;
 mod tables;
 
 pub use expression::{Expression, Token, VariableForm};
+pub(crate) use profile::{RegisterLayout, registers};
 pub use script::{Argument, ArgumentKind, Instruction, Script, ScriptHeader};
 pub use tables::{
     Command, CommandArgument, Commands, Config, ConfigSettings, ErrorMessages, GlobalCounts, Label,
