@@ -127,7 +127,7 @@ struct Events {
     close: Cell<bool>,
     script_minimize: Cell<bool>,
     script_maximize: Cell<bool>,
-    minimize_requested: Cell<bool>,
+    minimize_requested: Cell<Option<bool>>,
     maximize_requested: Cell<bool>,
     wheel: Cell<i16>,
     key_pressed: Cell<Option<u8>>,
@@ -325,8 +325,9 @@ impl Window {
         self.events.maximize_requested.replace(false)
     }
 
-    pub fn take_minimize(&self) -> bool {
-        self.events.minimize_requested.replace(false)
+    /// The recorded value says whether the script blocked the Win32 action.
+    pub fn take_minimize(&self) -> Option<bool> {
+        self.events.minimize_requested.take()
     }
 
     pub fn set_caption(&self, caption: &str) -> io::Result<()> {
@@ -753,8 +754,9 @@ unsafe extern "system" fn window_proc(
                         }
                     }
                     SC_MINIMIZE => {
-                        events.minimize_requested.set(true);
-                        if events.script_minimize.get() {
+                        let blocked = events.script_minimize.get();
+                        events.minimize_requested.set(Some(blocked));
+                        if blocked {
                             return 0;
                         }
                     }
@@ -1073,17 +1075,18 @@ mod tests {
         window.set_maximize_mode(false);
 
         send(SC_MINIMIZE);
-        assert!(window.take_minimize());
+        window.set_minimize_mode(true);
+        assert_eq!(window.take_minimize(), Some(true));
         window.toggle_maximize().unwrap();
         assert!(messages());
         assert!(window.take_maximize());
         assert_eq!(window.events.modal_defaults.get(), Some(0));
 
-        window.set_minimize_mode(true);
         window.set_maximize_mode(true);
         send(SC_MINIMIZE);
         send(SC_MAXIMIZE);
-        assert!(window.take_minimize());
+        window.set_minimize_mode(false);
+        assert_eq!(window.take_minimize(), Some(false));
         assert!(window.take_maximize());
         assert_eq!(window.events.modal_defaults.get(), Some(2));
     }

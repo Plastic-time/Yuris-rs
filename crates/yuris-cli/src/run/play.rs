@@ -303,10 +303,10 @@ impl Play {
             if view.native.take_maximize() {
                 maximize_requested = Some(window);
             }
-            if view.native.take_minimize() {
+            if let Some(blocked) = view.native.take_minimize() {
                 if self.graphics.version != 500 {
                     minimize_requested = Some(window);
-                } else if view.min_mode == 0 {
+                } else if blocked {
                     minimize_requested = Some(1);
                 }
             }
