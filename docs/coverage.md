@@ -13,25 +13,49 @@ Generated from commit `1d718f6` and the scripts of the nine samples. The counts 
 | DROP | No effect, and nothing is reported. |
 | STOP | The run ends with an error if a script reaches it. |
 
-## Totals
+## What a player would see broken
+
+Measured or read at commit `1d718f6`. Rows are ordered by how much of the game they remove. "Seen" means a rendered frame was looked at. "Read" means script and Rust code were read. "Unchecked" means nobody has tested the claim.
+
+| # | What is wrong | Samples | Cause or place | Basis | M |
+|---:|---|---|---|---|---|
+| 1 | No background or character picture in the story. Non-black share of the `line:30` frame: erewhon 2.5%, maggot 3.0%, fraternite 2.6%, sacrifice 2.5%. Only the window chrome remains in neko-nin (23.0%) and drapri (26.0%). | the six 481 and 555 samples | `MATH3D` is a stub, so its output arrays stay 0. With a trial formula in an otherwise identical build, five of the six show pictures (51.7%, 97.7%, 99.9%, 100.0%, 92.2%). The formula came from euphoria's script and has not been checked against a 481 or 555 executable. | Seen, with the stub on and off | M3 |
+| 2 | drapri stops before line 30 once `MATH3D` returns values. | drapri | `yst00172:0x338`, `CGACT` rejects bitmaps whose sizes differ. Hidden behind row 1. | Seen | M3 |
+| 3 | Six `line:1` golden frames hold almost no picture (0.7% to 26.3% non-black), so they cannot guard one. They must be recorded again after row 1. | the six 481 and 555 samples | the stage A frames kept beside the samples | Seen | M3 |
+| 4 | No sound, voice or music. | all nine | `SOUND`, `SOUNDEND`, `SOUNDINFO` | Read | M4 |
+| 5 | No movies. | samples that use `MOVIE` or `YMV` | `MOVIE`, `YMV` and their queries | Read | M4 |
+| 6 | Saving and loading do nothing. `LOAD` with `LET` stores 0 in its destination, including array destinations (euphoria `yst00011:0x30`, `0x44`, `0x48`). | all samples that use them | `run.rs` `effect()` | Read. A zero-byte save file changes the fraternite `line:3` frame. No genuine save file has been tried. | M5 |
+| 7 | Menus, configuration and file operations do nothing. | samples that use them | `MENU`, `MENUINFO`, `FILEACT` | Read | M5 |
+| 8 | Expressions that use `@10` see 0 (45 references, every sample has one). The uses look like pi (sacrifice `yst00027:0x184`, `*@10*180/`). The meaning is inferred and needs native evidence. | all nine | engine slot 10 is not supplied | Read | M3 |
+| 9 | Colour filters, blur, mosaic, gradation and rotation are not drawn. | see the appendix | `CGACT` operands marked SKIP | Read | M3 |
+| 10 | Textured layers ignore scale and transform operands. `CG TEX` is accepted and then ignored in 500, with no report. | see the appendix | `CG` `TSX`, `TSY`, `FRX` and others; `graphics.rs` applies `TEX` only for 481 and 555 | Read | M3 |
+| 11 | Story text may lack its outline or shadow. | unknown | `FONT BNO` is skipped | Unchecked | M3 |
+| 12 | Ruby is not drawn. | unknown | `WORD` inline controls are not inventoried | Read | M3 |
+| 13 | Random choices follow one fixed sequence on every start. | samples that use `MATH RND` | `vm.rs` sets the generator state to 1 | Read | M3 |
+| 14 | Cost after row 1 is fixed. The `line:30` render takes 17.0 s instead of 4.8 s in fraternite. | fraternite, others less | software compositing | Measured once | M3 |
+| 15 | `yuris render` never prints the stub list, so row 1 left no trace in its output. | tool | `run.rs`, `Display::Capture` returns first | Seen | M3 |
+
+The next sections are the appendix. They count scripts and say nothing about what reaches the screen.
+
+## Appendix: totals
 
 - Commands: 127 declared in the five `YSCM` tables, 77 used by the samples.
 - Command and operand pairs: 1222 declared, 462 used (excluding unnamed operands).
-- Used commands by the worst status of any instruction: READ 26, PART 12, FIXED 10, SKIP 21, DROP 1, STOP 7.
-- Used pairs by status: READ 265, PART 24, FIXED 49, SKIP 109, DROP 2, STOP 13.
-- Instructions, 1077570 in all: READ 899702, PART 15580, FIXED 3651, SKIP 158564, DROP 4, STOP 69. Most are text, calls and assignments, so this share says little about pictures, sound or saves.
+- Used commands by the worst status of any instruction: READ 27, PART 12, FIXED 10, SKIP 19, DROP 2, STOP 7.
+- Used pairs by status: READ 264, PART 25, FIXED 49, SKIP 109, DROP 2, STOP 13.
+- Instructions, 1077570 in all: READ 1054104, PART 15590, FIXED 3651, SKIP 4151, DROP 5, STOP 69. Most are text, calls and assignments, so this share says little about pictures, sound or saves.
 
 | Sample | YSTB | READ | PART | FIXED | SKIP | DROP | STOP |
 |---|---:|---:|---:|---:|---:|---:|---:|
 | four-leaf | 247 | 19946 | 1127 | 147 | 252 | 0 | 2 |
-| eroge | 290 | 113856 | 1576 | 220 | 27406 | 0 | 7 |
-| euphoria | 500 | 130189 | 1324 | 247 | 34563 | 0 | 10 |
-| erewhon | 481 | 149192 | 1696 | 506 | 32187 | 0 | 9 |
-| maggot | 481 | 111326 | 1661 | 496 | 19495 | 0 | 9 |
-| fraternite | 481 | 103136 | 1628 | 466 | 23638 | 0 | 9 |
-| neko-nin | 555 | 98450 | 2663 | 512 | 708 | 2 | 7 |
-| drapri | 555 | 77778 | 2206 | 551 | 561 | 2 | 7 |
-| sacrifice | 555 | 95829 | 1699 | 506 | 19754 | 0 | 9 |
+| eroge | 290 | 140890 | 1576 | 220 | 372 | 0 | 7 |
+| euphoria | 500 | 164288 | 1324 | 247 | 463 | 1 | 10 |
+| erewhon | 481 | 180921 | 1696 | 506 | 458 | 0 | 9 |
+| maggot | 481 | 130373 | 1661 | 496 | 448 | 0 | 9 |
+| fraternite | 481 | 126344 | 1628 | 466 | 430 | 0 | 9 |
+| neko-nin | 555 | 98444 | 2668 | 512 | 709 | 2 | 7 |
+| drapri | 555 | 77772 | 2211 | 551 | 562 | 2 | 7 |
+| sacrifice | 555 | 115126 | 1699 | 506 | 457 | 0 | 9 |
 
 ## Commands
 
@@ -39,7 +63,7 @@ An instruction takes the worst status of its operands. The Docs column is the fi
 
 | Command | M | Samples | Instructions | READ | PART | FIXED | SKIP | DROP | STOP | Where | Docs |
 |---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
-| `CG` | M3 | 9 | 10758 | 10334 | 316 |  | 108 |  |  | render/graphics.rs change(); unknown MODE values are skipped | graphics.md:163 observed |
+| `CG` | M3 | 9 | 10758 | 10322 | 328 |  | 107 | 1 |  | render/graphics.rs change(); unknown MODE values are skipped; TEX is ignored in 500 | graphics.md:163 observed |
 | `CGACT` | M3 | 9 | 4184 | 3792 | 46 |  | 346 |  |  | render/graphics.rs act() | graphics.md:200 observed |
 | `CGEND` | M3 | 9 | 2736 | 2736 |  |  |  |  |  | render/graphics.rs | vm.md:341 unlabelled |
 | `CGINFO` | M3 | 9 | 1341 | 1275 |  | 66 |  |  |  | play.rs hit(), vm/layer.rs, graphics.rs layer_query() | graphics.md:144 observed |
@@ -89,7 +113,7 @@ An instruction takes the worst status of its operands. The Docs column is the fi
 | `MOVIEINFO` | M4 | 9 | 50 |  |  | 50 |  |  |  | run.rs effect() | vm.md:341 unlabelled |
 | `PRODUCT` | M2 | 7 | 116 |  | 116 |  |  |  |  | vm.rs, vm/file_text.rs; other COM values answer 0 or an empty string | vm.md:328 observed |
 | `RETURN` | M2 | 9 | 21048 | 21048 |  |  |  |  |  | core vm.rs | vm.md:204 unlabelled |
-| `RETURNCODE` | M3 | 7 | 156215 | 1801 |  |  | 154414 |  |  | vm.rs for 247; run.rs effect() ignores it in the other versions | vm.md:125 observed |
+| `RETURNCODE` | M3 | 7 | 156215 | 156215 |  |  |  |  |  | vm.rs when the sample has a text buffer; neko-nin and drapri reach run.rs effect(), which ignores it | vm.md:125 observed |
 | `SAVE` | M5 | 9 | 2055 |  |  |  | 2055 |  |  | run.rs effect(); includes SAVE MEM | vm.md:341 unlabelled |
 | `SAVEEND` | M5 | 9 | 51 |  |  |  | 51 |  |  | run.rs effect(); includes SAVE MEM | vm.md:341 unlabelled |
 | `SOUND` | M4 | 9 | 596 |  |  |  | 596 |  |  | run.rs effect() | vm.md:341 unlabelled |
@@ -104,7 +128,7 @@ An instruction takes the worst status of its operands. The Docs column is the fi
 | `TASK` | M2 | 9 | 76 |  | 64 |  |  |  | 12 | vm.rs task(); a nonempty SCRIPTPOS stops the run | vm.md:75 derived |
 | `TASKEND` | M2 | 9 | 20 | 20 |  |  |  |  |  | core vm.rs | vm.md:75 derived |
 | `TASKINFO` | M2 | 9 | 154 | 99 |  | 55 |  |  |  | vm.rs task_info() | vm.md:86 observed |
-| `TEXT` | M3 | 9 | 20 | 4 | 9 |  | 7 |  |  | vm.rs; FILE in 555, CLEAR in 247 | graphics.md:45 observed |
+| `TEXT` | M3 | 9 | 20 | 4 | 7 |  | 9 |  |  | vm.rs; FILE in 555, CLEAR=1 where the sample has a text buffer | graphics.md:45 observed |
 | `TRAY` | M5 | 8 | 16 |  |  |  |  |  | 16 | no handler | none |
 | `VARACT` | M2 | 9 | 2249 | 2249 |  |  |  |  |  | vm/native.rs variables() | vm.md:250 derived |
 | `VARINFO` | M2 | 9 | 897 | 893 |  |  |  | 4 |  | vm/native.rs variables() | vm.md:250 derived |
@@ -176,6 +200,7 @@ An instruction takes the worst status of its operands. The Docs column is the fi
 | `CG` | `MIPMAP` | SKIP | 11 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
 | `CG` | `MODE` | PART | 328 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | graphics.md:27 observed |
 | `CG` | `REMALLOC` | SKIP | 7 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
+| `CG` | `TEX` | PART | 45 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | graphics.md:216 observed |
 | `CG` | `TSX` | SKIP | 3 | euphoria, neko-nin, drapri | none |
 | `CG` | `TSY` | SKIP | 3 | euphoria, neko-nin, drapri | none |
 | `CGACT` | `AKARUSA` | SKIP | 49 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
@@ -393,10 +418,10 @@ This section treats global slots below 1000 as engine variables. That boundary i
 | YSTB | Slots referenced | Supplied | Not supplied | Not supplied: slot (references) |
 |---:|---:|---:|---:|---|
 | 247 | 155 | 149 | 6 | @0 (5) @9 (1) @10 (1) @11 (3) @59 (1) @67 (65) |
-| 290 | 176 | 165 | 11 | @0 (14) @9 (1) @10 (3) @11 (22) $50 (1) $51 (1) $52 (20) $59 (7) $60 (5) @61 (1) @69 (95) |
-| 481 | 177 | 159 | 18 | @0 (42) @9 (3) @10 (23) @11 (230) @49 (3) @67 (3) @70 (6) $104 (3) $105 (3) $106 (3) $107 (6) @112 (9) @113 (84) @120 (6) @121 (6) $122 (18) $123 (12) @132 (24) |
-| 500 | 160 | 146 | 14 | @0 (14) @9 (1) @10 (7) @11 (57) @42 (1) $56 (1) $57 (123) @61 (19) @68 (2) @69 (1) $70 (6) $71 (4) @72 (1) @80 (8) |
-| 555 | 192 | 168 | 24 | @0 (42) @9 (3) @10 (23) @11 (334) @49 (1) @67 (3) @70 (3) $103 (14) $104 (7) $105 (3) $106 (3) $107 (6) @112 (9) @113 (138) @120 (6) @121 (6) $122 (6) $123 (4) @132 (24) @276 (1) @277 (1) @278 (1) @279 (1) @280 (10) |
+| 290 | 176 | 167 | 9 | @0 (14) @9 (1) @10 (3) @11 (22) $50 (1) $51 (1) $52 (20) @61 (1) @69 (95) |
+| 481 | 177 | 161 | 16 | @0 (42) @9 (3) @10 (23) @11 (230) @49 (3) @67 (3) @70 (6) $104 (3) $105 (3) $106 (3) $107 (6) @112 (9) @113 (84) @120 (6) @121 (6) @132 (24) |
+| 500 | 160 | 148 | 12 | @0 (14) @9 (1) @10 (7) @11 (57) @42 (1) $56 (1) $57 (123) @61 (19) @68 (2) @69 (1) @72 (1) @80 (8) |
+| 555 | 192 | 170 | 22 | @0 (42) @9 (3) @10 (23) @11 (334) @49 (1) @67 (3) @70 (3) $103 (14) $104 (7) $105 (3) $106 (3) $107 (6) @112 (9) @113 (138) @120 (6) @121 (6) @132 (24) @276 (1) @277 (1) @278 (1) @279 (1) @280 (10) |
 
 ## Not inventoried yet
 
