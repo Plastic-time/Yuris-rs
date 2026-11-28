@@ -5,7 +5,7 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 
 use encoding_rs::SHIFT_JIS;
-use yuris_core::vm::{Effect, Host, LayerOperation, Limits, Program, Site, Stop};
+use yuris_core::vm::{Effect, Host, LayerOperation, Limits, Program, Site, Stop, VisualCommand};
 use yuris_core::ybn::{
     Argument, ArgumentKind, Command, Commands, Config, Labels, Script, ScriptIndex, Variables,
 };
@@ -15,6 +15,7 @@ use crate::ybn::source::{COMMANDS, CONFIG, INDEX, LABELS, Source, VARIABLES, scr
 mod assets;
 mod layer;
 mod product;
+pub(crate) mod render;
 use assets::Assets;
 
 pub(crate) fn preview(game: &Path, options: &[OsString]) -> Result<()> {
@@ -30,13 +31,7 @@ pub(crate) fn preview(game: &Path, options: &[OsString]) -> Result<()> {
                     .next()
                     .and_then(|value| value.to_str())
                     .ok_or("--choices requires comma-separated positive integers")?;
-                choices = Some(
-                    value
-                        .split(',')
-                        .map(str::parse)
-                        .collect::<std::result::Result<_, _>>()
-                        .map_err(|_| "--choices requires comma-separated positive integers")?,
-                );
+                choices = Some(parse_choices(value)?);
             }
             Some("--max-lines") => {
                 limits.max_lines = options
@@ -53,7 +48,24 @@ pub(crate) fn preview(game: &Path, options: &[OsString]) -> Result<()> {
             _ => return Err(format!("unknown run option {option:?}").into()),
         }
     }
+    execute(game, limits, choices, trace, None)
+}
 
+fn parse_choices(value: &str) -> Result<VecDeque<NonZeroUsize>> {
+    value
+        .split(',')
+        .map(str::parse)
+        .collect::<std::result::Result<_, _>>()
+        .map_err(|_| "--choices requires comma-separated positive integers".into())
+}
+
+fn execute(
+    game: &Path,
+    limits: Limits,
+    choices: Option<VecDeque<NonZeroUsize>>,
+    trace: bool,
+    capture: Option<render::Options>,
+) -> Result<()> {
     let pac = game.join("pac");
     let mut bundle = pac.join("bn.ypf");
     if !bundle.exists() {
@@ -95,6 +107,9 @@ pub(crate) fn preview(game: &Path, options: &[OsString]) -> Result<()> {
         variables: &variables,
         script_index: index.as_ref(),
     };
+    let dimensions = config
+        .map(|c| (i64::from(c.width), i64::from(c.height)))
+        .unwrap_or_default();
     let mut host = TextHost {
         stdout: BufWriter::new(io::stdout().lock()),
         stderr: io::stderr().lock(),
@@ -105,15 +120,19 @@ pub(crate) fn preview(game: &Path, options: &[OsString]) -> Result<()> {
         game,
         assets: Assets::new(game)?,
         layers: layer::Layers::default(),
-        dimensions: config
-            .map(|c| (i64::from(c.width), i64::from(c.height)))
-            .unwrap_or_default(),
+        dimensions,
+        capture: capture
+            .map(|options| render::Capture::new(options, dimensions))
+            .transpose()?,
         steps: 0,
         words: 0,
         commands: [false; 256],
         stubs: BTreeMap::new(),
     };
     let result = program.run(&mut host, limits);
+    if let Some(capture) = host.capture {
+        return capture.finish(result?);
+    }
     host.stdout.flush()?;
     writeln!(
         host.stderr,
@@ -151,6 +170,7 @@ struct TextHost<'a, O, E> {
     assets: Assets,
     layers: layer::Layers,
     dimensions: (i64, i64),
+    capture: Option<render::Capture>,
     steps: usize,
     words: usize,
     commands: [bool; 256],
@@ -169,6 +189,9 @@ impl<O, E> TextHost<'_, O, E> {
 
 impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
     fn word(&mut self, _site: Site, text: &[u8]) -> io::Result<()> {
+        if let Some(capture) = &mut self.capture {
+            return capture.word(text);
+        }
         let text = SHIFT_JIS
             .decode_without_bom_handling_and_without_replacement(text)
             .ok_or_else(|| {
@@ -194,6 +217,9 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
     }
 
     fn choose(&mut self, site: Site, items: &[&[u8]]) -> io::Result<Option<usize>> {
+        if self.capture.is_some() && self.choices.as_ref().is_none_or(VecDeque::is_empty) {
+            return Ok(None);
+        }
         self.stdout.flush()?;
         self.choices_shown += 1;
         writeln!(self.stderr, "choice {} ({site})", self.choices_shown)?;
@@ -231,6 +257,47 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
         }
     }
 
+    fn title_menu(&mut self, site: Site) -> io::Result<Option<usize>> {
+        if let Some(capture) = &mut self.capture {
+            if capture.title_ready() {
+                return Ok(None);
+            }
+            if self.choices.is_none() {
+                return Ok(Some(1));
+            }
+        }
+        self.choose(site, &[b"New game"])
+    }
+
+    fn title_input_ready(&mut self) -> io::Result<bool> {
+        self.capture
+            .as_mut()
+            .map_or(Ok(true), render::Capture::title_input_ready)
+    }
+
+    fn script_version(&mut self, version: u32) {
+        if let Some(capture) = &mut self.capture {
+            capture.script_version(version);
+        }
+    }
+
+    fn draws(&self) -> bool {
+        self.capture.is_some()
+    }
+
+    fn stop_at_click(&self) -> bool {
+        self.capture
+            .as_ref()
+            .is_some_and(render::Capture::line_ready)
+    }
+
+    fn visual(&mut self, site: Site, command: VisualCommand<'_>) -> io::Result<()> {
+        if let Some(capture) = &mut self.capture {
+            capture.visual(site, command, &mut self.assets)?;
+        }
+        Ok(())
+    }
+
     fn asset_size(&mut self, name: &[u8], folder: bool) -> io::Result<Option<u64>> {
         self.assets.size(name, folder)
     }
@@ -258,6 +325,12 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
         number: i64,
         command: LayerOperation<'_>,
     ) -> io::Result<Option<i64>> {
+        if let LayerOperation::Query(which) = command
+            && let Some(capture) = &self.capture
+            && let Some(result) = capture.layer_query(id, number, which)?
+        {
+            return Ok(Some(result));
+        }
         match command {
             LayerOperation::Change(_) => self.record_stub(b"CG drawing"),
             LayerOperation::Remove => self.record_stub(b"CG drawing"),

@@ -1,6 +1,6 @@
 use super::native::Operands;
 use super::value::Value;
-use super::{Fault, Host, Program, State};
+use super::{Fault, Host, Program, Site, State, destination_bytes};
 
 /// The part of a graphical layer that headless scripts can query.
 #[derive(Default)]
@@ -19,6 +19,79 @@ pub enum LayerOperation<'a> {
     Query(&'a [u8]),
 }
 
+/// Evaluated operands for a native graphics or text-setting command.
+pub struct VisualCommand<'a> {
+    pub name: &'a [u8],
+    pub operands: Vec<VisualOperand<'a>>,
+}
+
+pub struct VisualOperand<'a> {
+    pub name: &'a [u8],
+    pub assignment: u8,
+    value: Option<Value<'a>>,
+}
+
+impl VisualOperand<'_> {
+    pub fn integer(&self) -> Option<i64> {
+        self.value.as_ref()?.int().ok()
+    }
+
+    pub fn text(&self) -> Option<&[u8]> {
+        match self.value.as_ref()? {
+            Value::String(bytes) => Some(bytes.get()),
+            _ => None,
+        }
+    }
+}
+
+impl<'a> VisualCommand<'a> {
+    pub fn operand(&self, name: &[u8]) -> Option<&VisualOperand<'a>> {
+        self.operands.iter().find(|operand| operand.name == name)
+    }
+}
+
+pub(super) fn visual<'a>(
+    program: &Program<'a>,
+    state: &State<'a>,
+    input: &Operands<'a, '_>,
+    site: Site,
+    host: &mut impl Host,
+) -> Result<(), Fault> {
+    let mut operands = Vec::new();
+    operands
+        .try_reserve_exact(input.args.len())
+        .map_err(Fault::Allocation)?;
+    for arg in input.args {
+        let name = input
+            .command
+            .arguments
+            .get(usize::from(arg.id))
+            .map_or(b"".as_slice(), |definition| definition.name);
+        // LET is written by the VM. An operand with no expression can still
+        // be reported by the renderer, together with its keyword and site.
+        let value = if name == b"LET" {
+            None
+        } else if let Ok(bytes) = destination_bytes(input.script, arg) {
+            Some(program.evaluate(state, input.id, bytes)?)
+        } else {
+            None
+        };
+        operands.push(VisualOperand {
+            name,
+            assignment: arg.assignment,
+            value,
+        });
+    }
+    host.visual(
+        site,
+        VisualCommand {
+            name: input.command.name,
+            operands,
+        },
+    )
+    .map_err(Fault::Host)
+}
+
 pub(super) fn graphics<'a>(
     program: &Program<'a>,
     state: &mut State<'a>,
@@ -29,7 +102,11 @@ pub(super) fn graphics<'a>(
         return Ok(false);
     }
     let id = input.value(program, state, b"ID")?.string()?;
-    let number = input.int(program, state, b"NO", 0)?;
+    let number = if host.draws() && input.argument(b"IDNO").is_some() {
+        input.int(program, state, b"IDNO", 0)?
+    } else {
+        input.int(program, state, b"NO", 0)?
+    };
     let query = |name: &[u8]| input.argument(name).is_some();
     let operand = |name: &[u8]| -> Result<Option<i64>, Fault> {
         if input.argument(name).is_some_and(|arg| arg.assignment == 0) {
@@ -63,10 +140,15 @@ pub(super) fn graphics<'a>(
         }),
         b"CGEND" => LayerOperation::Remove,
         b"CGINFO" => {
-            let Some(field) = [b"EXIST".as_slice(), b"X", b"Y", b"SX", b"SY", b"E"]
-                .into_iter()
-                .find(|name| query(name))
-            else {
+            let base = [b"EXIST".as_slice(), b"X", b"Y", b"SX", b"SY", b"E"];
+            let Some(field) = base.into_iter().find(|name| query(name)).or_else(|| {
+                if !host.draws() {
+                    return None;
+                }
+                [b"A".as_slice(), b"Z", b"LINT", b"LINT2"]
+                    .into_iter()
+                    .find(|name| query(name))
+            }) else {
                 return Ok(false);
             };
             LayerOperation::Query(field)

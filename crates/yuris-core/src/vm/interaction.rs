@@ -344,13 +344,15 @@ impl<'a> Interaction<'a> {
             && ((!self.title_opened && self.title_ready)
                 || (!frame.clicked && title.wait == Some(pc)))
         {
+            if !host.title_input_ready().map_err(Fault::Host)? {
+                return Ok(Input::None);
+            }
             self.title_opened = true;
             frame.clicked = true;
-            let action = choose(
+            let action = answer(
                 &mut self.answers,
-                host,
-                site,
-                &[b"New game"],
+                host.title_menu(site).map_err(Fault::Host)?,
+                1,
                 title.callback,
             )?;
             return Ok(match (action, self.title_button) {
@@ -506,8 +508,22 @@ fn choose(
     items: &[&[u8]],
     target: Pc,
 ) -> Result<Input, Fault> {
-    match host.choose(site, items).map_err(Fault::Host)? {
-        Some(answer) if (1..=items.len()).contains(&answer) => {
+    answer(
+        answers,
+        host.choose(site, items).map_err(Fault::Host)?,
+        items.len(),
+        target,
+    )
+}
+
+fn answer(
+    answers: &mut usize,
+    response: Option<usize>,
+    count: usize,
+    target: Pc,
+) -> Result<Input, Fault> {
+    match response {
+        Some(answer) if (1..=count).contains(&answer) => {
             *answers += 1;
             Ok(Input::Click(target, answer))
         }

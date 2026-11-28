@@ -19,7 +19,9 @@ usage: yuris ypf list <archive.ypf>
        yuris ypf extract <archive.ypf> <out-dir> [--name <entry>]
        yuris ybn info <file>
        yuris ybn disasm <ysbin-dir-or-ypf> [--script <name>]
-       yuris run <game-data-dir> [--choices 1,2,1] [--max-lines N] [--idle-limit N] [--trace]";
+       yuris run <game-data-dir> [--choices 1,2,1] [--max-lines N] [--idle-limit N] [--trace]
+       yuris render <game-data-dir> [--choices 1,2,1] --at title|line:N --out <file.png>
+                    [--font-substitute requested=installed]";
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -31,7 +33,8 @@ fn main() -> ExitCode {
                 && (args.len() == 1
                     || args[0] == "ypf"
                     || args[0] == "ybn"
-                    || args[0] == "run") =>
+                    || args[0] == "run"
+                    || args[0] == "render") =>
         {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -58,6 +61,9 @@ fn main() -> ExitCode {
         }
         [command, game_dir, options @ ..] if command == "run" => {
             run::preview(Path::new(game_dir), options)
+        }
+        [command, game_dir, options @ ..] if command == "render" => {
+            run::render::render(Path::new(game_dir), options)
         }
         _ => {
             eprintln!("{USAGE}");

@@ -1,0 +1,641 @@
+use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::io;
+use std::sync::Arc;
+
+use encoding_rs::SHIFT_JIS;
+use yuris_core::vm::{Site, VisualCommand};
+use yuris_host::{Bitmap, Blend, FontCharset, Fonts, Pixels, Rect, Scene, TextStyle, dimensions};
+
+use super::Assets;
+
+const CACHE_BYTES: usize = 48 * 1024 * 1024;
+const SCENE_BYTES: usize = 768 * 1024 * 1024;
+
+pub(super) struct Graphics {
+    pub scene: Scene,
+    pub size: (i64, i64),
+    pub root: String,
+    pub fonts: Fonts,
+    pub style: TextStyle,
+    pub stubs: BTreeMap<String, (Site, usize)>,
+    pub resolved_faces: BTreeSet<(String, String, &'static str)>,
+    pub substitutes: BTreeMap<String, String>,
+    cache: HashMap<Vec<u8>, Option<Bitmap>>,
+    cache_bytes: usize,
+    pub dialogue_draws: usize,
+    pub version: u32,
+    requested_face: String,
+}
+
+impl Graphics {
+    pub fn new(size: (i64, i64), substitutes: BTreeMap<String, String>) -> io::Result<Self> {
+        dimensions(size.0, size.1)?;
+        Ok(Self {
+            scene: Scene::default(),
+            size,
+            root: String::new(),
+            fonts: Fonts::windows(),
+            style: TextStyle::default(),
+            cache: HashMap::new(),
+            cache_bytes: 0,
+            stubs: BTreeMap::new(),
+            resolved_faces: BTreeSet::new(),
+            substitutes,
+            dialogue_draws: 0,
+            version: 0,
+            requested_face: String::new(),
+        })
+    }
+
+    pub fn draw(&self) -> io::Result<Pixels> {
+        self.scene.frame(&self.root, self.size, [0, 0, 0, 255])
+    }
+
+    pub fn has_visible_dialogue(&self) -> bool {
+        self.scene.layers().any(|(id, _, layer)| {
+            if !layer.dialogue_ink
+                || !layer.visible
+                || layer.opacity == 0
+                || !id.starts_with(&self.root)
+            {
+                return false;
+            }
+            let Some(bitmap) = &layer.bitmap else {
+                return false;
+            };
+            let (x, y) = layer.position;
+            let (w, h) = bitmap.size();
+            x < self.size.0 && y < self.size.1 && x.saturating_add(w) > 0 && y.saturating_add(h) > 0
+        })
+    }
+
+    pub fn stub(&mut self, site: Site, name: impl Into<String>) {
+        let (_, count) = self.stubs.entry(name.into()).or_insert((site, 0));
+        *count += 1;
+    }
+
+    pub fn command(
+        &mut self,
+        site: Site,
+        cmd: &VisualCommand<'_>,
+        assets: &mut Assets,
+    ) -> io::Result<()> {
+        let mut used: &[&[u8]] = &[];
+        match cmd.name {
+            b"CG" => {
+                self.change(site, cmd, assets)?;
+                used = &[
+                    b"ID", b"NO", b"IDNO", b"FILE", b"X", b"Y", b"Z", b"A", b"E", b"SX", b"SY",
+                    b"MODE", b"LINT", b"LINT2",
+                ];
+            }
+            b"CGEND" => {
+                let id = command_id(cmd)?;
+                let (key, number) = self.layer_key(&id, number(cmd));
+                self.scene.remove(key, number);
+                used = &[b"ID", b"NO", b"IDNO"];
+            }
+            b"CGACT" => return self.act(site, cmd),
+            b"FONT" => {
+                self.font(cmd)?;
+                used = &[
+                    b"NAME",
+                    b"SIZE",
+                    b"SX",
+                    b"SY",
+                    b"COLOR",
+                    b"COLOR2",
+                    b"ANTIALIASING",
+                    b"BOLD",
+                    b"DRAWMODE",
+                    b"GRADATION",
+                ];
+            }
+            b"WINDOW" => {
+                if int(cmd, b"NO").unwrap_or_default() != 0 {
+                    return Ok(());
+                }
+                if let Some(root) = raw(cmd, b"CGID") {
+                    self.root = id(root)?;
+                    if !self.root.is_empty() && !self.root.ends_with('/') {
+                        self.root.push('/');
+                    }
+                }
+                self.size = (
+                    int(cmd, b"SX").unwrap_or(self.size.0),
+                    int(cmd, b"SY").unwrap_or(self.size.1),
+                );
+                dimensions(self.size.0, self.size.1)?;
+                return Ok(());
+            }
+            b"TEXT" => return Ok(()),
+            _ => (),
+        }
+        self.unused(site, cmd, used);
+        Ok(())
+    }
+
+    fn unused(&mut self, site: Site, cmd: &VisualCommand<'_>, used: &[&[u8]]) {
+        for item in &cmd.operands {
+            if !used.contains(&item.name) {
+                self.stub(
+                    site,
+                    format!("{} {}", cmd.name.escape_ascii(), item.name.escape_ascii()),
+                );
+            }
+        }
+    }
+
+    fn find_image(&mut self, site: Site, asset: &[u8], assets: &mut Assets) -> io::Result<Bitmap> {
+        if asset.is_empty() {
+            return Bitmap::solid(1, 1, [0, 0, 0, 255]);
+        }
+        if let Some(cached) = self.cache.get(asset) {
+            return cached
+                .clone()
+                .map_or_else(|| Bitmap::solid(1, 1, [0; 4]), Ok);
+        }
+        let bitmap = match assets.image(asset) {
+            Ok(bitmap) => Some(bitmap),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                self.stub(site, "CG FILE absent");
+                None
+            }
+            Err(error) => {
+                return Err(io::Error::new(
+                    error.kind(),
+                    format!("image {:?}: {error}", decode_text(asset)?),
+                ));
+            }
+        };
+        if let Some(bitmap) = &bitmap {
+            let (width, height) = bitmap.size();
+            let bytes = (width * height * 4) as usize;
+            if self.cache_bytes + bytes > CACHE_BYTES || self.cache.len() >= 512 {
+                self.cache.clear();
+                self.cache_bytes = 0;
+            }
+            self.cache_bytes += bytes;
+        }
+        self.cache.insert(asset.to_vec(), bitmap.clone());
+        bitmap.map_or_else(|| Bitmap::solid(1, 1, [0; 4]), Ok)
+    }
+
+    fn budget(&self) -> io::Result<()> {
+        if self.scene.bitmap_bytes() > SCENE_BYTES {
+            return Err(invalid("graphics scene exceeds 768 MiB of backing pixels"));
+        }
+        Ok(())
+    }
+
+    fn change(
+        &mut self,
+        site: Site,
+        cmd: &VisualCommand<'_>,
+        assets: &mut Assets,
+    ) -> io::Result<()> {
+        let id = command_id(cmd)?;
+        let (name, number) = self.layer_key(&id, number(cmd));
+        let number = number.unwrap_or_default();
+        let file = if cmd.operand(b"FILE").is_some() {
+            Some(raw(cmd, b"FILE").ok_or_else(|| invalid("CG FILE needs a string"))?)
+        } else {
+            None
+        };
+        let bitmap = file
+            .map(|asset| self.find_image(site, asset, assets))
+            .transpose()?;
+        let mode = int(cmd, b"MODE").and_then(Blend::from_mode);
+        if int(cmd, b"MODE").is_some() && mode.is_none() {
+            self.stub(site, "CG MODE outside supported blend modes");
+        }
+        let clip = [b"SX".as_slice(), b"SY"].map(|key| int(cmd, key));
+        let create =
+            file.is_some() || name.ends_with('/') && clip.into_iter().any(|part| part.is_some());
+        if let Some(layer) = self.scene.get_mut(name, number, create)? {
+            if let Some(bitmap) = bitmap {
+                layer.bitmap = Some(bitmap);
+                layer.dialogue_ink = false;
+                layer.source = file
+                    .map(decode_text)
+                    .transpose()?
+                    .map(|s| Arc::from(s.replace('\\', "/").to_ascii_lowercase()));
+            }
+            layer.position.0 = update(cmd, b"X", layer.position.0)?;
+            layer.position.1 = update(cmd, b"Y", layer.position.1)?;
+            layer.z = update(cmd, b"Z", layer.z)?;
+            layer.opacity = update(cmd, b"A", i64::from(layer.opacity))?.clamp(0, 256) as u16;
+            layer.visible = update(cmd, b"E", i64::from(layer.visible))? != 0;
+            layer.user_integers[0] = update(cmd, b"LINT", layer.user_integers[0])?;
+            layer.user_integers[1] = update(cmd, b"LINT2", layer.user_integers[1])?;
+            if let Some(mode) = mode {
+                layer.blend = mode;
+            }
+            if name.ends_with('/') {
+                layer.clip.0 = clip[0].or(layer.clip.0);
+                layer.clip.1 = clip[1].or(layer.clip.1);
+            }
+        }
+        if file.is_some() {
+            self.budget()?;
+        }
+        Ok(())
+    }
+
+    fn act(&mut self, site: Site, cmd: &VisualCommand<'_>) -> io::Result<()> {
+        let src_id = command_id(cmd)?;
+        let (src_id, src_number) = self.layer_key(&src_id, number(cmd));
+        let src_number = src_number.unwrap_or_default();
+        let dst_id = raw(cmd, b"ID2").map(id).transpose()?;
+        let dst_number = int(cmd, b"IDNO2")
+            .or_else(|| int(cmd, b"NO2"))
+            .unwrap_or(if dst_id.is_some() { 0 } else { src_number });
+        let dst_id = dst_id.as_deref().unwrap_or(src_id);
+        let ops: &[&[u8]] = &[
+            b"COPY",
+            b"COPY2",
+            b"SWAP",
+            b"SWAP2",
+            b"SIZE",
+            b"SIZE2",
+            b"SIZE3",
+            b"SIZE4",
+            b"SIZE5",
+            b"RESIZE",
+            b"RECTPAINT",
+            b"RECTPAINT2",
+            b"RECTPAINT3",
+            b"REVERSE",
+            b"MERGE",
+            b"MERGE2",
+            b"TEXT",
+        ];
+        let Some(op) = ops
+            .iter()
+            .copied()
+            .find(|op| int(cmd, op).is_some_and(|value| value != 0))
+        else {
+            self.unused(
+                site,
+                cmd,
+                &[b"ID", b"ID2", b"NO", b"NO2", b"IDNO", b"IDNO2"],
+            );
+            return Ok(());
+        };
+        let mut used: Vec<&[u8]> = vec![op, b"ID", b"ID2", b"NO", b"NO2", b"IDNO", b"IDNO2"];
+        let Some(source) = self.scene.get(src_id, src_number).cloned() else {
+            self.stub(site, "CGACT absent source layer");
+            return Ok(());
+        };
+        let destination = self.scene.get(dst_id, dst_number).cloned();
+        if matches!(op, b"SWAP" | b"SWAP2") {
+            if let Some(mut destination) = destination {
+                let mut source = source;
+                if op == b"SWAP2" {
+                    std::mem::swap(&mut source.bitmap, &mut destination.bitmap);
+                    std::mem::swap(&mut source.source, &mut destination.source);
+                    std::mem::swap(&mut source.dialogue_ink, &mut destination.dialogue_ink);
+                    self.scene.put(src_id, src_number, source)?;
+                    self.scene.put(dst_id, dst_number, destination)?;
+                } else {
+                    self.scene.put(src_id, src_number, destination)?;
+                    self.scene.put(dst_id, dst_number, source)?;
+                }
+            }
+            self.unused(site, cmd, &used);
+            return Ok(());
+        }
+        let mut bitmap = if let Some(bitmap) = source.bitmap.clone() {
+            bitmap
+        } else if src_id.ends_with('/') && matches!(op, b"COPY" | b"COPY2") {
+            let size = (
+                source.clip.0.unwrap_or(self.size.0),
+                source.clip.1.unwrap_or(self.size.1),
+            );
+            self.scene.frame(src_id, size, [0; 4])?.into()
+        } else {
+            self.stub(site, "CGACT source has no pixels");
+            return Ok(());
+        };
+        let mut result = if op == b"COPY" {
+            source.clone()
+        } else {
+            destination.unwrap_or_default()
+        };
+        result.dialogue_ink =
+            source.dialogue_ink || matches!(op, b"MERGE" | b"MERGE2") && result.dialogue_ink;
+        let (w, h) = bitmap.size();
+        let param = |name| int(cmd, name).unwrap_or_default();
+        let region = |default_w, default_h| Rect {
+            left: param(b"X"),
+            top: param(b"Y"),
+            right: int(cmd, b"X2").unwrap_or(default_w),
+            bottom: int(cmd, b"Y2").unwrap_or(default_h),
+        };
+        match op {
+            b"COPY" | b"COPY2" => {
+                used.extend([b"X".as_slice(), b"Y", b"X2", b"Y2"]);
+                let area = region(w, h);
+                if area.left < area.right && area.top < area.bottom {
+                    bitmap = bitmap.cropped(area)?;
+                } else {
+                    self.stub(site, "CGACT empty copy area");
+                }
+            }
+            b"SIZE" | b"SIZE2" | b"SIZE3" | b"SIZE4" | b"SIZE5" => {
+                used.extend([b"SX".as_slice(), b"SY", b"X", b"Y", b"X2", b"Y2"]);
+                let area = region(w, h);
+                let width = int(cmd, b"SX").unwrap_or(w);
+                let height = int(cmd, b"SY").unwrap_or(h);
+                if width <= 0 || height <= 0 || area.left >= area.right || area.top >= area.bottom {
+                    self.stub(site, "CGACT empty resize area");
+                    return Ok(());
+                }
+                if matches!(op, b"SIZE3" | b"SIZE4" | b"SIZE5") {
+                    self.stub(site, format!("CGACT {} filter", op.escape_ascii()));
+                }
+                bitmap = bitmap
+                    .cropped(area)?
+                    .resized(width, height, op != b"SIZE")?;
+            }
+            b"RESIZE" => {
+                used.extend([
+                    b"X".as_slice(),
+                    b"Y",
+                    b"X2",
+                    b"Y2",
+                    b"LEFT",
+                    b"TOP",
+                    b"RIGHT",
+                    b"BOTTOM",
+                ]);
+                let [left, top, right, bottom] = [
+                    (b"LEFT".as_slice(), b"X".as_slice()),
+                    (b"TOP", b"Y"),
+                    (b"RIGHT", b"X2"),
+                    (b"BOTTOM", b"Y2"),
+                ]
+                .map(|(name, original)| int(cmd, name).unwrap_or_else(|| param(original)));
+                let area = Rect {
+                    left: left.saturating_neg(),
+                    top: top.saturating_neg(),
+                    right: w.saturating_add(right),
+                    bottom: h.saturating_add(bottom),
+                };
+                if area.left >= area.right || area.top >= area.bottom {
+                    self.stub(site, "CGACT empty resize area");
+                    return Ok(());
+                }
+                bitmap = bitmap.cropped(area)?;
+            }
+            b"RECTPAINT" | b"RECTPAINT2" | b"RECTPAINT3" | b"REVERSE" => {
+                used.extend([b"SET".as_slice(), b"X", b"Y", b"X2", b"Y2"]);
+                let area = region(w, h).intersect(Rect::new(0, 0, w, h));
+                let set = param(b"SET");
+                let [r, g, b] = rgb(set);
+                let rgba = [r, g, b, (set >> 24) as u8];
+                let change = |old: &mut [u8; 4]| match op {
+                    b"RECTPAINT" => old[..3].copy_from_slice(&rgba[..3]),
+                    b"RECTPAINT2" => old[3] = set as u8,
+                    b"RECTPAINT3" => *old = rgba,
+                    _ => old[..3].iter_mut().for_each(|c| *c = 255 - *c),
+                };
+                let whole = (area.left, area.top, area.right, area.bottom) == (0, 0, w, h);
+                if whole
+                    && (matches!(op, b"RECTPAINT" | b"RECTPAINT3")
+                        || op == b"RECTPAINT2" && set as u8 == 0)
+                {
+                    result.dialogue_ink = false;
+                }
+                if whole && op == b"RECTPAINT3" {
+                    bitmap = Bitmap::solid(w, h, rgba)?;
+                } else if let Bitmap::Solid { color, .. } = &mut bitmap
+                    && whole
+                {
+                    change(color);
+                } else if area.left < area.right && area.top < area.bottom {
+                    let pixels = bitmap.pixels_mut()?;
+                    for y in area.top..area.bottom {
+                        for x in area.left..area.right {
+                            change(&mut pixels.get_pixel_mut(x as u32, y as u32).0);
+                        }
+                    }
+                }
+            }
+            b"MERGE" | b"MERGE2" => {
+                used.extend([b"X".as_slice(), b"Y"]);
+                if let Some(base) = result.bitmap.take() {
+                    let (bw, bh) = base.size();
+                    let mut out = yuris_host::surface(bw, bh, [0; 4])?;
+                    let clip = Rect::image(&out);
+                    base.draw(
+                        &mut out,
+                        (0, 0),
+                        clip,
+                        if op == b"MERGE2" { result.opacity } else { 256 },
+                        Blend::Normal,
+                    );
+                    bitmap.draw(
+                        &mut out,
+                        (param(b"X"), param(b"Y")),
+                        clip,
+                        source.opacity,
+                        source.blend,
+                    );
+                    bitmap = out.into();
+                    if op == b"MERGE2" {
+                        result.opacity = 256;
+                    }
+                }
+            }
+            b"TEXT" => {
+                used.extend([b"SETSTR".as_slice(), b"SET", b"X", b"Y"]);
+                let x = param(b"X");
+                let y = param(b"Y");
+                let text = raw(cmd, b"SETSTR")
+                    .map(decode_text)
+                    .transpose()?
+                    .unwrap_or_default();
+                if x < w && y < h && !text.is_empty() {
+                    if self.style.face.is_empty() {
+                        self.resolve_face()?;
+                    }
+                    let image = bitmap.pixels_mut()?;
+                    if param(b"SET") == 1 {
+                        for (dx, dy) in [
+                            (-1, -1),
+                            (0, -1),
+                            (1, -1),
+                            (-1, 0),
+                            (1, 0),
+                            (-1, 1),
+                            (0, 1),
+                            (1, 1),
+                        ] {
+                            self.fonts.draw(
+                                image,
+                                &text,
+                                (x.saturating_add(dx), y.saturating_add(dy)),
+                                &self.style,
+                            )?;
+                        }
+                    } else {
+                        if !matches!(param(b"SET"), 0 | 11) {
+                            self.stub(site, "CGACT TEXT SET");
+                        }
+                        self.fonts.draw(image, &text, (x, y), &self.style)?;
+                    }
+                    if src_id.contains("mesw")
+                        || source
+                            .source
+                            .as_deref()
+                            .is_some_and(|s| s.contains("txspace"))
+                    {
+                        self.dialogue_draws += 1;
+                        result.dialogue_ink = true;
+                    }
+                } else {
+                    self.unused(site, cmd, &used);
+                    return Ok(());
+                }
+            }
+            _ => (),
+        }
+        result.bitmap = Some(bitmap);
+        if !matches!(op, b"MERGE" | b"MERGE2") {
+            result.source = source.source;
+        }
+        self.scene.put(dst_id, dst_number, result)?;
+        self.budget()?;
+        self.unused(site, cmd, &used);
+        Ok(())
+    }
+
+    fn font(&mut self, cmd: &VisualCommand<'_>) -> io::Result<()> {
+        let name = raw(cmd, b"NAME").filter(|name| !name.is_empty());
+        if let Some(name) = name {
+            self.requested_face = decode_text(name)?.into_owned();
+        }
+        let previous = (self.style.height, self.style.bold);
+        self.style.width = int(cmd, b"SX")
+            .or_else(|| int(cmd, b"SIZE"))
+            .unwrap_or(self.style.width);
+        self.style.height = int(cmd, b"SY")
+            .or_else(|| int(cmd, b"SIZE"))
+            .unwrap_or(self.style.height);
+        if let Some(color) = int(cmd, b"COLOR") {
+            self.style.color = rgb(color);
+        }
+        if let Some(color) = int(cmd, b"COLOR2") {
+            self.style.color2 = rgb(color);
+        }
+        if let Some(value) = int(cmd, b"BOLD") {
+            self.style.bold = value != 0;
+        }
+        if let Some(value) = int(cmd, b"ANTIALIASING") {
+            self.style.antialias = value != 0;
+        }
+        if let Some(value) = int(cmd, b"DRAWMODE") {
+            self.style.compose = value != 0;
+        }
+        if let Some(value) = int(cmd, b"GRADATION") {
+            self.style.gradient = value != 0;
+        }
+        if name.is_some()
+            || !self.requested_face.is_empty() && previous != (self.style.height, self.style.bold)
+        {
+            self.resolve_face()?;
+        }
+        Ok(())
+    }
+
+    pub fn resolve_face(&mut self) -> io::Result<()> {
+        let requested = if self.requested_face.is_empty() {
+            "MS Gothic"
+        } else {
+            &self.requested_face
+        };
+        let (face, source) = if let Some(override_face) = self.substitutes.get(requested) {
+            self.fonts.require(override_face)?;
+            (override_face.clone(), "override")
+        } else {
+            let charset = if matches!(self.version, 247 | 290 | 500) {
+                FontCharset::ShiftJis
+            } else {
+                FontCharset::Default
+            };
+            let (face, mapped) =
+                self.fonts
+                    .resolve(requested, self.style.height, self.style.bold, charset)?;
+            (face, if mapped { "GDI" } else { "installed" })
+        };
+        self.resolved_faces
+            .insert((requested.to_owned(), face.clone(), source));
+        self.style.face = face;
+        Ok(())
+    }
+
+    pub fn layer_key<'a>(&self, name: &'a str, number: Option<i64>) -> (&'a str, Option<i64>) {
+        // Legacy E-ris fades refer to numbered CG layers using e.g. CG.1.
+        if number.is_none()
+            && matches!(self.version, 247 | 290)
+            && self.scene.get(name, 0).is_none()
+            && let Some((base, suffix)) = name.rsplit_once('.')
+            && let Ok(slot) = suffix.parse()
+            && self.scene.get(base, slot).is_some()
+        {
+            return (base, Some(slot));
+        }
+        (name, number)
+    }
+}
+
+pub(super) fn decode_text(bytes: &[u8]) -> io::Result<std::borrow::Cow<'_, str>> {
+    SHIFT_JIS
+        .decode_without_bom_handling_and_without_replacement(bytes)
+        .ok_or_else(|| invalid("invalid Shift-JIS in graphics operand"))
+}
+
+pub(super) fn id(raw: &[u8]) -> io::Result<String> {
+    let decoded = decode_text(raw)?.replace('\\', "/").to_ascii_lowercase();
+    Ok(decoded.strip_prefix(":/w0/").unwrap_or(&decoded).to_owned())
+}
+
+fn command_id(cmd: &VisualCommand<'_>) -> io::Result<String> {
+    id(raw(cmd, b"ID").ok_or_else(|| invalid("graphics operation requires ID"))?)
+}
+
+fn number(cmd: &VisualCommand<'_>) -> Option<i64> {
+    int(cmd, b"IDNO").or_else(|| int(cmd, b"NO"))
+}
+
+fn int(cmd: &VisualCommand<'_>, name: &[u8]) -> Option<i64> {
+    cmd.operand(name).and_then(|operand| operand.integer())
+}
+
+fn raw<'a>(cmd: &'a VisualCommand<'_>, name: &[u8]) -> Option<&'a [u8]> {
+    cmd.operand(name).and_then(|operand| operand.text())
+}
+
+fn update(cmd: &VisualCommand<'_>, name: &[u8], old: i64) -> io::Result<i64> {
+    let Some(operand) = cmd.operand(name) else {
+        return Ok(old);
+    };
+    let value = operand
+        .integer()
+        .ok_or_else(|| invalid("graphics property requires an integer value"))?;
+    Ok(match operand.assignment {
+        0 => value,
+        1 => old.saturating_add(value),
+        2 => old.saturating_sub(value),
+        _ => return Err(invalid("unsupported graphics property assignment")),
+    })
+}
+
+fn rgb(color: i64) -> [u8; 3] {
+    [(color >> 16) as u8, (color >> 8) as u8, color as u8]
+}
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}

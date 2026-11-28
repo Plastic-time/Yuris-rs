@@ -23,7 +23,7 @@ mod value;
 use calls::Parameters;
 use control::Blocks;
 use interaction::{Input, Interaction};
-pub use layer::{LayerChange, LayerOperation};
+pub use layer::{LayerChange, LayerOperation, VisualCommand, VisualOperand};
 use native::Operands;
 use storage::{Declarations, Variable};
 use tasks::{Context, Scheduler, Task};
@@ -92,6 +92,29 @@ pub trait Host {
 
     fn choose(&mut self, _site: Site, _items: &[&[u8]]) -> io::Result<Option<usize>> {
         Ok(None)
+    }
+
+    fn title_menu(&mut self, site: Site) -> io::Result<Option<usize>> {
+        self.choose(site, &[b"New game"])
+    }
+
+    fn title_input_ready(&mut self) -> io::Result<bool> {
+        Ok(true)
+    }
+
+    fn script_version(&mut self, _version: u32) {}
+
+    /// A headless host can capture the completed scene before advancing it.
+    fn stop_at_click(&self) -> bool {
+        false
+    }
+
+    fn draws(&self) -> bool {
+        false
+    }
+
+    fn visual(&mut self, _site: Site, _command: VisualCommand<'_>) -> io::Result<()> {
+        Ok(())
     }
 
     fn asset_size(&mut self, _name: &[u8], _folder: bool) -> io::Result<Option<u64>> {
@@ -308,6 +331,21 @@ impl<'a> Program<'a> {
             .get(&script_id)
             .ok_or_else(|| entry(Fault::MissingScript(script_id)))?;
         let version = script.header.version;
+        host.script_version(version);
+        let draws = host.draws();
+        let mut layout =
+            registers(version).ok_or_else(|| entry(Fault::Unsupported("register layout")))?;
+        if draws {
+            // The E-ris text tasks read these pairs. The 555 file-scenario
+            // task queues its own strings through es.ScenarioAddText.
+            layout.word_text = match version {
+                290 => Some(59),
+                481 => Some(122),
+                500 => Some(70),
+                555 if self.label(b"es.ScenarioAddText").is_err() => Some(122),
+                _ => layout.word_text,
+            };
+        }
         let mut labels = HashMap::new();
         let mut folded_labels = HashMap::new();
         labels
@@ -332,8 +370,7 @@ impl<'a> Program<'a> {
             labels,
             folded_labels,
             declarations: Declarations::new(self.variables, self.script_index).map_err(entry)?,
-            layout: registers(version)
-                .ok_or_else(|| entry(Fault::Unsupported("register layout")))?,
+            layout,
             text_files: file_text::TextFiles::default(),
             word_buffer: text::WordBuffer::default(),
             random: 1,
@@ -345,6 +382,7 @@ impl<'a> Program<'a> {
             pending_click: None,
             current: Task {
                 name: Bytes::Borrowed(b"SYSTEM"),
+                entry: pc,
                 enabled: true,
                 active: true,
                 priority: 1,
@@ -414,6 +452,11 @@ impl<'a> Program<'a> {
                 return Err(at(Fault::StepLimit(idle, interaction.unrecognised())));
             }
             idle += 1;
+            // A legacy text task can poll the millisecond timer without a
+            // WAIT instruction. The headless clock advances during that work.
+            if draws && version == 290 && idle.is_multiple_of(1024) {
+                state.clock_ms = state.clock_ms.saturating_add(1);
+            }
             host.instruction(site, command)
                 .map_err(|error| at(Fault::Host(error)))?;
             let args = script.arguments(instruction);
@@ -466,6 +509,9 @@ impl<'a> Program<'a> {
                         )
                         .and_then(Value::string)
                         .map_err(at)?;
+                    if draws && state.layout.word_text.is_some() {
+                        state.word_buffer.append(text.get()).map_err(at)?;
+                    }
                     let printable = text::printable(text.get()).map_err(at)?;
                     if !printable.is_empty() {
                         host.word(site, &printable)
@@ -710,9 +756,15 @@ impl<'a> Program<'a> {
                         .advance(&mut state.frame, wait, state.layout)
                         .map_err(at)?
                     {
+                        if host.stop_at_click() {
+                            return Ok(Stop::LineLimit);
+                        }
                         state.call(pc, click, arguments).map_err(at)?;
                         pc = click;
                         continue;
+                    }
+                    if interaction.requests_button(wait) && host.stop_at_click() {
+                        return Ok(Stop::LineLimit);
                     }
                     let input = Operands {
                         script,
@@ -939,6 +991,14 @@ impl<'a> Program<'a> {
                         command,
                         args,
                     };
+                    if draws
+                        && matches!(
+                            command.name,
+                            b"CG" | b"CGACT" | b"CGEND" | b"FONT" | b"TEXT" | b"WINDOW"
+                        )
+                    {
+                        layer::visual(self, &state, &input, site, host).map_err(at)?;
+                    }
                     // TEXT CLEAR=1 empties the 247 WORD buffer. The command
                     // still goes to the host, which owns its other operands.
                     if command.name == b"TEXT"
@@ -1338,6 +1398,7 @@ impl<'a> Program<'a> {
             }
             let task = Task {
                 name: native::copy(id.get())?,
+                entry: destination,
                 enabled,
                 active,
                 priority,
@@ -1396,7 +1457,16 @@ impl<'a> Program<'a> {
         } else {
             other.map(|t| &t.task)
         };
-        let pos = if own { Some(pc) } else { other.map(|t| t.pc) };
+        let from_start = [b"FILE0".as_slice(), b"FILENO0", b"LINE0"]
+            .into_iter()
+            .any(|field| input.argument(field).is_some());
+        let pos = if from_start {
+            task.map(|task| task.entry)
+        } else if own {
+            Some(pc)
+        } else {
+            other.map(|t| t.pc)
+        };
         let value = if input.argument(b"EXIST").is_some() {
             Value::Integer(i64::from(task.is_some()))
         } else if input.argument(b"E").is_some() {
@@ -1405,14 +1475,26 @@ impl<'a> Program<'a> {
             Value::Integer(i64::from(task.is_some_and(|t| t.active)))
         } else if input.argument(b"Z").is_some() {
             Value::Integer(task.map_or(0, |t| t.priority))
-        } else if input.argument(b"FILENO").is_some() {
+        } else if input
+            .argument(b"FILENO")
+            .or_else(|| input.argument(b"FILENO0"))
+            .is_some()
+        {
             Value::Integer(pos.map_or(0, |p| i64::from(p.script)))
-        } else if input.argument(b"LINE").is_some() {
+        } else if input
+            .argument(b"LINE")
+            .or_else(|| input.argument(b"LINE0"))
+            .is_some()
+        {
             Value::Integer(
                 pos.and_then(|p| self.scripts.get(&p.script)?.instructions().get(p.index))
                     .map_or(0, |i| i64::from(i.line)),
             )
-        } else if input.argument(b"FILE").is_some() {
+        } else if input
+            .argument(b"FILE")
+            .or_else(|| input.argument(b"FILE0"))
+            .is_some()
+        {
             Value::String(Bytes::Borrowed(
                 pos.and_then(|p| self.script_index?.scripts.iter().find(|e| e.id == p.script))
                     .map_or(b"".as_slice(), |e| e.source_path),

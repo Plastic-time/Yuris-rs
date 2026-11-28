@@ -7,6 +7,7 @@ const TASK_LIMIT: usize = 256;
 #[derive(Clone)]
 pub(super) struct Task {
     pub(super) name: Bytes<'static>,
+    pub(super) entry: Pc,
     pub(super) enabled: bool,
     pub(super) active: bool,
     pub(super) priority: i64,
@@ -102,6 +103,7 @@ mod tests {
                 .start(Context::fresh(
                     Task {
                         name: Bytes::Borrowed(name),
+                        entry: pc,
                         enabled,
                         active: true,
                         priority,
