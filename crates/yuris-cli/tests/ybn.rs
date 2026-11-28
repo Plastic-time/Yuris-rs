@@ -272,6 +272,44 @@ fn prints_a_zero_size_branch_as_no_destination() {
 }
 
 #[test]
+fn resolves_folder_variables_in_every_script_of_the_source_folder() {
+    let folder = Temp::new();
+    let mut files: Vec<(String, Vec<u8>)> = members()
+        .into_iter()
+        .take(2)
+        .map(|(name, bytes)| (name.to_owned(), bytes))
+        .collect();
+    let mut variables = file(b"YSVR");
+    variables.extend([1, 0, 3, 0, 1, 0, 9, 0, 1, 0]);
+    variables.extend(0i64.to_le_bytes());
+    files.push(("ysv.ybn".to_owned(), variables));
+    let mut index = file(b"YSTL");
+    index.extend(3u32.to_le_bytes());
+    for (id, path) in [(1u32, "a\\one.yst"), (2, "a\\two.yst"), (3, "b\\three.yst")] {
+        index.extend(id.to_le_bytes());
+        index.extend((path.len() as u32).to_le_bytes());
+        index.extend(path.as_bytes());
+        index.extend([0; 20]);
+        let name = format!("yst{id:05}.ybn");
+        let code = script(&[[2, 1, 0, 0]], &[(1, 6, 0)], b"H\x03\0@\x09\0");
+        files.push((name, code));
+    }
+    files.push(("yst_list.ybn".to_owned(), index));
+    for (name, bytes) in &files {
+        fs::write(folder.0.join(name), bytes).unwrap();
+    }
+    let output = success(run("disasm", &folder.0, &[]));
+    assert_eq!(
+        output.lines().collect::<Vec<_>>(),
+        [
+            "yst00001.ybn\t0x00000020\t11\tLET\tV=[@folder[1:9]]",
+            "yst00002.ybn\t0x00000020\t11\tLET\tV=[@folder[1:9]]",
+            "yst00003.ybn\t0x00000020\t11\tLET\tV=[@slot[9]]",
+        ]
+    );
+}
+
+#[test]
 fn reports_missing_scripts_and_truncated_resources() {
     let folder = Temp::new();
     let mut files = members();

@@ -9,7 +9,7 @@ use yuris_core::ybn::{
 };
 
 use self::render::{Names, quoted, write_script};
-use self::source::{COMMANDS, LABELS, Source, VARIABLES, script_id};
+use self::source::{COMMANDS, INDEX, LABELS, Source, VARIABLES, script_id};
 use crate::Result;
 
 mod render;
@@ -139,7 +139,13 @@ pub(super) fn disassemble(path: &Path, selected: Option<&OsStr>) -> Result<()> {
         .map(Variables::read)
         .transpose()
         .map_err(|error| format!("{VARIABLES}: {error}"))?;
-    let names = Names::new(labels.as_ref(), variables.as_ref());
+    let index_bytes = source.read(INDEX)?;
+    let index = index_bytes
+        .as_deref()
+        .map(ScriptIndex::read)
+        .transpose()
+        .map_err(|error| format!("{INDEX}: {error}"))?;
+    let names = Names::new(labels.as_ref(), variables.as_ref(), index.as_ref());
 
     let mut sibling_key = None;
     let mut out = BufWriter::new(io::stdout().lock());

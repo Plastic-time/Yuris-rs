@@ -4,7 +4,7 @@ use std::io::Write;
 
 use encoding_rs::SHIFT_JIS;
 use yuris_core::ybn::{
-    Argument, ArgumentKind, Commands, Expression, Labels, Script, Token, VariableForm,
+    Argument, ArgumentKind, Commands, Expression, Labels, Script, ScriptIndex, Token, VariableForm,
     VariableInitial, VariableScope, Variables,
 };
 
@@ -14,17 +14,39 @@ pub(super) struct Names<'a> {
     labels: BTreeMap<&'a [u8], bool>,
     locations: BTreeMap<(u32, u32), Vec<&'a [u8]>>,
     globals: BTreeSet<u16>,
-    scoped: BTreeMap<(u32, u16), Option<VariableScope>>,
+    /// Static declarations by script and slot; false when declared twice.
+    statics: BTreeMap<(u32, u16), bool>,
+    /// Declaring script of each folder slot; None when declared twice.
+    folders: BTreeMap<(Folder<'a>, u16), Option<u32>>,
+    script_folders: BTreeMap<u32, &'a [u8]>,
+}
+
+/// A script without a YSTL entry is a folder of its own.
+#[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
+enum Folder<'a> {
+    Path(&'a [u8]),
+    Script(u32),
 }
 
 impl<'a> Names<'a> {
-    pub(super) fn new(labels: Option<&'a Labels<'a>>, variables: Option<&Variables<'_>>) -> Self {
+    pub(super) fn new(
+        labels: Option<&'a Labels<'a>>,
+        variables: Option<&Variables<'_>>,
+        index: Option<&'a ScriptIndex<'a>>,
+    ) -> Self {
         let mut names = Self {
             labels: BTreeMap::new(),
             locations: BTreeMap::new(),
             globals: BTreeSet::new(),
-            scoped: BTreeMap::new(),
+            statics: BTreeMap::new(),
+            folders: BTreeMap::new(),
+            script_folders: BTreeMap::new(),
         };
+        if let Some(index) = index {
+            for entry in &index.scripts {
+                names.script_folders.insert(entry.id, entry.folder());
+            }
+        }
         if let Some(labels) = labels {
             for label in &labels.labels {
                 names
@@ -44,18 +66,36 @@ impl<'a> Names<'a> {
                 if matches!(variable.initial, VariableInitial::Unused) {
                     continue;
                 }
-                if variable.scope == VariableScope::Global {
-                    names.globals.insert(variable.slot);
-                } else {
-                    names
-                        .scoped
-                        .entry((u32::from(variable.script_id), variable.slot))
-                        .and_modify(|value| *value = None)
-                        .or_insert(Some(variable.scope));
+                let script = u32::from(variable.script_id);
+                match variable.scope {
+                    VariableScope::Global => {
+                        names.globals.insert(variable.slot);
+                    }
+                    VariableScope::Static => {
+                        names
+                            .statics
+                            .entry((script, variable.slot))
+                            .and_modify(|unique| *unique = false)
+                            .or_insert(true);
+                    }
+                    VariableScope::Folder => {
+                        let folder = names.folder(script);
+                        names
+                            .folders
+                            .entry((folder, variable.slot))
+                            .and_modify(|owner| *owner = None)
+                            .or_insert(Some(script));
+                    }
                 }
             }
         }
         names
+    }
+
+    fn folder(&self, script: u32) -> Folder<'a> {
+        self.script_folders
+            .get(&script)
+            .map_or(Folder::Script(script), |&path| Folder::Path(path))
     }
 
     fn at(&self, script: u32, instruction: u32) -> &[&'a [u8]] {
@@ -68,11 +108,12 @@ impl<'a> Names<'a> {
     fn variable(&self, script: u32, slot: u16) -> String {
         match (
             self.globals.contains(&slot),
-            self.scoped.get(&(script, slot)),
+            self.statics.get(&(script, slot)),
+            self.folders.get(&(self.folder(script), slot)),
         ) {
-            (true, None) => format!("global[{slot}]"),
-            (false, Some(Some(VariableScope::Static))) => format!("static[{script}:{slot}]"),
-            (false, Some(Some(VariableScope::Folder))) => format!("folder[{script}:{slot}]"),
+            (true, None, None) => format!("global[{slot}]"),
+            (false, Some(true), None) => format!("static[{script}:{slot}]"),
+            (false, None, Some(Some(owner))) => format!("folder[{owner}:{slot}]"),
             _ => format!("slot[{slot}]"),
         }
     }

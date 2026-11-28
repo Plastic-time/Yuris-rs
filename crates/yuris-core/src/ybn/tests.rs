@@ -447,6 +447,30 @@ fn reads_errors_counts_config_and_script_index() {
         ),
         (13, name.as_slice(), 8, 6, 2, 15)
     );
+    assert_eq!(entry.folder(), b"folder");
     raw.pop();
     assert!(ScriptIndex::read(&raw).is_err());
+}
+
+#[test]
+fn finds_a_script_folder_without_splitting_shift_jis_characters() {
+    for (path, folder) in [
+        (
+            b"data\\script\\\x83\x5c\\a.yst".as_slice(),
+            b"data\\script\\\x83\x5c".as_slice(),
+        ),
+        (b"\x95\x5ca.yst", b""),
+        (b"a/b.yst", b"a"),
+        (b"a.yst", b""),
+    ] {
+        let entry = ScriptIndexEntry {
+            id: 0,
+            source_path: path,
+            modified: 0,
+            variables: 0,
+            labels: 0,
+            texts: 0,
+        };
+        assert_eq!(entry.folder(), folder, "{path:x?}");
+    }
 }
