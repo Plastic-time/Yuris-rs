@@ -230,6 +230,7 @@ struct State<'a> {
     declarations: Declarations<'a>,
     layout: RegisterLayout,
     text_files: file_text::TextFiles,
+    word_buffer: text::WordBuffer,
     random: u64,
     shared: HashMap<usize, Variable<'a>>,
     local_defaults: HashMap<(u32, u16), Value<'static>>,
@@ -333,6 +334,7 @@ impl<'a> Program<'a> {
             layout: registers(version)
                 .ok_or_else(|| entry(Fault::Unsupported("register layout")))?,
             text_files: file_text::TextFiles::default(),
+            word_buffer: text::WordBuffer::default(),
             random: 1,
             shared: HashMap::new(),
             local_defaults: scalar_defaults(self.scripts, self.commands).map_err(entry)?,
@@ -426,11 +428,42 @@ impl<'a> Program<'a> {
                     if definitions.contains(&pc.script) {
                         continue;
                     }
+                    if state.layout.word_text.is_some() {
+                        state.word_buffer.append(text).map_err(at)?;
+                    }
                     host.word(site, text)
                         .map_err(|error| at(Fault::Host(error)))?;
                     words += 1;
                     if words == max_lines.get() {
                         return Ok(Stop::LineLimit);
+                    }
+                }
+                b"RETURNCODE" if state.layout.word_text.is_some() => {
+                    if definitions.contains(&pc.script) {
+                        continue;
+                    }
+                    state
+                        .word_buffer
+                        .finish(state.current.name.clone())
+                        .map_err(at)?;
+                    let wake = state.clock_ms.saturating_add(FRAME_MS);
+                    let Some(next) = state.switch(pc, Some(wake)).map_err(at)? else {
+                        return Ok(Stop::End);
+                    };
+                    pc = next;
+                }
+                b"TEXT"
+                    if state.layout.word_text.is_some()
+                        && named_argument(command, args, b"CLEAR").is_some() =>
+                {
+                    let input = Operands {
+                        script,
+                        id: pc.script,
+                        command,
+                        args,
+                    };
+                    if input.int(self, &state, b"CLEAR", 0).map_err(at)? == 1 {
+                        state.word_buffer.clear();
                     }
                 }
                 b"_" => {
@@ -1040,6 +1073,13 @@ impl<'a> Program<'a> {
         depth: u8,
     ) -> Result<Value<'a>, Fault> {
         let slot = place.slot;
+        if let Some(base) = state.layout.word_text
+            && place.prefix == b'$'
+            && place.selection == Selection::Scalar
+            && matches!(slot.checked_sub(base), Some(0 | 1))
+        {
+            return state.word_buffer.read(slot != base).map(Value::String);
+        }
         if let Some(text_slot) = state.layout.file_text
             && ((slot == text_slot && place.prefix == b'$')
                 || (matches!(slot.checked_sub(text_slot - 2), Some(0 | 1)) && place.prefix == b'@'))
@@ -1446,6 +1486,7 @@ impl<'a> State<'a> {
             return Ok(None);
         };
         self.clock_ms = self.clock_ms.max(next.wake);
+        self.word_buffer.resume(next.task.name.get());
         self.current = next.task;
         self.frame = next.frame;
         self.callers = next.callers;

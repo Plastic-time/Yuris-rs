@@ -106,6 +106,7 @@ fn script_with_arguments(
 }
 
 fn inline_script(
+    version: u32,
     code: &[[u8; 2]],
     descriptors: impl IntoIterator<Item = (u16, u8, u32, u32)>,
     resources: &[u8],
@@ -127,7 +128,7 @@ fn inline_script(
     }
     assert!(descriptors.next().is_none());
     let mut bytes = b"YSTB".to_vec();
-    bytes.extend(290u32.to_le_bytes());
+    bytes.extend(version.to_le_bytes());
     bytes.extend((instructions.len() as u32).to_le_bytes());
     bytes.extend((resources.len() as u32).to_le_bytes());
     bytes.extend((32 + instructions.len() as u32).to_le_bytes());
@@ -913,9 +914,9 @@ fn selects_a_legacy_option_through_alpha_hit_and_the_left_button() {
     operand(0, 0, b"");
     operand(0, 0, b"");
     operand(0, 0, b"clicked");
-    let (_, positions) = inline_script(&code, args.iter().copied(), &data);
+    let (_, positions) = inline_script(290, &code, args.iter().copied(), &data);
     args[11].2 = positions[5];
-    let (script, _) = inline_script(&code, args, &data);
+    let (script, _) = inline_script(290, &code, args, &data);
     run_bundle(
         &folder.0,
         290,
@@ -1015,9 +1016,9 @@ fn selects_an_existing_legacy_graphical_button_by_its_original_number() {
     operand(0, 0, b"");
     operand(0, 0, b"");
     operand(0, 0, b"clicked");
-    let (_, positions) = inline_script(&code, args.iter().copied(), &data);
+    let (_, positions) = inline_script(290, &code, args.iter().copied(), &data);
     args[12].2 = positions[6];
-    let (script, _) = inline_script(&code, args, &data);
+    let (script, _) = inline_script(290, &code, args, &data);
     run_bundle(
         &folder.0,
         290,
@@ -1033,4 +1034,64 @@ fn selects_an_existing_legacy_graphical_button_by_its_original_number() {
         .output()
         .unwrap();
     assert_eq!(success(result), "clicked\n");
+}
+
+#[test]
+fn word_buffers_are_visible_to_the_renderer_before_the_producer_resumes() {
+    let folder = Temp::new();
+    let table = b"TASK\0\x02ID\0\x01\0#\0\x02\0WORD\0\x01\0\x03\0RETURNCODE\0\0IF\0\0IFEND\0\0END\0\0TASKEND\0\0";
+    let code = [
+        [0, 2],
+        [1, 1],
+        [1, 1],
+        [2, 0],
+        [3, 3],
+        [1, 1],
+        [4, 0],
+        [5, 0],
+        [3, 3],
+        [1, 1],
+        [4, 0],
+        [6, 0],
+    ];
+    let mut data = Vec::new();
+    let mut args = Vec::new();
+    let mut operand = |id, kind, value: &[u8]| {
+        args.push((id, kind, value.len() as u32, data.len() as u32));
+        data.extend(value);
+    };
+    operand(0, 3, b"M\x08\0\"render\"");
+    operand(1, 3, b"M\x08\0\"RENDER\"");
+    operand(0, 0, b"a");
+    operand(0, 0, b"\x82\xa0");
+    operand(0, 1, b"H\x03\0$\x3a\0M\x02\0\"\"=\0\0");
+    operand(0, 0, b"");
+    operand(0, 0, b"");
+    operand(0, 0, b"cleared");
+    operand(
+        0,
+        1,
+        b"H\x03\0$\x3a\0M\x05\0\"12E\"=\0\0H\x03\0$\x39\0M\x05\0\"a\x82\xa0\"=\0\0&\0\0",
+    );
+    operand(0, 0, b"");
+    operand(0, 0, b"");
+    operand(0, 0, b"rendered");
+    let (_, positions) = inline_script(247, &code, args.iter().copied(), &data);
+    args[6].2 = positions[6];
+    args[10].2 = positions[10];
+    let (script, _) = inline_script(247, &code, args, &data);
+    run_bundle(
+        &folder.0,
+        247,
+        7,
+        table,
+        &[("SYSTEM_START", 0), ("RENDER", positions[8])],
+        script,
+    );
+    let result = Command::new(env!("CARGO_BIN_EXE_yuris"))
+        .arg("run")
+        .arg(&folder.0)
+        .output()
+        .unwrap();
+    assert_eq!(success(result), "a\nあ\nrendered\ncleared\n");
 }
