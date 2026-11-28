@@ -151,6 +151,18 @@ fn write_archive(destination: &Path, members: &[(&str, Vec<u8>)]) {
 }
 
 #[test]
+fn info_prints_unknown_signatures_as_escaped_bytes() {
+    let folder = Temp::new();
+    let path = folder.0.join("unknown.ybn");
+    fs::write(&path, b"Y\0\xff?").unwrap();
+    let output = run("info", &path, &[]);
+    assert!(!output.status.success());
+    assert!(
+        String::from_utf8_lossy(&output.stderr).contains(r#"unknown YBN signature "Y\x00\xff?""#)
+    );
+}
+
+#[test]
 fn info_displays_header_sizes_and_the_key_origin() {
     let folder = Temp::new();
     let path = folder.0.join("story.ybn");

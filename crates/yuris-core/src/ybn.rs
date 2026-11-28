@@ -95,7 +95,9 @@ pub enum Error {
 impl fmt::Display for Error {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         match self {
-            Self::Signature(magic) => write!(f, "unknown YBN signature {:?}", magic.escape_ascii()),
+            Self::Signature(magic) => {
+                write!(f, "unknown YBN signature \"{}\"", magic.escape_ascii())
+            }
             Self::WrongKind { expected, actual } => {
                 write!(f, "expected {}, found {}", expected.magic(), actual.magic())
             }
