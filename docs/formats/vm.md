@@ -88,21 +88,60 @@ The E-ris scripts read a file index starting at 1.
 milliseconds. This speeds up animation timers in a text session. The VM
 queues a press at the loop wait in a recognised legacy click routine. The
 button count is 1 on the press tick, then counts released ticks from -1.
-Script writes stay visible within the tick. An E-ris click wait can also
-dispatch the compiled click callback. The 555 text path requests that
-callback after `es.TX.CLICK.PRE` returns. Both supported cut-in modes send
-the script's completion callback with button 1. Animations advance through
-the game's timer and sprite tasks. The graphics host tracks layer IDs,
-dimensions and enable state.
+Script writes stay visible within the tick. The press is global input, like
+a real click: it lands at the wake tick even if the waiting routine has
+already returned. An E-ris click wait can also dispatch the compiled click
+callback. The 555 text path requests that callback after `es.TX.CLICK.PRE`
+returns. Animations advance through the game's timer and sprite tasks. The
+graphics host tracks layer IDs, dimensions and enable state.
 Layers without explicit dimensions use the configured window size.
+
+**Observed (cut-in).** `ES.CSEL.SET` stores `PINT` as the mode and `PINT2`
+as a time limit in milliseconds, with -1 for none. Mode 2 counts direction
+changes of the mouse, wheel or keys. At 61 it calls `ES.CSEL.BTN.SEL.ON`
+with `PINT=1`. A set time limit that expires calls it with `PINT=0`
+(SACRIFICE VILLAINS `yst00036.ybn`, lines 990–1064). All six calls in the
+samples pass `PINT2=-1`. **Inferred.** The terminal completes both modes by
+calling `ES.CSEL.BTN.SEL.ON` with `PINT=1`, as a player who finishes the
+gesture would. It never takes the timeout path.
 
 **Observed (247).** `Four-leaf.exe` appends `WORD` bytes at `0x42bb8d`
 and records a flag per character at `0x42bbf4`. `$57` reads the bytes,
 and `$58` reads the flags through `0x410821` and `0x41080b`.
 `RETURNCODE` adds the end flag at `0x4262bf` and yields. The engine clears
-the buffers before resuming the producer at `0x402b7c`. The text VM gives
-the renderer task a turn before the producer resumes. Four-leaf's text
-task uses those flags to enter the path that drains its sprite queue.
+the buffers before resuming the producer at `0x402b7c`. Four-leaf's text
+task reads those flags to enter the path that drains its sprite queue.
+
+**Inferred (247).** The text VM gives the renderer task a turn before the
+producer resumes, so the renderer sees the finished buffer once.
+`TEXT CLEAR=1` empties both buffers, then goes to the host like any other
+`TEXT`, which owns its other operands. No native evidence covers `CLEAR`.
+The `_` text expression and script writes to `$57` or `$58` leave the
+buffers alone. No evidence covers those either.
+
+### Recognised E-ris labels
+
+The terminal finds its input hooks by label name. A name matches exactly,
+or without ASCII case when only one label matches that way. A bundle
+without a hook runs without that input. The watchdog error names the
+missing title, story choice and click wait groups.
+
+| Hook | Labels and layers |
+| --- | --- |
+| Title menu | `ES.TITLE.LOOP` with `ES.TITLE.BTN.START.ON`, or `es.SceneTitle` with `es.SceneTitle.Start` (and `es.SceneTitle.DOWN` when it tests a button); `ES.TITLE.INIT` or `SCENARIO_TITLE` reopens it |
+| Story choice (modern) | `ES.SEL.SET` with `ES.SEL.BTN.SEL.ON` |
+| Story choice (legacy text) | `ES.SEL.SET` without a modern menu, layer `SEL.CG`, disable flags assigned in `es.SEL.A` |
+| Story choice (legacy graphical) | `es.SEL4.SET`, layers `SEL4.BTN.OFF` 1 to 11 |
+| Click waits | `es.TX.CLICK`, `es.ScriptWait`, `es.CLICKWAIT`, `es.MoviePlay` |
+| Dialogue and text clicks | `es.WA.SET` and `es.TX.CLICK.PRE`, with `ES.GAMEMAIN.TIP.CLICK.LEAVE.ONCE` or `ES.GAMEMAIN.TIP.CLICK.ON` |
+| Cut-in | `ES.CSEL.SET` and `ES.CSEL.BTN.SEL.ON` |
+| Narration (555) | `es.ScenarioAddText` |
+
+A routine's wait is its last `WAIT` followed by `LOOPEND` before its
+`RETURN`. `es.SEL.A` must assign its flags as `@array[loop counter]`. When
+it exists in another form, the legacy text menu stops with an error instead
+of enabling every option. The graphical range 1 to 11 is the count of the
+loop in Eroge's own selector (`yst00127.ybn:0xe48`), not an engine limit.
 
 The VM stops at an operand-free `END`, a requested `--max-lines` limit or an
 unresolved choice. The CLI reports the reason on stderr. It fails as stuck
@@ -110,8 +149,8 @@ after 60 million instructions without dialogue or a choice
 (`--idle-limit`). The count restarts at each dialogue record and answered choice. The
 longest stretch measured for the Stage B openings was 24.8 million instructions,
 from Erewhon's boot to its first line. When a
-bundle lacks the title or story choice labels the terminal recognises, the
-error names them. It bounds call and control
+bundle lacks the title, story choice or click wait labels the terminal
+recognises, the error names them. It bounds call and control
 nesting at 64, the task queue at 256 and the unpacked script bundle at 64 MiB.
 Expression stack growth is bounded by the argument's framed tokens. Unsupported
 operations include the script and byte offset. The run summary counts
