@@ -110,7 +110,10 @@ minimizes and hides at 2 (`0x456a4e–0x456ab8`, `0x456d82–0x456dda`).
 the real client separate. It presents the shared software scene in a
 centered viewport and maps pointer coordinates using signed integer
 division. `WINDOWINFO` reads the client and frame rectangles, current
-display and native active, minimized and maximized states. `FULLSCREEN`
+display and native active, minimized and maximized states. The main
+canvas size is shared by `SYSTEM SX/SY`, `WINDOW NO=0 SX/SY`,
+presentation, `WINDOWINFO` and group bitmap operations. A secondary
+window keeps its own canvas. `FULLSCREEN`
 uses a borderless monitor-sized window on this host. The native 481 path
 at `0x459dfd → 0x41c42c` also changes the display mode.
 

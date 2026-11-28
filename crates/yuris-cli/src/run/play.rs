@@ -42,7 +42,7 @@ pub(crate) fn play_game(game: &Path, args: &[OsString]) -> Result<()> {
 
 struct View {
     native: Window,
-    logical: (u32, u32),
+    secondary_size: Option<(u32, u32)>,
     root: String,
     caption: Vec<u8>,
     enabled: bool,
@@ -53,12 +53,12 @@ struct View {
 }
 
 impl View {
-    fn open(caption: &[u8], logical: (u32, u32), root: String) -> io::Result<Self> {
-        let native = Window::open(&decode_text(caption)?, logical)?;
+    fn open(caption: &[u8], size: (u32, u32), secondary: Option<usize>) -> io::Result<Self> {
+        let native = Window::open(&decode_text(caption)?, size)?;
         Ok(Self {
             native,
-            logical,
-            root,
+            secondary_size: secondary.map(|_| size),
+            root: secondary.map_or_else(String::new, |index| format!(":/w{index}/")),
             caption: caption.to_vec(),
             enabled: true,
             z: 0,
@@ -68,17 +68,22 @@ impl View {
         })
     }
 
-    fn viewport(&self) -> io::Result<Option<Viewport>> {
-        Ok(Viewport::fit(self.logical, self.native.client_size()?))
+    fn logical(&self, main_size: (i64, i64)) -> (u32, u32) {
+        self.secondary_size
+            .unwrap_or((main_size.0 as u32, main_size.1 as u32))
     }
 
-    fn client_size(&self, command: &VisualCommand<'_>) -> io::Result<()> {
+    fn viewport(&self, logical: (u32, u32)) -> io::Result<Option<Viewport>> {
+        Ok(Viewport::fit(logical, self.native.client_size()?))
+    }
+
+    fn resize_client(&self, command: &VisualCommand<'_>, logical: (u32, u32)) -> io::Result<()> {
         let (x, y) = (int(command, b"WSX"), int(command, b"WSY"));
         if x.is_none() && y.is_none() {
             return Ok(());
         }
         let work = self.native.work_size()?;
-        let (width, height) = (i64::from(self.logical.0), i64::from(self.logical.1));
+        let (width, height) = (i64::from(logical.0), i64::from(logical.1));
         // WSY follows WSX in the engine. Submit the final dimensions in one move.
         if let Some(y) = y {
             let y = y.clamp(1, i64::from(work.1));
@@ -159,14 +164,19 @@ pub(super) struct Play {
 }
 
 impl Play {
-    pub(super) fn new(options: Options, size: (i64, i64), caption: &[u8]) -> io::Result<Self> {
+    pub(super) fn new(
+        options: Options,
+        size: (i64, i64),
+        caption: &[u8],
+        visible: bool,
+    ) -> io::Result<Self> {
         let caption = if caption.is_empty() {
             b"YU-RIS"
         } else {
             caption
         };
-        let view = View::open(caption, dimensions(size.0, size.1)?, String::new())?;
-        view.native.show(true);
+        let view = View::open(caption, dimensions(size.0, size.1)?, None)?;
+        view.native.show(visible);
         let start = Instant::now();
         Ok(Self {
             graphics: Graphics::new(size, options.substitutes)?,
@@ -249,12 +259,13 @@ impl Play {
                 .flatten()
                 .filter(|view| view.native.visible())
             {
+                let logical = view.logical(self.graphics.size);
                 let frame = self.graphics.scene.frame(
                     &view.root,
-                    (i64::from(view.logical.0), i64::from(view.logical.1)),
+                    (i64::from(logical.0), i64::from(logical.1)),
                     [0, 0, 0, 255],
                 )?;
-                view.native.present(view.logical, frame.as_raw())?;
+                view.native.present(logical, frame.as_raw())?;
             }
             self.dirty = false;
         }
@@ -275,9 +286,10 @@ impl Play {
                 continue;
             };
             let point = view.native.mouse_position()?;
-            let ((x, y), inside) = view.viewport()?.map_or(((0, 0), false), |viewport| {
-                viewport.point(point, view.logical)
-            });
+            let logical = view.logical(self.graphics.size);
+            let ((x, y), inside) = view
+                .viewport(logical)?
+                .map_or(((0, 0), false), |viewport| viewport.point(point, logical));
             let cursor = (
                 x,
                 y,
@@ -375,11 +387,7 @@ impl Play {
             }
             b"MOUSE" => self.mouse(site, command),
             b"SYSTEM" => {
-                self.graphics.size = (
-                    int(command, b"SX").unwrap_or(self.graphics.size.0),
-                    int(command, b"SY").unwrap_or(self.graphics.size.1),
-                );
-                dimensions(self.graphics.size.0, self.graphics.size.1)?;
+                self.set_canvas(0, int(command, b"SX"), int(command, b"SY"))?;
                 if self.views[0]
                     .as_ref()
                     .is_some_and(|view| view.native.active())
@@ -435,8 +443,9 @@ impl Play {
             let view = self.views[0]
                 .as_ref()
                 .ok_or_else(|| io::Error::other("MOUSE requires a main window"))?;
+            let logical = view.logical(self.graphics.size);
             if view.native.active()
-                && let Some(port) = view.viewport()?
+                && let Some(port) = view.viewport(logical)?
             {
                 let (x, y, _) = self.cursors[0];
                 let at = (
@@ -444,7 +453,7 @@ impl Play {
                     int(command, b"Y").unwrap_or(y),
                 );
                 view.native
-                    .set_mouse_position(port.client_point(at, view.logical))?;
+                    .set_mouse_position(port.client_point(at, logical))?;
             }
         }
         self.graphics.unused(
@@ -454,6 +463,30 @@ impl Play {
                 b"MODE", b"TIME", b"CLICK", b"WHEEL", b"MOVE", b"CURSOR", b"X", b"Y",
             ],
         );
+        Ok(())
+    }
+
+    fn set_canvas(
+        &mut self,
+        index: usize,
+        width: Option<i64>,
+        height: Option<i64>,
+    ) -> io::Result<()> {
+        let view = self.views[index]
+            .as_mut()
+            .ok_or_else(|| io::Error::other("WINDOW does not exist"))?;
+        let old = view.logical(self.graphics.size);
+        let next = (
+            width.unwrap_or(i64::from(old.0)),
+            height.unwrap_or(i64::from(old.1)),
+        );
+        let logical = dimensions(next.0, next.1)?;
+        self.dirty |= old != logical;
+        if index == 0 {
+            self.graphics.size = next;
+        } else {
+            view.secondary_size = Some(logical);
+        }
         Ok(())
     }
 
@@ -467,9 +500,10 @@ impl Play {
                 int(command, b"SX").unwrap_or(128),
                 int(command, b"SY").unwrap_or(128),
             )?;
-            self.views[index] = Some(View::open(caption, logical, format!(":/w{index}/"))?);
+            self.views[index] = Some(View::open(caption, logical, Some(index))?);
             self.dirty = true;
         }
+        self.set_canvas(index, int(command, b"SX"), int(command, b"SY"))?;
         let (before, selected) = self.views.split_at_mut(index);
         let view = selected[0]
             .as_mut()
@@ -492,13 +526,7 @@ impl Play {
             self.dirty |= view.root != root;
             view.root = root;
         }
-        let logical = dimensions(
-            int(command, b"SX").unwrap_or(i64::from(view.logical.0)),
-            int(command, b"SY").unwrap_or(i64::from(view.logical.1)),
-        )?;
-        self.dirty |= view.logical != logical;
-        view.logical = logical;
-        view.client_size(command)?;
+        view.resize_client(command, view.logical(self.graphics.size))?;
         if int(command, b"X").is_some() || int(command, b"Y").is_some() {
             let (x, y) = view.native.position()?;
             view.native
@@ -629,8 +657,8 @@ impl Play {
             b"X" => i64::from(view.native.position()?.0),
             b"Y" => i64::from(view.native.position()?.1),
             b"Z" => view.z,
-            b"SX" => i64::from(view.logical.0),
-            b"SY" => i64::from(view.logical.1),
+            b"SX" => i64::from(view.logical(self.graphics.size).0),
+            b"SY" => i64::from(view.logical(self.graphics.size).1),
             b"WSX" => i64::from(view.native.client_size()?.0),
             b"WSY" => i64::from(view.native.client_size()?.1),
             b"DISPLAYNO" => view.native.display_number()?,
@@ -754,7 +782,42 @@ fn milliseconds(duration: Duration) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::Pointer;
+    use super::{Options, Play, Pointer, View};
+
+    #[test]
+    fn both_canvas_commands_update_the_draw_size_and_layer_query() {
+        let mut play = Play::new(Options::default(), (320, 200), b"Canvas test", false).unwrap();
+        play.graphics
+            .scene
+            .get_mut("scene/", 0, true)
+            .unwrap()
+            .unwrap();
+        let view = play.views[0].as_ref().unwrap();
+        let client = view.native.client_size().unwrap();
+
+        play.dirty = false;
+        play.set_canvas(0, Some(640), Some(400)).unwrap();
+        assert_eq!(play.graphics.layer_query(b"scene/", 0, b"SX").unwrap(), 640);
+        assert!(play.dirty);
+
+        play.dirty = false;
+        play.set_canvas(0, None, Some(450)).unwrap();
+        let view = play.views[0].as_ref().unwrap();
+        assert_eq!(view.logical(play.graphics.size), (640, 450));
+        assert_eq!(play.graphics.layer_query(b"scene/", 0, b"SY").unwrap(), 450);
+        assert_eq!(view.native.client_size().unwrap(), client);
+        assert!(play.dirty);
+
+        play.views[1] = Some(View::open(b"Secondary", (400, 300), Some(1)).unwrap());
+        play.set_canvas(1, Some(410), None).unwrap();
+        assert_eq!(
+            play.views[1].as_ref().unwrap().logical(play.graphics.size),
+            (410, 300)
+        );
+        assert_eq!(play.graphics.size, (640, 450));
+        assert!(play.set_canvas(0, Some(0), None).is_err());
+        assert_eq!(play.graphics.size, (640, 450));
+    }
 
     #[test]
     fn cursor_timeout_uses_keyboard_and_only_enabled_mouse_activity() {

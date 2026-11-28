@@ -158,6 +158,7 @@ fn execute(
                 options,
                 dimensions,
                 config.map_or(b"".as_slice(), |config| config.caption),
+                true,
             )?))),
         },
         steps: 0,
