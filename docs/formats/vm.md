@@ -147,12 +147,21 @@ keyboard state. The latest keyboard and mouse press are separate latches.
 The script can clear them or write a counter. Erewhon checks the sign of
 a write against the current physical state at `0x447038`.
 
-| YSTB | Main X/Y slots | Indexed key slot | Fixed key slots | Display width/height | Close request |
-|---|---|---:|---|---|---:|
-| 247 | 68 / 72 | 77 | 80–206 | 53 / 54 | 56 |
-| 290 | 70 / 74 | 79 | 82–208 | 55 / 56 | 58 |
-| 500 | 81, 82 / 86, 87 | 92 | 95–223 | 63 / 64 | 67 |
-| 481, 555 | 133, 134 / 138, 139 | 144 | 147–275 | 115 / 116 | 119 |
+| YSTB | Main X/Y slots | Indexed key slot | Fixed key slots | Key-code constants | Display width/height | Close request |
+|---|---|---:|---|---|---|---:|
+| 247 | 68 / 72 | 77 | 80–206 | 408–533 | 53 / 54 | 56 |
+| 290 | 70 / 74 | 79 | 82–208 | 346–471 | 55 / 56 | 58 |
+| 500 | 81, 82 / 86, 87 | 92 | 95–223 | 363–490 | 63 / 64 | 67 |
+| 481, 555 | 133, 134 / 138, 139 | 144 | 147–275 | 415–542 | 115 / 116 | 119 |
+
+**Observed (247, 290, 481, 500, 555).** The key-code slots read a byte
+from the same YSCM mapping as the fixed key slots. Their handlers are
+`0x41094b`, `0x411b76`, `0x44a619`, `0x41adf6` and `0x447f85`.
+In Erewhon, the E-ris click handler reads mouse and Enter codes from
+`@415` and `@512`, then reads the live counts through `@144[code]`.
+The script pauses its scenario on the intro text control and resumes
+it through that click handler (`yst00181.ybn:0x14c–0x150`,
+`yst00042.ybn:0x2f0–0x324`, `yst00006.ybn:0xa8`).
 
 **Observed (481 and 555).** `WAIT` takes a nonzero `FRAME` first and
 uses `TIME` only when `FRAME` is absent or zero. Native handlers are

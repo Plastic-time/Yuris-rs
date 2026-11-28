@@ -38,6 +38,7 @@ pub(super) struct Live {
     key_down: [bool; 256],
     key_map: [u8; 256],
     fixed: (u16, u16),
+    key_codes: (u16, u16),
     indexed: u16,
     xy: (u16, u16),
     xy_alias: bool,
@@ -51,11 +52,11 @@ pub(super) struct Live {
 
 impl Live {
     pub(super) fn new(version: u32, mut command_tail: &[u8]) -> Result<Self, Fault> {
-        let (xy, xy_alias, indexed, fixed, display_slot) = match version {
-            247 => ((68, 72), false, 77, (80, 206), 53),
-            290 => ((70, 74), false, 79, (82, 208), 55),
-            500 => ((81, 86), true, 92, (95, 223), 63),
-            _ => ((133, 138), true, 144, (147, 275), 115),
+        let (xy, xy_alias, indexed, fixed, key_codes, display_slot) = match version {
+            247 => ((68, 72), false, 77, (80, 206), (408, 533), 53),
+            290 => ((70, 74), false, 79, (82, 208), (346, 471), 55),
+            500 => ((81, 86), true, 92, (95, 223), (363, 490), 63),
+            _ => ((133, 138), true, 144, (147, 275), (415, 542), 115),
         };
         // YSCM stores 37 terminated names before its 256 key indices.
         for _ in 0..37 {
@@ -78,6 +79,7 @@ impl Live {
             key_down: [false; 256],
             key_map,
             fixed,
+            key_codes,
             indexed,
             xy,
             xy_alias,
@@ -148,6 +150,11 @@ impl Live {
         }
         if !matches!(selection, Selection::Scalar) {
             return None;
+        }
+        if (self.key_codes.0..=self.key_codes.1).contains(&slot) {
+            return Some(i64::from(
+                self.key_map[usize::from(slot - self.key_codes.0)],
+            ));
         }
         if slot == self.close_slot {
             return Some(self.close_requested);
@@ -286,5 +293,30 @@ mod tests {
     fn live_input_requires_the_command_table_mapping() {
         assert!(Live::new(247, &[]).is_err());
         assert!(Live::new(247, &[0; 37 + 255]).is_err());
+    }
+
+    #[test]
+    fn key_number_constants_index_the_same_counters_as_fixed_aliases() {
+        let mut tail = [0; 37 + 256];
+        tail[37] = 1;
+        tail[37 + 97] = 13;
+        for (version, first, indexed, fixed) in [
+            (247, 408, 77, 80),
+            (290, 346, 79, 82),
+            (481, 415, 144, 147),
+            (500, 363, 92, 95),
+            (555, 415, 144, 147),
+        ] {
+            let mut live = Live::new(version, &tail).unwrap();
+            let scalar = Selection::Scalar;
+            assert_eq!(live.read(first, &scalar), Some(1));
+            let enter = live.read(first + 97, &scalar).unwrap();
+            assert_eq!(enter, 13);
+            live.advance(input(&[1, 13], true));
+            live.advance(input(&[1, 13], true));
+            assert_eq!(live.read(first, &scalar), Some(1));
+            assert_eq!(live.read(indexed, &Selection::Cell(vec![enter])), Some(2));
+            assert_eq!(live.read(fixed + 97, &scalar), Some(2));
+        }
     }
 }
