@@ -1,7 +1,8 @@
 use std::ffi::OsStr;
 use std::fs;
+use std::io::Write;
 use std::path::{Path, PathBuf};
-use std::process::{Command, Output};
+use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod common;
@@ -57,6 +58,20 @@ fn file(magic: &[u8; 4]) -> Vec<u8> {
 }
 
 fn script(code: &[[u8; 4]], descriptors: &[(u8, u32, u32)], resources: &[u8]) -> Vec<u8> {
+    script_with_arguments(
+        code,
+        descriptors
+            .iter()
+            .map(|&(kind, size, offset)| (0, kind, size, offset)),
+        resources,
+    )
+}
+
+fn script_with_arguments(
+    code: &[[u8; 4]],
+    descriptors: impl ExactSizeIterator<Item = (u16, u8, u32, u32)>,
+    resources: &[u8],
+) -> Vec<u8> {
     let mut bytes = file(b"YSTB");
     for word in [
         code.len() as u32,
@@ -69,8 +84,9 @@ fn script(code: &[[u8; 4]], descriptors: &[(u8, u32, u32)], resources: &[u8]) ->
         bytes.extend(word.to_le_bytes());
     }
     let mut args = Vec::new();
-    for &(kind, size, offset) in descriptors {
-        args.extend([0, 0, kind, 0]);
+    for (id, kind, size, offset) in descriptors {
+        args.extend(id.to_le_bytes());
+        args.extend([kind, 0]);
         args.extend(size.to_le_bytes());
         args.extend(offset.to_le_bytes());
     }
@@ -412,4 +428,98 @@ fn runs_the_entry_label_branches_calls_and_returns() {
     assert!(trace.contains("yst00002.ybn:0x24\t12\tRETURN\n"), "{trace}");
     assert_eq!(success(result), "inside\nafter\n");
     assert_eq!(success(play(&["--max-lines", "1"])), "inside\n");
+}
+
+#[test]
+fn submits_terminal_and_replayed_choices_to_the_script_callback() {
+    let folder = Temp::new();
+    let pac = folder.0.join("pac");
+    fs::create_dir(&pac).unwrap();
+    let mut commands = file(b"YSCM");
+    commands.extend([9, 0, 0, 0, 0, 0, 0, 0]);
+    commands.extend(
+        b"WORD\0\x01\0\x03\0GOSUB\0\x03#\0\x02\0PSTR\0\x03\0PSTR2\0\x03\0WAIT\0\0END\0\0RETURN\0\0IF\0\0IFBLEND\0\0ELSE\0\0IFEND\0\0",
+    );
+    let mut labels = file(b"YSLB");
+    labels.extend(3u32.to_le_bytes());
+    labels.extend([0; 1024]);
+    for (name, target) in [
+        ("SYSTEM_START", 0u32),
+        ("ES.SEL.SET", 3),
+        ("ES.SEL.BTN.SEL.ON", 4),
+    ] {
+        labels.push(name.len() as u8);
+        labels.extend(name.as_bytes());
+        labels.extend(0u32.to_le_bytes());
+        labels.extend(target.to_le_bytes());
+        labels.extend([1, 0, 0, 0]);
+    }
+    let mut vars = file(b"YSVR");
+    vars.extend(0u16.to_le_bytes());
+    let mut resources = Vec::new();
+    let mut args = Vec::new();
+    let mut operand = |id, kind, bytes: &[u8]| {
+        args.push((id, kind, bytes.len() as u32, resources.len() as u32));
+        resources.extend(bytes);
+    };
+    operand(0, 3, b"M\x0c\0\"ES.SEL.SET\"");
+    operand(1, 3, b"M\x06\0\"Left\"");
+    operand(2, 3, b"M\x07\0\"Right\"");
+    operand(0, 1, b"V\x03\0@\x35\0B\x01\0\x01)\x01\0\0B\x01\0\x01=\0\0");
+    args.extend([(0, 0, 7, 0), (0, 0, 9, 0)]);
+    for word in [b"left".as_slice(), b"right"] {
+        args.push((0, 0, word.len() as u32, resources.len() as u32));
+        resources.extend(word);
+    }
+    let main = script_with_arguments(
+        &[
+            [1, 3, 0, 0],
+            [2, 0, 0, 0],
+            [3, 0, 0, 0],
+            [4, 0, 0, 0],
+            [5, 3, 0, 0],
+            [0, 1, 0, 0],
+            [6, 0, 0, 0],
+            [7, 0, 0, 0],
+            [0, 1, 0, 0],
+            [8, 0, 0, 0],
+            [4, 0, 0, 0],
+        ],
+        args.into_iter(),
+        &resources,
+    );
+    write_archive(
+        &pac.join("bn.ypf"),
+        &[
+            ("ysc.ybn", commands),
+            ("ysl.ybn", labels),
+            ("ysv.ybn", vars),
+            ("yst00001.ybn", main),
+        ],
+    );
+    let play = || {
+        let mut command = Command::new(env!("CARGO_BIN_EXE_yuris"));
+        command.arg("run").arg(&folder.0);
+        command
+    };
+    let mut interactive = play()
+        .stdin(Stdio::piped())
+        .stdout(Stdio::piped())
+        .stderr(Stdio::piped())
+        .spawn()
+        .unwrap();
+    interactive
+        .stdin
+        .take()
+        .unwrap()
+        .write_all(b"0\n2\n")
+        .unwrap();
+    let result = interactive.wait_with_output().unwrap();
+    let prompts = String::from_utf8_lossy(&result.stderr);
+    assert!(prompts.contains("  1. Left\n  2. Right\n"));
+    assert_eq!(success(result), "right\n");
+    assert_eq!(
+        success(play().args(["--choices", "1"]).output().unwrap()),
+        "left\n"
+    );
 }

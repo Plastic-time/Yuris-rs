@@ -150,6 +150,49 @@ const SAMPLES: [Sample; 8] = [
     },
 ];
 
+const OPENINGS: [(usize, usize, &str); SAMPLES.len()] = [
+    (
+        0,
+        2,
+        "45ac286e71737b7521129c75d6e8adc9e267468be35e05d2875cc4bed1344238",
+    ),
+    (
+        1,
+        1,
+        "376c11b27f8a710c4c440b403bf02b70339d7c6fc1db9acda1d952c28c4b347d",
+    ),
+    (
+        2,
+        2,
+        "3fa8c3e2dc13c10aa8909623ba4d3c39ff3c53235e32708b4f351499900adcf8",
+    ),
+    (
+        3,
+        1,
+        "e74c2ba553a9e80196ce6f921b792034d2a3b504998337c6b5f2a9c82461560a",
+    ),
+    (
+        4,
+        1,
+        "a1b902529fbcdb4120d35a133f2c53a8f7ae519233367c2886621f85934c7abb",
+    ),
+    (
+        5,
+        1,
+        "37752a318db3ce6e276a942e4f8174c71f9de1b67dfbfc93d8f7d18fb5a51512",
+    ),
+    (
+        6,
+        1,
+        "cd4d643c9ba2c0dd2d29ab103d32f86ac83201874aeb684ec4768471aeee8f8a",
+    ),
+    (
+        7,
+        1,
+        "d9007ced4069f7e9452f65b10f50bdbdce9b9dbfeb9717b992f84f5638258e5c",
+    ),
+];
+
 fn game_dir(sample_subdir: Option<&str>) -> Option<PathBuf> {
     let variable = if sample_subdir.is_some() {
         "YURIS_SAMPLES"
@@ -219,6 +262,64 @@ fn sample_archives_and_disassembly() {
     }
 }
 
+#[test]
+fn sample_openings_follow_the_first_choices() {
+    let Some(root) = game_dir(Some("")) else {
+        return;
+    };
+    for (index, choices, expected) in OPENINGS {
+        let sample = &SAMPLES[index];
+        let game = find_game(&root.join(sample.directory), sample.name);
+        verify_opening(&game, "1,1", 200, 200, choices, expected);
+    }
+
+    let sample = &SAMPLES[2];
+    let game = find_game(&root.join(sample.directory), sample.name);
+    verify_opening(
+        &game,
+        "1,2",
+        200,
+        92,
+        3,
+        "293885e09ac772fbf56cf352144ed7677307d8b4a4dc27f5befeffd4f04f4986",
+    );
+}
+
+fn verify_opening(
+    game: &Path,
+    replay: &str,
+    max_lines: usize,
+    records: usize,
+    choices: usize,
+    expected: &str,
+) {
+    let opening = run(
+        game,
+        &["run"],
+        &["--choices", replay, "--max-lines", &max_lines.to_string()],
+    );
+    assert_eq!(
+        lines(&opening.stdout).count(),
+        records,
+        "{}",
+        game.display()
+    );
+    assert_eq!(
+        lines(&opening.stderr)
+            .filter(|line| line.starts_with(b"choice "))
+            .count(),
+        choices,
+        "{}",
+        game.display()
+    );
+    assert_eq!(
+        format!("{:x}", Sha256::digest(&opening.stdout)),
+        expected,
+        "{}",
+        game.display()
+    );
+}
+
 fn verify_bundle(bundle: &Path, sample: &Sample) {
     let listing = run(bundle, &["ypf", "list"], &[]);
     let mut archive = Archive::open(File::open(bundle).unwrap()).unwrap();
@@ -274,10 +375,5 @@ fn erewhon_archive_disassembly_and_opening() {
         },
     );
 
-    let opening = run(&game, &["run"], &["--max-lines", "20"]);
-    assert_eq!(lines(&opening.stdout).count(), 20);
-    assert_eq!(
-        format!("{:x}", Sha256::digest(&opening.stdout)),
-        OPENING_SHA256
-    );
+    verify_opening(&game, "1", 20, 20, 1, OPENING_SHA256);
 }
