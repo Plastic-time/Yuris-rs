@@ -21,7 +21,6 @@ pub(super) struct Layout {
     pub(super) offset: OffsetWidth,
     swaps: &'static [(u8, u8)],
     hash: NameHash,
-    fallback_mask: Option<u8>,
 }
 
 const COMMON_SWAPS: [(u8, u8); 12] = [
@@ -59,18 +58,12 @@ const LEGACY: Layout = Layout {
     offset: OffsetWidth::U32,
     swaps: &COMMON_SWAPS,
     hash: NameHash::Crc32,
-    fallback_mask: None,
 };
-const WIDE: Layout = Layout {
+pub(super) const WIDE: Layout = Layout {
     relative_index_size: false,
     offset: OffsetWidth::U64,
     swaps: &COMMON_SWAPS,
     hash: NameHash::Murmur2,
-    fallback_mask: None,
-};
-pub(super) const V481: Layout = Layout {
-    fallback_mask: Some(0xff),
-    ..WIDE
 };
 
 pub(super) fn layouts(version: u32) -> Option<&'static [Layout]> {
@@ -81,8 +74,7 @@ pub(super) fn layouts(version: u32) -> Option<&'static [Layout]> {
             ..LEGACY
         }],
         290 => &[LEGACY],
-        481 => &[V481],
-        490 => &[WIDE],
+        481 | 490 => &[WIDE],
         500 => &[
             Layout {
                 relative_index_size: false,
@@ -137,7 +129,6 @@ impl Layout {
         });
         match (masks.next(), masks.next()) {
             (Some(mask), None) => Some(mask),
-            (None, _) => self.fallback_mask,
             _ => None,
         }
     }
@@ -188,7 +179,7 @@ fn crc32(bytes: &[u8]) -> u32 {
     !crc
 }
 
-fn murmur2(bytes: &[u8]) -> u32 {
+pub(super) fn murmur2(bytes: &[u8]) -> u32 {
     const M: u32 = 0x5bd1_e995;
     let mut hash = bytes.len() as u32;
     let (words, tail) = bytes.as_chunks::<4>();

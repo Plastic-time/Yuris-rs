@@ -88,7 +88,7 @@ fn fixture(records: &[Record<'_>]) -> Vec<u8> {
     bytes.resize(32, 0);
     let mut offset = index_end as u64;
     for record in records {
-        bytes.extend(0x1122_3344u32.to_le_bytes());
+        bytes.extend(layout::murmur2(record.name).to_le_bytes());
         bytes.push(record.length_byte);
         bytes.extend(record.name.iter().map(|byte| byte ^ 0xff));
         bytes.push(2);
@@ -127,7 +127,7 @@ fn lists_metadata_and_reads_both_entry_types() {
     assert!(!entries[0].compressed);
     assert_eq!(entries[0].offset, 105);
     assert_eq!(entries[0].file_type, 2);
-    assert_eq!(entries[0].name_checksum, 0x1122_3344);
+    assert_eq!(entries[0].name_checksum, layout::murmur2(raw_name));
     assert_eq!(entries[0].checksum, 0xa1b2_c3d4);
     assert!(entries[1].compressed);
     assert_eq!(entries[1].raw_name(), b"folder\\one.ok");
@@ -251,7 +251,7 @@ fn preserves_high_offset_bits_when_the_source_is_long_enough() {
     let mut bytes = fixture(&[plain(b"payload")]);
     let offset = (1u64 << 32) + 32;
     bytes[fields + 10..fields + 18].copy_from_slice(&offset.to_le_bytes());
-    let record = read_entry(&mut &bytes[32..66], 66, offset + 7, 0, layout::V481).unwrap();
+    let record = read_entry(&mut &bytes[32..66], 66, offset + 7, 0, layout::WIDE).unwrap();
     assert_eq!(record.offset, offset);
     assert_eq!(record.checksum, 0xa1b2_c3d4);
 }
@@ -335,4 +335,16 @@ fn rejects_trailing_data_and_wrong_decompressed_sizes() {
             })
         ));
     }
+}
+
+#[test]
+fn rejects_version_481_names_whose_checksums_identify_no_mask() {
+    let good = fixture(&[plain(b"sample"), compressed(FIXED, 80)]);
+    assert!(Archive::open(Cursor::new(good.clone())).is_ok());
+    let mut bad = good;
+    bad[32] ^= 1;
+    assert!(matches!(
+        Archive::open(Cursor::new(bad)),
+        Err(Error::Index("filename checksums do not identify a mask"))
+    ));
 }

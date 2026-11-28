@@ -22,7 +22,7 @@ has the following fields in order.
 | ---: | --- | --- |
 | 4 | Name checksum | Observed word. Interpretation derived from the cross-build comparison below. |
 | 1 | Encoded name length | Derived. Complement the byte, then apply the swaps below. |
-| length | Encoded name | Derived. XOR every byte with `0xFF` to obtain the raw name. |
+| length | Encoded name | Derived. XOR every byte with the archive's name mask, `0xFF` in every 481 sample, to obtain the raw name. The mask is the one that makes every name checksum match. |
 | 1 | File type | Observed values `0`, `2` and `6`. The reader exposes the value without interpreting it. |
 | 1 | Compression flag | Derived. `0` gives stored bytes of equal packed and unpacked sizes. `1` gives a zlib stream. |
 | 4 | Unpacked size | Derived from the output byte counts. |
@@ -68,7 +68,6 @@ by another record in the same archive. They appear in the two copies each
 of `cg.ypf`, `cgsys.ypf`, `se.ypf` and `vo.ypf`. The distinct ranges in
 the sample have zero partial overlaps. The reader permits shared ranges.
 
-## Other versions reported by GARbro
 ## Additional supported layouts
 
 **Observed and derived.** The same signature, count, file type, compression,
@@ -95,8 +94,8 @@ tables.
 
 **Derived.** The reader tests the byte XOR masks against the complete
 set of name checksums. This recovers the observed masks from the index,
-including both profiles sharing version 500. Version 481 can fall back
-to the conventional `0xFF` mask when its name checksums provide no match.
+including both profiles sharing version 500. An index whose checksums
+match no mask, or more than one, is rejected in every version.
 The trailing index word remains available as stored. Its algorithm is
 still unresolved.
 

@@ -3,6 +3,8 @@ use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod common;
+
 struct TestDir(PathBuf);
 
 impl TestDir {
@@ -62,7 +64,7 @@ fn write_fixture(path: &Path, entries: &[Record<'_>]) {
     let mut offset = index_end as u64;
     for record in entries {
         let packed = record.data.len() as u32;
-        bytes.extend(0x1234_5678u32.to_le_bytes());
+        bytes.extend(common::murmur2(record.name).to_le_bytes());
         bytes.push(record.length_byte);
         bytes.extend(record.name.iter().map(|byte| byte ^ 0xff));
         bytes.extend([0, u8::from(record.unpacked.is_some())]);
@@ -104,8 +106,8 @@ fn lists_shift_jis_and_extracts_only_the_exact_selection() {
             .lines()
             .collect::<Vec<_>>(),
         [
-            "assets\\ソ.bin\t3\t3\tfalse\t108\t12345678\t00000021",
-            "other.txt\t3\t3\tfalse\t111\t12345678\t00000021",
+            "assets\\ソ.bin\t3\t3\tfalse\t108\t06e41c25\t00000021",
+            "other.txt\t3\t3\tfalse\t111\tdc308e5a\t00000021",
         ],
     );
 

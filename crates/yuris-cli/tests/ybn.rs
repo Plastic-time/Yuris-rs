@@ -4,6 +4,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+mod common;
+
 const KEY: u32 = 0x71cc_9320;
 
 struct Temp(PathBuf);
@@ -129,7 +131,7 @@ fn write_archive(destination: &Path, members: &[(&str, Vec<u8>)]) {
     bytes.resize(32, 0);
     let mut offset = index_end as u64;
     for (name, (_, member)) in names.iter().zip(members) {
-        bytes.extend(0u32.to_le_bytes());
+        bytes.extend(common::murmur2(name.as_bytes()).to_le_bytes());
         let length = if name.len() == 13 {
             19
         } else {
