@@ -206,4 +206,21 @@ mod tests {
         assert!(surface(i64::MAX, 2, [0; 4]).is_err());
         assert!(surface(1, 0, [0; 4]).is_err());
     }
+
+    #[test]
+    fn rejects_an_rgba_area_over_64_mib_within_the_side_limit() {
+        assert!(dimensions(4096, 4096).is_ok());
+        assert!(dimensions(8192, 2048).is_ok());
+        for (width, height) in [(4097, 4096), (8192, 2049)] {
+            let error = dimensions(width, height).unwrap_err();
+            assert!(error.to_string().contains("64 MiB RGBA"), "{error}");
+        }
+        // A BMP header that claims 4097x4096 stops at the area check
+        // before any pixel buffer is allocated.
+        let mut bmp = encode(Pixels::new(1, 1), ImageFormat::Bmp);
+        bmp[18..22].copy_from_slice(&4097i32.to_le_bytes());
+        bmp[22..26].copy_from_slice(&4096i32.to_le_bytes());
+        let error = decode(&bmp).unwrap_err();
+        assert!(error.to_string().contains("64 MiB RGBA"), "{error}");
+    }
 }
