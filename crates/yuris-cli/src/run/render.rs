@@ -90,7 +90,23 @@ pub(super) struct Capture {
     graphics: Graphics,
     start: Instant,
     title_waits: usize,
+    title_layers: Option<Vec<LayerState>>,
+    title_since: i64,
 }
+
+/// The layer attributes that decide whether the title picture has settled.
+type LayerState = (
+    String,
+    i64,
+    bool,
+    u16,
+    (i64, i64),
+    i64,
+    (Option<i64>, Option<i64>),
+);
+
+/// Frames a title may keep animating its layers before the render gives up.
+const TITLE_SETTLE_FRAMES: usize = 512;
 
 impl Capture {
     pub(super) fn new(mut options: Options, dimensions: (i64, i64)) -> io::Result<Self> {
@@ -101,6 +117,8 @@ impl Capture {
             words: 0,
             start: Instant::now(),
             title_waits: 0,
+            title_layers: None,
+            title_since: 0,
         })
     }
 
@@ -108,17 +126,39 @@ impl Capture {
         self.graphics.version = version;
     }
 
-    pub(super) fn title_input_ready(&mut self) -> io::Result<bool> {
-        let fading = self.graphics.scene.layers().any(|(name, _, layer)| {
-            name.contains("es.title.tip.fade") && layer.visible && layer.opacity > 0
-        });
-        if fading {
-            self.title_waits += 1;
-            if self.title_waits > 512 {
-                return Err(io::Error::other("scripted title fade never cleared"));
-            }
+    /// The title frame is taken once the layers are unchanged after the game
+    /// clock has advanced, so fades and slides the title scripts start have
+    /// finished. Several tasks can reach the title wait at the same clock;
+    /// those checks do not count as a frame passing.
+    pub(super) fn title_input_ready(&mut self, clock_ms: i64) -> io::Result<bool> {
+        let layers: Vec<LayerState> = self
+            .graphics
+            .scene
+            .layers()
+            .map(|(name, number, layer)| {
+                (
+                    name.to_owned(),
+                    number,
+                    layer.visible,
+                    layer.opacity,
+                    layer.position,
+                    layer.z,
+                    layer.clip,
+                )
+            })
+            .collect();
+        if self.title_layers.as_ref() == Some(&layers) {
+            return Ok(clock_ms > self.title_since);
         }
-        Ok(!fading)
+        self.title_waits += 1;
+        if self.title_waits > TITLE_SETTLE_FRAMES {
+            return Err(io::Error::other(format!(
+                "title layers kept changing for {TITLE_SETTLE_FRAMES} frames"
+            )));
+        }
+        self.title_layers = Some(layers);
+        self.title_since = clock_ms;
+        Ok(false)
     }
 
     pub(super) fn title_ready(&mut self) -> bool {
@@ -213,5 +253,48 @@ impl Capture {
             self.start.elapsed().as_secs_f64() * 1000.0
         );
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn title_capture() -> Capture {
+        let options = Options {
+            target: Target::Title,
+            out: PathBuf::new(),
+            substitutes: BTreeMap::new(),
+        };
+        Capture::new(options, (64, 48)).unwrap()
+    }
+
+    fn set_opacity(capture: &mut Capture, opacity: u16) {
+        let scene = &mut capture.graphics.scene;
+        scene.get_mut("LOGO", 0, true).unwrap().unwrap().opacity = opacity;
+    }
+
+    #[test]
+    fn title_waits_until_no_layer_changes_for_a_frame() {
+        let mut capture = title_capture();
+        set_opacity(&mut capture, 256);
+        assert!(!capture.title_input_ready(0).unwrap());
+        set_opacity(&mut capture, 250);
+        assert!(!capture.title_input_ready(250).unwrap());
+        // Another task at the same clock: no frame has passed yet.
+        assert!(!capture.title_input_ready(250).unwrap());
+        assert!(capture.title_input_ready(500).unwrap());
+    }
+
+    #[test]
+    fn title_that_never_settles_is_an_error() {
+        let mut capture = title_capture();
+        for frame in 0..TITLE_SETTLE_FRAMES {
+            set_opacity(&mut capture, (frame % 2) as u16);
+            assert!(!capture.title_input_ready(frame as i64).unwrap());
+        }
+        set_opacity(&mut capture, 7);
+        let error = capture.title_input_ready(-1).unwrap_err();
+        assert!(error.to_string().contains("kept changing"), "{error}");
     }
 }

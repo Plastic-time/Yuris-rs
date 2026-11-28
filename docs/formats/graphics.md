@@ -33,7 +33,7 @@
 | **Observed**, manual and 247/290/481/500/555 | `CG MODE=0` means normal, `1` add, `2` subtract, `3` multiply, `5` screen and `6` lighten. Literal 0–3 and 5 occur in the scripts. The Neko-nin boot trace also executes `MODE=6`. |
 | **Derived** | RGBA uses straight-alpha source-over with the selected channel blend for overlapping coverage. Higher Z draws later. Equal Z preserves layer creation order. Layer sets have isolated scratch surfaces. The software renderer has independent bounds for image data, scene backing pixels and scratch pixels. |
 
-The title checkpoint defers the New Game choice while the scripted title-fade layer is visible. Drapri's `ES.TITLE.LOOPDIRECTION` at `yst00142.ybn:0x634` reduces that layer's opacity in the normal bytecode loop. The renderer uses the layer state after that fade reaches zero.
+**Capture policy, not engine behavior.** The engine accepts title input at any time. The renderer takes the title frame once every layer's visibility, opacity, position, Z and clip are unchanged after the game clock advances. Several tasks can reach the title wait at the same clock, so those checks do not count as a frame. A title that keeps changing for 512 checks is an error. Bitmap contents are not compared. **Observed**, Drapri `yst00142.ybn:0x634`: `ES.TITLE.LOOPDIRECTION` lowers the `ES.TITLE.TIP.FADE` button layers by 6 each title loop until they reach zero, so its title frame is taken after that fade.
 
 ## Text and Windows font selection
 

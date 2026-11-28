@@ -343,6 +343,7 @@ impl<'a> Interaction<'a> {
         &mut self,
         pc: Pc,
         frame: &mut Frame<'a>,
+        clock_ms: i64,
         site: Site,
         host: &mut impl Host,
     ) -> Result<Input, Fault> {
@@ -350,7 +351,7 @@ impl<'a> Interaction<'a> {
             && ((!self.title_opened && self.title_ready)
                 || (!frame.clicked && title.wait == Some(pc)))
         {
-            if !host.title_input_ready().map_err(Fault::Host)? {
+            if !host.title_input_ready(clock_ms).map_err(Fault::Host)? {
                 return Ok(Input::None);
             }
             self.title_opened = true;

@@ -271,10 +271,10 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
         self.choose(site, &[b"New game"])
     }
 
-    fn title_input_ready(&mut self) -> io::Result<bool> {
+    fn title_input_ready(&mut self, clock_ms: i64) -> io::Result<bool> {
         self.capture
             .as_mut()
-            .map_or(Ok(true), render::Capture::title_input_ready)
+            .map_or(Ok(true), |capture| capture.title_input_ready(clock_ms))
     }
 
     fn script_version(&mut self, version: u32) {

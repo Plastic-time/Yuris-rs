@@ -98,7 +98,9 @@ pub trait Host {
         self.choose(site, &[b"New game"])
     }
 
-    fn title_input_ready(&mut self) -> io::Result<bool> {
+    /// Whether the title menu may take input now. `clock_ms` is the VM's
+    /// game clock, so a host can tell how long the title has been shown.
+    fn title_input_ready(&mut self, _clock_ms: i64) -> io::Result<bool> {
         Ok(true)
     }
 
@@ -735,7 +737,7 @@ impl<'a> Program<'a> {
                         Input::None
                     } else {
                         interaction
-                            .input(wait, &mut state.frame, site, host)
+                            .input(wait, &mut state.frame, state.clock_ms, site, host)
                             .map_err(at)?
                     };
                     let click = match action {
