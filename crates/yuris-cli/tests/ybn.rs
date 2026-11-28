@@ -932,3 +932,43 @@ fn selects_a_legacy_option_through_alpha_hit_and_the_left_button() {
         .unwrap();
     assert_eq!(success(result), "clicked\n");
 }
+
+#[test]
+fn continues_a_cut_in_that_waits_for_the_second_input_mode() {
+    let folder = Temp::new();
+    let table = b"GOSUB\0\x02#\0\x02\0PINT\0\0\0END\0\0LOOP\0\0WAIT\0\0LOOPEND\0\0RETURN\0\0WORD\0\x01\0\x03\0";
+    let data = b"M\x0d\0\"ES.CSEL.SET\"B\x01\0\x02continued";
+    let script = script_with_arguments(
+        &[
+            [0, 2, 0, 0],
+            [1, 0, 0, 0],
+            [2, 1, 0, 0],
+            [3, 0, 0, 0],
+            [4, 0, 0, 0],
+            [5, 0, 0, 0],
+            [6, 1, 0, 0],
+            [1, 0, 0, 0],
+        ],
+        [(0, 3, 16, 0), (1, 1, 4, 16), (0, 0, 4, 0), (0, 0, 9, 20)].into_iter(),
+        data,
+    );
+    run_bundle(
+        &folder.0,
+        481,
+        7,
+        table,
+        &[
+            ("SYSTEM_START", 0),
+            ("ES.CSEL.SET", 2),
+            ("ES.CSEL.BTN.SEL.ON", 6),
+        ],
+        script,
+    );
+    let result = Command::new(env!("CARGO_BIN_EXE_yuris"))
+        .arg("run")
+        .arg(&folder.0)
+        .args(["--idle-limit", "30"])
+        .output()
+        .unwrap();
+    assert_eq!(success(result), "continued\n");
+}

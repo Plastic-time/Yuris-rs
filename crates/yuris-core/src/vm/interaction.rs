@@ -331,7 +331,9 @@ impl<'a> Interaction<'a> {
                 prefix: b'@',
                 selection: Selection::Cell(vec![1]),
             };
-            if frame.parameters.get(0, &place, layout.slots)?.int()? == 1 {
+            // Both cut-in modes use the same completion callback. Mode 2
+            // can wait for a sustained gesture through its graphical controls.
+            if matches!(frame.parameters.get(0, &place, layout.slots)?.int()?, 1 | 2) {
                 let mut parameters = Parameters::default();
                 parameters.put(b"PINT", b"P", layout, Value::Integer(1))?;
                 frame.clicked = true;
