@@ -312,7 +312,9 @@ pub(super) fn binary<'a>(
                     "*" => a.wrapping_mul(b),
                     "/" if b != 0 => a.wrapping_div(b),
                     "%" if b != 0 => a.wrapping_rem(b),
-                    _ => return Err(Fault::Invalid("division by zero")),
+                    // The bytecode evaluator writes a zero result before
+                    // calling its arithmetic helper for a nonzero divisor.
+                    _ => 0,
                 };
                 Ok(Value::Integer(value))
             }
@@ -362,6 +364,15 @@ mod tests {
             panic!("expected a string");
         };
         assert_eq!(text.get(), b"\x82\xa0\x82\xa2");
+    }
+
+    #[test]
+    fn integer_division_and_remainder_by_zero_produce_zero() {
+        assert_eq!(
+            value(b"B\x01\0\x05B\x01\0\x12B\x01\0\0/\0\0+\0\0"),
+            Value::Integer(5)
+        );
+        assert_eq!(value(b"B\x01\0\x12B\x01\0\0%\0\0"), Value::Integer(0));
     }
 
     #[test]
