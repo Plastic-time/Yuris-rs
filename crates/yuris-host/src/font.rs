@@ -367,4 +367,14 @@ mod tests {
         fresh.require("MS Gothic").unwrap();
         fresh.require("ＭＳ ゴシック").unwrap();
     }
+
+    #[cfg(windows)]
+    #[test]
+    fn names_a_font_height_that_gdi_cannot_take() {
+        let mut fonts = Fonts::in_directories(Vec::new());
+        let error = fonts
+            .resolve("No Such Face", i64::MAX, false, FontCharset::Default)
+            .unwrap_err();
+        assert!(error.to_string().contains("does not fit a LOGFONT"), "{error}");
+    }
 }

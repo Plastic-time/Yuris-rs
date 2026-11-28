@@ -14,7 +14,12 @@ pub(super) fn select_face(
     charset: FontCharset,
 ) -> io::Result<String> {
     let mut face = LOGFONTW {
-        lfHeight: i32::try_from(height).map_err(io::Error::other)?,
+        lfHeight: i32::try_from(height).map_err(|_| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("font height {height} does not fit a LOGFONT"),
+            )
+        })?,
         lfWeight: if bold { 700 } else { 400 },
         lfCharSet: match charset {
             FontCharset::Default => DEFAULT_CHARSET,
