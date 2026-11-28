@@ -22,7 +22,7 @@ pub struct CommandArgument<'a> {
 
 impl<'a> Commands<'a> {
     pub fn read(bytes: &'a [u8]) -> Result<Self, Error> {
-        let mut reader = Reader::file(bytes, Kind::Commands)?;
+        let (mut reader, _, _) = Reader::file(bytes, Kind::Commands)?;
         let count = reader.u32()?;
         let reserved = reader.u32()?;
         let commands = reader.records(count as usize, 2, |reader| {
@@ -67,7 +67,7 @@ pub struct Label<'a> {
 
 impl<'a> Labels<'a> {
     pub fn read(bytes: &'a [u8]) -> Result<Self, Error> {
-        let mut reader = Reader::file(bytes, Kind::Labels)?;
+        let (mut reader, _, _) = Reader::file(bytes, Kind::Labels)?;
         let count = reader.u32()?;
         let mut buckets = [0; 256];
         for bucket in &mut buckets {
@@ -121,16 +121,21 @@ pub enum VariableInitial<'a> {
 
 impl<'a> Variables<'a> {
     pub fn read(bytes: &'a [u8]) -> Result<Self, Error> {
-        let mut reader = Reader::file(bytes, Kind::Variables)?;
+        let (mut reader, _, profile) = Reader::file(bytes, Kind::Variables)?;
         let count = reader.u16()?;
-        let variables = reader.records(usize::from(count), 8, |reader| {
+        let minimum = 7 + usize::from(profile.variable_extension);
+        let variables = reader.records(usize::from(count), minimum, |reader| {
             let scope = match reader.u8()? {
                 1 => VariableScope::Global,
                 2 => VariableScope::Static,
                 3 => VariableScope::Folder,
                 _ => return Err(reader.invalid("unknown variable scope")),
             };
-            let extension = reader.u8()?;
+            let extension = if profile.variable_extension {
+                reader.u8()?
+            } else {
+                0
+            };
             let script_id = reader.u16()?;
             let slot = reader.u16()?;
             let type_code = reader.u8()?;
@@ -168,7 +173,7 @@ pub struct ErrorMessages<'a> {
 
 impl<'a> ErrorMessages<'a> {
     pub fn read(bytes: &'a [u8]) -> Result<Self, Error> {
-        let mut reader = Reader::file(bytes, Kind::Errors)?;
+        let (mut reader, _, _) = Reader::file(bytes, Kind::Errors)?;
         let count = reader.u32()?;
         let reserved = reader.u32()?;
         let messages = reader.records(count as usize, 5, |reader| {
@@ -187,7 +192,7 @@ pub struct GlobalCounts {
 
 impl GlobalCounts {
     pub fn read(bytes: &[u8]) -> Result<Self, Error> {
-        let mut reader = Reader::file(bytes, Kind::Counts)?;
+        let (mut reader, _, _) = Reader::file(bytes, Kind::Counts)?;
         let counts = Self {
             variables: reader.u32()?,
             texts: reader.u32()?,
@@ -203,28 +208,49 @@ pub struct Config<'a> {
     pub compile: u32,
     pub width: u32,
     pub height: u32,
-    pub enable: u32,
-    pub image_slots: [u8; 8],
-    pub sound_slots: [u8; 4],
-    pub settings: [u32; 9],
+    pub settings: ConfigSettings<'a>,
     pub caption: &'a [u8],
     pub trailing: &'a [u8],
 }
 
+#[derive(Debug)]
+pub enum ConfigSettings<'a> {
+    Structured {
+        enable: u32,
+        image_slots: [u8; 8],
+        sound_slots: [u8; 4],
+        words: [u32; 9],
+    },
+    Raw(&'a [u8]),
+}
+
 impl<'a> Config<'a> {
     pub fn read(bytes: &'a [u8]) -> Result<Self, Error> {
-        let mut reader = Reader::file(bytes, Kind::Config)?;
+        let (mut reader, _, profile) = Reader::file(bytes, Kind::Config)?;
         let reserved = reader.u32()?;
         let compile = reader.u32()?;
+        reader.take(profile.dimensions_offset - reader.offset)?;
         let width = reader.u32()?;
         let height = reader.u32()?;
-        let enable = reader.u32()?;
-        let image_slots = reader.array()?;
-        let sound_slots = reader.array()?;
-        let mut settings = [0; 9];
-        for setting in &mut settings {
-            *setting = reader.u32()?;
-        }
+        let data = reader.take(profile.caption_offset - reader.offset)?;
+        let settings = if profile.caption_offset == 76 {
+            let mut settings = Reader::new(data);
+            let enable = settings.u32()?;
+            let image_slots = settings.array()?;
+            let sound_slots = settings.array()?;
+            let mut words = [0; 9];
+            for word in &mut words {
+                *word = settings.u32()?;
+            }
+            ConfigSettings::Structured {
+                enable,
+                image_slots,
+                sound_slots,
+                words,
+            }
+        } else {
+            ConfigSettings::Raw(data)
+        };
         let size = reader.u16()?;
         let caption = reader.take(usize::from(size))?;
         Ok(Self {
@@ -232,9 +258,6 @@ impl<'a> Config<'a> {
             compile,
             width,
             height,
-            enable,
-            image_slots,
-            sound_slots,
             settings,
             caption,
             trailing: reader.remaining,
@@ -254,14 +277,19 @@ pub struct ScriptIndexEntry<'a> {
     pub modified: u64,
     pub variables: u32,
     pub labels: u32,
-    pub texts: u32,
+    pub texts: Option<u32>,
 }
 
 impl<'a> ScriptIndex<'a> {
     pub fn read(bytes: &'a [u8]) -> Result<Self, Error> {
-        let mut reader = Reader::file(bytes, Kind::Index)?;
+        let (mut reader, _, profile) = Reader::file(bytes, Kind::Index)?;
         let count = reader.u32()?;
-        let scripts = reader.records(count as usize, 28, |reader| {
+        let minimum = if profile.script_index_text_count {
+            28
+        } else {
+            24
+        };
+        let scripts = reader.records(count as usize, minimum, |reader| {
             let id = reader.u32()?;
             let length = reader.u32()?;
             Ok(ScriptIndexEntry {
@@ -270,7 +298,10 @@ impl<'a> ScriptIndex<'a> {
                 modified: reader.u64()?,
                 variables: reader.u32()?,
                 labels: reader.u32()?,
-                texts: reader.u32()?,
+                texts: profile
+                    .script_index_text_count
+                    .then(|| reader.u32())
+                    .transpose()?,
             })
         })?;
         reader.finish()?;

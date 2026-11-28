@@ -98,7 +98,7 @@ pub(super) fn write_script(
             instruction.line,
             mnemonic.escape_debug()
         )?;
-        let labels = names.at(id, instruction.index);
+        let labels = names.at(id, script.instruction_address(instruction));
         if !labels.is_empty() {
             write!(out, "\tlabels=")?;
             write_labels(out, labels)?;
@@ -159,7 +159,7 @@ fn write_argument(
             write!(
                 out,
                 "@0x{:08x}(resource=0x{:x})",
-                byte_offset(argument.size),
+                script.branch_byte_offset(argument.size),
                 argument.offset
             )?;
         }
@@ -252,10 +252,6 @@ fn quoted_with(bytes: &[u8], delimiter: char) -> String {
     quoted.extend(text.chars().flat_map(char::escape_debug));
     quoted.push(delimiter);
     quoted
-}
-
-fn byte_offset(instruction: u32) -> u64 {
-    32 + u64::from(instruction) * 4
 }
 
 struct Hex<'a>(&'a [u8]);

@@ -1,12 +1,48 @@
 # YBN script files
 
-**Observed (481).** Every YBN file in the
-[Erewhon sample record](../games/erewhon.md) uses version 481 (`0x1E1`).
-The magic and version occupy the first eight bytes. Multibyte numbers in
-the structures below are little-endian. The reader decodes 481 and the
-`info` command can identify the magic and version of other known YBN types.
+**Observed (247, 290, 481, 500, 555).** The magic and version occupy the
+first eight bytes. Multibyte script fields are little-endian. The reader
+supports the formats in this table. Version 500 in euphoria has split
+YSTB sections and the earlier variable and script-list records.
 
-## YSTB compiled script
+| YBN version | YSTB sections | YSVR extension byte | YSTL text count | YSCF dimensions offset | YSCF caption-length offset |
+| ---: | --- | --- | --- | ---: | ---: |
+| 247 | Interleaved commands, resources | Absent | Absent | 20 | 48 |
+| 290 | Interleaved commands, resources | Absent | Absent | 16 | 64 |
+| 481 | Instructions, arguments, resources, lines | Present | Present | 16 | 76 |
+| 500 | Instructions, arguments, resources, lines | Absent | Absent | 16 | 64 |
+| 555 | Instructions, arguments, resources, lines | Present | Present | 16 | 76 |
+
+## Interleaved YSTB (247, 290)
+
+**Observed (247, 290).** The 32-byte header has magic and version at bytes
+0 and 4, followed by three `u32` words at bytes 8, 12 and 16. The remaining
+12 header bytes are zero in the samples.
+
+**Derived (247, 290).** Those words are the command section length, the
+resource section length and the absolute resource offset. The resource
+offset is 32 plus the command section length. The two sections exactly
+fill the file. Instructions contain a `u8` opcode, a `u8` argument count
+and a `u32` source line. The descriptors immediately follow each
+instruction. Most descriptors use the same 12-byte format as the split
+layout. A RETURNCODE descriptor contains only the `u16` ID and the
+type and assignment bytes in 247. Version 290 adds one `u32` word.
+The reader preserves that word. Its meaning remains inferred.
+
+**Derived (247, 290).** YSLB positions and type-0 IF, ELSE and LOOP
+targets count bytes from the command section start. Every sampled label
+and branch target resolves to the beginning of an instruction. Output
+adds the 32-byte header to such addresses for absolute file offsets.
+
+**Derived (247, 290).** XOR starts at lane zero for each of the two
+sections. When the first command has a regular descriptor with resource
+offset zero, its encrypted offset begins at byte 14 of the command
+section. Rotating those four bytes into section order recovers the key.
+The CLI validates possible witnesses against the command table and the
+complete command section. Each sample bundle has one consistent key and
+supplies it to scripts without a usable first descriptor.
+
+## Split YSTB (481, 500, 555)
 
 | Offset | Width | Field | Evidence (481) |
 | ---: | ---: | --- | --- |
@@ -54,6 +90,11 @@ decoded opcodes, descriptor counts and resource ranges.
 **Inferred (481).** How the compiler chooses the key and how the game
 runtime obtains it remain open.
 
+**Derived (500, 555).** The split section boundaries, descriptor lengths
+and offset-based XOR recovery also hold for the additional samples.
+Multiple bundles at version 555 use different keys. The reader recovers
+the key from bytes in the script bundle without a title-specific lookup.
+
 ### Arguments
 
 **Derived (481).** Each descriptor contains a `u16` argument ID followed
@@ -92,6 +133,12 @@ to be verified for a VM. The decoder preserves framed unknown tokens.
 A malformed expression is rendered as its raw bytes.
 [Expression VM notes](https://github.com/arcusmaximus/VNTranslationTools/blob/main/VNTextPatch.Shared/Scripts/Yuris/Notes.txt).
 
+**Derived (247, 290, 481, 500, 555).** The eight additional sample builds
+use the same expression token encoding. All 2,760,172 tokens in
+1,844,835 instruction arguments matched the documented token shapes.
+The type byte is preserved as stored. Two `S_STR` descriptors in version
+290 carry `0x82` and still select ordinary expression slices.
+
 ## Companion tables
 
 **Derived (481).** These layouts account for all table bytes except the
@@ -107,6 +154,13 @@ core and decoded as Shift-JIS when displayed.
 | `yst.ybn`, YSTD | Two `u32` global totals, variables and texts. The complete compiler bookkeeping behind the totals remains inferred. |
 | `yscfg.ybn`, YSCF | Five `u32` words for reserved, compilation, width, height and enable settings. Eight image slot bytes, four sound slot bytes, nine `u32` settings words and a `u16` caption length precede the caption. The trailing eight bytes in later bundles are preserved. The runtime semantics of the settings and the trailer remain inferred. |
 | `yst_list.ybn`, YSTL | `u32` count, then script ID, path length and path bytes, `u64` modification time and three `u32` counts for variables, labels and texts. Eight of the 426 slots have no corresponding compiled file. |
+
+**Observed (247, 290, 500, 555).** The YSCM command, YSLB label and YSER
+message records keep their shapes. Counts, command numbers and argument
+names come from the individual tables. The version matrix gives the
+optional YSVR byte and YSTL count. The caption length is a `u16` at the
+listed offset. Older configuration settings between the dimensions and
+caption are retained as raw bytes. Their runtime meaning remains inferred.
 
 Format references for the record fields and expressions.
 [VNTranslationTools notes](https://github.com/arcusmaximus/VNTranslationTools/blob/main/VNTextPatch.Shared/Scripts/Yuris/Notes.txt) ([MIT](https://github.com/arcusmaximus/VNTranslationTools/blob/main/LICENSE)),

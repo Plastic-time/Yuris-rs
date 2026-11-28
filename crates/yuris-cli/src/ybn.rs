@@ -1,3 +1,4 @@
+use std::collections::{BTreeMap, btree_map::Entry};
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufWriter, Write};
@@ -5,7 +6,7 @@ use std::path::Path;
 
 use yuris_core::ybn::{
     Commands, Config, ErrorMessages, GlobalCounts, Header, Kind, Labels, Script, ScriptHeader,
-    ScriptIndex, VERSION, Variables,
+    ScriptIndex, Variables, supports_version,
 };
 
 use self::render::{Names, quoted, write_script};
@@ -18,6 +19,9 @@ mod source;
 pub(super) fn info(path: &Path) -> Result<()> {
     let bytes = fs::read(path)?;
     let header = Header::read(&bytes)?;
+    if !supports_version(header.version) {
+        return Err(yuris_core::ybn::Error::UnsupportedVersion(header.version).into());
+    }
     let mut out = BufWriter::new(io::stdout().lock());
     writeln!(
         out,
@@ -26,9 +30,7 @@ pub(super) fn info(path: &Path) -> Result<()> {
         header.version,
         bytes.len()
     )?;
-    if header.version == VERSION {
-        write_details(&mut out, header.kind, &bytes)?;
-    }
+    write_details(&mut out, header.kind, &bytes)?;
     out.flush()?;
     Ok(())
 }
@@ -37,10 +39,15 @@ fn write_details(out: &mut impl Write, kind: Kind, bytes: &[u8]) -> Result<()> {
     match kind {
         Kind::Script => {
             let script = ScriptHeader::read(bytes)?;
-            writeln!(out, "instructions\t{}", script.instruction_count)?;
+            if let Some(count) = script.instruction_count {
+                writeln!(out, "instructions\t{count}")?;
+            } else {
+                writeln!(out, "instructions\tinterleaved records")?;
+            }
             writeln!(out, "instruction_bytes\t{}", script.instruction_bytes)?;
             writeln!(out, "argument_bytes\t{}", script.argument_bytes)?;
             writeln!(out, "resource_bytes\t{}", script.resource_bytes)?;
+            writeln!(out, "resource_offset\t{}", script.resource_offset())?;
             writeln!(out, "line_bytes\t{}", script.line_bytes)?;
             writeln!(out, "reserved\t0x{:08x}", script.reserved)?;
             match ScriptHeader::derive_key(bytes)? {
@@ -48,6 +55,7 @@ fn write_details(out: &mut impl Write, kind: Kind, bytes: &[u8]) -> Result<()> {
                     out,
                     "xor_key\t0x{key:08x}\nkey_source\tfirst resource offset"
                 )?,
+                None if script.is_inline() => writeln!(out, "xor_key\trequires the command table")?,
                 None => writeln!(out, "xor_key\tunavailable from this file")?,
             }
         }
@@ -140,7 +148,7 @@ pub(super) fn disassemble(path: &Path, selected: Option<&OsStr>) -> Result<()> {
         .map_err(|error| format!("{VARIABLES}: {error}"))?;
     let names = Names::new(labels.as_ref(), variables.as_ref());
 
-    let mut sibling_key = None;
+    let mut sibling_keys = BTreeMap::new();
     let mut out = BufWriter::new(io::stdout().lock());
     for name in scripts
         .iter()
@@ -148,12 +156,15 @@ pub(super) fn disassemble(path: &Path, selected: Option<&OsStr>) -> Result<()> {
     {
         let bytes = source.required(name)?;
         let header = ScriptHeader::read(&bytes).map_err(|error| format!("{name}: {error}"))?;
-        let needs_key = header.instruction_count != 0 || header.resource_bytes != 0;
+        let needs_key = header.instruction_bytes != 0 || header.resource_bytes != 0;
         let explicit_key = if header.argument_bytes == 0 && needs_key {
-            if sibling_key.is_none() {
-                sibling_key = Some(source.sibling_key(&scripts)?);
-            }
-            sibling_key
+            let key = match sibling_keys.entry(header.version) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    *entry.insert(source.sibling_key(&scripts, header.version, &commands)?)
+                }
+            };
+            Some(key)
         } else {
             None
         };

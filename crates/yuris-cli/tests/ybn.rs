@@ -187,6 +187,13 @@ fn info_displays_header_sizes_and_the_key_origin() {
     fs::write(&path, &entries[4].1).unwrap();
     let out = success(run("info", &path, &[]));
     assert!(out.contains("xor_key\tunavailable from this file"));
+
+    let mut unknown = entries[3].1.clone();
+    unknown[4..8].copy_from_slice(&999u32.to_le_bytes());
+    fs::write(&path, unknown).unwrap();
+    let refused = run("info", &path, &[]);
+    assert!(!refused.status.success());
+    assert!(String::from_utf8_lossy(&refused.stderr).contains("unsupported YBN version 999"));
 }
 
 #[test]

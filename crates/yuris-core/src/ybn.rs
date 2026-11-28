@@ -4,17 +4,20 @@ use std::collections::TryReserveError;
 use std::fmt;
 
 mod expression;
+mod profile;
 mod script;
 mod tables;
 
 pub use expression::{Expression, Token, VariableForm};
 pub use script::{Argument, ArgumentKind, Instruction, Script, ScriptHeader};
 pub use tables::{
-    Command, CommandArgument, Commands, Config, ErrorMessages, GlobalCounts, Label, Labels,
-    ScriptIndex, ScriptIndexEntry, Variable, VariableInitial, VariableScope, Variables,
+    Command, CommandArgument, Commands, Config, ConfigSettings, ErrorMessages, GlobalCounts, Label,
+    Labels, ScriptIndex, ScriptIndexEntry, Variable, VariableInitial, VariableScope, Variables,
 };
 
-pub const VERSION: u32 = 481;
+pub fn supports_version(version: u32) -> bool {
+    profile::for_version(version).is_some()
+}
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum Kind {
@@ -147,7 +150,7 @@ impl<'a> Reader<'a> {
         }
     }
 
-    fn file(bytes: &'a [u8], expected: Kind) -> Result<Self, Error> {
+    fn file(bytes: &'a [u8], expected: Kind) -> Result<(Self, Header, profile::Profile), Error> {
         let header = Header::read(bytes)?;
         if header.kind != expected {
             return Err(Error::WrongKind {
@@ -155,13 +158,16 @@ impl<'a> Reader<'a> {
                 actual: header.kind,
             });
         }
-        if header.version != VERSION {
-            return Err(Error::UnsupportedVersion(header.version));
-        }
-        Ok(Self {
-            remaining: &bytes[8..],
-            offset: 8,
-        })
+        let profile = profile::for_version(header.version)
+            .ok_or(Error::UnsupportedVersion(header.version))?;
+        Ok((
+            Self {
+                remaining: &bytes[8..],
+                offset: 8,
+            },
+            header,
+            profile,
+        ))
     }
 
     fn take(&mut self, size: usize) -> Result<&'a [u8], Error> {

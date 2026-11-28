@@ -43,7 +43,8 @@ cargo run --bin yuris -- ybn disasm bn.ypf
 Disassembly prints the script filename, instruction byte offset, source
 line, command and arguments as tab-separated fields. The input supplies
 `ysc.ybn` for command names and can supply `ysl.ybn` and `ysv.ybn` for
-symbolic labels and variable slots. The reader decodes version 481.
+symbolic labels and variable slots. The reader decodes YSTB versions
+247, 290, 481, 500 and 555.
 See the [YBN format notes](docs/formats/ybn.md) for field and token coverage.
 
 ## Milestones

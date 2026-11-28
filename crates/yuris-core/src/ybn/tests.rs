@@ -21,6 +21,133 @@ fn descriptor(id: u16, kind: u8, assignment: u8, size: u32, offset: u32) -> [u8;
     [i, j, kind, assignment, a, b, c, d, e, f, g, h]
 }
 
+fn set_version(bytes: &mut [u8], version: u32) {
+    bytes[4..8].copy_from_slice(&version.to_le_bytes());
+}
+
+fn inline_code(version: u32, code: &[u8], resources: &[u8], key: u32) -> Vec<u8> {
+    let mut bytes = header(Kind::Script);
+    set_version(&mut bytes, version);
+    bytes.extend((code.len() as u32).to_le_bytes());
+    bytes.extend((resources.len() as u32).to_le_bytes());
+    bytes.extend((32 + code.len() as u32).to_le_bytes());
+    bytes.resize(32, 0);
+    let mask = key.to_le_bytes();
+    for section in [code, resources] {
+        bytes.extend(
+            section
+                .iter()
+                .zip(mask.iter().cycle())
+                .map(|(byte, key)| byte ^ key),
+        );
+    }
+    bytes
+}
+
+#[test]
+fn reads_interleaved_scripts_with_versioned_return_descriptors_and_byte_addresses() {
+    let commands_data = commands();
+    let commands = Commands::read(&commands_data).unwrap();
+    for (version, return_width) in [(247, 4), (290, 8)] {
+        let target = 42 + return_width;
+        let mut code = vec![0, 1, 7, 0, 0, 0];
+        code.extend(descriptor(0, 0, 0, 3, 0));
+        code.extend([2, 1, 8, 0, 0, 0]);
+        code.extend(descriptor(1, 0, 0, target, 3));
+        code.extend([4, 1, 9, 0, 0, 0, 5, 0, 0, 0]);
+        if version == 290 {
+            code.extend(17u32.to_le_bytes());
+        }
+        code.extend([3, 0, 11, 0, 0, 0]);
+        let mut sample = inline_code(version, &code, b"abc", 0x4321_abcd);
+        let header = ScriptHeader::read(&sample).unwrap();
+        assert_eq!(header.instruction_count, None);
+        assert_eq!(header.version, version);
+        assert_eq!(header.resource_offset(), 32 + code.len() as u64);
+        let script = Script::read(sample.clone(), &commands, None).unwrap();
+        assert_eq!(script.key, Some(0x4321_abcd));
+        let instructions = script.instructions();
+        assert_eq!(
+            instructions.iter().map(|i| i.line).collect::<Vec<_>>(),
+            [7, 8, 9, 11]
+        );
+        let word = &script.arguments(&instructions[0])[0];
+        assert_eq!(script.argument_bytes(word), Some(b"abc".as_slice()));
+        let branch = &script.arguments(&instructions[1])[0];
+        assert_eq!(branch.kind, ArgumentKind::Branch);
+        assert_eq!(script.instruction_address(&instructions[3]), target);
+        assert_eq!(
+            script.branch_byte_offset(branch.size),
+            instructions[3].offset
+        );
+        let argument = &script.arguments(&instructions[2])[0];
+        assert_eq!(argument.kind, ArgumentKind::Descriptor);
+        assert_eq!(argument.size, if version == 290 { 17 } else { 0 });
+        sample[16] ^= 1;
+        assert!(matches!(
+            ScriptHeader::read(&sample),
+            Err(Error::Invalid { .. })
+        ));
+    }
+}
+
+#[test]
+fn optional_companion_fields_follow_the_version_profiles() {
+    for (version, dimensions_offset, caption_offset, extension) in [
+        (247, 20, 48, false),
+        (290, 16, 64, false),
+        (500, 16, 64, false),
+        (555, 16, 76, true),
+    ] {
+        let mut bytes = header(Kind::Variables);
+        set_version(&mut bytes, version);
+        bytes.extend([1, 0, 1]);
+        if extension {
+            bytes.push(2);
+        }
+        bytes.extend([0, 0, 7, 0, 1, 0]);
+        bytes.extend(25i64.to_le_bytes());
+        let vars = Variables::read(&bytes).unwrap();
+        assert_eq!(vars.variables[0].slot, 7);
+        assert_eq!(vars.variables[0].extension, if extension { 2 } else { 0 });
+        assert_eq!(vars.variables[0].initial, VariableInitial::Integer(25));
+
+        let mut index = header(Kind::Index);
+        set_version(&mut index, version);
+        for word in [1u32, 0, 3] {
+            index.extend(word.to_le_bytes());
+        }
+        index.extend(b"src");
+        index.extend(0u64.to_le_bytes());
+        for word in [8u32, 9] {
+            index.extend(word.to_le_bytes());
+        }
+        if extension {
+            index.extend(10u32.to_le_bytes());
+        }
+        let scripts = ScriptIndex::read(&index).unwrap();
+        assert_eq!(scripts.scripts[0].labels, 9);
+        assert_eq!(scripts.scripts[0].texts, extension.then_some(10));
+
+        let mut config = header(Kind::Config);
+        set_version(&mut config, version);
+        config.resize(dimensions_offset, 0);
+        config.extend(800u32.to_le_bytes());
+        config.extend(600u32.to_le_bytes());
+        config.resize(caption_offset, 0);
+        config.extend(b"\x04\0demo");
+        let config = Config::read(&config).unwrap();
+        assert_eq!(
+            (config.width, config.height, config.caption),
+            (800, 600, b"demo".as_slice())
+        );
+        assert_eq!(
+            matches!(config.settings, ConfigSettings::Structured { .. }),
+            extension
+        );
+    }
+}
+
 fn bytecode(
     code: &[[u8; 4]],
     args: &[[u8; 12]],
@@ -56,13 +183,14 @@ fn recovers_nonzero_and_plaintext_keys_and_decodes_all_sections() {
     let code = [[0, 1, 0, 0], [1, 1, 0x08, 0x80], [3, 0, 0, 0]];
     let args = [descriptor(0, 0, 0, 3, 0), descriptor(0, 1, 1, 4, 3)];
     let resources = b"\x82\xa0\x0aB\x01\0\xff";
-    for key in [0, 0x1234_abcd, 0xfedc_5678] {
-        let bytes = bytecode(&code, &args, resources, &[7, 12, 12], key);
+    for (version, key) in [(481, 0), (500, 0x1234_abcd), (555, 0xfedc_5678)] {
+        let mut bytes = bytecode(&code, &args, resources, &[7, 12, 12], key);
+        set_version(&mut bytes, version);
         assert_eq!(
             Header::read(&bytes).unwrap(),
             Header {
                 kind: Kind::Script,
-                version: 481
+                version
             }
         );
         assert_eq!(ScriptHeader::derive_key(&bytes).unwrap(), Some(key));
@@ -180,11 +308,11 @@ fn rejects_malformed_ystb_headers_and_descriptors() {
         Err(Error::Invalid { .. })
     ));
     let mut invalid = bytes;
-    invalid[4..8].copy_from_slice(&500u32.to_le_bytes());
-    assert_eq!(Header::read(&invalid).unwrap().version, 500);
+    invalid[4..8].copy_from_slice(&999u32.to_le_bytes());
+    assert_eq!(Header::read(&invalid).unwrap().version, 999);
     assert!(matches!(
         ScriptHeader::read(&invalid),
-        Err(Error::UnsupportedVersion(500))
+        Err(Error::UnsupportedVersion(999))
     ));
 
     for invalid in [
@@ -365,7 +493,7 @@ fn reads_errors_counts_config_and_script_index() {
             entry.labels,
             entry.texts
         ),
-        (13, name.as_slice(), 8, 6, 2, 15)
+        (13, name.as_slice(), 8, 6, 2, Some(15))
     );
     raw.pop();
     assert!(ScriptIndex::read(&raw).is_err());

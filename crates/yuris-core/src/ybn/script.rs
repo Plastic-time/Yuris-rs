@@ -1,6 +1,6 @@
 use std::ops::Range;
 
-use super::{Commands, Error, Kind, Reader};
+use super::{Commands, Error, Kind, Reader, profile::ScriptLayout};
 
 const HEADER_SIZE: usize = 32;
 const INSTRUCTION_SIZE: u32 = 4;
@@ -8,7 +8,9 @@ const ARGUMENT_SIZE: u32 = 12;
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct ScriptHeader {
-    pub instruction_count: u32,
+    layout: ScriptLayout,
+    pub version: u32,
+    pub instruction_count: Option<u32>,
     pub instruction_bytes: u32,
     pub argument_bytes: u32,
     pub resource_bytes: u32,
@@ -18,24 +20,64 @@ pub struct ScriptHeader {
 
 impl ScriptHeader {
     pub fn read(bytes: &[u8]) -> Result<Self, Error> {
-        let mut reader = Reader::file(bytes, Kind::Script)?;
-        let header = Self {
-            instruction_count: reader.u32()?,
-            instruction_bytes: reader.u32()?,
-            argument_bytes: reader.u32()?,
-            resource_bytes: reader.u32()?,
-            line_bytes: reader.u32()?,
-            reserved: reader.u32()?,
+        let (mut reader, file, profile) = Reader::file(bytes, Kind::Script)?;
+        let (
+            instruction_count,
+            instruction_bytes,
+            argument_bytes,
+            resource_bytes,
+            line_bytes,
+            reserved,
+        ) = match profile.script {
+            ScriptLayout::Split => {
+                let count = reader.u32()?;
+                let instructions = reader.u32()?;
+                let arguments = reader.u32()?;
+                let resources = reader.u32()?;
+                let lines = reader.u32()?;
+                let reserved = reader.u32()?;
+                if count.checked_mul(INSTRUCTION_SIZE) != Some(instructions)
+                    || lines != instructions
+                {
+                    return Err(reader.invalid(
+                        "instruction and line sections must have four bytes per instruction",
+                    ));
+                }
+                if !arguments.is_multiple_of(ARGUMENT_SIZE) {
+                    return Err(reader.invalid("argument section has a partial descriptor"));
+                }
+                (
+                    Some(count),
+                    instructions,
+                    arguments,
+                    resources,
+                    lines,
+                    reserved,
+                )
+            }
+            ScriptLayout::Inline { .. } => {
+                let instructions = reader.u32()?;
+                let resources = reader.u32()?;
+                let resources_start = reader.u32()?;
+                let reserved = reader.u32()?;
+                reader.take(8)?;
+                if u64::from(resources_start) != HEADER_SIZE as u64 + u64::from(instructions) {
+                    return Err(reader
+                        .invalid("resource offset does not follow the inline command section"));
+                }
+                (None, instructions, 0, resources, 0, reserved)
+            }
         };
-        if header.instruction_count.checked_mul(INSTRUCTION_SIZE) != Some(header.instruction_bytes)
-            || header.line_bytes != header.instruction_bytes
-        {
-            return Err(reader
-                .invalid("instruction and line sections must have four bytes per instruction"));
-        }
-        if !header.argument_bytes.is_multiple_of(ARGUMENT_SIZE) {
-            return Err(reader.invalid("argument section has a partial descriptor"));
-        }
+        let header = Self {
+            layout: profile.script,
+            version: file.version,
+            instruction_count,
+            instruction_bytes,
+            argument_bytes,
+            resource_bytes,
+            line_bytes,
+            reserved,
+        };
         for size in header.section_sizes() {
             reader.take(size as usize)?;
         }
@@ -47,14 +89,35 @@ impl ScriptHeader {
     /// The caller can supply a key directly for files without that invariant.
     pub fn derive_key(bytes: &[u8]) -> Result<Option<u32>, Error> {
         let header = Self::read(bytes)?;
-        if header.argument_bytes == 0 {
+        header.split_key(bytes)
+    }
+
+    fn split_key(self, bytes: &[u8]) -> Result<Option<u32>, Error> {
+        if self.argument_bytes == 0 {
             return Ok(None);
         }
         let mut reader = Reader::new(bytes);
         reader.take(HEADER_SIZE)?;
-        reader.take(header.instruction_bytes as usize)?;
+        reader.take(self.instruction_bytes as usize)?;
         reader.take(8)?;
         Ok(Some(reader.u32()?))
+    }
+
+    pub fn is_inline(self) -> bool {
+        matches!(self.layout, ScriptLayout::Inline { .. })
+    }
+
+    pub fn resource_offset(self) -> u64 {
+        HEADER_SIZE as u64 + u64::from(self.instruction_bytes) + u64::from(self.argument_bytes)
+    }
+
+    fn byte_offset(self, address: u32) -> u64 {
+        let unit = if self.is_inline() {
+            1
+        } else {
+            u64::from(INSTRUCTION_SIZE)
+        };
+        HEADER_SIZE as u64 + u64::from(address) * unit
     }
 
     fn section_sizes(self) -> [u32; 4] {
@@ -101,8 +164,12 @@ impl Argument {
         let id = reader.u16()?;
         let value_type = reader.u8()?;
         let assignment = reader.u8()?;
-        let size = reader.u32()?;
-        let offset = reader.u32()?;
+        let (size, offset) = match (header.layout, command) {
+            (ScriptLayout::Inline { return_word }, b"RETURNCODE") => {
+                (if return_word { reader.u32()? } else { 0 }, 0)
+            }
+            _ => (reader.u32()?, reader.u32()?),
+        };
         let kind = match (value_type, command) {
             (0, b"WORD") => ArgumentKind::Text,
             (0, b"IF" | b"ELSE" | b"LOOP") => ArgumentKind::Branch,
@@ -120,7 +187,8 @@ impl Argument {
                 }
             }
             ArgumentKind::Branch => {
-                if size > header.instruction_count || offset > header.resource_bytes {
+                let end = header.instruction_count.unwrap_or(header.instruction_bytes);
+                if size > end || offset > header.resource_bytes {
                     return Err(reader.invalid("branch target lies outside the script"));
                 }
             }
@@ -147,7 +215,7 @@ pub struct Instruction {
     arguments: Range<usize>,
 }
 
-/// Decoded instructions plus the original four sections with the XOR removed.
+/// Decoded instructions and sections with the XOR removed.
 #[derive(Debug)]
 pub struct Script {
     pub header: ScriptHeader,
@@ -169,9 +237,10 @@ impl Script {
         let header = ScriptHeader::read(&bytes)?;
         let key = match key {
             Some(_) => key,
-            None => ScriptHeader::derive_key(&bytes)?,
+            None if header.is_inline() => inline_key(&bytes, header, commands),
+            None => header.split_key(&bytes)?,
         };
-        if key.is_none() && (header.instruction_count != 0 || header.resource_bytes != 0) {
+        if key.is_none() && (header.instruction_bytes != 0 || header.resource_bytes != 0) {
             return Err(Error::MissingKey);
         }
         let sections = header.ranges();
@@ -193,25 +262,33 @@ impl Script {
         let mut code = reader(0);
         let mut descriptors = reader(1);
         let mut lines = reader(3);
-        for index in 0..header.instruction_count {
+        while !code.remaining.is_empty() {
             let offset = code.offset as u64;
             let opcode = code.u8()?;
             let arg_count = code.u8()?;
-            let extra = code.u16()?;
-            let line = lines.u32()?;
+            let (extra, line) = if header.is_inline() {
+                (0, code.u32()?)
+            } else {
+                (code.u16()?, lines.u32()?)
+            };
             let command = commands
                 .get(opcode)
                 .ok_or_else(|| code.invalid("opcode has no YSCM command"))?;
 
             let first = arguments.len();
+            let descriptor_reader = if header.is_inline() {
+                &mut code
+            } else {
+                &mut descriptors
+            };
             for _ in 0..arg_count {
-                let argument = Argument::read(&mut descriptors, command.name, header)?;
+                let argument = Argument::read(descriptor_reader, command.name, header)?;
                 arguments.try_reserve(1)?;
                 arguments.push(argument);
             }
             instructions.try_reserve(1)?;
             instructions.push(Instruction {
-                index,
+                index: instructions.len() as u32,
                 offset,
                 opcode,
                 extra,
@@ -238,6 +315,18 @@ impl Script {
         &self.instructions
     }
 
+    pub fn instruction_address(&self, instruction: &Instruction) -> u32 {
+        if self.header.is_inline() {
+            instruction.offset.saturating_sub(HEADER_SIZE as u64) as u32
+        } else {
+            instruction.index
+        }
+    }
+
+    pub fn branch_byte_offset(&self, address: u32) -> u64 {
+        self.header.byte_offset(address)
+    }
+
     pub fn arguments(&self, instruction: &Instruction) -> &[Argument] {
         self.arguments
             .get(instruction.arguments.clone())
@@ -253,4 +342,25 @@ impl Script {
             None
         }
     }
+}
+
+fn inline_key(bytes: &[u8], header: ScriptHeader, commands: &Commands<'_>) -> Option<u32> {
+    if header.instruction_bytes < 18 || header.resource_bytes == 0 {
+        return None;
+    }
+    let code = bytes.get(HEADER_SIZE..HEADER_SIZE + 18)?;
+    // The offset of the first inline descriptor starts at byte 14 of the
+    // section, two lanes into the key. Assume a zero resource offset and
+    // require a first command with a full resource descriptor.
+    let [_, _, _, _, _, _, _, _, _, _, a, b, c, d, e, f, g, h] = *code.first_chunk()?;
+    let key = u32::from_le_bytes([e, f, g, h]).rotate_left(16);
+    let [k0, k1, k2, k3] = key.to_le_bytes();
+    let command = commands.get(code[0] ^ k0)?;
+    if code[1] ^ k1 == 0
+        || command.name == b"RETURNCODE"
+        || u32::from_le_bytes([a ^ k2, b ^ k3, c ^ k0, d ^ k1]) > header.resource_bytes
+    {
+        return None;
+    }
+    Some(key)
 }

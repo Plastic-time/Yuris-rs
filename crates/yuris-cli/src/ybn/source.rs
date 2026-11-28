@@ -3,7 +3,10 @@ use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 
-use yuris_core::{ybn::ScriptHeader, ypf::Archive};
+use yuris_core::{
+    ybn::{Commands, Script, ScriptHeader},
+    ypf::Archive,
+};
 
 use crate::{Result, open_archive};
 
@@ -83,13 +86,30 @@ impl Source {
             .ok_or_else(|| format!("missing YBN member {name}").into())
     }
 
-    pub(super) fn sibling_key(&mut self, scripts: &[String]) -> Result<u32> {
+    pub(super) fn sibling_key(
+        &mut self,
+        scripts: &[String],
+        version: u32,
+        commands: &Commands<'_>,
+    ) -> Result<u32> {
         let mut key = None;
         for script in scripts {
             let bytes = self.required(script)?;
-            if let Some(candidate) =
+            let header =
+                ScriptHeader::read(&bytes).map_err(|error| format!("{script}: {error}"))?;
+            if header.version != version {
+                continue;
+            }
+            let candidate = if header.is_inline() {
+                match Script::read(bytes, commands, None) {
+                    Ok(parsed) => parsed.key,
+                    Err(error @ yuris_core::ybn::Error::Allocation(_)) => return Err(error.into()),
+                    Err(_) => None,
+                }
+            } else {
                 ScriptHeader::derive_key(&bytes).map_err(|error| format!("{script}: {error}"))?
-            {
+            };
+            if let Some(candidate) = candidate {
                 if key.is_some_and(|key| key != candidate) {
                     return Err("companion scripts use different XOR keys".into());
                 }
