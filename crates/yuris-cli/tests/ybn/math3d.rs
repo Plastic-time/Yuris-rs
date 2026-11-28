@@ -155,6 +155,73 @@ fn math3d_screen_space_bypasses_the_projection() {
 }
 
 #[test]
+fn math3d_halves_an_odd_canvas_without_dropping_the_remainder() {
+    for version in [481, 555] {
+        assert_eq!(
+            project(version, 8, 35, [0, 0, 0, 0, 0, 801, 599, 0], 2),
+            "542.5
+511.5
+50
+75
+",
+            "YSTB {version}"
+        );
+    }
+}
+
+#[test]
+fn math3d_tests_its_flags_against_zero_and_its_groups_for_equality() {
+    for version in [481, 555] {
+        for flag in [2, -1] {
+            assert_eq!(
+                project(version, 8, 35, [0, 1, 0, 0, 1, 800, 600, flag], 2),
+                "14
+22
+50
+75
+",
+                "YSTB {version}, screen space {flag}"
+            );
+            assert_eq!(
+                project(version, 8, 35, [0, 1, 0, 0, flag, 800, 600, 0], 2),
+                "564.5
+523.5
+25
+37.5
+",
+                "YSTB {version}, reference mode {flag}"
+            );
+        }
+        for groups in [(0, 1), (1, 0), (-1, 0)] {
+            assert_eq!(
+                project(
+                    version,
+                    8,
+                    35,
+                    [0, groups.0, groups.1, 0, 0, 800, 600, 0],
+                    2
+                ),
+                "578
+530
+50
+75
+",
+                "YSTB {version}, groups {groups:?}"
+            );
+        }
+        assert_eq!(
+            project(version, 8, 35, [0, 3, 3, 0, 0, 800, 600, 0], 2),
+            "542
+512
+50
+75
+",
+            "YSTB {version}, equal groups"
+        );
+    }
+}
+
+#[test]
 fn math3d_uses_zero_for_absent_inputs_and_writes_only_in_range() {
     for version in [481, 555] {
         assert_eq!(
