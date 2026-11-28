@@ -232,6 +232,7 @@ struct State<'a> {
     text_files: file_text::TextFiles,
     random: u64,
     shared: HashMap<usize, Variable<'a>>,
+    local_defaults: HashMap<(u32, u16), Value<'static>>,
     frame: Frame<'a>,
     clock_ms: i64,
     left_button: Option<(i64, i64)>,
@@ -334,6 +335,7 @@ impl<'a> Program<'a> {
             text_files: file_text::TextFiles::default(),
             random: 1,
             shared: HashMap::new(),
+            local_defaults: scalar_defaults(self.scripts, self.commands).map_err(entry)?,
             frame: Frame::default(),
             clock_ms: 0,
             left_button: None,
@@ -1108,38 +1110,18 @@ impl<'a> Program<'a> {
         }
         let Some(index) = state.declarations.find(script, slot)? else {
             if place.selection == Selection::Scalar {
-                return self.local_default(script, slot);
+                if !self.scripts.contains_key(&script) {
+                    return Err(Fault::MissingScript(script));
+                }
+                return state
+                    .local_defaults
+                    .get(&(script, slot))
+                    .cloned()
+                    .ok_or(Fault::Variable(slot));
             }
             return Err(Fault::Variable(slot));
         };
         self.read_shared(state, index, place, depth)
-    }
-
-    fn local_default(&self, id: u32, slot: u16) -> Result<Value<'a>, Fault> {
-        let script = self.scripts.get(&id).ok_or(Fault::MissingScript(id))?;
-        for instruction in script.instructions() {
-            let initial = match self
-                .commands
-                .get(instruction.opcode)
-                .map(|command| command.name)
-            {
-                Some(b"INT") => Value::Integer(0),
-                Some(b"FLT") => Value::Float(0.0),
-                Some(b"STR") => Value::EMPTY,
-                _ => continue,
-            };
-            if let Some(arg) = script.arguments(instruction).first()
-                && let Ok(bytes) = destination_bytes(script, arg)
-            {
-                let mut tokens = Expression::new(bytes);
-                if matches!(tokens.next(), Some(Ok(Token::Variable { form: VariableForm::Scalar, slot: candidate, .. })) if candidate == slot)
-                    && tokens.next().is_none()
-                {
-                    return Ok(initial);
-                }
-            }
-        }
-        Err(Fault::Variable(slot))
     }
 
     fn read_shared(
@@ -1509,4 +1491,70 @@ fn destination_bytes<'a>(script: &'a Script, arg: &Argument) -> Result<&'a [u8],
     script
         .argument_bytes(arg)
         .ok_or(Fault::Invalid("expression payload"))
+}
+
+fn scalar_defaults(
+    scripts: &HashMap<u32, Script>,
+    commands: &Commands<'_>,
+) -> Result<HashMap<(u32, u16), Value<'static>>, Fault> {
+    let mut defaults = HashMap::new();
+    for (&id, script) in scripts {
+        for instruction in script.instructions() {
+            let initial = match commands.get(instruction.opcode).map(|command| command.name) {
+                Some(b"INT") => Value::Integer(0),
+                Some(b"FLT") => Value::Float(0.0),
+                Some(b"STR") => Value::EMPTY,
+                _ => continue,
+            };
+            let Some(arg) = script.arguments(instruction).first() else {
+                continue;
+            };
+            let Ok(bytes) = destination_bytes(script, arg) else {
+                continue;
+            };
+            let mut tokens = Expression::new(bytes);
+            if let Some(Ok(Token::Variable {
+                form: VariableForm::Scalar,
+                slot,
+                ..
+            })) = tokens.next()
+                && tokens.next().is_none()
+                && !defaults.contains_key(&(id, slot))
+            {
+                defaults.try_reserve(1).map_err(Fault::Allocation)?;
+                defaults.insert((id, slot), initial);
+            }
+        }
+    }
+    Ok(defaults)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn indexes_one_scalar_default_per_script_and_slot() {
+        let commands = Commands::read(b"YSCM\xe1\x01\0\0\x02\0\0\0\0\0\0\0INT\0\0STR\0\0").unwrap();
+        let make_script = |opcodes: [u8; 2]| {
+            let mut bytes = b"YSTB\xe1\x01\0\0".to_vec();
+            for word in [2u32, 8, 24, 6, 8, 0] {
+                bytes.extend(word.to_le_bytes());
+            }
+            for opcode in opcodes {
+                bytes.extend([opcode, 1, 0, 0]);
+            }
+            for _ in 0..2 {
+                bytes.extend([0, 0, 1, 0, 6, 0, 0, 0, 0, 0, 0, 0]);
+            }
+            bytes.extend(b"H\x03\0@\xe8\x03");
+            bytes.extend([0; 8]);
+            Script::read(bytes, &commands, Some(0)).unwrap()
+        };
+        let scripts = HashMap::from([(1, make_script([0, 1])), (2, make_script([1, 0]))]);
+        let defaults = scalar_defaults(&scripts, &commands).unwrap();
+        assert_eq!(defaults.len(), 2);
+        assert_eq!(defaults[&(1, 1000)], Value::Integer(0));
+        assert_eq!(defaults[&(2, 1000)], Value::EMPTY);
+    }
 }
