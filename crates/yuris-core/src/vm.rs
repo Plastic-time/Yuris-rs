@@ -237,6 +237,7 @@ struct State<'a> {
     frame: Frame<'a>,
     clock_ms: i64,
     left_button: Option<(i64, i64)>,
+    pending_click: Option<i64>,
     current: Task,
     task_arguments: Parameters<'a>,
     scheduler: Scheduler<'a>,
@@ -341,6 +342,7 @@ impl<'a> Program<'a> {
             frame: Frame::default(),
             clock_ms: 0,
             left_button: None,
+            pending_click: None,
             current: Task {
                 name: Bytes::Borrowed(b"SYSTEM"),
                 enabled: true,
@@ -738,6 +740,11 @@ impl<'a> Program<'a> {
                         .map_err(at)?
                         .max(1);
                     let wake = state.clock_ms.saturating_add(ms);
+                    if !state.frame.clicked && interaction.requests_button(wait) {
+                        state.pending_click =
+                            Some(state.pending_click.map_or(wake, |old| old.min(wake)));
+                        state.frame.clicked = true;
+                    }
                     let Some(next) = state.switch(pc, Some(wake)).map_err(at)? else {
                         return Ok(Stop::End);
                     };
@@ -1115,11 +1122,14 @@ impl<'a> Program<'a> {
         }
         if place.selection == Selection::Scalar && place.prefix == b'@' {
             if slot == state.layout.left_button {
-                let phase = state.clock_ms / FRAME_MS % 4;
-                let left_button = state
-                    .left_button
-                    .filter(|(clock, _)| *clock == state.clock_ms)
-                    .map_or(i64::from(phase == 1), |(_, value)| value);
+                let left_button = match state.left_button {
+                    Some((clock, value)) if clock == state.clock_ms => value,
+                    Some((clock, value)) => {
+                        let elapsed = ((state.clock_ms - clock) / FRAME_MS).max(1);
+                        value.min(0).saturating_sub(elapsed)
+                    }
+                    None => -(state.clock_ms / FRAME_MS),
+                };
                 return Ok(Value::Integer(left_button));
             }
             if Some(slot) == state.layout.directx {
@@ -1488,6 +1498,10 @@ impl<'a> State<'a> {
             return Ok(None);
         };
         self.clock_ms = self.clock_ms.max(next.wake);
+        if self.pending_click.is_some_and(|wake| self.clock_ms >= wake) {
+            self.pending_click = None;
+            self.left_button = Some((self.clock_ms, 1));
+        }
         self.word_buffer.resume(next.task.name.get());
         self.current = next.task;
         self.frame = next.frame;

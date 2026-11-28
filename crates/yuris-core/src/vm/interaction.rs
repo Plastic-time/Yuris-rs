@@ -15,6 +15,7 @@ pub(super) struct Interaction<'a> {
     options_ready: bool,
     narration: Option<Pc>,
     dialogue_click: Option<(Pc, Pc)>,
+    button_waits: [Option<Pc>; 4],
     text_click: Option<(Pc, Pc)>,
     text_click_pending: bool,
     movie_click: Option<Menu>,
@@ -114,6 +115,13 @@ impl<'a> Interaction<'a> {
             options_ready: false,
             narration: layout.file_text.and_then(|_| find(b"es.ScenarioAddText")),
             dialogue_click: find(b"es.WA.SET").zip(advance),
+            button_waits: [
+                b"es.TX.CLICK".as_slice(),
+                b"es.ScriptWait",
+                b"es.CLICKWAIT",
+                b"es.MoviePlay",
+            ]
+            .map(|name| find(name).and_then(wait)),
             text_click: find(b"es.TX.CLICK.PRE").zip(advance),
             text_click_pending: false,
             movie_click: find(b"ES.CSEL.SET").zip(find(b"ES.CSEL.BTN.SEL.ON")).map(
@@ -151,6 +159,10 @@ impl<'a> Interaction<'a> {
     /// How many choices the host has answered, for the progress watchdog.
     pub(super) fn answers(&self) -> usize {
         self.answers
+    }
+
+    pub(super) fn requests_button(&self, pc: Pc) -> bool {
+        self.button_waits.contains(&Some(pc))
     }
 
     pub(super) fn visit(&mut self, destination: Pc) {

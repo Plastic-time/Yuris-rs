@@ -1182,3 +1182,69 @@ fn legacy_choices_use_the_flags_the_script_has_reset() {
         .unwrap();
     assert_eq!(success(output), "enabled\n");
 }
+
+#[test]
+fn click_wait_sees_one_press_and_a_release_without_periodic_presses() {
+    let folder = Temp::new();
+    let table = b"WAIT\0\0IF\0\0WORD\0\x01\0\x03\0IFEND\0\0GOSUB\0\x01#\0\x02\0END\0\0LOOP\0\0LOOPEND\0\0RETURN\0\0";
+    let mut args = Vec::new();
+    let mut data = Vec::new();
+    let mut operand = |kind, size, bytes: &[u8]| {
+        args.push((0, kind, size, data.len() as u32));
+        data.extend(bytes);
+    };
+    let pressed = b"H\x03\0@\x93\0B\x01\0\x01=\0\0";
+    let released = b"H\x03\0@\x93\0B\x01\0\x01R\0\0=\0\0";
+    operand(1, pressed.len() as u32, pressed);
+    operand(0, 0, b"");
+    operand(0, 3, b"");
+    operand(0, 5, b"stray");
+    operand(3, 17, b"M\x0e\0\"es.CLICKWAIT\"");
+    operand(1, released.len() as u32, released);
+    operand(0, 0, b"");
+    operand(0, 7, b"");
+    operand(0, 8, b"released");
+    operand(1, 4, b"B\x01\0\x02");
+    operand(0, 14, b"");
+    operand(1, pressed.len() as u32, pressed);
+    operand(0, 0, b"");
+    operand(0, 12, b"");
+    operand(0, 7, b"pressed");
+    let script = script_with_arguments(
+        &[
+            [0, 0, 0, 0],
+            [1, 3, 0, 0],
+            [2, 1, 0, 0],
+            [3, 0, 0, 0],
+            [4, 1, 0, 0],
+            [1, 3, 0, 0],
+            [2, 1, 0, 0],
+            [3, 0, 0, 0],
+            [5, 0, 0, 0],
+            [6, 2, 0, 0],
+            [1, 3, 0, 0],
+            [2, 1, 0, 0],
+            [3, 0, 0, 0],
+            [0, 0, 0, 0],
+            [7, 0, 0, 0],
+            [8, 0, 0, 0],
+        ],
+        args.into_iter(),
+        &data,
+    );
+    run_bundle(
+        &folder.0,
+        481,
+        9,
+        table,
+        &[("SYSTEM_START", 0), ("es.CLICKWAIT", 9)],
+        &[0, 0],
+        script,
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_yuris"))
+        .arg("run")
+        .arg(&folder.0)
+        .output()
+        .unwrap();
+    assert_eq!(success(output), "pressed\nreleased\n");
+}
