@@ -1210,6 +1210,50 @@ mod tests {
         }
     }
 
+    unsafe extern "system" fn count_drawing(
+        _: HDC,
+        _: *const HANDLETABLE,
+        record: *const ENHMETARECORD,
+        _: i32,
+        seen: LPARAM,
+    ) -> i32 {
+        unsafe {
+            (*(seen as *mut Vec<u32>)).push((*record).iType);
+        }
+        1
+    }
+
+    // A metafile DC records every drawing call it receives, whichever GDI
+    // function made it.
+    #[test]
+    fn painting_reaches_the_client_dc_as_one_blit() {
+        let window = Window::open("YU-RIS paint record test", (160, 100)).unwrap();
+        let rgba = [60, 160, 224, 255].repeat(80 * 40);
+        window.present((80, 40), &rgba).unwrap();
+        let recorded = |messages: &[u32]| unsafe {
+            let dc = CreateEnhMetaFileW(null_mut(), null(), null(), null());
+            assert!(!dc.is_null());
+            for &message in messages {
+                SendMessageW(window.handle, message, dc as usize, 0);
+            }
+            let file = CloseEnhMetaFile(dc);
+            let mut seen: Vec<u32> = Vec::new();
+            let list = &raw mut seen as LPARAM;
+            EnumEnhMetaFile(null_mut(), file, Some(count_drawing), list as _, null());
+            DeleteEnhMetaFile(file);
+            assert_eq!((seen.first(), seen.last()), (Some(&1), Some(&14)));
+            seen[1..seen.len() - 1].to_vec()
+        };
+        // A metafile starts with EMR_HEADER (1) and ends with EMR_EOF (14).
+        const EMR_BITBLT: u32 = 76;
+        assert_eq!(recorded(&[WM_ERASEBKGND]), []);
+        assert_eq!(recorded(&[WM_PRINTCLIENT]), [EMR_BITBLT]);
+        assert_eq!(
+            recorded(&[WM_PRINTCLIENT, WM_ERASEBKGND, WM_PRINTCLIENT]),
+            [EMR_BITBLT; 2]
+        );
+    }
+
     #[test]
     fn real_wm_paint_presents_static_frames_without_filling_the_window_dc() {
         use_hidden_desktop();
