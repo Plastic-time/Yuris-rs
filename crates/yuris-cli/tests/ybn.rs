@@ -1423,3 +1423,41 @@ fn render_refuses_a_line_target_that_never_reaches_a_click_wait() {
     assert!(stderr.contains("not reached at a click wait"), "{stderr}");
     assert!(!out.exists());
 }
+
+#[test]
+fn render_lists_text_and_window_operands_it_does_not_draw() {
+    let folder = Temp::new();
+    let table = b"WORD\0\x01\0\x03\0TEXT\0\x01SPEED\0\0\0WINDOW\0\x02NO\0\0\0MOVE\0\0\0END\0\0";
+    let code = [[1, 1], [2, 1], [2, 1], [0, 1], [3, 0]];
+    let mut data = Vec::new();
+    let mut args = Vec::new();
+    let mut operand = |id, kind, value: &[u8]| {
+        args.push((id, kind, value.len() as u32, data.len() as u32));
+        data.extend(value);
+    };
+    operand(0, 1, b"B\x01\0\x01");
+    operand(1, 1, b"B\x01\0\x01");
+    operand(0, 1, b"B\x01\0\x01");
+    operand(0, 0, b"a");
+    let (script, _) = inline_script(247, &code, args, &data);
+    let mut members = bundle(247, 4, table, &[("SYSTEM_START", 0)], &[0, 0], script);
+    members.push(("yscfg.ybn", config_247()));
+    let pac = folder.0.join("pac");
+    fs::create_dir(&pac).unwrap();
+    write_archive(&pac.join("bn.ypf"), &members);
+    let output = Command::new(env!("CARGO_BIN_EXE_yuris"))
+        .arg("render")
+        .arg(&folder.0)
+        .args(["--at", "line:1", "--out"])
+        .arg(folder.0.join("frame.png"))
+        .output()
+        .unwrap();
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    for stub in [
+        "stubbed TEXT SPEED: 1",
+        "stubbed WINDOW MOVE: 1",
+        "stubbed WINDOW NO other than 0: 1",
+    ] {
+        assert!(stderr.contains(stub), "{stub}\n{stderr}");
+    }
+}

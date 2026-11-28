@@ -92,6 +92,7 @@ impl Graphics {
             }
             b"WINDOW" => {
                 if int(cmd, b"NO").unwrap_or_default() != 0 {
+                    self.stub(site, "WINDOW NO other than 0");
                     return Ok(());
                 }
                 if let Some(root) = raw(cmd, b"CGID") {
@@ -105,9 +106,11 @@ impl Graphics {
                     int(cmd, b"SY").unwrap_or(self.size.1),
                 );
                 dimensions(self.size.0, self.size.1)?;
-                return Ok(());
+                used = &[b"NO", b"CGID", b"SX", b"SY"];
             }
-            b"TEXT" => return Ok(()),
+            // The built-in text window is not drawn. Scripts draw dialogue
+            // with CGACT TEXT, so every TEXT operand is listed.
+            b"TEXT" => {}
             _ => (),
         }
         self.unused(site, cmd, used);

@@ -219,6 +219,9 @@ impl Capture {
     }
 
     pub(super) fn finish(mut self, stop: Stop) -> Result<()> {
+        for (name, (site, count)) in std::mem::take(&mut self.graphics.stubs) {
+            eprintln!("stubbed {name}: {count} (first at {site})");
+        }
         let reached = match self.options.target {
             Target::Title => self.reached_title && stop == Stop::Choice,
             Target::Line(_) => self.line_ready() && stop == Stop::ClickWait,
@@ -243,9 +246,6 @@ impl Capture {
         save_png(&self.options.out, &frame)?;
         for (requested, installed, source) in self.graphics.resolved_faces {
             eprintln!("font resolved {requested:?} -> {installed:?} ({source})");
-        }
-        for (name, (site, count)) in self.graphics.stubs {
-            eprintln!("stubbed {name}: {count} (first at {site})");
         }
         eprintln!(
             "rendered {}x{} in {:.1} ms, {:.1} ms including VM and PNG",
