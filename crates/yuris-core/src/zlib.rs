@@ -217,8 +217,8 @@ fn dynamic_trees(bits: &mut Bits<impl Read>) -> Result<(Huffman, Huffman), Error
     let literal_count = usize::from(bits.read(5)?) + 257;
     let distance_count = usize::from(bits.read(5)?) + 1;
     let code_count = usize::from(bits.read(4)?) + 4;
-    if literal_count > 286 {
-        return Err(Error::Deflate("too many literal/length codes"));
+    if literal_count > 286 || distance_count > 30 {
+        return Err(Error::Deflate("too many literal/length or distance codes"));
     }
 
     let mut code_lengths = [0; 19];
@@ -227,7 +227,7 @@ fn dynamic_trees(bits: &mut Bits<impl Read>) -> Result<(Huffman, Huffman), Error
     }
     let codes = Huffman::new(&code_lengths, Tree::CodeLengths)?;
 
-    let mut lengths = [0; 286 + 32];
+    let mut lengths = [0; 286 + 30];
     let lengths = &mut lengths[..literal_count + distance_count];
     let mut pos = 0;
     while pos < lengths.len() {
@@ -419,6 +419,22 @@ mod tests {
             inflate(b"\x78\x20".as_slice(), &mut io::sink(), 0),
             Err(Error::PresetDictionary),
         ));
+    }
+
+    #[test]
+    fn rejects_too_many_dynamic_distance_codes() {
+        // 257 literal/length codes, 32 distance codes of length five, one 'A', then EOB.
+        let packed = b"\x78\x01\x05\xdf\x01\x09\x00\x20\x00\x00\xa0\x6d\xfe\x3f\x65\
+            \x55\x55\x55\x55\x55\x55\x55\x95\x00\x42\x00\x42";
+        assert!(matches!(
+            inflate(packed.as_slice(), &mut io::sink(), 1),
+            Err(Error::Deflate("too many literal/length or distance codes")),
+        ));
+
+        // The same literal block with a complete 30-symbol distance tree.
+        let packed = b"\x78\x01\x05\xdd\x01\x0d\x00\x20\x08\x00\xb0\x6c\xef\x5f\xea\
+            \xa0\xaa\xaa\xaa\xaa\xaa\xaa\x2a\x00\x42\x00\x42";
+        check(packed, b"A");
     }
 
     #[test]
