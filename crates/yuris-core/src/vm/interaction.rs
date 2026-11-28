@@ -158,15 +158,25 @@ impl<'a> Interaction<'a> {
 
     /// The input hooks this bundle lacks, named in the watchdog error so a
     /// title whose E-ris labels differ is not mistaken for a slow script.
-    pub(super) fn unrecognised(&self) -> &'static str {
-        match (
-            self.title.is_some(),
-            self.story.is_some() || self.legacy_setup.is_some(),
-        ) {
-            (true, true) => "",
-            (true, false) => "story choice labels",
-            (false, true) => "title menu labels",
-            (false, false) => "title menu or story choice labels",
+    pub(super) fn unrecognised(&self) -> String {
+        let click = self.button_waits.iter().any(Option::is_some)
+            || self.dialogue_click.is_some()
+            || self.text_click.is_some();
+        let missing: Vec<_> = [
+            (self.title.is_none(), "title menu"),
+            (
+                self.story.is_none() && self.legacy_setup.is_none(),
+                "story choice",
+            ),
+            (!click, "click wait"),
+        ]
+        .into_iter()
+        .filter_map(|(missing, name)| missing.then_some(name))
+        .collect();
+        match missing.split_last() {
+            None => String::new(),
+            Some((last, [])) => format!("{last} labels"),
+            Some((last, rest)) => format!("{} or {last} labels", rest.join(", ")),
         }
     }
 

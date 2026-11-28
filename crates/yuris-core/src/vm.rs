@@ -164,7 +164,7 @@ pub enum Fault {
     Invalid(&'static str),
     Variable(u16),
     Index { slot: u16, index: i64, length: u32 },
-    StepLimit(usize, &'static str),
+    StepLimit(usize, String),
     CallLimit,
     Allocation(TryReserveError),
     Host(io::Error),

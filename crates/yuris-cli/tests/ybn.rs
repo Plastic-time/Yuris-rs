@@ -711,7 +711,7 @@ fn restarts_the_idle_bound_at_each_dialogue_record() {
     assert!(
         error.contains(
             "ran 50 instructions without dialogue or a choice \
-             (no recognised title menu or story choice labels)"
+             (no recognised title menu, story choice or click wait labels)"
         ),
         "{error}"
     );
