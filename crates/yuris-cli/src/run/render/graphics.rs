@@ -16,6 +16,8 @@ const SCENE_BYTES: usize = 768 * 1024 * 1024;
 pub(in crate::run) struct Graphics {
     pub scene: Scene,
     pub size: (i64, i64),
+    /// Canvases of the other windows, by the layer set each one shows.
+    pub secondary: BTreeMap<String, (i64, i64)>,
     root: String,
     fonts: Fonts,
     style: TextStyle,
@@ -34,6 +36,7 @@ impl Graphics {
         Ok(Self {
             scene: Scene::default(),
             size,
+            secondary: BTreeMap::new(),
             root: String::new(),
             fonts: Fonts::windows(),
             style: TextStyle::default(),
@@ -61,13 +64,23 @@ impl Graphics {
         };
     }
 
+    fn canvas(&self, id: &str) -> (i64, i64) {
+        self.secondary
+            .iter()
+            .find(|(root, _)| id.starts_with(root.as_str()))
+            .map_or(self.size, |(_, size)| *size)
+    }
+
     pub fn layer_query(&self, name: &[u8], number: i64, which: &[u8]) -> io::Result<i64> {
         let id = id(name)?;
         let (id, alias) = self.layer_key(&id, (number != 0).then_some(number));
         let Some(layer) = self.scene.get(id, alias.unwrap_or_default()) else {
             return Ok(0);
         };
-        let size = layer.bitmap.as_ref().map(Bitmap::size).unwrap_or(self.size);
+        let size = layer
+            .bitmap
+            .as_ref()
+            .map_or_else(|| self.canvas(id), Bitmap::size);
         Ok(match which {
             b"EXIST" => 1,
             b"X" => layer.position.0,
@@ -501,11 +514,12 @@ impl Graphics {
         let mut bitmap = if let Some(bitmap) = source.bitmap.clone() {
             bitmap
         } else if src_id.ends_with('/') && matches!(op, b"COPY" | b"COPY2") {
+            let canvas = self.canvas(src_id);
             let size = (
-                source.clip.0.unwrap_or(self.size.0),
-                source.clip.1.unwrap_or(self.size.1),
+                source.clip.0.unwrap_or(canvas.0),
+                source.clip.1.unwrap_or(canvas.1),
             );
-            self.scene.copy_group(src_id, size, self.size)?.into()
+            self.scene.copy_group(src_id, size, canvas)?.into()
         } else {
             self.stub(site, "CGACT source has no pixels");
             return Ok(());

@@ -527,6 +527,10 @@ impl Play {
             view.root = root;
         }
         view.resize_client(command, view.logical(self.graphics.size))?;
+        if let Some((width, height)) = view.secondary_size {
+            let canvas = (i64::from(width), i64::from(height));
+            self.graphics.secondary.insert(view.root.clone(), canvas);
+        }
         if int(command, b"X").is_some() || int(command, b"Y").is_some() {
             let (x, y) = view.native.position()?;
             view.native
@@ -819,10 +823,27 @@ fn milliseconds(duration: Duration) -> i64 {
 
 #[cfg(test)]
 mod tests {
-    use super::{Options, Play, Pointer, View};
+    use super::{Assets, Options, Play, Pointer, Site, View, VisualCommand};
+    use yuris_core::vm::{VisualOperand, VisualResult};
+
+    fn run(play: &mut Play, name: &[u8], numbers: &[(&str, i64)]) -> std::io::Result<()> {
+        let site = Site {
+            script: 0,
+            offset: 0,
+            line: 0,
+            opcode: 0,
+        };
+        let operands = numbers
+            .iter()
+            .map(|(key, value)| VisualOperand::new(key.as_bytes(), VisualResult::Integer(*value)))
+            .collect();
+        let command = VisualCommand { name, operands };
+        let mut assets = Assets::new(&std::env::temp_dir()).unwrap();
+        play.visual(site, &command, &mut assets)
+    }
 
     #[test]
-    fn both_canvas_commands_update_the_draw_size_and_layer_query() {
+    fn canvas_commands_update_the_draw_size_and_layer_query() {
         let mut play = Play::new(Options::default(), (320, 200), b"Canvas test", false).unwrap();
         play.graphics
             .scene
@@ -833,12 +854,12 @@ mod tests {
         let client = view.native.client_size().unwrap();
 
         play.dirty = false;
-        play.set_canvas(0, Some(640), Some(400)).unwrap();
+        run(&mut play, b"WINDOW", &[("SX", 640), ("SY", 400)]).unwrap();
         assert_eq!(play.graphics.layer_query(b"scene/", 0, b"SX").unwrap(), 640);
         assert!(play.dirty);
 
         play.dirty = false;
-        play.set_canvas(0, None, Some(450)).unwrap();
+        run(&mut play, b"SYSTEM", &[("SY", 450)]).unwrap();
         let view = play.views[0].as_ref().unwrap();
         assert_eq!(view.logical(play.graphics.size), (640, 450));
         assert_eq!(play.graphics.layer_query(b"scene/", 0, b"SY").unwrap(), 450);
@@ -846,13 +867,21 @@ mod tests {
         assert!(play.dirty);
 
         play.views[1] = Some(View::open(b"Secondary", (400, 300), Some(1)).unwrap());
-        play.set_canvas(1, Some(410), None).unwrap();
+        run(&mut play, b"WINDOW", &[("NO", 1), ("SX", 410)]).unwrap();
         assert_eq!(
             play.views[1].as_ref().unwrap().logical(play.graphics.size),
             (410, 300)
         );
         assert_eq!(play.graphics.size, (640, 450));
-        assert!(play.set_canvas(0, Some(0), None).is_err());
+        play.graphics.scene.get_mut(":/w1/set/", 0, true).unwrap();
+        let size = |name: &[u8], field: &[u8]| play.graphics.layer_query(name, 0, field).unwrap();
+        assert_eq!(
+            [size(b":/W1/set/", b"SX"), size(b":/W1/set/", b"SY")],
+            [410, 300]
+        );
+        assert_eq!([size(b"scene/", b"SX"), size(b"scene/", b"SY")], [640, 450]);
+        assert!(run(&mut play, b"WINDOW", &[("SX", 0)]).is_err());
+        assert!(run(&mut play, b"SYSTEM", &[("SX", 0)]).is_err());
         assert_eq!(play.graphics.size, (640, 450));
     }
 
