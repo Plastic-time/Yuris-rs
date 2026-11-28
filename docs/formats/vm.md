@@ -8,10 +8,11 @@ address and local values. Instruction targets use the address conventions in
 [YBN](ybn.md). The same interpreter can run game code and the game's E-ris
 system scripts.
 
-Stage A supports signed 64-bit integers and strings as original Shift-JIS
-bytes. YSVR supplies global and script-static initial values. Frame-local
+The core evaluates signed 64-bit integers, double-precision floats and
+strings in their original Shift-JIS bytes. YSVR supplies global and
+script-static initial values. Frame-local
 declarations live in the current call frame. The rest of the value model
-covers floats and arrays with checked dimensions and indices. Folder variables
+covers arrays with checked dimensions and indices. Folder variables
 use the owning source folder from YSTL. Call parameters and return values will
 use typed slots within the active call frame.
 
@@ -61,7 +62,7 @@ Parameterized calls and their return slots remain open.
 Each executed override is counted on stderr. The preview stops at 20 WORD
 records by default, at an operand-free `END`, or on an error. Run limits are
 100,000 instructions, 128 nested calls, and a 64 MiB unpacked script bundle.
-The expression stack holds up to eight values.
+Expression stack growth is bounded by the argument's framed tokens.
 Unsupported commands and expressions report the script and byte offset.
 The full title flow, general branches and loops, speaker handling, choices
 and external 555 text are outside the current execution subset.
@@ -74,3 +75,16 @@ The Erewhon regression covers five known script archives. It checks the
 archive listing hash, YPF payload hashes in archive order, disassembly counts
 and the first 20 output records. The source WORD records agree byte for byte
 with MeguLit before terminal decoding. [Erewhon sample notes](../games/erewhon.md)
+
+## Expression evaluation
+
+**Derived (247, 290, 481, 500, 555).** The evaluator consumes the framed
+postfix stream from the YBN decoder. Numeric and string literals, unary
+negation and conversions, arithmetic, comparisons, logical operators and
+bitwise operators use the documented expression operators. String addition
+concatenates bytes. An index marker collects the preceding index values
+in source order. [YU-RIS basic syntax](https://yu-ris.net/manual/yu-ris/html/basic/basic.html)
+
+**Inferred.** Integer arithmetic wraps at 64 bits. Mixed numeric operations
+use floating point. Converting a string to a number reads a decimal value
+and yields zero for an unparseable string.

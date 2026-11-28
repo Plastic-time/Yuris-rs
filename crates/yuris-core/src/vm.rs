@@ -7,8 +7,11 @@ use std::num::NonZeroUsize;
 
 use crate::ybn::{
     Argument, ArgumentKind, Command, Commands, Expression, Label, Labels, Script, Token,
-    VariableForm, VariableInitial, VariableScope, Variables,
+    VariableInitial, VariableScope, Variables,
 };
+
+mod value;
+use value::{Bytes, Place, Selection, Value};
 
 const STEP_LIMIT: usize = 100_000;
 const CALL_LIMIT: usize = 128;
@@ -122,12 +125,6 @@ struct Pc {
     index: usize,
 }
 
-#[derive(Clone, Copy)]
-enum Value<'a> {
-    Integer(i64),
-    String(&'a [u8]),
-}
-
 #[derive(Default)]
 struct Frame<'a> {
     return_to: Option<Pc>,
@@ -209,7 +206,7 @@ impl<'a> Program<'a> {
                     let Value::String(target) = value else {
                         return Err(at(Fault::Invalid("jump operand type")));
                     };
-                    let label = self.label(target).map_err(at)?;
+                    let label = self.label(target.get()).map_err(at)?;
                     let destination = self.label_pc(label).map_err(at)?;
                     if command.name == b"GO" {
                         if args.len() != 1 {
@@ -282,7 +279,7 @@ impl<'a> Program<'a> {
                     {
                         Value::Integer(0) => pc.index = end,
                         Value::Integer(_) => {}
-                        Value::String(_) => return Err(at(Fault::Invalid("IF condition type"))),
+                        _ => return Err(at(Fault::Invalid("IF condition type"))),
                     }
                 }
                 b"IFEND" if args.is_empty() => {}
@@ -315,7 +312,7 @@ impl<'a> Program<'a> {
                             &mut state,
                             pc.script,
                             expression_bytes(script, dest).map_err(at)?,
-                            Value::String(b""),
+                            Value::EMPTY,
                             false,
                         )
                         .map_err(at)?;
@@ -377,87 +374,60 @@ impl<'a> Program<'a> {
         script: u32,
         bytes: &'a [u8],
     ) -> Result<Value<'a>, Fault> {
-        let mut stack = Vec::new();
-        for token in Expression::new(bytes) {
-            let value = match token.map_err(|_| Fault::Invalid("expression framing"))? {
-                Token::Integer(value) => Value::Integer(value),
-                Token::String { bytes, .. } => Value::String(bytes),
-                Token::Variable {
-                    form: VariableForm::Scalar,
-                    prefix: b'@' | b'$',
-                    slot,
-                } => {
-                    if let Some(value) = state.frame.locals.get(&(script, slot)) {
-                        *value
-                    } else if let Some((index, initial)) = self.declaration(script, slot)? {
-                        match (state.shared.get(&index), initial) {
-                            (Some(value), _) => *value,
-                            (None, VariableInitial::Integer(value)) => Value::Integer(*value),
-                            (None, VariableInitial::StringExpression([])) => Value::String(b""),
-                            (None, VariableInitial::StringExpression(bytes)) => Value::String(
-                                literal_string(bytes)
-                                    .ok_or(Fault::Unsupported("string initializer"))?,
-                            ),
-                            _ => return Err(Fault::Unsupported("scalar initializer")),
-                        }
-                    } else {
-                        return Err(Fault::Variable(slot));
-                    }
-                }
-                Token::Operator(">=") => match (stack.pop(), stack.pop()) {
-                    (Some(Value::Integer(rhs)), Some(Value::Integer(lhs))) => {
-                        Value::Integer(i64::from(lhs >= rhs))
-                    }
-                    _ => return Err(Fault::Invalid("comparison operands")),
-                },
-                Token::Operator(operator) => return Err(Fault::Operator(operator)),
-                Token::Raw { opcode, .. } => return Err(Fault::Token(opcode)),
-                _ => return Err(Fault::Unsupported("expression token")),
-            };
-            if stack.len() == 8 {
-                return Err(Fault::Unsupported("expression stack deeper than eight"));
-            }
-            stack.try_reserve(1).map_err(Fault::Allocation)?;
-            stack.push(value);
+        let read = |place: &Place| self.read(state, script, place);
+        value::evaluate(bytes, read)?.value(read)
+    }
+
+    fn read(&self, state: &State<'a>, script: u32, place: &Place) -> Result<Value<'a>, Fault> {
+        let slot = place.slot;
+        if place.selection != Selection::Scalar || !matches!(place.prefix, b'@' | b'$') {
+            return Err(Fault::Unsupported("variable reference"));
         }
-        match stack.as_slice() {
-            [value] => Ok(*value),
-            _ => Err(Fault::Invalid("expression result")),
+        if let Some(value) = state.frame.locals.get(&(script, slot)) {
+            return Ok(value.clone());
         }
+        let (index, initial) = self
+            .declaration(script, slot)?
+            .ok_or(Fault::Variable(slot))?;
+        Ok(match (state.shared.get(&index), initial) {
+            (Some(value), _) => value.clone(),
+            (None, VariableInitial::Integer(value)) => Value::Integer(*value),
+            (None, VariableInitial::Float(value)) => Value::Float(*value),
+            (None, VariableInitial::StringExpression([])) => Value::EMPTY,
+            (None, VariableInitial::StringExpression(bytes)) => Value::String(Bytes::Borrowed(
+                literal_string(bytes).ok_or(Fault::Unsupported("string initializer"))?,
+            )),
+            _ => return Err(Fault::Unsupported("scalar initializer")),
+        })
     }
 
     fn assign(
         &self,
         state: &mut State<'a>,
         script: u32,
-        destination: &[u8],
+        destination: &'a [u8],
         value: Value<'a>,
         declare: bool,
     ) -> Result<(), Fault> {
-        let mut expression = Expression::new(destination);
-        let Some(Ok(Token::Variable {
-            form: VariableForm::Scalar,
-            prefix,
-            slot,
-        })) = expression.next()
-        else {
-            return Err(Fault::Unsupported("assignment destination"));
-        };
-        if expression.next().is_some()
+        let place =
+            value::evaluate(destination, |place| self.read(state, script, place))?.place()?;
+        if place.selection != Selection::Scalar
             || !matches!(
-                (prefix, value),
-                (b'@', Value::Integer(_)) | (b'$', Value::String(_))
+                (place.prefix, &value),
+                (b'@', Value::Integer(_) | Value::Float(_)) | (b'$', Value::String(_))
             )
         {
             return Err(Fault::Invalid("scalar assignment type"));
         }
+        let slot = place.slot;
         let location = (script, slot);
         if let Some(local) = state.frame.locals.get_mut(&location) {
             *local = value;
         } else if let Some((index, initial)) = self.declaration(script, slot)? {
             if !matches!(
-                (initial, value),
+                (initial, &value),
                 (VariableInitial::Integer(_), Value::Integer(_))
+                    | (VariableInitial::Float(_), Value::Float(_))
                     | (VariableInitial::StringExpression(_), Value::String(_))
             ) {
                 return Err(Fault::Invalid("declared scalar type"));

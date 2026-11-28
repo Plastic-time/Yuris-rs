@@ -1,0 +1,309 @@
+use std::cmp::Ordering;
+use std::rc::Rc;
+
+use super::Fault;
+use crate::ybn::{Expression, Token, VariableForm};
+
+pub(super) const MAX_TEXT: usize = 1024 * 1024;
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Bytes<'a> {
+    Borrowed(&'a [u8]),
+    Owned(Rc<Vec<u8>>),
+}
+
+impl Bytes<'_> {
+    pub(super) fn get(&self) -> &[u8] {
+        match self {
+            Self::Borrowed(bytes) => bytes,
+            Self::Owned(bytes) => bytes,
+        }
+    }
+}
+
+impl<'a> Bytes<'a> {
+    pub(super) fn owned(bytes: Vec<u8>) -> Result<Self, Fault> {
+        if bytes.len() > MAX_TEXT {
+            return Err(Fault::Invalid("string exceeds the byte limit"));
+        }
+        Ok(Self::Owned(Rc::new(bytes)))
+    }
+
+    pub(super) fn join(&self, rhs: &Self) -> Result<Self, Fault> {
+        let left = self.get();
+        let right = rhs.get();
+        let len = left
+            .len()
+            .checked_add(right.len())
+            .filter(|&len| len <= MAX_TEXT)
+            .ok_or(Fault::Invalid("string exceeds the byte limit"))?;
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(len).map_err(Fault::Allocation)?;
+        bytes.extend_from_slice(left);
+        bytes.extend_from_slice(right);
+        Self::owned(bytes)
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Value<'a> {
+    Integer(i64),
+    Float(f64),
+    String(Bytes<'a>),
+}
+
+impl<'a> Value<'a> {
+    pub(super) const EMPTY: Self = Self::String(Bytes::Borrowed(b""));
+
+    pub(super) fn string(self) -> Result<Bytes<'a>, Fault> {
+        match self {
+            Self::String(value) => Ok(value),
+            Self::Integer(value) => Bytes::owned(value.to_string().into_bytes()),
+            Self::Float(value) => Bytes::owned(value.to_string().into_bytes()),
+        }
+    }
+
+    pub(super) fn int(&self) -> Result<i64, Fault> {
+        match self {
+            Self::Integer(value) => Ok(*value),
+            Self::Float(value) => Ok(*value as i64),
+            Self::String(_) => Err(Fault::Invalid("integer operand")),
+        }
+    }
+
+    pub(super) fn float(&self) -> Result<f64, Fault> {
+        match self {
+            Self::Integer(value) => Ok(*value as f64),
+            Self::Float(value) => Ok(*value),
+            Self::String(_) => Err(Fault::Invalid("numeric operand")),
+        }
+    }
+
+    fn converted_number(self) -> Self {
+        let Self::String(bytes) = self else {
+            return self;
+        };
+        let text = std::str::from_utf8(bytes.get()).unwrap_or_default().trim();
+        if let Ok(value) = text.parse::<i64>() {
+            Self::Integer(value)
+        } else if let Ok(value) = text.parse::<f64>() {
+            Self::Float(value)
+        } else {
+            Self::Integer(0)
+        }
+    }
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) enum Selection {
+    Scalar,
+    Array,
+    Cell(Vec<i64>),
+}
+
+#[derive(Clone, Debug, PartialEq)]
+pub(super) struct Place {
+    pub(super) slot: u16,
+    pub(super) prefix: u8,
+    pub(super) selection: Selection,
+}
+
+pub(super) enum Operand<'a> {
+    Value(Value<'a>),
+    Place(Place),
+    IndexBase(u8, u16),
+}
+
+impl<'a> Operand<'a> {
+    pub(super) fn value(
+        self,
+        mut read: impl FnMut(&Place) -> Result<Value<'a>, Fault>,
+    ) -> Result<Value<'a>, Fault> {
+        match self {
+            Self::Value(value) => Ok(value),
+            Self::Place(place) => read(&place),
+            Self::IndexBase(..) => Err(Fault::Invalid("unclosed array reference")),
+        }
+    }
+
+    pub(super) fn place(self) -> Result<Place, Fault> {
+        match self {
+            Self::Place(place) => Ok(place),
+            _ => Err(Fault::Invalid("assignment destination")),
+        }
+    }
+}
+
+pub(super) fn evaluate<'a>(
+    bytes: &'a [u8],
+    mut read: impl FnMut(&Place) -> Result<Value<'a>, Fault>,
+) -> Result<Operand<'a>, Fault> {
+    let mut stack = Vec::new();
+    for token in Expression::new(bytes) {
+        let operand = match token.map_err(|_| Fault::Invalid("expression framing"))? {
+            Token::Integer(value) => Operand::Value(Value::Integer(value)),
+            Token::Float(value) => Operand::Value(Value::Float(value)),
+            Token::String { bytes, .. } => Operand::Value(Value::String(Bytes::Borrowed(bytes))),
+            Token::Variable { form, prefix, slot } => match form {
+                VariableForm::IndexBase => Operand::IndexBase(prefix, slot),
+                VariableForm::Scalar | VariableForm::Array => Operand::Place(Place {
+                    prefix,
+                    slot,
+                    selection: if form == VariableForm::Scalar {
+                        Selection::Scalar
+                    } else {
+                        Selection::Array
+                    },
+                }),
+            },
+            Token::Operator(",") => continue,
+            Token::Operator("index") => {
+                let mut indices = Vec::new();
+                loop {
+                    match pop(&mut stack)? {
+                        Operand::IndexBase(prefix, slot) => {
+                            indices.reverse();
+                            break Operand::Place(Place {
+                                prefix,
+                                slot,
+                                selection: Selection::Cell(indices),
+                            });
+                        }
+                        operand => {
+                            indices.try_reserve(1).map_err(Fault::Allocation)?;
+                            indices.push(operand.value(&mut read)?.int()?);
+                        }
+                    }
+                }
+            }
+            Token::Operator(op @ ("neg" | "number" | "string")) => {
+                let arg = pop(&mut stack)?.value(&mut read)?;
+                Operand::Value(match op {
+                    "neg" => match arg {
+                        Value::Integer(value) => Value::Integer(value.wrapping_neg()),
+                        _ => Value::Float(-arg.float()?),
+                    },
+                    "number" => arg.converted_number(),
+                    _ => Value::String(arg.string()?),
+                })
+            }
+            Token::Operator(op) => {
+                let rhs = pop(&mut stack)?.value(&mut read)?;
+                let lhs = pop(&mut stack)?.value(&mut read)?;
+                Operand::Value(binary(op, lhs, rhs)?)
+            }
+            Token::Raw { opcode, .. } => return Err(Fault::Token(opcode)),
+        };
+        // An operand needs at least one framed token in the argument.
+        stack.try_reserve(1).map_err(Fault::Allocation)?;
+        stack.push(operand);
+    }
+    let result = pop(&mut stack)?;
+    if !stack.is_empty() {
+        return Err(Fault::Invalid("expression result"));
+    }
+    Ok(result)
+}
+
+fn pop<'a>(stack: &mut Vec<Operand<'a>>) -> Result<Operand<'a>, Fault> {
+    stack
+        .pop()
+        .ok_or(Fault::Invalid("expression operand stack"))
+}
+
+pub(super) fn binary<'a>(
+    op: &'static str,
+    lhs: Value<'a>,
+    rhs: Value<'a>,
+) -> Result<Value<'a>, Fault> {
+    match op {
+        "==" | "!=" | "<" | ">" | "<=" | ">=" => {
+            use Ordering::{Equal, Greater, Less};
+            let order = match (&lhs, &rhs) {
+                (Value::String(a), Value::String(b)) => Some(a.get().cmp(b.get())),
+                (Value::Integer(a), Value::Integer(b)) => Some(a.cmp(b)),
+                _ => lhs.float()?.partial_cmp(&rhs.float()?),
+            };
+            let result = match op {
+                "==" => order == Some(Equal),
+                "!=" => order != Some(Equal),
+                "<" => order == Some(Less),
+                ">" => order == Some(Greater),
+                "<=" => matches!(order, Some(Less | Equal)),
+                _ => matches!(order, Some(Greater | Equal)),
+            };
+            Ok(Value::Integer(i64::from(result)))
+        }
+        "&&" | "||" | "&" | "|" | "^" => {
+            let a = lhs.int()?;
+            let b = rhs.int()?;
+            let value = match op {
+                "&&" => i64::from(a != 0 && b != 0),
+                "||" => i64::from(a != 0 || b != 0),
+                "&" => a & b,
+                "|" => a | b,
+                _ => a ^ b,
+            };
+            Ok(Value::Integer(value))
+        }
+        "+" | "-" | "*" | "/" | "%" => match (lhs, rhs) {
+            (Value::String(a), Value::String(b)) if op == "+" => Ok(Value::String(a.join(&b)?)),
+            (Value::Integer(a), Value::Integer(b)) => {
+                let value = match op {
+                    "+" => a.wrapping_add(b),
+                    "-" => a.wrapping_sub(b),
+                    "*" => a.wrapping_mul(b),
+                    "/" if b != 0 => a.wrapping_div(b),
+                    "%" if b != 0 => a.wrapping_rem(b),
+                    _ => return Err(Fault::Invalid("division by zero")),
+                };
+                Ok(Value::Integer(value))
+            }
+            (a, b) => {
+                let a = a.float()?;
+                let b = b.float()?;
+                Ok(Value::Float(match op {
+                    "+" => a + b,
+                    "-" => a - b,
+                    "*" => a * b,
+                    "/" => a / b,
+                    _ => a % b,
+                }))
+            }
+        },
+        _ => Err(Fault::Operator(op)),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn value(bytes: &[u8]) -> Value<'_> {
+        let no_refs = |_: &Place| panic!("unexpected variable");
+        evaluate(bytes, |_| panic!("unexpected variable"))
+            .unwrap()
+            .value(no_refs)
+            .unwrap()
+    }
+
+    #[test]
+    fn sizes_the_expression_stack_from_its_tokens() {
+        let mut bytes = b"B\x01\0\x03".repeat(12);
+        bytes.extend(b"+\0\0".repeat(11));
+        assert_eq!(value(&bytes), Value::Integer(36));
+    }
+
+    #[test]
+    fn evaluates_integer_float_and_cp932_string_expressions() {
+        assert_eq!(value(b"B\x01\0\x12B\x01\0\x03/\0\0"), Value::Integer(6));
+        let mut bytes = b"B\x01\0\x06F\x08\0".to_vec();
+        bytes.extend(0.5f64.to_le_bytes());
+        bytes.extend(b"*\0\0");
+        assert_eq!(value(&bytes), Value::Float(3.0));
+        let Value::String(text) = value(b"M\x04\0\"\x82\xa0\"M\x04\0'\x82\xa2'+\0\0") else {
+            panic!("expected a string");
+        };
+        assert_eq!(text.get(), b"\x82\xa0\x82\xa2");
+    }
+}
