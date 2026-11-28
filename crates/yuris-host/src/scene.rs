@@ -526,6 +526,17 @@ mod tests {
     use super::*;
 
     #[test]
+    fn a_cropped_picture_keeps_its_alpha_mark() {
+        for alpha in [254, 255] {
+            let picture = Bitmap::from(surface(2, 2, [1, 2, 3, alpha]).unwrap());
+            for rect in [Rect::new(0, 0, 1, 1), Rect::new(0, 0, 2, 2)] {
+                let part = picture.cropped(rect).unwrap();
+                assert_eq!(part.has_alpha(), picture.has_alpha(), "{alpha}");
+            }
+        }
+    }
+
+    #[test]
     fn an_empty_bitmap_draws_nothing_and_accepts_every_bitmap_operation() {
         for size in [(0, 5), (5, 0), (0, 0)] {
             assert!(Bitmap::solid(size.0, -1, [0; 4]).is_err());

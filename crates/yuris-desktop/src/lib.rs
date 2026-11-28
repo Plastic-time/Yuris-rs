@@ -146,6 +146,10 @@ mod tests {
         let bottom = viewport.y + viewport.height - 1;
         assert_eq!(viewport.client_point((799, 599), logical), (right, bottom));
         assert_eq!(viewport.point((right, bottom), logical), ((798, 598), true));
+        // Positions outside the canvas stop at its edge.
+        let viewport = Viewport::fit(logical, (1600, 1200)).unwrap();
+        let edge = viewport.client_point((799, 0), logical);
+        assert_eq!(viewport.client_point((i64::MAX, i64::MIN), logical), edge);
     }
 
     #[test]

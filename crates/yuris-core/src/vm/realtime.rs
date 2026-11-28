@@ -268,6 +268,41 @@ mod tests {
     }
 
     #[test]
+    fn only_the_later_versions_have_maximize_and_minimize_requests() {
+        let scalar = Selection::Scalar;
+        for version in [247, 290, 481, 500, 555] {
+            let mut live = Live::new(version, &[0; 37 + 256]).unwrap();
+            let later = !matches!(version, 247 | 290);
+            let request = InputFrame {
+                close_requested: true,
+                maximize_requested: Some(2),
+                minimize_requested: Some(3),
+                ..input(&[], false)
+            };
+            live.advance(request);
+            let display = live.display_slot;
+            let read = [2, 3, 4].map(|offset| live.read(display + offset, &scalar));
+            if later {
+                assert_eq!(read, [Some(2), Some(3), Some(1)], "{version}");
+            } else {
+                assert_eq!(read[1], Some(1), "{version}");
+                assert!(![read[0], read[2]].contains(&Some(2)), "{version}");
+            }
+            let zero = Value::Integer(0);
+            let stored = live.write(display + 2, &scalar, &zero).unwrap();
+            assert_eq!(stored, later, "{version}");
+            if later {
+                assert!(live.write(display + 3, &scalar, &zero).unwrap());
+                let read = [2, 3, 4].map(|offset| live.read(display + offset, &scalar));
+                assert_eq!(read, [Some(0), Some(0), Some(1)], "{version}");
+            } else {
+                assert_eq!(live.maximize_requested, 2, "{version}");
+                assert_eq!(live.minimize_requested, 3, "{version}");
+            }
+        }
+    }
+
+    #[test]
     fn fixed_aliases_and_indexed_keys_share_a_signed_frame_count() {
         let mut tail = [0; 37 + 256];
         tail[37..41].fill(1);

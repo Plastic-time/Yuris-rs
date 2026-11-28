@@ -1187,6 +1187,41 @@ mod tests {
     }
 
     #[test]
+    fn only_247_masks_by_bytes() {
+        for version in [247, 290, 481, 500, 555] {
+            let scene = &Bench::new(version).graphics.scene;
+            assert_eq!(scene.byte_masks, version == 247, "{version}");
+        }
+    }
+
+    #[test]
+    fn canvas_commands_change_the_main_size_and_copies_use_their_own_window() {
+        let mut bench = Bench::new(555);
+        bench.run(b"SYSTEM", &[], &[("SX", 80)]).unwrap();
+        assert_eq!(bench.graphics.size, (80, 48));
+        bench.run(b"WINDOW", &[], &[("SY", 60)]).unwrap();
+        assert_eq!(bench.graphics.size, (80, 60));
+        bench
+            .run(b"WINDOW", &[("CAPTION", "b")], &[("NO", 1), ("SX", 30)])
+            .unwrap();
+        assert_eq!(bench.graphics.size, (80, 60));
+
+        bench
+            .graphics
+            .secondary
+            .insert(":/w1/".to_owned(), (30, 20));
+        for (source, size) in [("set/", (80, 60)), (":/w1/set/", (30, 20))] {
+            bench.layer(source);
+            bench.layer(&format!("{source}image")).bitmap =
+                Some(Bitmap::solid(1, 1, [9; 4]).unwrap());
+            let names = [("ID", source), ("ID2", "copy")];
+            bench.run(b"CGACT", &names, &[("COPY", 1)]).unwrap();
+            let copy = bench.layer("copy").bitmap.as_ref().unwrap();
+            assert_eq!(copy.size(), size);
+        }
+    }
+
+    #[test]
     fn a_247_mask_on_a_layer_the_byte_rows_do_not_cover_is_reported() {
         let report = |version, alpha, name: &str, mode, t| {
             let mut bench = Bench::new(version);

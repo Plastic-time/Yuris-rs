@@ -662,6 +662,59 @@ mod tests {
     }
 
     #[test]
+    fn a_group_fades_to_its_texture_target() {
+        let mut scene = Scene::default();
+        let target = scene.get_mut("target", 0, true).unwrap().unwrap();
+        target.visible = false;
+        target.bitmap = Some(Bitmap::solid(1, 1, [0, 200, 0, 255]).unwrap());
+        let image = scene.get_mut("group/image", 0, true).unwrap().unwrap();
+        image.bitmap = Some(Bitmap::solid(1, 1, [200, 0, 0, 255]).unwrap());
+        let group = scene.get_mut("group/", 0, true).unwrap().unwrap();
+        group.transition.texture.enabled = true;
+        group.transition.texture.target = Some(("target".to_owned(), 0));
+        group.transition.texture.progress = 128;
+        let draw = |scene: &Scene| {
+            let frame = scene.frame("", (1, 1), [0, 0, 0, 255]).unwrap();
+            frame.get_pixel(0, 0).0
+        };
+        assert_eq!(draw(&scene), [100, 100, 0, 255]);
+
+        // At FP=0 the target is not read, so its size is not checked either.
+        let target = scene.get_mut("target", 0, false).unwrap().unwrap();
+        target.bitmap = Some(Bitmap::solid(2, 1, [0, 200, 0, 255]).unwrap());
+        let group = scene.get_mut("group/", 0, false).unwrap().unwrap();
+        group.transition.texture.progress = 0;
+        let texture = group.transition.texture.clone();
+        assert_eq!(draw(&scene), [200, 0, 0, 255]);
+        let image = scene.get_mut("group/image", 0, false).unwrap().unwrap();
+        image.transition.texture = texture;
+        assert_eq!(draw(&scene), [200, 0, 0, 255]);
+    }
+
+    #[test]
+    fn nested_layer_sets_share_one_scratch_limit() {
+        let mut scene = Scene::default();
+        let mask = scene.get_mut("mask", 0, true).unwrap().unwrap();
+        mask.visible = false;
+        mask.bitmap = Some(Bitmap::solid(1, 1, [0; 4]).unwrap());
+        let mut add = |name: &str, clip: (i64, i64)| {
+            let group = scene.get_mut(name, 0, true).unwrap().unwrap();
+            group.clip = (Some(clip.0), Some(clip.1));
+            group.transition.mask = Some(("mask".to_owned(), 0));
+            group.transition.progress = 1;
+            scene.get_mut(&format!("{name}leaf"), 0, true).unwrap();
+            let frame = scene.frame("", (8, 8), [0; 4]);
+            frame.map(|_| ()).map_err(|error| error.to_string())
+        };
+        let limit = "nested layer sets exceed 128 MiB of scratch pixels";
+        // One set of 64 MiB fits and fails only for its one-pixel mask.
+        let alone = add("a/", (4096, 4096)).unwrap_err();
+        assert_ne!(alone, limit);
+        assert_eq!(add("a/b/", (4096, 4097)).unwrap_err(), limit);
+        assert_eq!(add("a/", (8192, 4097)).unwrap_err(), limit);
+    }
+
+    #[test]
     fn copying_a_clipped_group_keeps_the_canvas_extent_of_its_children() {
         let mut scene = Scene::default();
         let mask = scene.get_mut("mask", 0, true).unwrap().unwrap();
@@ -770,6 +823,47 @@ mod tests {
         let scene = masked(5, white, [255, 255, 0, 255], 128, (10, 128));
         assert_eq!(row(&scene, 5, black), [black; 5]);
 
+        // Three pixels leave only the red byte of the last one for the scalar.
+        let scene = masked(3, black, [248; 4], 256, (10, 128));
+        let expected = [
+            [117, 118, 117, 255],
+            [118, 117, 118, 255],
+            [118, 118, 117, 255],
+        ];
+        assert_eq!(row(&scene, 3, white), expected);
+
+        // The row starts at the first byte that is drawn, not at the canvas.
+        let mut scene = masked(4, white, [248; 4], 256, (10, 128));
+        let layer = scene.get_mut("image", 0, false).unwrap().unwrap();
+        layer.position = (1, 0);
+        assert_eq!(row(&scene, 5, black), [black, even, odd, even, odd]);
+
+        // A base of 0 or more lends nothing.
+        let scene = masked(4, white, [0; 4], 256, (255, 128));
+        assert_eq!(row(&scene, 4, black), [[191, 191, 191, 255]; 4]);
+
+        // TA is halved before it meets the mask byte.
+        let scene = masked(4, white, [3; 4], 256, (253, 129));
+        let (even, odd) = ([125, 124, 125, 255], [124, 125, 124, 255]);
+        assert_eq!(row(&scene, 4, black), [even, odd, even, odd]);
+
+        // The other cases keep the rules of the later versions.
+        let same = |mut scene: Scene, clear| {
+            let bytes = row(&scene, 4, clear);
+            scene.byte_masks = false;
+            assert_eq!(bytes, row(&scene, 4, clear));
+        };
+        let uneven = [200, 100, 248, 255];
+        let scene = || masked(4, [90, 80, 70, 255], uneven, 256, (10, 128));
+        same(scene(), [40, 50, 60, 254]);
+        let mut added = scene();
+        added.get_mut("image", 0, false).unwrap().unwrap().blend = Blend::Add;
+        same(added, [40, 50, 60, 255]);
+        same(
+            masked(4, [90, 80, 70, 254], uneven, 256, (10, 128)),
+            [40, 50, 60, 255],
+        );
+
         // The scalar bytes skip a weight of 1, and treat 256 and above as full.
         let scene = masked(1, white, [0; 4], 256, (1, 0));
         assert_eq!(row(&scene, 1, black), [black]);
@@ -784,6 +878,9 @@ mod tests {
         assert_eq!(table(128, 255)[128], 65);
         assert_eq!(table(100, -1)[128], 65);
         table(256, i32::MAX);
+        // Weights stay between 0 and 256.
+        assert_eq!(table(255, 128)[255], 256);
+        assert_eq!(table(1, 128)[0], 0);
     }
 
     #[test]
