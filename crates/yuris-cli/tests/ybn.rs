@@ -337,3 +337,79 @@ fn reports_missing_scripts_and_truncated_resources() {
     assert!(!invalid.status.success());
     assert!(String::from_utf8_lossy(&invalid.stderr).contains("truncated YBN"));
 }
+
+#[test]
+fn runs_the_entry_label_branches_calls_and_returns() {
+    let folder = Temp::new();
+    let pac = folder.0.join("pac");
+    fs::create_dir(&pac).unwrap();
+    let mut commands = file(b"YSCM");
+    commands.extend(8u32.to_le_bytes());
+    commands.extend(0u32.to_le_bytes());
+    commands.extend(
+        b"WORD\0\x01\0\x03\0GO\0\x01#\0\x02\0GOSUB\0\x01#\0\x02\0RETURN\0\0END\0\0IF\0\0IFEND\0\0FUTURE\0\0",
+    );
+    let mut labels = file(b"YSLB");
+    labels.extend(3u32.to_le_bytes());
+    labels.extend([0; 1024]);
+    for (name, target, id) in [("SYSTEM_START", 1u32, 1u16), ("main", 3, 1), ("sub", 0, 2)] {
+        labels.push(name.len() as u8);
+        labels.extend(name.as_bytes());
+        labels.extend(0u32.to_le_bytes());
+        labels.extend(target.to_le_bytes());
+        labels.extend(id.to_le_bytes());
+        labels.extend([0, 0]);
+    }
+    let mut vars = file(b"YSVR");
+    vars.extend(0u16.to_le_bytes());
+    let main = script(
+        &[
+            [0, 1, 0, 0],
+            [1, 1, 0, 0],
+            [7, 0, 0, 0],
+            [5, 3, 0, 0],
+            [0, 1, 0, 0],
+            [6, 0, 0, 0],
+            [2, 1, 0, 0],
+            [0, 1, 0, 0],
+            [4, 0, 0, 0],
+        ],
+        &[
+            (0, 6, 0),
+            (3, 9, 6),
+            (1, 4, 15),
+            (0, 0, 19),
+            (0, 5, 19),
+            (0, 5, 19),
+            (3, 8, 24),
+            (0, 5, 32),
+        ],
+        b"beforeM\x06\0\"main\"B\x01\0\0wrongM\x05\0\"sub\"after",
+    );
+    let sub = script(&[[0, 1, 0, 0], [3, 0, 0, 0]], &[(0, 6, 0)], b"inside");
+    write_archive(
+        &pac.join("bn.ypf"),
+        &[
+            ("ysc.ybn", commands),
+            ("ysl.ybn", labels),
+            ("ysv.ybn", vars),
+            ("yst00001.ybn", main),
+            ("yst00002.ybn", sub),
+        ],
+    );
+
+    let play = |options: &[&str]| {
+        Command::new(env!("CARGO_BIN_EXE_yuris"))
+            .arg("run")
+            .arg(&folder.0)
+            .args(options)
+            .output()
+            .unwrap()
+    };
+    let result = play(&["--trace"]);
+    let trace = String::from_utf8_lossy(&result.stderr);
+    assert!(trace.starts_with("yst00001.ybn:0x24\t12\tGO\n"), "{trace}");
+    assert!(trace.contains("yst00002.ybn:0x24\t12\tRETURN\n"), "{trace}");
+    assert_eq!(success(result), "inside\nafter\n");
+    assert_eq!(success(play(&["--max-lines", "1"])), "inside\n");
+}

@@ -11,13 +11,15 @@ use std::process::ExitCode;
 use encoding_rs::SHIFT_JIS;
 use yuris_core::ypf::{Archive, Entry};
 
+mod run;
 mod ybn;
 
 const USAGE: &str = "\
 usage: yuris ypf list <archive.ypf>
        yuris ypf extract <archive.ypf> <out-dir> [--name <entry>]
        yuris ybn info <file>
-       yuris ybn disasm <ysbin-dir-or-ypf> [--script <name>]";
+       yuris ybn disasm <ysbin-dir-or-ypf> [--script <name>]
+       yuris run <game-data-dir> [--max-lines N] [--trace]";
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 
@@ -25,7 +27,11 @@ fn main() -> ExitCode {
     let args: Vec<OsString> = std::env::args_os().skip(1).collect();
     let result = match args.as_slice() {
         [help] | [_, help]
-            if help == "--help" && (args.len() == 1 || args[0] == "ypf" || args[0] == "ybn") =>
+            if help == "--help"
+                && (args.len() == 1
+                    || args[0] == "ypf"
+                    || args[0] == "ybn"
+                    || args[0] == "run") =>
         {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -49,6 +55,9 @@ fn main() -> ExitCode {
             if group == "ybn" && command == "disasm" && flag == "--script" =>
         {
             ybn::disassemble(Path::new(input), Some(name))
+        }
+        [command, game_dir, options @ ..] if command == "run" => {
+            run::preview(Path::new(game_dir), options)
         }
         _ => {
             eprintln!("{USAGE}");

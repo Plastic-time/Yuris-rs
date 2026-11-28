@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod vm;
 pub mod ybn;
 pub mod ypf;
 mod zlib;

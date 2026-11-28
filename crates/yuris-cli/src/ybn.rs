@@ -1,12 +1,12 @@
-use std::collections::{BTreeMap, btree_map::Entry};
+use std::collections::BTreeMap;
 use std::ffi::OsStr;
 use std::fs;
 use std::io::{self, BufWriter, Write};
 use std::path::Path;
 
 use yuris_core::ybn::{
-    Commands, Config, ErrorMessages, GlobalCounts, Header, Kind, Labels, Script, ScriptHeader,
-    ScriptIndex, Variables, supports_version,
+    Commands, Config, ErrorMessages, GlobalCounts, Header, Kind, Labels, ScriptHeader, ScriptIndex,
+    Variables, supports_version,
 };
 
 use self::render::{Names, quoted, write_script};
@@ -14,7 +14,7 @@ use self::source::{COMMANDS, INDEX, LABELS, Source, VARIABLES, script_id};
 use crate::Result;
 
 mod render;
-mod source;
+pub(crate) mod source;
 
 pub(super) fn info(path: &Path) -> Result<()> {
     let context = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
@@ -162,22 +162,7 @@ pub(super) fn disassemble(path: &Path, selected: Option<&OsStr>) -> Result<()> {
         .iter()
         .filter(|&name| selection.as_ref().is_none_or(|selected| name == selected))
     {
-        let bytes = source.required(name)?;
-        let header = ScriptHeader::read(&bytes).map_err(|error| format!("{name}: {error}"))?;
-        let needs_key = header.instruction_bytes != 0 || header.resource_bytes != 0;
-        let explicit_key = if header.argument_bytes == 0 && needs_key {
-            let key = match sibling_keys.entry(header.version) {
-                Entry::Occupied(entry) => *entry.get(),
-                Entry::Vacant(entry) => {
-                    *entry.insert(source.sibling_key(&scripts, header.version, &commands)?)
-                }
-            };
-            Some(key)
-        } else {
-            None
-        };
-        let script = Script::read(bytes, &commands, explicit_key)
-            .map_err(|error| format!("{name}: {error}"))?;
+        let script = source.script(name, &scripts, &commands, &mut sibling_keys)?;
         let id = script_id(name).ok_or("invalid YSTB filename")?;
         write_script(&mut out, name, id, &script, &commands, &names)?;
     }

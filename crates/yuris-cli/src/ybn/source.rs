@@ -1,4 +1,4 @@
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, btree_map::Entry};
 use std::fs::{self, File};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
@@ -10,18 +10,18 @@ use yuris_core::{
 
 use crate::{Result, open_archive};
 
-pub(super) const COMMANDS: &str = "ysc.ybn";
-pub(super) const LABELS: &str = "ysl.ybn";
-pub(super) const VARIABLES: &str = "ysv.ybn";
+pub(crate) const COMMANDS: &str = "ysc.ybn";
+pub(crate) const LABELS: &str = "ysl.ybn";
+pub(crate) const VARIABLES: &str = "ysv.ybn";
 pub(super) const INDEX: &str = "yst_list.ybn";
 
-pub(super) enum Source {
+pub(crate) enum Source {
     Loose(BTreeMap<String, PathBuf>),
     Packed(Archive<File>, BTreeMap<String, usize>),
 }
 
 impl Source {
-    pub(super) fn open(path: &Path) -> Result<Self> {
+    pub(crate) fn open(path: &Path) -> Result<Self> {
         if path.is_dir() {
             let mut files = BTreeMap::new();
             for entry in fs::read_dir(path)? {
@@ -47,7 +47,7 @@ impl Source {
         }
     }
 
-    pub(super) fn scripts(&self) -> Vec<String> {
+    pub(crate) fn scripts(&self) -> Vec<String> {
         fn names<T>(files: &BTreeMap<String, T>) -> Vec<String> {
             files
                 .keys()
@@ -82,12 +82,35 @@ impl Source {
         }
     }
 
-    pub(super) fn required(&mut self, name: &str) -> Result<Vec<u8>> {
+    pub(crate) fn required(&mut self, name: &str) -> Result<Vec<u8>> {
         self.read(name)?
             .ok_or_else(|| format!("missing YBN member {name}").into())
     }
 
-    pub(super) fn sibling_key(
+    pub(crate) fn script(
+        &mut self,
+        name: &str,
+        siblings: &[String],
+        commands: &Commands<'_>,
+        sibling_keys: &mut BTreeMap<u32, u32>,
+    ) -> Result<Script> {
+        let bytes = self.required(name)?;
+        let header = ScriptHeader::read(&bytes).map_err(|error| format!("{name}: {error}"))?;
+        let needs_key = header.instruction_bytes != 0 || header.resource_bytes != 0;
+        let key = if header.argument_bytes == 0 && needs_key {
+            Some(match sibling_keys.entry(header.version) {
+                Entry::Occupied(entry) => *entry.get(),
+                Entry::Vacant(entry) => {
+                    *entry.insert(self.sibling_key(siblings, header.version, commands)?)
+                }
+            })
+        } else {
+            None
+        };
+        Script::read(bytes, commands, key).map_err(|error| format!("{name}: {error}").into())
+    }
+
+    fn sibling_key(
         &mut self,
         scripts: &[String],
         version: u32,
@@ -128,7 +151,7 @@ fn insert<T>(files: &mut BTreeMap<String, T>, name: String, value: T) -> Result<
     Ok(())
 }
 
-pub(super) fn script_id(name: &str) -> Option<u32> {
+pub(crate) fn script_id(name: &str) -> Option<u32> {
     let digits = name.strip_prefix("yst")?.strip_suffix(".ybn")?;
     if digits.len() == 5 && digits.bytes().all(|byte| byte.is_ascii_digit()) {
         digits.parse().ok()

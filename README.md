@@ -2,7 +2,7 @@
 
 A Rust reimplementation of the YU-RIS visual novel engine.
 
-**Status:** early. Nothing runs a game yet. See [Milestones](#milestones).
+**Status:** early. The text VM can preview the opening of Erewhon. See [Milestones](#milestones).
 
 yuris-rs contains engine code only. It ships no game data. To play, point it at
 a copy of the game you own.
@@ -12,7 +12,7 @@ a copy of the game you own.
 | Crate | Role |
 |---|---|
 | `yuris-core` | YPF archives, YBN scripts, command tables, VM. Standard library only. |
-| `yuris-cli` | `yuris` command: inspect, unpack, disassemble, trace. |
+| `yuris-cli` | Inspect, unpack, disassemble and run a text preview. |
 
 Host crates for windows, rendering and audio arrive with milestone M3.
 
@@ -46,6 +46,22 @@ line, command and arguments as tab-separated fields. The input supplies
 symbolic labels and variable slots. The reader decodes YSTB versions
 247, 290, 481, 500 and 555.
 See the [YBN format notes](docs/formats/ybn.md) for field and token coverage.
+
+## Text preview
+
+```sh
+cargo run --release --bin yuris -- run game-data-dir --max-lines 20 --trace
+```
+
+Use the directory containing `pac/bn.ypf`. The preview prints up to 20 WORD
+records by default. `--trace` adds executed instructions to stderr.
+The runtime behavior and its current coverage are documented in the
+[VM notes](docs/formats/vm.md).
+
+Set `YURIS_EREWHON` to a local Erewhon data directory to enable the real-game
+regression. The sample-root setting `YURIS_SAMPLES` is reserved for the other
+titles' tests. Run `cargo test --test real_games -- --nocapture` to see results
+or the skip message.
 
 ## Milestones
 
