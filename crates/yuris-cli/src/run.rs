@@ -168,6 +168,11 @@ fn execute(
     };
     let result = program.run(&mut host, limits);
     if let Some(display) = host.display {
+        if matches!(display, Display::Capture(_)) {
+            for (name, count) in &host.stubs {
+                writeln!(host.stderr, "stubbed {}: {count}", name.escape_ascii())?;
+            }
+        }
         return match display {
             Display::Capture(capture) => capture.finish(result?),
             #[cfg(windows)]
