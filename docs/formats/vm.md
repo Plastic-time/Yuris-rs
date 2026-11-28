@@ -260,7 +260,7 @@ devices. The original-engine column describes static evidence where available.
 | `CGINFO ONMOUSE`, `ONMOUSE2` | -1 for a miss, 0 RGB or 255 alpha for a terminal-selected legacy button | A miss is -1. A hit returns RGB or alpha. |
 | `@4` (all versions) | 1 | Sound-device initialisation supplies 0 or 1. |
 | `@1[0]`, `@1[1]` | The virtual clock in milliseconds | `[0]` reads system uptime and `[1]` uses an engine start baseline. |
-| Display-depth guard slots | 9 to pass the script's `<= 8` guard | These slots return `GetDeviceCaps(BITSPIXEL)`. The engine reads the DirectX major version through `@3`. |
+| Colour-depth slot (`@52` in 247, `@54` in 290, `@62` in 500, `@114` in 481 and 555) | 32, a common display depth | These slots return `GetDeviceCaps(BITSPIXEL)`. Every sample reads it once, in a `<= 8` guard. The engine reads the DirectX major version through `@3`. |
 | Left button | One press from a recognised wait or a menu hit, then a signed release count | The slot counts consecutive pressed or released frames. |
 | `PRODUCT COM=21`, `COM=24` in drapri | Write slots 14 and 15 from the host's asset list | COM=21 lists loose names. COM=24 lists archive paths. |
 | `PRODUCT COM=29` | 0 | The resource-mode flag selects an enumeration branch in Drapri `yst00051`. |

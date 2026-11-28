@@ -1127,8 +1127,9 @@ impl<'a> Program<'a> {
                 };
                 return Ok(Value::Integer(left_button));
             }
-            if Some(slot) == state.layout.directx {
-                return Ok(Value::Integer(9));
+            // The engine fills this slot from GetDeviceCaps(BITSPIXEL).
+            if Some(slot) == state.layout.color_depth {
+                return Ok(Value::Integer(32));
             }
             if slot == 4 {
                 return Ok(Value::Integer(1));

@@ -1150,6 +1150,41 @@ fn text_clear(result: bool) -> std::process::Output {
 }
 
 #[test]
+fn reports_a_32_bit_display_in_the_colour_depth_slot() {
+    let folder = Temp::new();
+    let table = b"WORD\0\x01\0\x03\0IF\0\0IFEND\0\0END\0\0";
+    let code = [[1, 3], [0, 1], [2, 0], [3, 0]];
+    let mut data = Vec::new();
+    let mut args = Vec::new();
+    let mut operand = |id, kind, value: &[u8]| {
+        args.push((id, kind, value.len() as u32, data.len() as u32));
+        data.extend(value);
+    };
+    operand(0, 1, b"H\x03\0@\x34\0B\x01\0\x20=\0\0");
+    operand(0, 0, b"");
+    operand(0, 0, b"");
+    operand(0, 0, b"32-bit");
+    let (_, positions) = inline_script(247, &code, args.iter().copied(), &data);
+    args[2].2 = positions[2];
+    let (script, _) = inline_script(247, &code, args, &data);
+    run_bundle(
+        &folder.0,
+        247,
+        4,
+        table,
+        &[("SYSTEM_START", 0)],
+        &[0, 0],
+        script,
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_yuris"))
+        .arg("run")
+        .arg(&folder.0)
+        .output()
+        .unwrap();
+    assert_eq!(success(output), "32-bit\n");
+}
+
+#[test]
 fn text_clear_empties_the_word_buffer() {
     assert_eq!(success(text_clear(false)), "a\ncleared\n");
 }
