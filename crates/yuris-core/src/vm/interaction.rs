@@ -2,7 +2,7 @@ use crate::ybn::{Expression, RegisterLayout, Token, VariableForm};
 
 use super::calls::Parameters;
 use super::value::{Bytes, Place, Selection, Value};
-use super::{Fault, Frame, Host, Pc, Program, Site};
+use super::{Fault, Frame, Host, LayerOperation, Pc, Program, Site};
 
 pub(super) struct Interaction<'a> {
     title: Option<Menu>,
@@ -21,6 +21,8 @@ pub(super) struct Interaction<'a> {
     legacy_setup: Option<Pc>,
     legacy_flags: Option<Pc>,
     legacy_enabled: [bool; 8],
+    graphical_setup: Option<Pc>,
+    graphical_pending: bool,
     mouse_option: Option<usize>,
     answers: usize,
 }
@@ -125,6 +127,8 @@ impl<'a> Interaction<'a> {
             legacy_setup,
             legacy_flags: legacy_setup.and_then(|_| find(b"es.SEL.A")),
             legacy_enabled: [true; 8],
+            graphical_setup: find(b"es.SEL4.SET"),
+            graphical_pending: false,
             mouse_option: None,
             answers: 0,
         }
@@ -162,6 +166,11 @@ impl<'a> Interaction<'a> {
         registers: RegisterLayout,
         parameters: &Parameters<'a>,
     ) -> Result<(), Fault> {
+        if self.graphical_setup == Some(destination) {
+            self.graphical_pending = true;
+            self.options.clear();
+            self.mouse_option = None;
+        }
         if self.legacy_flags == Some(destination) {
             for (offset, enabled) in self.legacy_enabled.iter_mut().enumerate() {
                 let place = Place {
@@ -239,8 +248,24 @@ impl<'a> Interaction<'a> {
         number: i64,
         host: &mut impl Host,
     ) -> Result<Option<bool>, Fault> {
-        if !layer.eq_ignore_ascii_case(b"SEL.CG") || self.legacy_setup.is_none() {
+        let graphical = self.graphical_pending && layer.eq_ignore_ascii_case(b"SEL4.BTN.OFF");
+        let text = self.legacy_setup.is_some() && layer.eq_ignore_ascii_case(b"SEL.CG");
+        if !graphical && !text {
             return Ok(Some(false));
+        }
+        if graphical && self.options.is_empty() {
+            // The legacy graphical selector checks layer instances 1 through
+            // 11. Only the buttons the script created belong in the menu.
+            for number in 1..=11 {
+                let exists = host
+                    .layer(layer, number, LayerOperation::Query(b"EXIST"))
+                    .map_err(Fault::Host)?;
+                if exists.is_some_and(|exists| exists > 0) {
+                    self.options.try_reserve(1).map_err(Fault::Allocation)?;
+                    let caption = Bytes::owned(format!("Button {number}").into_bytes())?;
+                    self.options.push((number as usize, caption));
+                }
+            }
         }
         if !self.options.is_empty() && self.mouse_option.is_none() {
             let options: Vec<_> = self.options.iter().map(|(_, text)| text.get()).collect();
@@ -259,6 +284,7 @@ impl<'a> Interaction<'a> {
         if hit {
             self.options.clear();
             self.mouse_option = None;
+            self.graphical_pending = false;
         }
         Ok(Some(hit))
     }

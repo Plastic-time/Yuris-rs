@@ -972,3 +972,65 @@ fn continues_a_cut_in_that_waits_for_the_second_input_mode() {
         .unwrap();
     assert_eq!(success(result), "continued\n");
 }
+
+#[test]
+fn selects_an_existing_legacy_graphical_button_by_its_original_number() {
+    let folder = Temp::new();
+    let table = b"GOSUB\0\x01#\0\x02\0INT\0\x02SET\0\0\0SET\0\0\0CG\0\x03ID\0\0\0NO\0\0\0SX\0\0\0CGINFO\0\x04ID\0\0\0ONMOUSE\0\0\0NO\0\0\0LET\0\0\0IF\0\0WORD\0\x01\0\x03\0IFEND\0\0END\0\0RETURN\0\0";
+    let code = [
+        [0, 1],
+        [1, 2],
+        [2, 3],
+        [3, 4],
+        [4, 3],
+        [5, 1],
+        [6, 0],
+        [7, 0],
+        [8, 0],
+    ];
+    let mut args = Vec::new();
+    let mut data = Vec::new();
+    let mut operand = |id, kind, value: &[u8]| {
+        args.push((id, kind, value.len() as u32, data.len() as u32));
+        data.extend(value);
+    };
+    let variable = b"H\x03\0@\xe8\x03";
+    let layer = b"M\x0e\0\"SEL4.BTN.OFF\"";
+    let two = b"B\x01\0\x02";
+    operand(0, 3, b"M\x0d\0\"es.SEL4.SET\"");
+    operand(0, 1, variable);
+    operand(1, 1, b"B\x01\0\0");
+    operand(0, 3, layer);
+    operand(1, 1, two);
+    operand(2, 1, two);
+    operand(0, 3, layer);
+    operand(1, 1, b"B\x01\0\x01");
+    operand(2, 1, two);
+    operand(3, 1, variable);
+    operand(
+        0,
+        1,
+        b"H\x03\0@\xe8\x03B\x01\0\0=\0\0H\x03\0@\x52\0B\x01\0\x01=\0\0&\0\0",
+    );
+    operand(0, 0, b"");
+    operand(0, 0, b"");
+    operand(0, 0, b"clicked");
+    let (_, positions) = inline_script(&code, args.iter().copied(), &data);
+    args[12].2 = positions[6];
+    let (script, _) = inline_script(&code, args, &data);
+    run_bundle(
+        &folder.0,
+        290,
+        9,
+        table,
+        &[("SYSTEM_START", 0), ("es.SEL4.SET", positions[8])],
+        script,
+    );
+    let result = Command::new(env!("CARGO_BIN_EXE_yuris"))
+        .arg("run")
+        .arg(&folder.0)
+        .args(["--choices", "1"])
+        .output()
+        .unwrap();
+    assert_eq!(success(result), "clicked\n");
+}
