@@ -293,8 +293,9 @@ pub(super) fn binary<'a>(
         }
         "&&" | "||" => {
             // The float evaluator compares its operands with zero before
-            // IF converts the result to an integer. Unordered values follow
-            // the zero branch of the x87 comparison.
+            // IF converts the result to an integer. No sample evidence covers
+            // NaN. It counts as zero here, on the inference that the x87
+            // compare branches on ZF, which an unordered result also sets.
             let nonzero = |value: &Value<'_>| value.float().map(|n| n != 0.0 && !n.is_nan());
             let a = nonzero(&lhs)?;
             let b = nonzero(&rhs)?;

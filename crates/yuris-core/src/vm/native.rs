@@ -322,6 +322,6 @@ pub(super) fn boundaries(bytes: &[u8]) -> impl Iterator<Item = usize> {
     })
 }
 
-fn lead(byte: u8) -> bool {
+pub(super) fn lead(byte: u8) -> bool {
     matches!(byte, 0x81..=0x9f | 0xe0..=0xfc)
 }

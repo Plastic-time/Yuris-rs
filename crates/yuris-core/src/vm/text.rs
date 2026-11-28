@@ -31,7 +31,7 @@ impl WordBuffer {
         self.text.extend_from_slice(text);
         let mut bytes = text.iter();
         while let Some(&byte) = bytes.next() {
-            let double = matches!(byte, 0x81..=0x9f | 0xe0..=0xfc) && bytes.next().is_some();
+            let double = native::lead(byte) && bytes.next().is_some();
             self.flags.push(if double { b'2' } else { b'1' });
         }
         Ok(())
