@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::fs;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use fontdue::{Font, FontSettings};
 use ttf_parser::name_id;
@@ -22,8 +22,14 @@ pub enum FontCharset {
     ShiftJis,
 }
 
+/// Where each installed face name lives: the font file and its index in a
+/// collection.
+type FaceIndex = BTreeMap<String, (PathBuf, u32)>;
+
 pub struct Fonts {
-    directory: PathBuf,
+    directories: Vec<PathBuf>,
+    /// Built on the first lookup, so a missing face costs one scan per run.
+    index: Option<FaceIndex>,
     loaded: BTreeMap<String, Font>,
     mapped: BTreeMap<(String, i64, bool, FontCharset), String>,
 }
@@ -32,8 +38,13 @@ impl Fonts {
     pub fn windows() -> Self {
         let windows =
             std::env::var_os("WINDIR").map_or_else(|| PathBuf::from("C:/Windows"), PathBuf::from);
+        Self::in_directories(vec![windows.join("Fonts")])
+    }
+
+    fn in_directories(directories: Vec<PathBuf>) -> Self {
         Self {
-            directory: windows.join("Fonts"),
+            directories,
+            index: None,
             loaded: BTreeMap::new(),
             mapped: BTreeMap::new(),
         }
@@ -85,8 +96,22 @@ impl Fonts {
                     "too many font faces in one render",
                 ));
             }
-            self.loaded
-                .insert(key.clone(), load_face(&self.directory, name, &key)?);
+            if self.index.is_none() {
+                self.index = Some(index_faces(&self.directories)?);
+            }
+            let found = self.index.as_ref().and_then(|index| index.get(&key));
+            let Some((path, collection_index)) = found else {
+                return Err(io::Error::new(
+                    io::ErrorKind::NotFound,
+                    format!("font face {name:?} is not installed in Windows Fonts"),
+                ));
+            };
+            let settings = FontSettings {
+                collection_index: *collection_index,
+                ..FontSettings::default()
+            };
+            let font = Font::from_bytes(fs::read(path)?, settings).map_err(io::Error::other)?;
+            self.loaded.insert(key.clone(), font);
         }
         self.loaded
             .get(&key)
@@ -208,64 +233,62 @@ fn face_key(name: &str) -> String {
         .collect()
 }
 
-fn load_face(directory: &Path, requested: &str, key: &str) -> io::Result<Font> {
-    let mut files = Vec::new();
-    let missing = || {
-        io::Error::new(
-            io::ErrorKind::NotFound,
-            format!("font face {requested:?} is not installed in Windows Fonts"),
-        )
-    };
-    let directory = fs::read_dir(directory).map_err(|error| {
-        if error.kind() == io::ErrorKind::NotFound {
-            missing()
-        } else {
-            error
+/// Indexes the family, full and typographic family names of every face in
+/// the directories. The first file in directory and path order wins a name.
+fn index_faces(directories: &[PathBuf]) -> io::Result<FaceIndex> {
+    let mut index = FaceIndex::new();
+    for directory in directories {
+        let entries = match fs::read_dir(directory) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => continue,
+            Err(error) => return Err(error),
+        };
+        let mut files = Vec::new();
+        for entry in entries {
+            let path = entry?.path();
+            if path
+                .extension()
+                .and_then(|ext| ext.to_str())
+                .is_some_and(|ext| {
+                    ["ttf", "ttc", "otf", "otc"]
+                        .iter()
+                        .any(|suffix| ext.eq_ignore_ascii_case(suffix))
+                })
+            {
+                files.push(path);
+            }
         }
-    })?;
-    for entry in directory {
-        let path = entry?.path();
-        if path
-            .extension()
-            .and_then(|ext| ext.to_str())
-            .is_some_and(|ext| {
-                ["ttf", "ttc", "otf", "otc"]
-                    .iter()
-                    .any(|suffix| ext.eq_ignore_ascii_case(suffix))
-            })
-        {
-            files.push(path);
-        }
-    }
-    files.sort_unstable();
-    for path in files {
-        if path
-            .metadata()
-            .is_ok_and(|meta| meta.len() <= MAX_FACE_BYTES)
-            && let Ok(data) = fs::read(path)
-        {
+        files.sort_unstable();
+        for path in files {
+            if !path
+                .metadata()
+                .is_ok_and(|meta| meta.len() <= MAX_FACE_BYTES)
+            {
+                continue;
+            }
+            let Ok(data) = fs::read(&path) else {
+                continue;
+            };
             let face_count = ttf_parser::fonts_in_collection(&data).unwrap_or(1).min(256);
-            for index in 0..face_count {
-                let Ok(face) = ttf_parser::Face::parse(&data, index) else {
+            for collection_index in 0..face_count {
+                let Ok(face) = ttf_parser::Face::parse(&data, collection_index) else {
                     continue;
                 };
-                let matches = face.names().into_iter().any(|name| {
-                    matches!(
+                for name in face.names() {
+                    if matches!(
                         name.name_id,
                         name_id::FAMILY | name_id::FULL_NAME | name_id::TYPOGRAPHIC_FAMILY
-                    ) && name.to_string().is_some_and(|text| face_key(&text) == key)
-                });
-                if matches {
-                    let settings = FontSettings {
-                        collection_index: index,
-                        ..FontSettings::default()
-                    };
-                    return Font::from_bytes(data, settings).map_err(io::Error::other);
+                    ) && let Some(text) = name.to_string()
+                    {
+                        index
+                            .entry(face_key(&text))
+                            .or_insert_with(|| (path.clone(), collection_index));
+                    }
                 }
             }
         }
     }
-    Err(missing())
+    Ok(index)
 }
 
 #[derive(Clone)]
@@ -307,5 +330,41 @@ impl TextStyle {
             ((usize::from(self.color[i]) * (total - row) + usize::from(self.color2[i]) * row)
                 / total) as u8
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Folder(PathBuf);
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn indexes_the_font_folders_once_per_run() {
+        let Some(windows) = std::env::var_os("WINDIR") else {
+            return;
+        };
+        let installed = PathBuf::from(windows).join("Fonts").join("msgothic.ttc");
+        if !installed.is_file() {
+            return;
+        }
+        let folder =
+            Folder(std::env::temp_dir().join(format!("yuris-fonts-{}", std::process::id())));
+        fs::create_dir_all(&folder.0).unwrap();
+        let mut fonts = Fonts::in_directories(vec![folder.0.clone()]);
+        let missing = fonts.require("MS Gothic").unwrap_err();
+        assert_eq!(missing.kind(), io::ErrorKind::NotFound);
+        // A face added after the first lookup is not seen until the next run.
+        fs::copy(&installed, folder.0.join("msgothic.ttc")).unwrap();
+        assert!(fonts.require("MS Gothic").is_err());
+        let mut fresh = Fonts::in_directories(vec![folder.0.clone()]);
+        fresh.require("MS Gothic").unwrap();
+        fresh.require("ＭＳ ゴシック").unwrap();
     }
 }
