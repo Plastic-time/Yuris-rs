@@ -183,6 +183,9 @@ At `TA=256` the table is a hard cutoff at `b >= 256 - T`
 (`0x4092a9`). The table is multiplied by `A` and shifted right by 8.
 The same table is built at `0x41a72f–0x41a7ab` in 290 and
 `0x42318f–0x4231b5` in 500, and at `0x406497` in 555.
+481 stores `TA` as a 16-bit integer without a range check
+(`0x42a811–0x42a83d`) and only compares `TEX` with 1
+(`0x42a8a4–0x42a8b3`), so other values do not stop the script.
 The scalar normal path skips weights at most 1. It interpolates
 opaque RGB at `0x41d3a8` and multiplies by source alpha before the
 16-bit shift at `0x41d44c`. Neko-nin uses `0x40641c` and

@@ -7,7 +7,7 @@ use crate::{Bitmap, Blend, Layer, Pixel, Pixels, Rect};
 pub struct Transition {
     pub mask: Option<(String, i64)>,
     pub progress: u16,
-    pub precision: u16,
+    pub precision: i16,
     pub texture: TextureFade,
 }
 
@@ -41,7 +41,7 @@ pub enum BitmapFade<'a> {
     Masked {
         mask: &'a Bitmap,
         level: u8,
-        precision: u16,
+        precision: i32,
     },
 }
 
@@ -85,7 +85,7 @@ impl Bitmap {
                 mask,
                 level,
                 precision,
-            } => Mix::Masked(mask, Box::new(table(256 - u16::from(level), precision))),
+            } => Mix::Masked(mask, Box::new(table(256 - i32::from(level), precision))),
         };
         // The row routine takes eight bytes at a time. At the midpoint its SSE
         // build averages them with PAVGB, which rounds up.
@@ -168,8 +168,11 @@ pub(crate) fn draw_transition(
     same_size(source, mask, "CG TID")?;
     let (width, height) = source.size();
     let bounds = Rect::new(origin.0, origin.1, width, height).intersect(clip);
-    let weights = table(layer.transition.progress, layer.transition.precision)
-        .map(|weight| (weight * i32::from(layer.opacity)) >> 8);
+    let weights = table(
+        layer.transition.progress.into(),
+        layer.transition.precision.into(),
+    )
+    .map(|weight| (weight * i32::from(layer.opacity)) >> 8);
     let transparent = source.has_alpha();
     let bytes = byte_masks && !transparent && layer.blend == Blend::Normal;
     for y in bounds.top..bounds.bottom {
@@ -309,14 +312,18 @@ fn same_size(a: &Bitmap, b: &Bitmap, operation: &str) -> io::Result<()> {
     ))
 }
 
-fn table(progress: u16, precision: u16) -> [i32; 256] {
-    let (t, ta) = (i32::from(progress), i32::from(precision));
+fn table(t: i32, ta: i32) -> [i32; 256] {
     std::array::from_fn(|blue| {
         let blue = blue as i32;
         if ta == 256 {
             if blue >= 256 - t { 256 } else { 0 }
         } else {
-            (((blue * ta) >> 1) + (ta >> 1) * t - 128 * ta + t + 1).clamp(0, 256)
+            (blue.wrapping_mul(ta) >> 1)
+                .wrapping_add((ta >> 1).wrapping_mul(t))
+                .wrapping_sub(ta.wrapping_mul(128))
+                .wrapping_add(t)
+                .clamp(-1, 255)
+                + 1
         }
     })
 }
@@ -768,6 +775,15 @@ mod tests {
         assert_eq!(row(&scene, 1, black), [black]);
         let scene = masked(1, white, [250; 4], 256, (10, 128));
         assert_eq!(row(&scene, 1, black), [white]);
+    }
+
+    #[test]
+    fn mask_weights_use_the_same_formula_for_every_precision() {
+        // ((128 * TA) >> 1) + (TA >> 1) * T - 128 * TA + T + 1.
+        assert_eq!(table(129, 257)[128], 194);
+        assert_eq!(table(128, 255)[128], 65);
+        assert_eq!(table(100, -1)[128], 65);
+        table(256, i32::MAX);
     }
 
     #[test]

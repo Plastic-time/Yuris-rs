@@ -253,9 +253,6 @@ impl Graphics {
             (!key.is_empty()).then(|| (key.to_owned(), slot.unwrap_or_default()))
         });
         let texture = int(cmd, b"TEX").unwrap_or_default();
-        if !matches!(texture, 0 | 1) {
-            return Err(invalid("CG TEX expects 0 or 1"));
-        }
         if !matches!(self.version, 481 | 555) {
             for (ignored, name) in [
                 (texture == 1, "CG TEX"),
@@ -288,7 +285,7 @@ impl Graphics {
             layer.transition.progress =
                 update(cmd, b"T", i64::from(layer.transition.progress))?.clamp(0, 256) as u16;
             if let Some(precision) = int(cmd, b"TA") {
-                layer.transition.precision = transition_precision(precision, "CG TA")?;
+                layer.transition.precision = precision as i16;
             }
             if matches!(self.version, 481 | 555) {
                 layer.transition.texture.enabled |= texture == 1;
@@ -384,10 +381,7 @@ impl Graphics {
                 mask: &mask,
                 level: u8::try_from(level)
                     .map_err(|_| invalid("CGACT TRANSITION2 SET must be nonnegative"))?,
-                precision: transition_precision(
-                    int(cmd, b"SET2").unwrap_or_default(),
-                    "CGACT SET2",
-                )?,
+                precision: int(cmd, b"SET2").unwrap_or_default() as i32,
             }
         } else {
             if level < -1 {
@@ -787,17 +781,6 @@ fn uncovered_byte_mask(layer: &Layer, group: bool) -> bool {
             || layer.bitmap.as_ref().is_some_and(Bitmap::has_alpha))
 }
 
-fn transition_precision(value: i64, operand: &str) -> io::Result<u16> {
-    if (0..=256).contains(&value) {
-        Ok(value as u16)
-    } else {
-        Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            format!("{operand} must be in 0..=256 (got {value})"),
-        ))
-    }
-}
-
 pub(in crate::run) fn command_id(cmd: &VisualCommand<'_>) -> io::Result<String> {
     id(raw(cmd, b"ID").ok_or_else(|| invalid("graphics operation requires ID"))?)
 }
@@ -894,6 +877,22 @@ mod tests {
 
         fn layer(&mut self, name: &str) -> &mut yuris_host::Layer {
             self.graphics.scene.get_mut(name, 0, true).unwrap().unwrap()
+        }
+    }
+
+    #[test]
+    fn transition_operands_outside_their_usual_range_do_not_stop_the_script() {
+        for version in [247, 290, 481, 500, 555] {
+            let mut bench = Bench::new(version);
+            bench.layer("a").bitmap = Some(Bitmap::solid(1, 1, [8, 8, 8, 255]).unwrap());
+            for texture in [-1, 2, 256] {
+                bench.cg(&[("ID", "a")], &[("TEX", texture)]).unwrap();
+                assert!(!bench.layer("a").transition.texture.enabled);
+            }
+            for (precision, stored) in [(257, 257), (-1, -1), (65536, 0), (40000, -25536)] {
+                bench.cg(&[("ID", "a")], &[("TA", precision)]).unwrap();
+                assert_eq!(bench.layer("a").transition.precision, stored);
+            }
         }
     }
 
