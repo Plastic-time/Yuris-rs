@@ -140,6 +140,10 @@ Win32 system menu. Alt+F4 goes through the game's close handling.
 The host moves or resizes a normal window while it has mouse capture.
 Each mouse message returns to the outer loop, which keeps running the VM
 and presenting frames during the drag.
+While the lock screen or a UAC prompt has the input, Windows denies the
+cursor position. No version tests the result of `GetCursorPos` (`0x42537b`
+in 247, `0x4327bd` in 290, `0x44bfe9` in 481, `0x43a9e7` in 500, `0x449671`
+in Drapri 555). The host keeps the last position it read or set.
 
 **Observed and derived (247, 481, 500, 555).** `CGINFO ONMOUSE` returns
 the RGB pixel and `ONMOUSE2` returns alpha. The query returns `-1` outside
