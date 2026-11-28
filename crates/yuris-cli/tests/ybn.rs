@@ -1102,11 +1102,12 @@ fn word_buffers_are_visible_to_the_renderer_before_the_producer_resumes() {
 }
 
 #[test]
-fn legacy_choices_use_the_flags_the_script_has_reset() {
+fn legacy_choices_omit_an_option_the_script_disables_after_setup() {
     let folder = Temp::new();
     let table = b"GOSUB\0\x05#\0\x02\0PSTR\0\x03\0PSTR2\0\x03\0PINT\0\0\0PINT2\0\0\0LET\0\x02SET\0\0\0SET\0\0\0CGINFO\0\x04ID\0\0\0ONMOUSE\0\0\0NO\0\0\0LET\0\0\0IF\0\0WORD\0\x01\0\x03\0IFEND\0\0END\0\0RETURN\0\0LOOP\0\0LOOPEND\0\0";
     let code = [
         [0, 3],
+        [1, 2],
         [1, 2],
         [0, 3],
         [2, 4],
@@ -1129,12 +1130,15 @@ fn legacy_choices_use_the_flags_the_script_has_reset() {
     let zero = b"B\x01\0\0";
     let one = b"B\x01\0\x01";
     let flag = b"V\x03\0@\xe9\x03B\x01\0\x01)\x01\0\0";
+    let other = b"V\x03\0@\xe9\x03B\x01\0\x02)\x01\0\0";
     let hover = b"V\x03\0@\xe9\x03B\x01\0\0)\x01\0\0";
     operand(0, 3, b"M\x0a\0\"es.SEL.A\"");
     operand(3, 1, zero);
     operand(4, 1, one);
     operand(0, 1, flag);
     operand(1, 1, zero);
+    operand(0, 1, other);
+    operand(1, 1, one);
     operand(0, 3, b"M\x0c\0\"es.SEL.SET\"");
     operand(1, 3, b"M\x06\0\"Left\"");
     operand(2, 3, b"M\x07\0\"Right\"");
@@ -1155,8 +1159,8 @@ fn legacy_choices_use_the_flags_the_script_has_reset() {
         b"B\x01\0\x01V\x03\0@\x22\0H\x03\0@\x20\0)\x01\0\0-\0\0",
     );
     let (_, positions) = inline_script(290, &code, args.iter().copied(), &data);
-    args[14].2 = positions[6];
-    args[17].2 = positions[11];
+    args[16].2 = positions[7];
+    args[19].2 = positions[12];
     let (script, _) = inline_script(290, &code, args, &data);
     let mut variables = vec![1, 0, 1, 0, 0, 0xe9, 3, 1, 1];
     variables.extend(3u32.to_le_bytes());
@@ -1168,8 +1172,8 @@ fn legacy_choices_use_the_flags_the_script_has_reset() {
         table,
         &[
             ("SYSTEM_START", 0),
-            ("es.SEL.SET", positions[8]),
-            ("es.SEL.A", positions[9]),
+            ("es.SEL.SET", positions[9]),
+            ("es.SEL.A", positions[10]),
         ],
         &variables,
         script,
@@ -1180,6 +1184,9 @@ fn legacy_choices_use_the_flags_the_script_has_reset() {
         .args(["--choices", "1"])
         .output()
         .unwrap();
+    let prompt = String::from_utf8_lossy(&output.stderr).into_owned();
+    assert!(prompt.contains("  1. Left"), "{prompt}");
+    assert!(!prompt.contains("Right"), "{prompt}");
     assert_eq!(success(output), "enabled\n");
 }
 
