@@ -885,6 +885,129 @@ mod tests {
         assert_eq!(play.graphics.size, (640, 450));
     }
 
+    // Shown windows live on a desktop nobody switches to.
+    fn play_on_hidden_desktop(version: u32, caption: &str) -> Play {
+        yuris_desktop::testing::use_hidden_desktop();
+        let mut play = Play::new(
+            Options::default(),
+            (320, 200),
+            format!("{caption} 1").as_bytes(),
+            true,
+        )
+        .unwrap();
+        play.script_version(version);
+        let second = format!("{caption} 2");
+        play.views[1] = Some(View::open(second.as_bytes(), (200, 100), Some(1)).unwrap());
+        play.views[1].as_ref().unwrap().native.show(true);
+        play
+    }
+
+    #[test]
+    fn the_input_round_reports_the_window_whose_button_was_pressed() {
+        // 500 reports only a blocked minimize, and reports it as 1.
+        for (version, free, blocked) in [(481, 2, 2), (555, 2, 2), (500, 0, 1)] {
+            let caption = format!("YU-RIS request {version}");
+            let mut play = play_on_hidden_desktop(version, &caption);
+            for (mode, expected) in [(1, free), (0, blocked)] {
+                run(&mut play, b"WINDOW", &[("NO", 1), ("MINMODE", mode)]).unwrap();
+                let native = &play.views[1].as_ref().unwrap().native;
+                yuris_desktop::testing::press_minimize(native);
+                let round = play.next_frame().unwrap().unwrap();
+                let expected = Some(expected).filter(|&window| window != 0);
+                assert_eq!(round.minimize_requested, expected, "{version} {mode}");
+                let native = &play.views[1].as_ref().unwrap().native;
+                assert_eq!(native.minimized(), mode == 1, "{version} {mode}");
+                native.minimize(false, false);
+                let round = play.next_frame().unwrap().unwrap();
+                assert_eq!(round.minimize_requested, None);
+            }
+        }
+        for (mode, stored) in [(0, 0), (256, 0), (1, 1), (255, -1)] {
+            let caption = format!("YU-RIS maximize {mode}");
+            let mut play = play_on_hidden_desktop(555, &caption);
+            run(&mut play, b"WINDOW", &[("NO", 1), ("MAXMODE", mode)]).unwrap();
+            assert_eq!(play.views[1].as_ref().unwrap().max_mode, stored);
+            run(&mut play, b"WINDOW", &[("NO", 1), ("MAXIMIZE", 1)]).unwrap();
+            let round = play.next_frame().unwrap().unwrap();
+            assert_eq!(round.maximize_requested, Some(2));
+            let native = &play.views[1].as_ref().unwrap().native;
+            assert_eq!(native.maximized(), stored != 0, "{mode}");
+            let round = play.next_frame().unwrap().unwrap();
+            assert_eq!(round.maximize_requested, None);
+        }
+    }
+
+    #[test]
+    fn minimize_and_maximize_follow_the_engine_version() {
+        // Whether the window ends up minimized, and whether it stays visible.
+        for (version, mode, minimized, visible) in [
+            (481, -1, false, true),
+            (481, 0, false, true),
+            (481, 1, true, false),
+            (481, 2, true, true),
+            (481, 3, true, false),
+            (555, -1, false, true),
+            (555, 0, false, true),
+            (555, 1, true, true),
+            (555, 2, true, false),
+            (555, 3, false, true),
+            (500, 1, true, true),
+            (500, 2, true, true),
+            (247, 1, true, true),
+            (290, 1, true, true),
+        ] {
+            let caption = format!("YU-RIS state {version} {mode}");
+            let mut play = play_on_hidden_desktop(version, &caption);
+            run(&mut play, b"WINDOW", &[("MINIMIZE", mode)]).unwrap();
+            let native = &play.views[0].as_ref().unwrap().native;
+            let state = (native.minimized(), native.visible());
+            assert_eq!(state, (minimized, visible), "{version} {mode}");
+        }
+
+        let mut play = play_on_hidden_desktop(555, "YU-RIS full screen");
+        run(&mut play, b"WINDOW", &[("FULLSCREEN", 1), ("MAXIMIZE", 1)]).unwrap();
+        let round = play.next_frame().unwrap().unwrap();
+        assert_eq!(round.maximize_requested, None);
+        run(&mut play, b"WINDOW", &[("FULLSCREEN", 0), ("MAXIMIZE", 1)]).unwrap();
+        let round = play.next_frame().unwrap().unwrap();
+        assert_eq!(round.maximize_requested, Some(1));
+    }
+
+    #[test]
+    fn windowinfo_reports_the_canvas_of_its_own_window() {
+        let mut play = Play::new(Options::default(), (320, 200), b"Info test", false).unwrap();
+        play.views[1] = Some(View::open(b"Info test 2", (90, 70), Some(1)).unwrap());
+        run(&mut play, b"WINDOW", &[("SX", 640), ("SY", 400)]).unwrap();
+        let mut info = |window, field: &str| {
+            let site = Site {
+                script: 0,
+                offset: 0,
+                line: 0,
+                opcode: 0,
+            };
+            let operand = |key: &'static str, value| (key, VisualResult::Integer(value));
+            let operands = [operand("NO", window)]
+                .into_iter()
+                .map(|(key, value)| VisualOperand::new(key.as_bytes(), value))
+                .chain([VisualOperand::new(
+                    field.as_bytes(),
+                    VisualResult::Integer(0),
+                )])
+                .collect();
+            let command = VisualCommand {
+                name: b"WINDOWINFO",
+                operands,
+            };
+            match play.query(site, &command).unwrap() {
+                VisualResult::Integer(value) => value,
+                _ => panic!("not a number"),
+            }
+        };
+        assert_eq!([info(0, "SX"), info(0, "SY")], [640, 400]);
+        assert_eq!([info(1, "SX"), info(1, "SY")], [90, 70]);
+        assert_eq!([info(2, "SX"), info(2, "EXIST")], [0, 0]);
+    }
+
     #[test]
     fn cursor_timeout_uses_keyboard_and_only_enabled_mouse_activity() {
         let mut pointer = Pointer {

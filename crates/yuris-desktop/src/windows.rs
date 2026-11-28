@@ -189,6 +189,8 @@ struct Events {
     drag: Cell<Option<Drag>>,
     /// The caption button whose press this window is tracking.
     pressed: Cell<Option<u32>>,
+    /// The last screen position read or set.
+    mouse: Cell<POINT>,
     cursor: Cell<HCURSOR>,
     hide_cursor: Cell<bool>,
     block_screensaver: Cell<bool>,
@@ -575,7 +577,12 @@ impl Window {
     pub fn mouse_position(&self) -> io::Result<(i32, i32)> {
         let mut point = POINT::default();
         unsafe {
-            ok(GetCursorPos(&mut point))?;
+            // Another desktop can own the input: the lock screen, the UAC
+            // prompt. The engine ignores the failure, and so does the loop.
+            if GetCursorPos(&mut point) == 0 {
+                point = self.events.mouse.get();
+            }
+            self.events.mouse.set(point);
             ok(ScreenToClient(self.handle, &mut point))?;
         }
         Ok((point.x, point.y))
@@ -585,8 +592,10 @@ impl Window {
         let mut point = POINT { x, y };
         unsafe {
             ok(ClientToScreen(self.handle, &mut point))?;
-            ok(SetCursorPos(point.x, point.y))
+            SetCursorPos(point.x, point.y);
         }
+        self.events.mouse.set(point);
+        Ok(())
     }
 
     pub fn buttons(&self) -> u8 {
@@ -1156,8 +1165,49 @@ unsafe fn paint_client(hwnd: HWND, dc: HDC, events: &Events) {
     }
 }
 
+/// Helpers for tests, also those of other crates.
+#[cfg(any(test, feature = "testing"))]
+pub mod testing {
+    use super::*;
+
+    #[link(name = "user32")]
+    unsafe extern "system" {
+        fn CreateDesktopW(
+            name: *const u16,
+            device: *const c_void,
+            mode: *const c_void,
+            flags: u32,
+            access: u32,
+            security: *const c_void,
+        ) -> *mut c_void;
+        fn SetThreadDesktop(desktop: *mut c_void) -> BOOL;
+    }
+
+    /// Shown fixtures live on a desktop nobody switches to, so a test run
+    /// neither flashes on the user's screen nor takes the focus. A thread can
+    /// change its desktop only while it has no window.
+    pub fn use_hidden_desktop() {
+        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
+        let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let name = wide(&format!("yuris-tests-{}-{next}", std::process::id()));
+        unsafe {
+            let desktop = CreateDesktopW(name.as_ptr(), null(), null(), 0, 0x01ff, null());
+            assert!(!desktop.is_null(), "{}", io::Error::last_os_error());
+            ok(SetThreadDesktop(desktop)).unwrap();
+        }
+    }
+
+    /// Sends what the minimize button of the caption sends.
+    pub fn press_minimize(window: &Window) {
+        unsafe {
+            SendMessageW(window.handle, WM_SYSCOMMAND, SC_MINIMIZE as usize, 0);
+        }
+    }
+}
+
 #[cfg(test)]
 mod tests {
+    use super::testing::use_hidden_desktop;
     use super::*;
 
     thread_local! {
@@ -1174,32 +1224,6 @@ mod tests {
             }
         });
         unsafe { windows_sys::Win32::Graphics::Gdi::FillRect(dc, rect, brush) }
-    }
-
-    #[link(name = "user32")]
-    unsafe extern "system" {
-        fn CreateDesktopW(
-            name: *const u16,
-            device: *const c_void,
-            mode: *const c_void,
-            flags: u32,
-            access: u32,
-            security: *const c_void,
-        ) -> *mut c_void;
-        fn SetThreadDesktop(desktop: *mut c_void) -> BOOL;
-    }
-
-    // Shown fixtures live on a desktop nobody switches to, so a test run
-    // neither flashes on the user's screen nor takes the focus.
-    fn use_hidden_desktop() {
-        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let name = wide(&format!("yuris-tests-{}-{next}", std::process::id()));
-        unsafe {
-            let desktop = CreateDesktopW(name.as_ptr(), null(), null(), 0, 0x01ff, null());
-            assert!(!desktop.is_null(), "{}", io::Error::last_os_error());
-            ok(SetThreadDesktop(desktop)).unwrap();
-        }
     }
 
     fn packed(x: i32, y: i32) -> LPARAM {
@@ -1224,6 +1248,23 @@ mod tests {
         unsafe {
             SendMessageW(window.handle, WM_MOUSEMOVE, 1, packed(x, y));
         }
+    }
+
+    // The lock screen and the UAC prompt deny the cursor in the same way.
+    #[test]
+    fn the_last_cursor_position_stands_in_while_another_desktop_has_the_input() {
+        use_hidden_desktop();
+        let window = Window::open("YU-RIS cursor desktop test", (320, 200)).unwrap();
+        assert_eq!(unsafe { GetCursorPos(&mut POINT::default()) }, 0);
+        let (x, y) = window.position().unwrap();
+        let mut origin = POINT { x: 0, y: 0 };
+        assert_ne!(unsafe { ClientToScreen(window.handle, &mut origin) }, 0);
+        assert_eq!(window.mouse_position().unwrap(), (-origin.x, -origin.y));
+        window.set_mouse_position((70, 40)).unwrap();
+        assert_eq!(window.mouse_position().unwrap(), (70, 40));
+        // It stays where it was on the screen, not in the window.
+        window.move_to((x + 10, y + 5)).unwrap();
+        assert_eq!(window.mouse_position().unwrap(), (60, 35));
     }
 
     #[test]

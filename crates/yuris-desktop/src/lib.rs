@@ -5,6 +5,8 @@ use std::time::{Duration, Instant};
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod windows;
+#[cfg(all(windows, any(test, feature = "testing")))]
+pub use windows::testing;
 #[cfg(windows)]
 pub use windows::{Window, keyboard, messages, system_time};
 
