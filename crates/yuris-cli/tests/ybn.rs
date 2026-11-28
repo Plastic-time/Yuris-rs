@@ -1536,6 +1536,99 @@ fn render_481_crossfades_into_the_entire_script_sized_bitmap() {
 }
 
 #[test]
+fn canvas_commands_change_the_size_that_windowinfo_reports() {
+    let folder = Temp::new();
+    let table = b"WINDOW\0\x03NO\0\0\0SX\0\0\0SY\0\0\0SYSTEM\0\x01SY\0\0\0WINDOWINFO\0\x04NO\0\0\0SX\0\0\0SY\0\0\0LET\0\0\0IF\0\0IFEND\0\0WORD\0\x01\0\x03\0WAIT\0\x01FRAME\0\0\0END\0\0";
+    // @PINT(1) is register slot 53 in the 481 layout.
+    let register = b"V\x03\0@\x35\0B\x01\0\x01)\x01\0\0".as_slice();
+    let equal = |value| [register, &[b'B', 1, 0, value], b"=\0\0"].concat();
+    let (wide, tall) = (equal(70), equal(50));
+    let number = |value: &'static [u8; 4]| value.as_slice();
+    let zero = number(b"B\x01\0\x00");
+    let one = number(b"B\x01\0\x01");
+    let mut data = Vec::new();
+    let mut args = [
+        (0, 1, zero),
+        (1, 1, number(b"B\x01\0\x46")),
+        (0, 1, number(b"B\x01\0\x32")),
+        (0, 1, zero),
+        (1, 1, one),
+        (3, 1, register),
+        (0, 1, &wide),
+        (0, 0, b""),
+        (0, 0, b""),
+        (0, 0, b"wide"),
+        (0, 1, zero),
+        (1, 1, number(b"B\x01\0\x50")),
+        (0, 1, zero),
+        (2, 1, one),
+        (3, 1, register),
+        (0, 1, &tall),
+        (0, 0, b""),
+        (0, 0, b""),
+        (0, 0, b"tall"),
+        (0, 1, zero),
+        (2, 1, number(b"B\x01\0\x3c")),
+        (0, 1, one),
+    ]
+    .map(|(id, kind, bytes): (u16, u8, &[u8])| {
+        let descriptor = (id, kind, bytes.len() as u32, data.len() as u32);
+        data.extend(bytes);
+        descriptor
+    });
+    // Each IF's second branch operand points at its IFEND.
+    args[8].2 = 6;
+    args[17].2 = 11;
+    let code = [
+        [0, 2, 0, 0],
+        [1, 1, 0, 0],
+        [2, 3, 0, 0],
+        [3, 3, 0, 0],
+        [5, 1, 0, 0],
+        [0, 2, 0, 0],
+        [4, 0, 0, 0],
+        [2, 3, 0, 0],
+        [3, 3, 0, 0],
+        [5, 1, 0, 0],
+        [0, 2, 0, 0],
+        [4, 0, 0, 0],
+        [6, 1, 0, 0],
+        [7, 0, 0, 0],
+    ];
+    let script = script_with_arguments(&code, args.into_iter(), &data);
+    let mut members = bundle(481, 8, table, &[("SYSTEM_START", 0)], &[0, 0], script);
+    let mut config = file(b"YSCF");
+    config.resize(16, 0);
+    config.extend(64u32.to_le_bytes());
+    config.extend(48u32.to_le_bytes());
+    config.resize(78, 0);
+    members.push(("yscfg.ybn", config));
+    let pac = folder.0.join("pac");
+    fs::create_dir(&pac).unwrap();
+    write_archive(&pac.join("bn.ypf"), &members);
+
+    let out = folder.0.join("frame.png");
+    success(
+        Command::new(env!("CARGO_BIN_EXE_yuris"))
+            .arg("render")
+            .arg(&folder.0)
+            .args(["--at", "frame:1", "--out"])
+            .arg(&out)
+            .output()
+            .unwrap(),
+    );
+    let pixels = yuris_host::decode(&fs::read(out).unwrap()).unwrap();
+    assert_eq!(pixels.dimensions(), (80, 60));
+
+    let output = Command::new(env!("CARGO_BIN_EXE_yuris"))
+        .arg("run")
+        .arg(&folder.0)
+        .output()
+        .unwrap();
+    assert_eq!(success(output), "wide\ntall\n");
+}
+
+#[test]
 fn render_refuses_a_line_target_that_never_reaches_a_click_wait() {
     let folder = Temp::new();
     let table = b"WORD\0\x01\0\x03\0END\0\0";

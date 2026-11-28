@@ -1175,6 +1175,10 @@ impl<'a> Program<'a> {
                                 command.name,
                                 b"CG" | b"CGACT" | b"CGEND" | b"FONT" | b"TEXT" | b"WINDOW"
                             )
+                        || matches!(command.name, b"WINDOW" | b"SYSTEM")
+                            && [b"SX".as_slice(), b"SY"]
+                                .into_iter()
+                                .any(|name| input.argument(name).is_some())
                     {
                         let visual = layer::visual(self, &state, &input).map_err(at)?;
                         host.visual(site, visual).map_err(|e| at(Fault::Host(e)))?;

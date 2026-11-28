@@ -385,6 +385,7 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
     }
 
     fn visual(&mut self, site: Site, command: VisualCommand<'_>) -> io::Result<()> {
+        self.dimensions = render::graphics::main_canvas(&command, self.dimensions)?;
         match &mut self.display {
             Some(Display::Capture(capture)) => capture.visual(site, command, &mut self.assets),
             #[cfg(windows)]

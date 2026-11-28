@@ -142,12 +142,12 @@ impl Graphics {
                         self.root.push('/');
                     }
                 }
-                self.size = (
-                    int(cmd, b"SX").unwrap_or(self.size.0),
-                    int(cmd, b"SY").unwrap_or(self.size.1),
-                );
-                dimensions(self.size.0, self.size.1)?;
+                self.size = main_canvas(cmd, self.size)?;
                 used = &[b"NO", b"CGID", b"SX", b"SY"];
+            }
+            b"SYSTEM" => {
+                self.size = main_canvas(cmd, self.size)?;
+                return Ok(());
             }
             // The built-in text window is not drawn. Scripts draw dialogue
             // with CGACT TEXT, so every TEXT operand is listed.
@@ -809,6 +809,22 @@ pub(in crate::run) fn int(cmd: &VisualCommand<'_>, name: &[u8]) -> Option<i64> {
 
 pub(in crate::run) fn raw<'a>(cmd: &'a VisualCommand<'_>, name: &[u8]) -> Option<&'a [u8]> {
     cmd.operand(name).and_then(|operand| operand.text())
+}
+
+/// The main canvas after a command. `WINDOW NO=0` and `SYSTEM` resize it.
+pub(in crate::run) fn main_canvas(
+    cmd: &VisualCommand<'_>,
+    old: (i64, i64),
+) -> io::Result<(i64, i64)> {
+    if !matches!(cmd.name, b"WINDOW" | b"SYSTEM") || int(cmd, b"NO").unwrap_or_default() != 0 {
+        return Ok(old);
+    }
+    let size = (
+        int(cmd, b"SX").unwrap_or(old.0),
+        int(cmd, b"SY").unwrap_or(old.1),
+    );
+    dimensions(size.0, size.1)?;
+    Ok(size)
 }
 
 fn update(cmd: &VisualCommand<'_>, name: &[u8], old: i64) -> io::Result<i64> {
