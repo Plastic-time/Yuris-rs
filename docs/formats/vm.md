@@ -220,6 +220,7 @@ script filename pattern at `0x878b46`.
 | `MATH3D` | Keep the supplied inputs and outputs. |
 | `FONT`, `WINDOW`, `SOUND`, `MOVIE`, `YMV` and their end commands | Skip rendering, sound and window effects. |
 | `WINDOWINFO` | Use configured width and height and report an active window. |
+| `CGINFO ONMOUSE`, `ONMOUSE2` | Return -1: no layer is under the cursor. |
 | `CGINFO`, `FONTINFO`, `SOUNDINFO`, `MOVIEINFO`, `YMVINFO`, `TEXTINFO` | Return neutral values outside the supported layer queries. |
 | `FILEINFO` | Check supported file and folder queries against the game data. Other queries return a neutral result. |
 | `SYSTEMINFO TEXTNUM`, `SAVEINFO`, `LOAD`, `SAVE`, `SAVEEND` | Use empty history and save state. |
@@ -227,3 +228,24 @@ script filename pattern at `0x878b46`.
 | `DIALOG` | Use the first confirmation result. |
 | `PRODUCT` | Use zero, an empty string or no effect for private subcommands without a confirmed result. |
 | `RETURNCODE`, `TEXT` settings, `ERROR`, `FILEACT`, `FPS`, `DEBUGLIST`, `INPUT`, `MOUSE`, `SYSTEM`, `MENU`, `MENUACT`, `MENUEND`, `MENUINFO` | Count unsupported presentation, policy and desktop-menu effects. |
+
+## Fixed headless answers
+
+These values stand in for engine state the text session does not have. They
+are **inferred** from how the scripts use them; the engine executables have
+not yet confirmed them. Each one can change a branch, so each is listed here.
+
+| Where | Answer | Why |
+| --- | --- | --- |
+| `CGINFO ONMOUSE`, `ONMOUSE2` | -1 | Four-leaf treats -1 as "not over". euphoria and Maggot compare against hover thresholds that default to 0, so 0 would mark buttons as hovered. |
+| `@4` (all versions) | 1 | The bytecode treats 0 as "no sound device" and ends. |
+| `@1[0]`, `@1[1]` | The virtual clock in milliseconds | Timers and animations compare against it. One frame wait adds 250. |
+| The DirectX version slot | 9 | The scripts accept it as a usable renderer. |
+| Left button (`@` scalar in the layout) | 1 on every fourth 250 ms frame, otherwise 0, unless the script wrote it this frame | Click waits poll it; a periodic press moves them on. |
+| `PRODUCT COM=21`, `COM=24` in drapri | Write slots 14 and 15 | drapri's bytecode reads `$global[14]` and `@global[15]` after the call. |
+| `PRODUCT COM=29` | 0 | Selects one of two enumeration branches in drapri `yst00051`. |
+| `DIALOG ... LET` | 1 | Takes the first confirmation result; `DEFBUTTON` is ignored. |
+| Mouse X/Y | Unwritten globals read as 0, 0 | Inside the window; hit tests use `ONMOUSE` instead. |
+
+Scripts under a source folder named `userdefine` define scenes with `WORD`
+records (216 in euphoria). The terminal does not print those records.
