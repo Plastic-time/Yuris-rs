@@ -84,6 +84,7 @@ cargo run --release --bin yuris -- render game-data-dir --at frame:20 --out fram
 ```
 
 Frame numbers start at 1 and count completed virtual scheduling rounds.
+The round in which the script ends is the last one.
 Use `--choices 1,2,1` to replay choices and `--font-substitute requested=installed` to choose a different installed face explicitly. The renderer prints the resolved faces and any stubbed graphics operands to stderr.
 [Graphics coverage](docs/formats/graphics.md)
 

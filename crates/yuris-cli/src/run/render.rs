@@ -239,7 +239,9 @@ impl Capture {
         let reached = match self.options.target {
             Target::Title => self.reached_title && stop == Stop::Choice,
             Target::Line(_) => self.line_ready() && stop == Stop::ClickWait,
-            Target::Frame(_) => stop == Stop::Frame,
+            Target::Frame(goal) => {
+                stop == Stop::Frame || stop == Stop::End && self.frames + 1 == goal.get()
+            }
         };
         if !reached {
             let wait = match self.options.target {
@@ -345,6 +347,27 @@ mod tests {
         layer.transition.progress = 128;
         assert!(!capture.title_input_ready(250).unwrap());
         assert!(capture.title_input_ready(500).unwrap());
+    }
+
+    #[test]
+    fn the_round_in_which_the_script_ends_is_the_last_frame() {
+        let finish = |goal, rounds, stop| {
+            let out = std::env::temp_dir().join(format!("yuris-last-{}.png", std::process::id()));
+            let mut capture = capture_to(out.clone(), BTreeMap::new());
+            capture.options.target = Target::Frame(NonZeroUsize::new(goal).unwrap());
+            for clock in 0..rounds {
+                assert!(!capture.headless_frame(clock));
+            }
+            let reached = capture.finish(stop).is_ok();
+            let _ = std::fs::remove_file(out);
+            reached
+        };
+        assert!(finish(1, 0, Stop::End));
+        assert!(finish(3, 2, Stop::End));
+        assert!(!finish(4, 2, Stop::End));
+        for stop in [Stop::Choice, Stop::LineLimit, Stop::ClickWait, Stop::Closed] {
+            assert!(!finish(3, 2, stop), "{stop:?}");
+        }
     }
 
     #[test]

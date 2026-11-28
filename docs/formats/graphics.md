@@ -1,6 +1,6 @@
 # Graphics and headless frames
 
-`yuris render` runs the script from `SYSTEM_START` and writes a PNG at the title menu or a dialogue checkpoint. The output dimensions come from YSCF and main-window `WINDOW SX/SY` commands. For `line:N`, the host follows New Game when no replay sequence is supplied. A supplied `--choices` sequence starts with the title choice. Four-leaf needs `--choices 1,1` to pass its opening choice.
+`yuris render` runs the script from `SYSTEM_START` and writes a PNG at the title menu, a dialogue checkpoint or a numbered virtual frame (`--at title`, `line:N` or `frame:N`). Frames are counted from 1, and the round in which the script ends is the last one. The output dimensions come from YSCF and from main-window `WINDOW SX/SY` and `SYSTEM SX/SY` commands. For `line:N`, the host follows New Game when no replay sequence is supplied. A supplied `--choices` sequence starts with the title choice. Four-leaf needs `--choices 1,1` to pass its opening choice.
 
 ## Image survey
 
