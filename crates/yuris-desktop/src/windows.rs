@@ -1176,6 +1176,72 @@ mod tests {
     }
 
     #[test]
+    fn every_border_moves_only_its_own_edges() {
+        // Left, top, right and bottom movement for a drag by (dx, dy).
+        for (part, [left, top, right, bottom]) in [
+            (HTLEFT, [1, 0, 0, 0]),
+            (HTRIGHT, [0, 0, 1, 0]),
+            (HTTOP, [0, 1, 0, 0]),
+            (HTTOPLEFT, [1, 1, 0, 0]),
+            (HTTOPRIGHT, [0, 1, 1, 0]),
+            (HTBOTTOM, [0, 0, 0, 1]),
+            (HTBOTTOMLEFT, [1, 0, 0, 1]),
+            (HTBOTTOMRIGHT, [0, 0, 1, 1]),
+        ] {
+            for (dx, dy) in [(-14, -9), (17, 23)] {
+                let window = Window::open("YU-RIS border drag test", (420, 300)).unwrap();
+                let before = window.rect(false).unwrap();
+                let start = POINT {
+                    x: before.left + 50,
+                    y: before.top + 50,
+                };
+                let mut at = POINT {
+                    x: start.x + dx,
+                    y: start.y + dy,
+                };
+                unsafe {
+                    SendMessageW(
+                        window.handle,
+                        WM_NCLBUTTONDOWN,
+                        part as usize,
+                        packed(start.x, start.y),
+                    );
+                    assert_ne!(ScreenToClient(window.handle, &mut at), 0);
+                }
+                drag_to(&window, at.x, at.y);
+                let after = window.rect(false).unwrap();
+                let expected = RECT {
+                    left: before.left + left * dx,
+                    top: before.top + top * dy,
+                    right: before.right + right * dx,
+                    bottom: before.bottom + bottom * dy,
+                };
+                assert!(same_rect(&after, &expected), "part {part}, ({dx}, {dy})");
+            }
+        }
+        // The opposite edge stays put when the minimum size is reached.
+        let drag = |part, dx, dy| {
+            let rect = RECT {
+                left: 100,
+                top: 100,
+                right: 500,
+                bottom: 400,
+            };
+            let drag = Drag {
+                part,
+                origin: POINT { x: 0, y: 0 },
+                last: POINT { x: 0, y: 0 },
+                rect,
+                placed: rect,
+            };
+            let rect = drag.rect(POINT { x: dx, y: dy }, 150, 60);
+            [rect.left, rect.top, rect.right, rect.bottom]
+        };
+        assert_eq!(drag(HTTOPLEFT, 900, 900), [350, 340, 500, 400]);
+        assert_eq!(drag(HTBOTTOMRIGHT, -900, -900), [100, 100, 250, 160]);
+    }
+
+    #[test]
     fn a_size_change_repaints_the_whole_client() {
         use_hidden_desktop();
         let window = Window::open("YU-RIS resize repaint test", (320, 200)).unwrap();
@@ -1422,5 +1488,12 @@ mod tests {
         drop(busy);
         paint();
         assert_eq!(window.events.client_blits.get(), (after.0 + 1, after.1));
+
+        // A new frame replaces the composed one, and an unchanged client is
+        // composed once.
+        let rgba = [10, 20, 30, 255].repeat(100 * 50);
+        window.present((100, 50), &rgba).unwrap();
+        paint();
+        assert_eq!(unsafe { GetPixel(target.dc, 160, 100) }, 0x001e_140a);
     }
 }
