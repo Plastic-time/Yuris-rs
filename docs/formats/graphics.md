@@ -188,12 +188,14 @@ opaque RGB at `0x41d3a8` and multiplies by source alpha before the
 Other destination alpha and supported blend modes use the shared
 software compositor.
 
-**Observed (481, 500 and 555).** `CG FILE="" SX=... SY=...` also
+**Observed (290, 481, 500 and 555).** `CG FILE="" SX=... SY=...` also
 creates the sized opaque bitmap in these builds. Erewhon allocates
 it at `0x42a701–0x42a775` and fills it at `0x42b103`. euphoria uses
 `0x41da31–0x41da89` and `0x41e520`. Drapri uses
 `0x424d26–0x424d80` and `0x424de3`. Script transitions preallocate
-their destination this way and then clear its alpha before use.
+their destination this way and then clear its alpha before use. Eroge
+290 follows the same rule at `0x41482b–0x414883` with the fill at
+`0x414b9e`.
 
 **Observed and derived (481).** The `CGACT` dispatch checks argument
 slots 36 and 37 at `0x42db58` and `0x42dbcc`. The native

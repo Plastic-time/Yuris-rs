@@ -378,13 +378,11 @@ fn draw_layer(
         }
         if let Some((name, number)) = &transition.texture.target
             && transition.texture.progress > 0
-        {
-            if let Some(other) = scene
+            && let Some(other) = scene
                 .get(name, *number)
                 .and_then(|layer| layer.bitmap.as_ref())
-            {
-                return draw_texture(layer, bitmap, None, Some(other), out, origin, bounds);
-            }
+        {
+            return draw_texture(layer, bitmap, None, Some(other), out, origin, bounds);
         }
     } else if let Some(mask) = mask.filter(|_| transition.progress < 256) {
         return draw_transition(layer, bitmap, mask, out, origin, bounds);

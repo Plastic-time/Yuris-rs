@@ -225,14 +225,12 @@ impl Graphics {
             None
         };
         let clip = [b"SX".as_slice(), b"SY"].map(|key| int(cmd, key));
-        let bitmap = match (self.version, file, clip) {
+        let bitmap = match (file, clip) {
             // A sized empty file allocates a writable black bitmap.
-            (247 | 481 | 500 | 555, Some(b""), [Some(width), Some(height)])
-                if !name.ends_with('/') =>
-            {
+            (Some(b""), [Some(width), Some(height)]) if !name.ends_with('/') => {
                 Some(Bitmap::solid(width, height, [0, 0, 0, 255])?)
             }
-            (_, Some(asset), _) => Some(self.find_image(site, asset, assets)?),
+            (Some(asset), _) => Some(self.find_image(site, asset, assets)?),
             _ => None,
         };
         let mask = if let Some(raw_id) = raw(cmd, b"MID").filter(|id| !id.is_empty()) {
