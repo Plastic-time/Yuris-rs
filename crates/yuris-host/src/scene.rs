@@ -318,15 +318,12 @@ impl Scene {
             }
         }
         // A group copied to a bitmap uses its own origin as (0, 0).
-        draw_group(
-            self,
-            &groups,
-            group,
-            &mut out,
-            (0, 0),
-            clip,
-            128 * 1024 * 1024,
-        )?;
+        GroupDraw {
+            scene: self,
+            groups: &groups,
+            canvas: size,
+        }
+        .draw(group, &mut out, (0, 0), clip, 128 * 1024 * 1024)?;
         Ok(out)
     }
 }
@@ -386,91 +383,106 @@ fn draw_layer(
 
 type Groups<'a> = BTreeMap<&'a str, Vec<(&'a str, &'a Layer)>>;
 
-fn draw_group(
-    scene: &Scene,
-    groups: &Groups<'_>,
-    group: &str,
-    out: &mut Pixels,
-    offset: (i64, i64),
-    clip: Rect,
-    scratch_bytes: i64,
-) -> io::Result<()> {
-    if let Some(members) = groups.get(group) {
-        for &(id, member) in members {
-            if !member.visible || member.opacity == 0 || member.transition.hidden() {
-                continue;
-            }
-            let origin = (
-                offset.0.saturating_add(member.position.0),
-                offset.1.saturating_add(member.position.1),
-            );
-            let mut bounds = clip;
-            if let Some(width) = member.clip.0 {
-                bounds.left = bounds.left.max(origin.0);
-                bounds.right = bounds.right.min(origin.0.saturating_add(width));
-            }
-            if let Some(height) = member.clip.1 {
-                bounds.top = bounds.top.max(origin.1);
-                bounds.bottom = bounds.bottom.min(origin.1.saturating_add(height));
-            }
-            if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
-                continue;
-            }
-            if !id.ends_with('/') || !groups.contains_key(id) {
-                if let Some(bitmap) = &member.bitmap {
-                    draw_layer(scene, member, bitmap, out, origin, bounds)?;
+struct GroupDraw<'a> {
+    scene: &'a Scene,
+    groups: &'a Groups<'a>,
+    canvas: (i64, i64),
+}
+
+impl GroupDraw<'_> {
+    fn draw(
+        &self,
+        group: &str,
+        out: &mut Pixels,
+        offset: (i64, i64),
+        clip: Rect,
+        scratch_bytes: i64,
+    ) -> io::Result<()> {
+        if let Some(members) = self.groups.get(group) {
+            for &(id, member) in members {
+                if !member.visible || member.opacity == 0 || member.transition.hidden() {
+                    continue;
                 }
-                continue;
-            }
-            let width = bounds.right - bounds.left;
-            let height = bounds.bottom - bounds.top;
-            let bytes = width * height * 4;
-            if bytes > scratch_bytes {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "nested layer sets exceed 128 MiB of scratch pixels",
-                ));
-            }
-            let mut combined = surface(width, height, [0; 4])?;
-            let local = Rect::image(&combined);
-            let relative = (
-                origin.0.saturating_sub(bounds.left),
-                origin.1.saturating_sub(bounds.top),
-            );
-            if let Some(bitmap) = &member.bitmap {
-                bitmap.draw(&mut combined, relative, local, 256, Blend::Normal);
-            }
-            draw_group(
-                scene,
-                groups,
-                id,
-                &mut combined,
-                relative,
-                local,
-                scratch_bytes - bytes,
-            )?;
-            if member.transition.mask.is_none() && member.transition.texture.target.is_none() {
-                blit(
-                    out,
-                    &combined,
-                    (bounds.left, bounds.top),
-                    bounds,
-                    member.opacity,
-                    member.blend,
+                let origin = (
+                    offset.0.saturating_add(member.position.0),
+                    offset.1.saturating_add(member.position.1),
                 );
-            } else {
-                draw_layer(
-                    scene,
-                    member,
-                    &combined.into(),
-                    out,
-                    (bounds.left, bounds.top),
-                    bounds,
-                )?;
+                let mut bounds = clip;
+                if let Some(width) = member.clip.0 {
+                    bounds.left = bounds.left.max(origin.0);
+                    bounds.right = bounds.right.min(origin.0.saturating_add(width));
+                }
+                if let Some(height) = member.clip.1 {
+                    bounds.top = bounds.top.max(origin.1);
+                    bounds.bottom = bounds.bottom.min(origin.1.saturating_add(height));
+                }
+                if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
+                    continue;
+                }
+                if !id.ends_with('/') || !self.groups.contains_key(id) {
+                    if let Some(bitmap) = &member.bitmap {
+                        draw_layer(self.scene, member, bitmap, out, origin, bounds)?;
+                    }
+                    continue;
+                }
+                let effect = &member.transition;
+                let varying_mask = effect.mask.is_some() && effect.progress < 256;
+                let varying_texture = effect.texture.enabled
+                    && effect.texture.target.is_some()
+                    && effect.texture.progress > 0;
+                // A mask samples the whole group in its original coordinates.
+                let area = if varying_mask || varying_texture {
+                    Rect::new(
+                        origin.0,
+                        origin.1,
+                        member.clip.0.unwrap_or(self.canvas.0),
+                        member.clip.1.unwrap_or(self.canvas.1),
+                    )
+                } else {
+                    bounds
+                };
+                let width = area.right.saturating_sub(area.left);
+                let height = area.bottom.saturating_sub(area.top);
+                let bytes = width.saturating_mul(height).saturating_mul(4);
+                if bytes > scratch_bytes {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "nested layer sets exceed 128 MiB of scratch pixels",
+                    ));
+                }
+                let mut combined = surface(width, height, [0; 4])?;
+                let local = Rect::image(&combined);
+                let relative = (
+                    origin.0.saturating_sub(area.left),
+                    origin.1.saturating_sub(area.top),
+                );
+                if let Some(bitmap) = &member.bitmap {
+                    bitmap.draw(&mut combined, relative, local, 256, Blend::Normal);
+                }
+                self.draw(id, &mut combined, relative, local, scratch_bytes - bytes)?;
+                if !varying_mask && !varying_texture {
+                    blit(
+                        out,
+                        &combined,
+                        (area.left, area.top),
+                        bounds,
+                        member.opacity,
+                        member.blend,
+                    );
+                } else {
+                    draw_layer(
+                        self.scene,
+                        member,
+                        &combined.into(),
+                        out,
+                        (area.left, area.top),
+                        bounds,
+                    )?;
+                }
             }
         }
+        Ok(())
     }
-    Ok(())
 }
 
 #[cfg(test)]

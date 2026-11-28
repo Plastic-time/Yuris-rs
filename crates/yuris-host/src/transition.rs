@@ -424,6 +424,38 @@ mod tests {
     }
 
     #[test]
+    fn a_clipped_group_keeps_its_full_mask_size_and_texel_origin() {
+        let mut scene = Scene::default();
+        let mut mask = surface(2, 1, [0, 0, 0, 255]).unwrap();
+        mask.put_pixel(0, 0, Pixel([0, 0, 255, 255]));
+        let mask_layer = scene.get_mut("mask", 0, true).unwrap().unwrap();
+        mask_layer.visible = false;
+        mask_layer.bitmap = Some(mask.into());
+        let group = scene.get_mut("group/", 0, true).unwrap().unwrap();
+        group.clip = (Some(2), Some(1));
+        group.position = (-1, 0);
+        group.transition.mask = Some(("mask".to_owned(), 0));
+        group.transition.progress = 128;
+        group.transition.precision = 256;
+        scene
+            .get_mut("group/source", 0, true)
+            .unwrap()
+            .unwrap()
+            .bitmap = Some(Bitmap::solid(2, 1, [240, 8, 4, 255]).unwrap());
+
+        let draw = |scene: &Scene| {
+            scene
+                .frame("", (2, 1), [0, 0, 0, 255])
+                .unwrap()
+                .get_pixel(0, 0)
+                .0
+        };
+        assert_eq!(draw(&scene), [0, 0, 0, 255]);
+        scene.get_mut("group/", 0, false).unwrap().unwrap().position = (0, 0);
+        assert_eq!(draw(&scene), [240, 8, 4, 255]);
+    }
+
+    #[test]
     fn mask_transition_distinguishes_source_alpha_and_size_errors() {
         let mut scene = Scene::default();
         let layer = scene.get_mut("mask", 0, true).unwrap().unwrap();
