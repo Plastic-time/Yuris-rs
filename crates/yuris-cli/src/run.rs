@@ -462,7 +462,7 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
             b"ERROR" | b"CG" | b"CGACT" | b"CGEND" | b"WINDOW" | b"WINDOWEND" | b"FONT"
             | b"SOUND" | b"SOUNDEND" | b"MOVIE" | b"MOVIEEND" | b"YMV" | b"YMVEND" | b"SYSTEM"
             | b"SAVE" | b"SAVEEND" | b"FILEACT" | b"FPS" | b"DEBUGLIST" | b"INPUT" | b"MOUSE"
-            | b"MENU" | b"MENUACT" | b"MENUEND" | b"MATH3D" => Effect::Ignore,
+            | b"MENU" | b"MENUACT" | b"MENUEND" => Effect::Ignore,
             b"DIALOG" if uses(b"LET") => Effect::IntegerResult(1),
             b"DIALOG" if !uses(b"LETSTR") => Effect::Ignore,
             b"PRODUCT" if uses(b"COM") => {

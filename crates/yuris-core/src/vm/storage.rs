@@ -230,7 +230,15 @@ impl<'a> Variable<'a> {
 
     pub(super) fn read(&self, place: &Place) -> Result<Value<'a>, Fault> {
         let index = cell(&self.dims, place)?;
-        Ok(self.cells.get(&index).unwrap_or(&self.default).clone())
+        Ok(self.flat_value(index).clone())
+    }
+
+    pub(super) fn flat_len(&self) -> usize {
+        self.dims.iter().map(|&dim| dim as usize).product()
+    }
+
+    pub(super) fn flat_value(&self, index: usize) -> &Value<'a> {
+        self.cells.get(&index).unwrap_or(&self.default)
     }
 
     pub(super) fn write(&mut self, place: &Place, value: Value<'a>) -> Result<(), Fault> {
@@ -245,6 +253,10 @@ impl<'a> Variable<'a> {
             return Ok(());
         }
         let index = cell(&self.dims, place)?;
+        self.write_flat(index, value)
+    }
+
+    pub(super) fn write_flat(&mut self, index: usize, value: Value<'a>) -> Result<(), Fault> {
         if value == self.default {
             self.cells.remove(&index);
             return Ok(());

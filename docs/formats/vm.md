@@ -262,6 +262,9 @@ the type's zero or empty value. The numeric `MATH RND` generator uses a
 fixed seed for replay. Other supported `MATH` variants use standard
 floating-point operations. [YU-RIS MATH](https://yu-ris.net/manual/yu-ris/html/math/math.html)
 
+`MATH3D` projects a sprite's position and scale into four cells in its
+`FLT` operand. The VM performs the calculation for all hosts. See [MATH3D](math3d.md).
+
 ## Call registers and text expressions
 
 **Derived (247, 290, 481, 500, 555).** The command table names the typed
@@ -341,7 +344,6 @@ count `@15`. `COM=29` reads the resource-mode flag at `0x459e31`.
 | Command or query | Headless behavior |
 | --- | --- |
 | `CG`, `CGACT`, `CGEND` | Track layer state and skip drawing. |
-| `MATH3D` | Keep the supplied inputs and outputs. |
 | `FONT`, `WINDOW`, `SOUND`, `MOVIE`, `YMV` and their end commands | Skip rendering, sound and window effects. |
 | `WINDOWINFO` | Use configured width and height and report an active window. |
 | `CGINFO ONMOUSE`, `ONMOUSE2` | Return -1 for a miss. The terminal synthesises a hit for the selected legacy button. |

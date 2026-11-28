@@ -15,6 +15,7 @@ mod control;
 mod file_text;
 mod interaction;
 mod layer;
+mod math3d;
 mod native;
 mod realtime;
 mod storage;
@@ -988,17 +989,17 @@ impl<'a> Program<'a> {
                     };
                     self.task_info(&mut state, pc, &input).map_err(at)?;
                 }
-                b"VARACT" | b"VARINFO" | b"MATH" => {
+                b"VARACT" | b"VARINFO" | b"MATH" | b"MATH3D" => {
                     let input = Operands {
                         script,
                         id: pc.script,
                         command,
                         args,
                     };
-                    if command.name == b"MATH" {
-                        native::math(self, &mut state, &input)
-                    } else {
-                        native::variables(self, &mut state, &input)
+                    match command.name {
+                        b"MATH" => native::math(self, &mut state, &input),
+                        b"MATH3D" => math3d::execute(self, &mut state, &input),
+                        _ => native::variables(self, &mut state, &input),
                     }
                     .map_err(at)?;
                 }

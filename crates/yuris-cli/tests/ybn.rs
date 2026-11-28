@@ -6,6 +6,8 @@ use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
 mod common;
+#[path = "ybn/math3d.rs"]
+mod math3d;
 
 const KEY: u32 = 0x71cc_9320;
 
