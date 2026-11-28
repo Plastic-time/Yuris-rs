@@ -139,6 +139,44 @@ fn reads_branch_and_return_metadata_separately_from_resource_slices() {
 }
 
 #[test]
+fn reports_faulty_records_at_their_start() {
+    let data = commands();
+    let commands = Commands::read(&data).unwrap();
+    let opcode = bytecode(&[[3, 0, 0, 0], [255, 0, 0, 0]], &[], b"", &[1, 2], 0);
+    let slice = bytecode(&[[0, 1, 0, 0]], &[descriptor(0, 0, 0, 2, 0)], b"x", &[1], 0);
+    for (bytes, expected) in [(opcode, 0x24), (slice, 0x24)] {
+        match Script::read(bytes, &commands, Some(0)) {
+            Err(Error::Invalid { offset, .. }) => assert_eq!(offset, expected),
+            other => panic!("expected an invalid record, got {other:?}"),
+        }
+    }
+}
+
+#[test]
+fn rejects_a_derived_key_that_does_not_match_the_argument_counts() {
+    let args = [descriptor(0, 0, 0, 1, 0)];
+    let good = bytecode(
+        &[[0, 1, 0, 0], [3, 0, 0, 0]],
+        &args,
+        b"x",
+        &[1, 2],
+        0x55aa_33cc,
+    );
+    assert_eq!(ScriptHeader::derive_key(&good).unwrap(), Some(0x55aa_33cc));
+    let bad = bytecode(
+        &[[0, 1, 0, 0], [3, 1, 0, 0]],
+        &args,
+        b"x",
+        &[1, 2],
+        0x55aa_33cc,
+    );
+    assert!(matches!(
+        ScriptHeader::derive_key(&bad),
+        Err(Error::Invalid { offset: 40, .. })
+    ));
+}
+
+#[test]
 fn decodes_type_zero_declaration_operands_as_checked_expressions() {
     let data = commands();
     let commands = Commands::read(&data).unwrap();

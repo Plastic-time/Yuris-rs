@@ -151,6 +151,29 @@ fn write_archive(destination: &Path, members: &[(&str, Vec<u8>)]) {
 }
 
 #[test]
+fn info_names_the_file_and_rejects_an_unverified_key() {
+    let folder = Temp::new();
+    let path = folder.0.join("missing.ybn");
+    let output = run("info", &path, &[]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("missing.ybn: "), "{stderr}");
+
+    let mut bytes = members()[3].1.clone();
+    // Change the first instruction's argument count.
+    bytes[33] ^= 1;
+    fs::write(&path, bytes).unwrap();
+    let output = run("info", &path, &[]);
+    assert!(!output.status.success());
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(
+        stderr.contains("missing.ybn: invalid YBN at 0x30 (derived key does not match"),
+        "{stderr}"
+    );
+    assert!(!String::from_utf8_lossy(&output.stdout).contains("xor_key"));
+}
+
+#[test]
 fn info_prints_unknown_signatures_as_escaped_bytes() {
     let folder = Temp::new();
     let path = folder.0.join("unknown.ybn");

@@ -44,7 +44,9 @@ impl ScriptHeader {
     }
 
     /// Recover the build's XOR key from a zero first resource offset.
-    /// The caller can supply a key directly for files without that invariant.
+    /// The key must also make the instruction argument counts add up to the
+    /// descriptor count. The caller can supply a key directly for files
+    /// without that invariant.
     pub fn derive_key(bytes: &[u8]) -> Result<Option<u32>, Error> {
         let header = Self::read(bytes)?;
         if header.argument_bytes == 0 {
@@ -52,9 +54,24 @@ impl ScriptHeader {
         }
         let mut reader = Reader::new(bytes);
         reader.take(HEADER_SIZE)?;
-        reader.take(header.instruction_bytes as usize)?;
+        let code = reader.take(header.instruction_bytes as usize)?;
+        let descriptors = reader.offset;
         reader.take(8)?;
-        Ok(Some(reader.u32()?))
+        let key = reader.u32()?;
+        let count_mask = key.to_le_bytes()[1];
+        let arguments: u64 = code
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[_, count, _, _]| u64::from(count ^ count_mask))
+            .sum();
+        if arguments * u64::from(ARGUMENT_SIZE) != u64::from(header.argument_bytes) {
+            return Err(Error::Invalid {
+                offset: descriptors,
+                reason: "derived key does not match the instruction argument counts",
+            });
+        }
+        Ok(Some(key))
     }
 
     fn section_sizes(self) -> [u32; 4] {
@@ -98,6 +115,11 @@ pub struct Argument {
 
 impl Argument {
     fn read(reader: &mut Reader<'_>, command: &[u8], header: ScriptHeader) -> Result<Self, Error> {
+        let start = reader.offset;
+        let invalid = |reason| Error::Invalid {
+            offset: start,
+            reason,
+        };
         let id = reader.u16()?;
         let value_type = reader.u8()?;
         let assignment = reader.u8()?;
@@ -118,12 +140,12 @@ impl Argument {
                     .checked_add(size)
                     .is_none_or(|end| end > header.resource_bytes)
                 {
-                    return Err(reader.invalid("argument slice lies outside the resource section"));
+                    return Err(invalid("argument slice lies outside the resource section"));
                 }
             }
             ArgumentKind::Branch => {
                 if size > header.instruction_count || offset > header.resource_bytes {
-                    return Err(reader.invalid("branch target lies outside the script"));
+                    return Err(invalid("branch target lies outside the script"));
                 }
             }
             ArgumentKind::Descriptor => {}
@@ -209,9 +231,10 @@ impl Script {
             let arg_count = code.u8()?;
             let extra = code.u16()?;
             let line = lines.u32()?;
-            let command = commands
-                .get(opcode)
-                .ok_or_else(|| code.invalid("opcode has no YSCM command"))?;
+            let command = commands.get(opcode).ok_or(Error::Invalid {
+                offset: offset as usize,
+                reason: "opcode has no YSCM command",
+            })?;
 
             let first = arguments.len();
             for _ in 0..arg_count {

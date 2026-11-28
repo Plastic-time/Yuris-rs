@@ -16,8 +16,9 @@ mod render;
 mod source;
 
 pub(super) fn info(path: &Path) -> Result<()> {
-    let bytes = fs::read(path)?;
-    let header = Header::read(&bytes)?;
+    let context = |error: &dyn std::fmt::Display| format!("{}: {error}", path.display());
+    let bytes = fs::read(path).map_err(|error| context(&error))?;
+    let header = Header::read(&bytes).map_err(|error| context(&error))?;
     let mut out = BufWriter::new(io::stdout().lock());
     writeln!(
         out,
@@ -27,7 +28,7 @@ pub(super) fn info(path: &Path) -> Result<()> {
         bytes.len()
     )?;
     if header.version == VERSION {
-        write_details(&mut out, header.kind, &bytes)?;
+        write_details(&mut out, header.kind, &bytes).map_err(|error| context(&*error))?;
     }
     out.flush()?;
     Ok(())

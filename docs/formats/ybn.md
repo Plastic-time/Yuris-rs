@@ -37,7 +37,10 @@ parameters. The disassembler shows the entire nonzero value.
 repeating XOR mask at their first byte. The first argument in each
 argument-bearing sampled script has resource offset zero before XOR.
 The encrypted offset word at byte 8 of that descriptor therefore gives
-the key in file order. This recovered the key for 415 scripts per bundle.
+the key in file order. A recovered key is accepted only when the decoded
+instruction argument counts add up to the descriptor count. This
+recovered and verified the key for 415 of 418 Erewhon scripts and 331
+of 333 Maggot baits scripts.
 The three argumentless scripts use the key recovered consistently from
 their companion scripts. A core caller can provide the key explicitly.
 
