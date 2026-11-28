@@ -75,14 +75,31 @@ closes at a prompt.
 **Derived.** Tasks keep separate call frames, incoming arguments and wait
 positions. `TASK` starts or configures a task. An omitted ID selects the
 current task. `E` and `A` govern whether it runs and `Z` gives its priority.
-`TASKINFO` reports its availability, state and decoded position.
-`TASKEND` removes it. `RESTART` requests another scheduler pass without
+`TASKINFO` reports its availability and state. `TASKEND` removes it. `RESTART` requests another scheduler pass without
 resetting the current script position. `nekonin.exe` sets the restart flag
 at `0x450375` and checks it in the scheduler at `0x404231`.
 `WAIT` advances a virtual clock and schedules the next runnable task.
 `SYSTEMINFO SCRIPTNUM` and `SCRIPTFILE` use the indexed source paths.
 The E-ris scripts read a file index starting at 1.
 [YU-RIS TASK](https://yu-ris.net/manual/yu-ris/html/control/task.html)
+
+**Observed**, Four-leaf 247 (`0x429004`), Eroge 290 (`0x43868c`),
+euphoria 500 (`0x440c70`), Erewhon 481 (`0x453cb4`) and Drapri 555
+(`0x451838`), read-only REA/Ghidra. `TASKINFO FILE`, `FILENO` and `LINE`
+read the selected task's current script path, script number and source
+line. Without `ID` that is the `TASKINFO` instruction itself. With `ID` it
+is the instruction the task fetched last. Only the 481 and 555 command
+tables have `FILE0`, `FILENO0` and `LINE0`. With no `GOSUB` on the task's
+stack they read the same position. Otherwise they read the file and line of
+the outermost `GOSUB` that has not returned. The engine saves those when it
+pushes a call (Erewhon `0x445558–0x4455bb`, Drapri `0x442adc–0x442b3f`).
+Drapri's `yst00182.ybn:0x70c–0x728` stores both forms as a scenario
+position. **Inferred.** The VM also counts its own click-wait callbacks as
+calls on that stack. REA records: Erewhon
+`ev_6bfcbabe277d85d221e611a5792bcee7f05f5ba6d9f1ec2a40d357196b78e8f9` and
+`ev_6b20c9b4959a185f5dcc391c96d010d2b9e58609bf996c34bb7914a6a219de18`, Drapri
+`ev_39cb64dda86fb71b2ceeb5837074a0f82df87a0fcbc3feeae72284f2b940c081` and
+`ev_a1ccb4557c79c6a44789b5f093adcc01b073465c320a1800ab353388ae6fce66`.
 
 **Inferred.** The terminal advances one frame wait by 250 virtual
 milliseconds. This speeds up animation timers in a text session. The VM

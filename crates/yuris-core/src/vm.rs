@@ -386,7 +386,6 @@ impl<'a> Program<'a> {
             pending_click: None,
             current: Task {
                 name: Bytes::Borrowed(b"SYSTEM"),
-                entry: pc,
                 enabled: true,
                 active: true,
                 priority: 1,
@@ -1426,7 +1425,6 @@ impl<'a> Program<'a> {
             }
             let task = Task {
                 name: native::copy(id.get())?,
-                entry: destination,
                 enabled,
                 active,
                 priority,
@@ -1485,15 +1483,25 @@ impl<'a> Program<'a> {
         } else {
             other.map(|t| &t.task)
         };
-        let from_start = [b"FILE0".as_slice(), b"FILENO0", b"LINE0"]
+        // FILE0/FILENO0/LINE0 (481 and 555) read the caller of the outermost
+        // GOSUB that has not returned, or the current position without one.
+        // Positions are the instruction last fetched: `pc` and saved return
+        // addresses point one past it.
+        let outermost = [b"FILE0".as_slice(), b"FILENO0", b"LINE0"]
             .into_iter()
             .any(|field| input.argument(field).is_some());
-        let pos = if from_start {
-            task.map(|task| task.entry)
-        } else if own {
-            Some(pc)
+        let pos = if own {
+            let caller = outermost
+                .then(|| outermost_caller(&state.frame, &state.callers))
+                .flatten();
+            Some(fetched(caller.unwrap_or(pc)))
         } else {
-            other.map(|t| t.pc)
+            other.map(|t| {
+                let caller = outermost
+                    .then(|| outermost_caller(&t.frame, &t.callers))
+                    .flatten();
+                fetched(caller.unwrap_or(t.pc))
+            })
         };
         let value = if input.argument(b"EXIST").is_some() {
             Value::Integer(i64::from(task.is_some()))
@@ -1690,6 +1698,23 @@ fn scalar_defaults(
         }
     }
     Ok(defaults)
+}
+
+/// The instruction before `pc`, which the VM has already fetched.
+fn fetched(pc: Pc) -> Pc {
+    Pc {
+        index: pc.index.saturating_sub(1),
+        ..pc
+    }
+}
+
+/// The return address of the bottom call still on the stack, one past the
+/// GOSUB that made it.
+fn outermost_caller(frame: &Frame<'_>, callers: &[Frame<'_>]) -> Option<Pc> {
+    if callers.is_empty() {
+        return None;
+    }
+    callers.get(1).unwrap_or(frame).return_to
 }
 
 #[cfg(test)]

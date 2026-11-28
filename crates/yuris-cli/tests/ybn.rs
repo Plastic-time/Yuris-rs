@@ -1461,3 +1461,90 @@ fn render_lists_text_and_window_operands_it_does_not_draw() {
         assert!(stderr.contains(stub), "{stub}\n{stderr}");
     }
 }
+
+#[test]
+fn taskinfo_line0_reads_the_outermost_gosub_caller() {
+    let folder = Temp::new();
+    let pac = folder.0.join("pac");
+    fs::create_dir(&pac).unwrap();
+    let mut commands = file(b"YSCM");
+    commands.extend(7u32.to_le_bytes());
+    commands.extend(0u32.to_le_bytes());
+    commands.extend(
+        b"WORD\0\x01\0\x03\0GOSUB\0\x01#\0\x02\0TASKINFO\0\x02LINE0\0\0\0LET\0\0\0IF\0\0IFEND\0\0RETURN\0\0END\0\0",
+    );
+    let mut labels = file(b"YSLB");
+    labels.extend(3u32.to_le_bytes());
+    labels.extend([0; 1024]);
+    for (name, target) in [("SYSTEM_START", 0u32), ("sub", 7), ("sub2", 9)] {
+        labels.push(name.len() as u8);
+        labels.extend(name.as_bytes());
+        labels.extend(0u32.to_le_bytes());
+        labels.extend(target.to_le_bytes());
+        labels.extend(1u16.to_le_bytes());
+        labels.extend([0, 0]);
+    }
+    let mut vars = file(b"YSVR");
+    vars.extend(0u16.to_le_bytes());
+    // @PINT(1) is register slot 53 in the 481 layout.
+    let register = b"V\x03\0@\x35\0B\x01\0\x01)\x01\0\0".as_slice();
+    let mut resources = Vec::new();
+    let mut args = Vec::new();
+    let mut operand = |id, kind, bytes: &[u8]| {
+        args.push((id, kind, bytes.len() as u32, resources.len() as u32));
+        resources.extend(bytes);
+    };
+    let query = |operand: &mut dyn FnMut(u16, u8, &[u8]), line: u8| {
+        operand(0, 1, b"B\x01\0\x01");
+        operand(1, 1, register);
+        operand(0, 1, &[register, &[b'B', 1, 0, line], b"=\0\0"].concat());
+        operand(0, 0, b"");
+        operand(0, 0, b"");
+    };
+    // Instruction i is on source line 11 + i.
+    operand(0, 0, b"a");
+    query(&mut operand, 12);
+    operand(0, 0, b"current");
+    operand(0, 3, b"M\x05\0\"sub\"");
+    operand(0, 3, b"M\x06\0\"sub2\"");
+    query(&mut operand, 16);
+    operand(0, 0, b"outermost caller");
+    // Each IF's second branch operand points at its IFEND.
+    args[5].2 = 4;
+    args[13].2 = 12;
+    let main = script_with_arguments(
+        &[
+            [0, 1, 0, 0],
+            [2, 2, 0, 0],
+            [3, 3, 0, 0],
+            [0, 1, 0, 0],
+            [4, 0, 0, 0],
+            [1, 1, 0, 0],
+            [6, 0, 0, 0],
+            [1, 1, 0, 0],
+            [5, 0, 0, 0],
+            [2, 2, 0, 0],
+            [3, 3, 0, 0],
+            [0, 1, 0, 0],
+            [4, 0, 0, 0],
+            [5, 0, 0, 0],
+        ],
+        args.into_iter(),
+        &resources,
+    );
+    write_archive(
+        &pac.join("bn.ypf"),
+        &[
+            ("ysc.ybn", commands),
+            ("ysl.ybn", labels),
+            ("ysv.ybn", vars),
+            ("yst00001.ybn", main),
+        ],
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_yuris"))
+        .arg("run")
+        .arg(&folder.0)
+        .output()
+        .unwrap();
+    assert_eq!(success(output), "a\ncurrent\noutermost caller\n");
+}
