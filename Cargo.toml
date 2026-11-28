@@ -1,5 +1,5 @@
 [workspace]
-members = ["crates/yuris-core", "crates/yuris-cli", "crates/yuris-host"]
+members = ["crates/yuris-core", "crates/yuris-cli", "crates/yuris-host", "crates/yuris-desktop"]
 resolver = "3"
 
 [workspace.package]

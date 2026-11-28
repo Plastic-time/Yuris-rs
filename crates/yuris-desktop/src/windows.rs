@@ -1,0 +1,883 @@
+use std::cell::{Cell, RefCell};
+use std::ffi::c_void;
+use std::io;
+use std::ptr::{null, null_mut};
+
+use windows_sys::Win32::Foundation::*;
+use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::Media::timeGetTime;
+use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::UI::HiDpi::{
+    DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
+};
+use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
+    GetKeyboardState, ReleaseCapture, SetCapture, SetFocus,
+};
+use windows_sys::Win32::UI::WindowsAndMessaging::*;
+use windows_sys::core::BOOL;
+use windows_sys::w;
+
+use super::Viewport;
+
+struct Image {
+    size: (u32, u32),
+    bgra: Vec<u8>,
+}
+
+struct ClientBuffer {
+    dc: HDC,
+    bitmap: HBITMAP,
+    previous: HGDIOBJ,
+    size: (i32, i32),
+}
+
+impl ClientBuffer {
+    fn new(target: HDC, size: (i32, i32)) -> Option<Self> {
+        // The surface, its DC and the previous selected bitmap stay together.
+        unsafe {
+            let dc = CreateCompatibleDC(target);
+            if dc.is_null() {
+                return None;
+            }
+            let bitmap = CreateCompatibleBitmap(target, size.0, size.1);
+            if bitmap.is_null() {
+                DeleteDC(dc);
+                return None;
+            }
+            let previous = SelectObject(dc, bitmap);
+            if previous.is_null() {
+                DeleteObject(bitmap);
+                DeleteDC(dc);
+                return None;
+            }
+            Some(Self {
+                dc,
+                bitmap,
+                previous,
+                size,
+            })
+        }
+    }
+}
+
+impl Drop for ClientBuffer {
+    fn drop(&mut self) {
+        unsafe {
+            SelectObject(self.dc, self.previous);
+            DeleteObject(self.bitmap);
+            DeleteDC(self.dc);
+        }
+    }
+}
+
+#[derive(Default)]
+struct Events {
+    close: Cell<bool>,
+    wheel: Cell<i16>,
+    key_pressed: Cell<Option<u8>>,
+    mouse_pressed: Cell<Option<u8>>,
+    buttons: Cell<u8>,
+    cursor: Cell<HCURSOR>,
+    hide_cursor: Cell<bool>,
+    block_screensaver: Cell<bool>,
+    image: RefCell<Option<Image>>,
+    client: RefCell<Option<ClientBuffer>>,
+    client_dirty: Cell<bool>,
+    #[cfg(test)]
+    client_blits: Cell<(u32, u32)>,
+    #[cfg(test)]
+    previous_pixel: Cell<Option<COLORREF>>,
+    #[cfg(test)]
+    intervening_writes: Cell<u32>,
+}
+
+/// Owns one HWND and its message data on the thread that created it.
+pub struct Window {
+    handle: HWND,
+    events: Box<Events>,
+    normal_style: WINDOW_STYLE,
+    fullscreen: Option<RECT>,
+}
+
+impl Window {
+    pub fn open(caption: &str, size: (u32, u32)) -> io::Result<Self> {
+        let events = Box::<Events>::default();
+        let caption = wide(caption);
+        // The registered procedure borrows Events until WM_NCDESTROY. The
+        // Box keeps that address stable even when Window moves.
+        unsafe {
+            if SetThreadDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2).is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let instance = GetModuleHandleW(null());
+            if instance.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let class = WNDCLASSW {
+                style: CS_DBLCLKS,
+                lpfnWndProc: Some(window_proc),
+                hInstance: instance,
+                hCursor: LoadCursorW(null_mut(), IDC_ARROW),
+                lpszClassName: w!("YurisDesktop"),
+                ..WNDCLASSW::default()
+            };
+            if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
+                return Err(io::Error::last_os_error());
+            }
+            let style = WS_OVERLAPPEDWINDOW & !WS_THICKFRAME;
+            let mut work = RECT::default();
+            ok(SystemParametersInfoW(
+                SPI_GETWORKAREA,
+                0,
+                (&mut work as *mut RECT).cast(),
+                0,
+            ))?;
+            let border = outer_size((0, 0), style)?;
+            let available = (
+                work.right - work.left - border.0,
+                work.bottom - work.top - border.1,
+            );
+            let size = Viewport::fit(size, available).map_or(size, |fit| {
+                (size.0.min(fit.width as u32), size.1.min(fit.height as u32))
+            });
+            let outer = outer_size(size, style)?;
+            let x = work.left + ((work.right - work.left) - outer.0) / 2;
+            let y = work.top + ((work.bottom - work.top) - outer.1) / 2;
+            let handle = CreateWindowExW(
+                0,
+                class.lpszClassName,
+                caption.as_ptr(),
+                style,
+                x,
+                y,
+                outer.0,
+                outer.1,
+                null_mut(),
+                null_mut(),
+                instance,
+                (&*events as *const Events).cast(),
+            );
+            if handle.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            events.cursor.set(class.hCursor);
+            Ok(Self {
+                handle,
+                events,
+                normal_style: style,
+                fullscreen: None,
+            })
+        }
+    }
+
+    pub fn client_size(&self) -> io::Result<(i32, i32)> {
+        let rect = self.rect(true)?;
+        Ok((rect.right - rect.left, rect.bottom - rect.top))
+    }
+
+    pub fn position(&self) -> io::Result<(i32, i32)> {
+        let rect = self.rect(false)?;
+        Ok((rect.left, rect.top))
+    }
+
+    fn rect(&self, client: bool) -> io::Result<RECT> {
+        let mut rect = RECT::default();
+        // Both calls initialise the supplied RECT for this live window.
+        unsafe {
+            ok(if client {
+                GetClientRect(self.handle, &mut rect)
+            } else {
+                GetWindowRect(self.handle, &mut rect)
+            })?;
+        }
+        Ok(rect)
+    }
+
+    pub fn show(&self, visible: bool) {
+        // ShowWindow's return value describes the previous visibility.
+        if self.visible() != visible {
+            unsafe {
+                ShowWindow(self.handle, if visible { SW_SHOW } else { SW_HIDE });
+            }
+        }
+    }
+
+    pub fn visible(&self) -> bool {
+        unsafe { IsWindowVisible(self.handle) != 0 }
+    }
+
+    pub fn activate(&self) {
+        if !self.active() {
+            unsafe {
+                SetForegroundWindow(self.handle);
+                SetFocus(self.handle);
+            }
+        }
+    }
+
+    pub fn active(&self) -> bool {
+        unsafe { GetForegroundWindow() == self.handle }
+    }
+
+    pub fn minimized(&self) -> bool {
+        unsafe { IsIconic(self.handle) != 0 }
+    }
+
+    pub fn maximized(&self) -> bool {
+        unsafe { IsZoomed(self.handle) != 0 }
+    }
+
+    pub fn minimize(&self, enabled: bool) {
+        if self.minimized() != enabled {
+            unsafe {
+                ShowWindow(self.handle, if enabled { SW_MINIMIZE } else { SW_RESTORE });
+            }
+        }
+    }
+
+    pub fn toggle_maximize(&self) {
+        unsafe {
+            ShowWindow(
+                self.handle,
+                if self.maximized() {
+                    SW_RESTORE
+                } else {
+                    SW_MAXIMIZE
+                },
+            );
+        }
+    }
+
+    pub fn set_caption(&self, caption: &str) -> io::Result<()> {
+        let caption = wide(caption);
+        unsafe { ok(SetWindowTextW(self.handle, caption.as_ptr())) }
+    }
+
+    pub fn move_to(&self, (x, y): (i32, i32)) -> io::Result<()> {
+        if self.position()? == (x, y) {
+            return Ok(());
+        }
+        unsafe {
+            ok(SetWindowPos(
+                self.handle,
+                null_mut(),
+                x,
+                y,
+                0,
+                0,
+                SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE,
+            ))
+        }
+    }
+
+    pub fn resize_client(&self, size: (u32, u32)) -> io::Result<()> {
+        if self.fullscreen.is_some()
+            || self.maximized()
+            || self.client_size()? == (size.0 as i32, size.1 as i32)
+        {
+            return Ok(());
+        }
+        unsafe {
+            let (w, h) = outer_size(size, self.normal_style)?;
+            ok(SetWindowPos(
+                self.handle,
+                null_mut(),
+                0,
+                0,
+                w,
+                h,
+                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+            ))
+        }
+    }
+
+    pub fn set_resizable(&mut self, enabled: bool) -> io::Result<()> {
+        self.set_style_flag(WS_THICKFRAME, enabled)
+    }
+
+    pub fn set_maximize_button(&mut self, enabled: bool) -> io::Result<()> {
+        self.set_style_flag(WS_MAXIMIZEBOX, enabled)
+    }
+
+    fn set_style_flag(&mut self, bit: WINDOW_STYLE, enabled: bool) -> io::Result<()> {
+        let flag = if enabled { bit } else { 0 };
+        if self.normal_style & bit == flag {
+            return Ok(());
+        }
+        self.normal_style = (self.normal_style & !bit) | flag;
+        if self.fullscreen.is_none() {
+            unsafe {
+                let current = GetWindowLongW(self.handle, GWL_STYLE) as WINDOW_STYLE;
+                SetWindowLongW(self.handle, GWL_STYLE, ((current & !bit) | flag) as i32);
+                ok(SetWindowPos(
+                    self.handle,
+                    null_mut(),
+                    0,
+                    0,
+                    0,
+                    0,
+                    SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+                ))?;
+            }
+        }
+        Ok(())
+    }
+
+    fn monitor(&self) -> io::Result<MONITORINFOEXW> {
+        let mut info = MONITORINFOEXW::default();
+        info.monitorInfo.cbSize = std::mem::size_of::<MONITORINFOEXW>() as u32;
+        unsafe {
+            let monitor = MonitorFromWindow(self.handle, MONITOR_DEFAULTTONEAREST);
+            ok(GetMonitorInfoW(monitor, &mut info.monitorInfo))?;
+        }
+        Ok(info)
+    }
+
+    pub fn work_size(&self) -> io::Result<(u32, u32)> {
+        let work = self.monitor()?.monitorInfo.rcWork;
+        Ok((
+            (work.right - work.left).max(1) as u32,
+            (work.bottom - work.top).max(1) as u32,
+        ))
+    }
+
+    pub fn display_number(&self) -> io::Result<i64> {
+        let name = self.monitor()?.szDevice;
+        let mut device = DISPLAY_DEVICEW {
+            cb: std::mem::size_of::<DISPLAY_DEVICEW>() as u32,
+            ..DISPLAY_DEVICEW::default()
+        };
+        for index in 0.. {
+            if unsafe { EnumDisplayDevicesW(null(), index, &mut device, 0) } == 0 {
+                break;
+            }
+            if device.DeviceName == name {
+                return Ok(i64::from(index));
+            }
+        }
+        Err(io::Error::other(
+            "could not match window monitor to a display device",
+        ))
+    }
+
+    pub fn fullscreen(&self) -> bool {
+        self.fullscreen.is_some()
+    }
+
+    pub fn set_fullscreen(&mut self, enabled: bool) -> io::Result<()> {
+        if self.fullscreen() == enabled {
+            return Ok(());
+        }
+        let (rect, style) = if enabled {
+            let monitor = self.monitor()?.monitorInfo.rcMonitor;
+            self.fullscreen = Some(self.rect(false)?);
+            (monitor, WS_POPUP)
+        } else if let Some(normal) = self.fullscreen.take() {
+            (normal, self.normal_style)
+        } else {
+            return Ok(());
+        };
+        unsafe {
+            SetWindowLongW(
+                self.handle,
+                GWL_STYLE,
+                (style | if self.visible() { WS_VISIBLE } else { 0 }) as i32,
+            );
+            ok(SetWindowPos(
+                self.handle,
+                null_mut(),
+                rect.left,
+                rect.top,
+                rect.right - rect.left,
+                rect.bottom - rect.top,
+                SWP_NOZORDER | SWP_NOACTIVATE | SWP_FRAMECHANGED,
+            ))
+        }
+    }
+
+    pub fn set_order(&self, order: i64, main: Option<&Self>) -> io::Result<()> {
+        let after = match order {
+            0 => HWND_NOTOPMOST,
+            1 => HWND_TOPMOST,
+            2 => HWND_BOTTOM,
+            3 => {
+                main.ok_or_else(|| io::Error::other("WINDOW Z=3 needs a main window"))?
+                    .handle
+            }
+            _ => return Err(io::Error::other("WINDOW Z must be 0 through 3")),
+        };
+        unsafe {
+            ok(SetWindowPos(
+                self.handle,
+                after,
+                0,
+                0,
+                0,
+                0,
+                SWP_NOMOVE | SWP_NOSIZE | SWP_NOACTIVATE,
+            ))
+        }
+    }
+
+    pub fn take_close(&self) -> bool {
+        self.events.close.replace(false)
+    }
+
+    pub fn take_wheel(&self) -> i16 {
+        self.events.wheel.replace(0)
+    }
+
+    pub fn take_key(&self) -> Option<u8> {
+        self.events.key_pressed.take()
+    }
+
+    pub fn take_button(&self) -> Option<u8> {
+        self.events.mouse_pressed.take()
+    }
+
+    pub fn mouse_position(&self) -> io::Result<(i32, i32)> {
+        let mut point = POINT::default();
+        unsafe {
+            ok(GetCursorPos(&mut point))?;
+            ok(ScreenToClient(self.handle, &mut point))?;
+        }
+        Ok((point.x, point.y))
+    }
+
+    pub fn set_mouse_position(&self, (x, y): (i32, i32)) -> io::Result<()> {
+        let mut point = POINT { x, y };
+        unsafe {
+            ok(ClientToScreen(self.handle, &mut point))?;
+            ok(SetCursorPos(point.x, point.y))
+        }
+    }
+
+    pub fn buttons(&self) -> u8 {
+        self.events.buttons.get()
+    }
+
+    pub fn set_cursor_shape(&self, index: usize) -> io::Result<()> {
+        const SHAPES: [windows_sys::core::PCWSTR; 14] = [
+            IDC_ARROW,
+            IDC_IBEAM,
+            IDC_WAIT,
+            IDC_CROSS,
+            IDC_UPARROW,
+            IDC_SIZENWSE,
+            IDC_SIZENESW,
+            IDC_SIZEWE,
+            IDC_SIZENS,
+            IDC_SIZEALL,
+            IDC_NO,
+            IDC_HAND,
+            IDC_APPSTARTING,
+            IDC_HELP,
+        ];
+        let shape = *SHAPES
+            .get(index)
+            .ok_or_else(|| io::Error::other("MOUSE CURSOR must be 0 through 13"))?;
+        let handle = unsafe { LoadCursorW(null_mut(), shape) };
+        if handle.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        self.events.cursor.set(handle);
+        self.update_cursor();
+        Ok(())
+    }
+
+    pub fn hide_cursor(&self, hide: bool) {
+        if self.events.hide_cursor.replace(hide) != hide {
+            self.update_cursor();
+        }
+    }
+
+    fn update_cursor(&self) {
+        let mut point = POINT::default();
+        unsafe {
+            if GetCursorPos(&mut point) != 0
+                && WindowFromPoint(point) == self.handle
+                && ScreenToClient(self.handle, &mut point) != 0
+                && let Ok(size) = self.client_size()
+                && (0..size.0).contains(&point.x)
+                && (0..size.1).contains(&point.y)
+            {
+                SetCursor(cursor(&self.events));
+            }
+        }
+    }
+
+    pub fn allow_screensaver(&self, allow: bool) {
+        self.events.block_screensaver.set(!allow);
+    }
+
+    pub fn flash(&self, count: u32, interval: u32) {
+        let info = FLASHWINFO {
+            cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
+            hwnd: self.handle,
+            dwFlags: if count == 0 { FLASHW_STOP } else { FLASHW_ALL },
+            uCount: count,
+            dwTimeout: interval,
+        };
+        unsafe {
+            FlashWindowEx(&info);
+        }
+    }
+
+    pub fn dialog(&self, text: &str, caption: &str, buttons: u32) -> i32 {
+        let text = wide(text);
+        let caption = wide(caption);
+        // The API reads both NUL-terminated buffers for this synchronous call.
+        unsafe { MessageBoxW(self.handle, text.as_ptr(), caption.as_ptr(), buttons) }
+    }
+
+    pub fn present(&self, size: (u32, u32), rgba: &[u8]) -> io::Result<()> {
+        if size.0 == 0
+            || size.1 == 0
+            || size.0 > i32::MAX as u32
+            || size.1 > i32::MAX as u32
+            || u64::from(size.0) * u64::from(size.1) != (rgba.len() / 4) as u64
+            || !rgba.len().is_multiple_of(4)
+        {
+            return Err(io::Error::other("invalid RGBA frame for the window"));
+        }
+        {
+            let mut cached = self.events.image.borrow_mut();
+            let image = cached.get_or_insert_with(|| Image {
+                size,
+                bgra: Vec::new(),
+            });
+            image.size = size;
+            image.bgra.clear();
+            image
+                .bgra
+                .try_reserve_exact(rgba.len())
+                .map_err(io::Error::other)?;
+            for &[r, g, b, _] in rgba.as_chunks::<4>().0 {
+                image.bgra.extend_from_slice(&[b, g, r, 0]);
+            }
+            self.events.client_dirty.set(true);
+        }
+        // UpdateWindow may call the procedure immediately after the borrow is released.
+        unsafe {
+            ok(InvalidateRect(self.handle, null(), 0))?;
+            UpdateWindow(self.handle);
+        }
+        Ok(())
+    }
+}
+
+impl Drop for Window {
+    fn drop(&mut self) {
+        // Destruction completes before the Box storing GWLP_USERDATA is freed.
+        unsafe {
+            DestroyWindow(self.handle);
+        }
+    }
+}
+
+pub fn messages() -> bool {
+    let mut msg = MSG::default();
+    // The window owner drains this thread's message queue.
+    unsafe {
+        while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+            if msg.message == WM_QUIT {
+                return false;
+            }
+            TranslateMessage(&msg);
+            DispatchMessageW(&msg);
+        }
+    }
+    true
+}
+
+pub fn keyboard() -> io::Result<[bool; 256]> {
+    let mut keys = [0u8; 256];
+    unsafe {
+        ok(GetKeyboardState(keys.as_mut_ptr()))?;
+    }
+    Ok(keys.map(|key| key & 0x80 != 0))
+}
+
+pub fn system_time() -> i64 {
+    unsafe { i64::from(timeGetTime()) }
+}
+
+fn wide(text: &str) -> Vec<u16> {
+    text.encode_utf16().chain([0]).collect()
+}
+
+fn ok(result: BOOL) -> io::Result<()> {
+    if result == 0 {
+        Err(io::Error::last_os_error())
+    } else {
+        Ok(())
+    }
+}
+
+unsafe fn outer_size((w, h): (u32, u32), style: WINDOW_STYLE) -> io::Result<(i32, i32)> {
+    let mut rect = RECT {
+        right: i32::try_from(w).map_err(io::Error::other)?,
+        bottom: i32::try_from(h).map_err(io::Error::other)?,
+        ..RECT::default()
+    };
+    unsafe {
+        ok(AdjustWindowRectEx(&mut rect, style, 0, 0))?;
+    }
+    Ok((rect.right - rect.left, rect.bottom - rect.top))
+}
+
+unsafe extern "system" fn window_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> LRESULT {
+    // WM_NCCREATE receives the live Box from CreateWindowExW. Every later
+    // callback uses that same pointer until the HWND is destroyed.
+    unsafe {
+        if msg == WM_NCCREATE {
+            let creation = &*(lparam as *const CREATESTRUCTW);
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, creation.lpCreateParams as isize);
+        }
+        let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Events;
+        if let Some(events) = ptr.as_ref() {
+            match msg {
+                WM_CLOSE => {
+                    events.close.set(true);
+                    return 0;
+                }
+                WM_SETCURSOR if lparam as u16 == HTCLIENT as u16 => {
+                    SetCursor(cursor(events));
+                    return 1;
+                }
+                WM_SYSCOMMAND
+                    if events.block_screensaver.get()
+                        && matches!((wparam as u32) & 0xfff0, SC_SCREENSAVE | SC_MONITORPOWER) =>
+                {
+                    return 0;
+                }
+                WM_MOUSEWHEEL => {
+                    events.wheel.set((wparam >> 16) as i16);
+                    return 0;
+                }
+                WM_KEYDOWN | WM_SYSKEYDOWN => {
+                    events.key_pressed.set(u8::try_from(wparam).ok());
+                }
+                WM_LBUTTONDOWN | WM_RBUTTONDOWN | WM_MBUTTONDOWN | WM_LBUTTONDBLCLK
+                | WM_RBUTTONDBLCLK | WM_MBUTTONDBLCLK => {
+                    let button = match msg {
+                        WM_LBUTTONDOWN | WM_LBUTTONDBLCLK => 1,
+                        WM_RBUTTONDOWN | WM_RBUTTONDBLCLK => 2,
+                        _ => 4,
+                    };
+                    events.buttons.set(events.buttons.get() | button);
+                    events.mouse_pressed.set(Some(button));
+                    SetCapture(hwnd);
+                }
+                WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
+                    let button = match msg {
+                        WM_LBUTTONUP => 1,
+                        WM_RBUTTONUP => 2,
+                        _ => 4,
+                    };
+                    events.buttons.set(events.buttons.get() & !button);
+                    if events.buttons.get() == 0 {
+                        ReleaseCapture();
+                    }
+                }
+                WM_KILLFOCUS | WM_CAPTURECHANGED => events.buttons.set(0),
+                WM_ERASEBKGND => return 1,
+                WM_PAINT => {
+                    paint(hwnd, events);
+                    return 0;
+                }
+                WM_PRINTCLIENT => {
+                    paint_client(hwnd, wparam as HDC, events);
+                    return 0;
+                }
+                WM_NCDESTROY => {
+                    SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
+                }
+                _ => {}
+            }
+        }
+        DefWindowProcW(hwnd, msg, wparam, lparam)
+    }
+}
+
+fn cursor(events: &Events) -> HCURSOR {
+    if events.hide_cursor.get() {
+        null_mut()
+    } else {
+        events.cursor.get()
+    }
+}
+
+unsafe fn paint(hwnd: HWND, events: &Events) {
+    let mut paint = PAINTSTRUCT::default();
+    unsafe {
+        let dc = BeginPaint(hwnd, &mut paint);
+        paint_client(hwnd, dc, events);
+        EndPaint(hwnd, &paint);
+    }
+}
+
+unsafe fn paint_client(hwnd: HWND, dc: HDC, events: &Events) {
+    let mut rect = RECT::default();
+    unsafe {
+        if dc.is_null() || GetClientRect(hwnd, &mut rect) == 0 {
+            return;
+        }
+        let size = (rect.right - rect.left, rect.bottom - rect.top);
+        if size.0 <= 0 || size.1 <= 0 {
+            return;
+        }
+        let (Ok(cached), Ok(mut buffer)) =
+            (events.image.try_borrow(), events.client.try_borrow_mut())
+        else {
+            return;
+        };
+        if buffer.as_ref().is_none_or(|buffer| buffer.size != size) {
+            let Some(replacement) = ClientBuffer::new(dc, size) else {
+                return;
+            };
+            *buffer = Some(replacement);
+            events.client_dirty.set(true);
+        }
+        let Some(buffer) = buffer.as_ref() else {
+            return;
+        };
+        if events.client_dirty.get() {
+            if FillRect(buffer.dc, &rect, GetStockObject(BLACK_BRUSH)) == 0 {
+                return;
+            }
+            if let Some(image) = cached.as_ref() {
+                let Some(view) = Viewport::fit(image.size, size) else {
+                    return;
+                };
+                let info = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: image.size.0 as i32,
+                        biHeight: -(image.size.1 as i32),
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        biCompression: BI_RGB,
+                        ..BITMAPINFOHEADER::default()
+                    },
+                    ..BITMAPINFO::default()
+                };
+                let drawn = StretchDIBits(
+                    buffer.dc,
+                    view.x,
+                    view.y,
+                    view.width,
+                    view.height,
+                    0,
+                    0,
+                    image.size.0 as i32,
+                    image.size.1 as i32,
+                    image.bgra.as_ptr().cast::<c_void>(),
+                    &info,
+                    DIB_RGB_COLORS,
+                    SRCCOPY,
+                );
+                if drawn <= 0 {
+                    return;
+                }
+            }
+            events.client_dirty.set(false);
+        }
+        // The window sees one copy of the completed client, including its
+        // bars. A failed borrow or composition leaves the previous frame up.
+        #[cfg(test)]
+        if events
+            .previous_pixel
+            .get()
+            .is_some_and(|previous| GetPixel(dc, size.0 / 2, size.1 / 2) != previous)
+        {
+            events
+                .intervening_writes
+                .set(events.intervening_writes.get() + 1);
+        }
+        let copied = BitBlt(dc, 0, 0, size.0, size.1, buffer.dc, 0, 0, SRCCOPY);
+        #[cfg(test)]
+        if copied != 0 {
+            let (with_image, blank) = events.client_blits.get();
+            events.client_blits.set(if cached.is_some() {
+                (with_image + 1, blank)
+            } else {
+                (with_image, blank + 1)
+            });
+        }
+        #[cfg(not(test))]
+        let _ = copied;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn hidden_hwnd_reads_its_client_size_and_latches_close() {
+        let window = Window::open("YU-RIS native window test", (180, 100)).unwrap();
+        assert!(!window.visible());
+        assert_eq!(window.client_size().unwrap(), (180, 100));
+        window.resize_client((320, 200)).unwrap();
+        assert_eq!(window.client_size().unwrap(), (320, 200));
+        // Send to our hidden fixture HWND, which stays alive until Window drops.
+        unsafe {
+            SendMessageW(window.handle, WM_CLOSE, 0, 0);
+        }
+        assert!(window.take_close());
+        assert!(!window.take_close());
+        assert_eq!(window.client_size().unwrap(), (320, 200));
+    }
+
+    #[test]
+    fn a_static_client_blits_only_complete_frames_even_when_composition_is_busy() {
+        let window = Window::open("YU-RIS client presentation test", (320, 200)).unwrap();
+        let target = unsafe {
+            let dc = GetDC(window.handle);
+            assert!(!dc.is_null());
+            let target = ClientBuffer::new(dc, (320, 200));
+            ReleaseDC(window.handle, dc);
+            target.unwrap()
+        };
+        let paint = || unsafe {
+            SendMessageW(
+                window.handle,
+                WM_PRINTCLIENT,
+                target.dc as usize,
+                PRF_CLIENT as isize,
+            );
+        };
+        let rgba = [60, 160, 224, 255].repeat(100 * 50);
+        window.present((100, 50), &rgba).unwrap();
+        paint();
+        let before = window.events.client_blits.get();
+        for _ in 0..120 {
+            window.resize_client((320, 200)).unwrap();
+            window.present((100, 50), &rgba).unwrap();
+            window.events.previous_pixel.set(Some(0x00e0_a03c));
+            paint();
+            window.events.previous_pixel.set(None);
+        }
+        let after = window.events.client_blits.get();
+        assert!(after.0 - before.0 >= 120);
+        assert_eq!(after.1 - before.1, 0);
+        assert_eq!(window.events.intervening_writes.get(), 0);
+        assert_eq!(unsafe { GetPixel(target.dc, 160, 100) }, 0x00e0_a03c);
+        assert_eq!(unsafe { GetPixel(target.dc, 160, 0) }, 0);
+
+        let busy = window.events.image.borrow_mut();
+        paint();
+        assert_eq!(window.events.client_blits.get(), after);
+        assert_eq!(unsafe { GetPixel(target.dc, 160, 100) }, 0x00e0_a03c);
+        drop(busy);
+        paint();
+        assert_eq!(window.events.client_blits.get(), (after.0 + 1, after.1));
+        eprintln!("120 static client repaints, 0 blank blits, 0 intervening writes");
+    }
+}

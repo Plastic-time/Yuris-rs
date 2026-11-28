@@ -363,12 +363,20 @@ dependencies = [
  "encoding_rs",
  "sha2",
  "yuris-core",
+ "yuris-desktop",
  "yuris-host",
 ]
 
 [[package]]
 name = "yuris-core"
 version = "0.1.0"
+
+[[package]]
+name = "yuris-desktop"
+version = "0.1.0"
+dependencies = [
+ "windows-sys",
+]
 
 [[package]]
 name = "yuris-host"
