@@ -164,7 +164,10 @@ below. It reports the graphics operands it reaches.
 to the target alpha at command time. A hidden mask is valid. A missing
 mask or one without a bitmap leaves the target alone. A size mismatch
 is an error. Erewhon compares dimensions at `0x42a077` and writes the
-alpha at `0x42a0ac`. Neko-nin uses `0x42017d–0x4201dc`.
+alpha at `0x42a0ac`. Neko-nin uses `0x42017d–0x4201dc`. **Open.** 247 keeps
+the mask as a plane of its own that the row routines read on every draw.
+290 and 500 have not been read. The host reports `MID` as a stub in those
+three, and none of their samples uses it.
 
 **Observed and derived (290, 481, 500 and 555).** Scripts advance regular
 fades with `CG A` and masked fades with `CG T`, often in a task that
@@ -174,7 +177,9 @@ during each presentation. Erewhon stores `TID` and `TIDNO` at
 and looks up the current mask again at `0x408f23`. A bound mask with
 `T=0` hides the layer. The default `T=256` uses ordinary opacity.
 In between, a missing mask uses ordinary opacity. A present mask must
-match the source dimensions. The mask can be hidden.
+match the source dimensions. The mask can be hidden. **Open.** A mask that
+names a layer set has no bitmap here, so it counts as missing and is reported
+as a stub. Whether the original reads a composed buffer there is unknown.
 
 **Observed and derived (481 and 555).** For mask blue channel `b`,
 Erewhon's lookup at `0x409128–0x409190` uses
@@ -219,7 +224,9 @@ their destination this way and then clear its alpha before use. Eroge
 290 follows the same rule at `0x41482b–0x414883` with the fill at
 `0x414b9e`. In Erewhon `0x42a6eb–0x42a733` treat only the value -1 as an
 absent size, and `0x42a74b` refuses a width above 8192. A zero width or
-height passes both tests and allocates a bitmap without pixels.
+height passes both tests and allocates a bitmap without pixels. With a
+named file the two sizes crop or pad the decoded image, and a single one is
+an error. No sample does either, and the host reports both as a stub.
 
 **Observed and derived (481).** The `CGACT` dispatch checks argument
 slots 36 and 37 at `0x42db58` and `0x42dbcc`. The native

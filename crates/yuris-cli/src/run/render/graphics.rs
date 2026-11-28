@@ -231,15 +231,26 @@ impl Graphics {
             (Some(b""), [Some(width), Some(height)]) if !name.ends_with('/') => {
                 Some(Bitmap::solid(width, height, [0, 0, 0, 255])?)
             }
-            (Some(asset), _) => Some(self.find_image(site, asset, assets)?),
+            (Some(asset), clip) => {
+                if clip.iter().any(Option::is_some) && !name.ends_with('/') {
+                    self.stub(site, "CG FILE with SX or SY");
+                }
+                Some(self.find_image(site, asset, assets)?)
+            }
             _ => None,
         };
         let mask = if let Some(raw_id) = raw(cmd, b"MID").filter(|id| !id.is_empty()) {
-            let name = id(raw_id)?;
-            let (key, alias) = self.layer_key(&name, None);
-            self.scene
-                .get(key, alias.unwrap_or_default())
-                .and_then(|layer| layer.bitmap.clone())
+            // 247 keeps the mask as a separate plane. 290 and 500 are unread.
+            if !matches!(self.version, 481 | 555) {
+                self.stub(site, "CG MID");
+                None
+            } else {
+                let name = id(raw_id)?;
+                let (key, alias) = self.layer_key(&name, None);
+                self.scene
+                    .get(key, alias.unwrap_or_default())
+                    .and_then(|layer| layer.bitmap.clone())
+            }
         } else {
             None
         };
@@ -248,6 +259,9 @@ impl Graphics {
                 self.layer_key(&name, int(cmd, b"TIDNO").or_else(|| int(cmd, b"TNO")));
             (!key.is_empty()).then(|| (key.to_owned(), slot.unwrap_or_default()))
         });
+        if matches!(&transition_id, Some(Some((key, _))) if key.ends_with('/')) {
+            self.stub(site, "CG TID naming a layer set");
+        }
         let texture_target = raw(cmd, b"FID").map(id).transpose()?.map(|name| {
             let (key, slot) = self.layer_key(&name, None);
             (!key.is_empty()).then(|| (key.to_owned(), slot.unwrap_or_default()))
@@ -894,6 +908,81 @@ mod tests {
                 assert_eq!(bench.layer("a").transition.precision, stored);
             }
         }
+    }
+
+    #[test]
+    fn a_mask_copy_is_left_to_the_versions_whose_rules_are_known() {
+        for (version, alpha, size, stubs) in [
+            (247, 255, 1, &["CG MID"][..]),
+            (290, 255, 1, &["CG MID"]),
+            (500, 255, 1, &["CG MID"]),
+            (481, 90, 1, &[]),
+            (555, 90, 1, &[]),
+            (247, 255, 2, &["CG MID"]),
+            (500, 255, 2, &["CG MID"]),
+        ] {
+            let mut bench = Bench::new(version);
+            bench.layer("mask").bitmap = Some(Bitmap::solid(size, 1, [10, 20, 90, 255]).unwrap());
+            bench.layer("a").bitmap = Some(Bitmap::solid(1, 1, [1, 2, 3, 255]).unwrap());
+            bench.cg(&[("ID", "a"), ("MID", "mask")], &[]).unwrap();
+            let frame = bench
+                .layer("a")
+                .bitmap
+                .clone()
+                .unwrap()
+                .pixels_mut()
+                .unwrap()
+                .clone();
+            assert_eq!(frame.get_pixel(0, 0).0, [1, 2, 3, alpha], "{version}");
+            assert_eq!(bench.stubs(), stubs, "{version}");
+            // An empty name binds nothing in any version.
+            let mut bench = Bench::new(version);
+            bench.layer("a").bitmap = Some(Bitmap::solid(1, 1, [1, 2, 3, 255]).unwrap());
+            bench.cg(&[("ID", "a"), ("MID", "")], &[]).unwrap();
+            assert!(bench.stubs().is_empty(), "{version}");
+        }
+        let mut bench = Bench::new(481);
+        bench.layer("mask").bitmap = Some(Bitmap::solid(2, 1, [0; 4]).unwrap());
+        bench.layer("a").bitmap = Some(Bitmap::solid(1, 1, [0; 4]).unwrap());
+        assert!(bench.cg(&[("ID", "a"), ("MID", "mask")], &[]).is_err());
+    }
+
+    #[test]
+    fn a_layer_set_used_as_a_transition_mask_is_reported() {
+        for (mask, stubs) in [
+            ("set/", &["CG TID naming a layer set"][..]),
+            ("set", &[]),
+            ("", &[]),
+        ] {
+            let mut bench = Bench::new(481);
+            bench.layer("a");
+            bench.cg(&[("ID", "a"), ("TID", mask)], &[]).unwrap();
+            assert_eq!(bench.stubs(), stubs, "{mask:?}");
+        }
+    }
+
+    #[test]
+    fn a_size_next_to_an_image_file_is_reported() {
+        let stub = &["CG FILE with SX or SY"][..];
+        for (file, size, stubs) in [
+            ("a.png", &[("SX", 1), ("SY", 1)][..], stub),
+            ("a.png", &[("SX", 1)], stub),
+            ("", &[("SY", 1)], stub),
+            ("", &[("SX", 2), ("SY", 2)], &[]),
+            ("", &[], &[]),
+        ] {
+            let mut bench = Bench::new(481);
+            let image = Bitmap::solid(3, 3, [1, 2, 3, 255]).unwrap();
+            bench.graphics.cache.insert(b"a.png".to_vec(), Some(image));
+            bench.cg(&[("ID", "a"), ("FILE", file)], size).unwrap();
+            assert_eq!(bench.stubs(), stubs, "{file:?} {size:?}");
+        }
+        // A layer set takes the size as its clip.
+        let mut bench = Bench::new(481);
+        bench
+            .cg(&[("ID", "a/"), ("FILE", "")], &[("SX", 1)])
+            .unwrap();
+        assert!(bench.stubs().is_empty());
     }
 
     #[test]
