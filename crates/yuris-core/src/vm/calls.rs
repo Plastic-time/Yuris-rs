@@ -46,21 +46,33 @@ impl<'a> Parameters<'a> {
         Ok(())
     }
 
+    /// Stores a script write to a typed register cell, converting the value
+    /// to the lane's type like the declaration does. The presence lane is
+    /// derived from the other lanes and cannot be written.
+    pub(super) fn set(
+        &mut self,
+        field: u16,
+        place: &Place,
+        count: usize,
+        value: Value<'a>,
+    ) -> Result<(), Fault> {
+        let index = cell(place, count)?;
+        let (lane, value) = match field {
+            0 => (0, Value::Integer(value.int()?)),
+            1 => (1, Value::Float(value.float()?)),
+            2 => (2, Value::String(value.string()?)),
+            _ => return Err(Fault::Unsupported("write to a call register presence flag")),
+        };
+        let destination = index
+            .checked_sub(1)
+            .and_then(|index| self.0[lane].get_mut(index))
+            .ok_or(Fault::Unsupported("write to call register cell 0"))?;
+        *destination = Some(value);
+        Ok(())
+    }
+
     pub(super) fn get(&self, field: u16, place: &Place, count: usize) -> Result<Value<'a>, Fault> {
-        let Selection::Cell(indices) = &place.selection else {
-            return Err(Fault::Invalid("call register reference"));
-        };
-        let &[index] = indices.as_slice() else {
-            return Err(Fault::Invalid("call register rank"));
-        };
-        let index = usize::try_from(index)
-            .ok()
-            .filter(|&i| i <= count)
-            .ok_or(Fault::Index {
-                slot: place.slot,
-                index,
-                length: count as u32 + 1,
-            })?;
+        let index = cell(place, count)?;
         let read = |lane: &[Option<Value<'a>>; 16]| {
             index
                 .checked_sub(1)
@@ -75,6 +87,25 @@ impl<'a> Parameters<'a> {
             _ => return Err(Fault::Invalid("call register field")),
         })
     }
+}
+
+/// The one-based cell a register reference selects, bounded by the
+/// layout's register count.
+fn cell(place: &Place, count: usize) -> Result<usize, Fault> {
+    let Selection::Cell(indices) = &place.selection else {
+        return Err(Fault::Invalid("call register reference"));
+    };
+    let &[index] = indices.as_slice() else {
+        return Err(Fault::Invalid("call register rank"));
+    };
+    usize::try_from(index)
+        .ok()
+        .filter(|&i| i <= count)
+        .ok_or(Fault::Index {
+            slot: place.slot,
+            index,
+            length: count as u32 + 1,
+        })
 }
 
 #[cfg(test)]

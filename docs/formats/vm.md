@@ -15,6 +15,10 @@ from YSTL, including ancestor folders. Frame-local declarations live in the
 current call frame. Array storage bounds-checks each index and allocates cells as
 scripts write them.
 Each call frame has typed slots for its incoming arguments and call results.
+Scripts also write those slots: `es.S.NAME.GET` in the 555 titles adds to
+`@PINT(1)` and then indexes with it. Reads and writes of the argument, result
+and task registers resolve to the same frame slot. The presence flag is
+read-only.
 
 The host receives raw dialogue and handles presentation, input and read-only
 asset access. The terminal host decodes dialogue for stdout and retains inline

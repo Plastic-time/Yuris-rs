@@ -214,6 +214,54 @@ struct State<'a> {
     callers: Vec<Frame<'a>>,
 }
 
+/// The register groups that live in the running task or call frame rather
+/// than in YSVR storage.
+#[derive(Clone, Copy)]
+enum Register {
+    Task,
+    Parameter,
+    Result,
+}
+
+/// Which register group, field and cell count a reference selects. Reads and
+/// writes both resolve through here so a write lands where a read looks.
+fn register(layout: RegisterLayout, place: &Place) -> Option<(Register, u16, usize)> {
+    let slot = place.slot;
+    if let Some(base) = layout.task_parameters
+        && let Some(field) = slot.checked_sub(base).filter(|&n| n < 3)
+        && matches!(&place.selection, Selection::Cell(indices) if indices.len() == 1)
+    {
+        return Some((Register::Task, field, 10));
+    }
+    [
+        (Register::Parameter, layout.parameters),
+        (Register::Result, layout.returns),
+    ]
+    .into_iter()
+    .find_map(|(register, base)| {
+        let field = slot.checked_sub(base).filter(|&offset| offset < 4)?;
+        Some((register, field, layout.slots))
+    })
+}
+
+impl<'a> State<'a> {
+    fn registers(&self, register: Register) -> &Parameters<'a> {
+        match register {
+            Register::Task => &self.task_arguments,
+            Register::Parameter => &self.frame.parameters,
+            Register::Result => &self.frame.results,
+        }
+    }
+
+    fn registers_mut(&mut self, register: Register) -> &mut Parameters<'a> {
+        match register {
+            Register::Task => &mut self.task_arguments,
+            Register::Parameter => &mut self.frame.parameters,
+            Register::Result => &mut self.frame.results,
+        }
+    }
+}
+
 impl<'a> Program<'a> {
     pub fn run(&self, host: &mut impl Host, max_lines: NonZeroUsize) -> Result<Stop, Error> {
         let entry = |fault| Error {
@@ -1000,19 +1048,8 @@ impl<'a> Program<'a> {
         if slot == state.layout.loop_counter && place.selection == Selection::Scalar {
             return Ok(Value::Integer(state.frame.blocks.loop_counter()));
         }
-        if let Some(base) = state.layout.task_parameters
-            && let Some(field) = slot.checked_sub(base).filter(|&n| n < 3)
-            && matches!(&place.selection, Selection::Cell(indices) if indices.len() == 1)
-        {
-            return state.task_arguments.get(field, place, 10);
-        }
-        for (base, registers) in [
-            (state.layout.parameters, &state.frame.parameters),
-            (state.layout.returns, &state.frame.results),
-        ] {
-            if let Some(field) = slot.checked_sub(base).filter(|&offset| offset < 4) {
-                return registers.get(field, place, state.layout.slots);
-            }
+        if let Some((register, field, count)) = register(state.layout, place) {
+            return state.registers(register).get(field, place, count);
         }
         if let Some(value) = state.frame.locals.get(&(script, slot)) {
             return value.read(place);
@@ -1112,6 +1149,11 @@ impl<'a> Program<'a> {
         {
             state.left_button = Some((state.clock_ms, value.int()?));
             return Ok(());
+        }
+        if let Some((register, field, count)) = register(state.layout, &place) {
+            return state
+                .registers_mut(register)
+                .set(field, &place, count, value);
         }
         self.variable_mut(state, script, slot)?.write(&place, value)
     }
