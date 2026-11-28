@@ -79,6 +79,13 @@ struct Drag {
     origin: POINT,
     last: POINT,
     rect: RECT,
+    // Where this drag last left the window. A different rectangle means that
+    // something else has moved or resized it since.
+    placed: RECT,
+}
+
+fn same_rect(a: &RECT, b: &RECT) -> bool {
+    (a.left, a.top, a.right, a.bottom) == (b.left, b.top, b.right, b.bottom)
 }
 
 impl Drag {
@@ -798,12 +805,21 @@ unsafe extern "system" fn window_proc(
                             origin,
                             last: origin,
                             rect,
+                            placed: rect,
                         }));
                         SetCapture(hwnd);
                     }
                     return 0;
                 }
                 WM_MOUSEMOVE if let Some(mut drag) = events.drag.get() => {
+                    let mut actual = RECT::default();
+                    if GetWindowRect(hwnd, &mut actual) == 0 || !same_rect(&actual, &drag.placed) {
+                        events.drag.set(None);
+                        if GetCapture() == hwnd {
+                            ReleaseCapture();
+                        }
+                        return 0;
+                    }
                     let mut cursor = message_point(lparam);
                     if ClientToScreen(hwnd, &mut cursor) != 0
                         && (cursor.x, cursor.y) != (drag.last.x, drag.last.y)
@@ -824,6 +840,13 @@ unsafe extern "system" fn window_proc(
                             rect.bottom - rect.top,
                             SWP_NOZORDER | SWP_NOACTIVATE,
                         );
+                        // Read it back: the system may apply its own limits.
+                        if let Some(mut drag) = events.drag.get()
+                            && GetWindowRect(hwnd, &mut actual) != 0
+                        {
+                            drag.placed = actual;
+                            events.drag.set(Some(drag));
+                        }
                     }
                     return 0;
                 }
@@ -1055,6 +1078,25 @@ mod tests {
         ((y as u16 as u32) << 16 | x as u16 as u32) as isize
     }
 
+    fn press_caption(window: &Window) {
+        let (x, y) = window.position().unwrap();
+        unsafe {
+            SendMessageW(
+                window.handle,
+                WM_NCLBUTTONDOWN,
+                HTCAPTION as usize,
+                packed(x + 100, y + 16),
+            );
+        }
+        assert!(window.events.drag.get().is_some());
+    }
+
+    fn drag_to(window: &Window, x: i32, y: i32) {
+        unsafe {
+            SendMessageW(window.handle, WM_MOUSEMOVE, 1, packed(x, y));
+        }
+    }
+
     #[test]
     fn caption_press_activates_the_window() {
         let window = Window::open("YU-RIS caption activation test", (320, 200)).unwrap();
@@ -1071,6 +1113,57 @@ mod tests {
             };
             assert_eq!(answer, MA_ACTIVATE as isize, "hit test {hit}");
         }
+    }
+
+    #[test]
+    fn caption_drag_stops_when_the_script_changes_the_window() {
+        use_hidden_desktop();
+        let open = || {
+            let window = Window::open("YU-RIS drag ownership test", (320, 200)).unwrap();
+            window.show(true);
+            window
+        };
+
+        // Without a change from outside, the drag keeps moving the window.
+        let window = open();
+        let (x, y) = window.position().unwrap();
+        press_caption(&window);
+        for step in 1..=2 {
+            let mut at = POINT {
+                x: x + 100 + step * 10,
+                y: y + 16 + step * 5,
+            };
+            assert_ne!(unsafe { ScreenToClient(window.handle, &mut at) }, 0);
+            drag_to(&window, at.x, at.y);
+            assert_eq!(window.position().unwrap(), (x + step * 10, y + step * 5));
+        }
+        assert_eq!(window.client_size().unwrap(), (320, 200));
+
+        let mut window = open();
+        press_caption(&window);
+        window.set_fullscreen(true).unwrap();
+        let full = (window.position().unwrap(), window.client_size().unwrap());
+        drag_to(&window, 50, 50);
+        assert_eq!(
+            (window.position().unwrap(), window.client_size().unwrap()),
+            full
+        );
+        assert!(window.events.drag.get().is_none());
+
+        let window = open();
+        press_caption(&window);
+        unsafe { ShowWindow(window.handle, SW_MAXIMIZE) };
+        assert!(window.maximized());
+        let full = window.client_size().unwrap();
+        drag_to(&window, 50, 50);
+        assert_eq!(window.client_size().unwrap(), full);
+
+        let window = open();
+        press_caption(&window);
+        window.resize_client((640, 400)).unwrap();
+        drag_to(&window, 50, 50);
+        assert_eq!(window.client_size().unwrap(), (640, 400));
+        assert!(window.events.drag.get().is_none());
     }
 
     #[test]
