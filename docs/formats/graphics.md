@@ -27,6 +27,7 @@
 | Evidence | Behavior |
 |---|---|
 | **Observed**, manual and scripts in 247/290/481/500/555 | `CG FILE` creates or replaces the bitmap. Replacement retains layer attributes. An empty `FILE` creates a 1×1 black pixel. `X/Y` put the bitmap's top-left at the stated position relative to its layer set. `Z` sets priority, `E` controls visibility and `A` is opacity in 0–256. Relative `X/Y/A` also appear in script operands. |
+| **Observed**, Four-leaf 247 | `CG FILE=""` first allocates a 1×1 black pixel at `0x413b60–0x413bd4`. With both `SX` and `SY`, the bitmap path `0x412f9f–0x41319b` allocates the requested surface and copies the overlapping RGB region. The 247 choice script allocates its text surfaces this way at `yst00063.ybn:0x12bc`, then draws text at `0x274a`. |
 | **Observed**, manual, 247/290/481/500/555 | IDs ending with `/` form layer sets. `SX/SY` on a set clip its children in the set's coordinates. The set's opacity applies to its composited pixels. `:/W0/` addresses the main canvas. `WINDOW CGID` can select another root. |
 | **Derived**, 247/290 and 555 | An existing numbered layer can be referenced as `name.n` in older scripts. Four-leaf loads `CG` with `NO=1` and fades `CG.1` at `yst00056.ybn:0x16b8`. The 555 scripts also use `IDNO`. `LINT/LINT2` preserve user integers. Drapri registers button indices through `CG LINT2` and reads them through `CGINFO LINT2` at `yst00010.ybn:0x24`, including the title fade button. |
 | **Observed**, manual and 247/290/481/500/555 | `COPY` copies attributes and pixels. `COPY2` replaces pixels at the destination. `SWAP` and `SWAP2` follow the same distinction. `X/Y/X2/Y2` select a source rectangle. `SIZE` uses nearest-neighbor scaling and `SIZE2` uses bilinear scaling. `RESIZE` adds or removes pixels at the margins. `RECTPAINT`, `RECTPAINT2` and `RECTPAINT3` replace RGB, alpha or RGBA. `REVERSE` inverts RGB. `MERGE` and `MERGE2` composite pixels at the supplied offset. The latter also applies destination opacity to its pixels. |
@@ -66,6 +67,57 @@ REA records for Eroge `ev_0f58eb9988a17cbfac181e7638195811d807515cb15e090abab51a
 
 **Derived.** The renderer captures at a recognized click wait after the requested record. For a click queued by the text task, it lets the scene task return to that wait before taking the frame. The VM holds input during this iteration. Layer visibility, wrapping and glyph placement come from the running scripts. The display can include the rest of that script page.
 
+## Windows desktop
+
+**Observed (481 and 555).** The main window begins with the YSCF logical
+size. `WINDOW SX/SY` change the logical canvas. `WSX` and then `WSY`
+resize the client using the canvas aspect ratio. Erewhon reads logical
+size at `0x45a229–0x45a267`, client size through `GetClientRect` at
+`0x45a1ac–0x45a213`, and position through `GetWindowRect` at
+`0x45a27e–0x45a2eb`. The resize handlers start at `0x4584c0` and
+`0x45869b`. Drapri has the same queries at `0x457d6a` and
+`0x45d6af`. In Erewhon `0x45dd21–0x45dd35` records the current work-area
+size and display index. The startup script clamps `WSX/WSY` against the
+width and height slots at `yst00024.ybn:0x384–0x398`.
+
+**Observed (481 and 555).** A secondary slot requires `CAPTION` to open.
+`WINDOWEND` hides that window and retains its slot and script `E` value
+(Erewhon `0x459e64`, Drapri `0x457ce4`). Close mode 0 records a script
+request. Mode 1 confirms with a native dialog. Mode 2 quits. Mode 3 closes
+only a secondary window. The 481 and 555 message handlers write the
+script request at `0x45cb49` and `0x45d51b` respectively. The original
+script can clear it and run its own confirmation path.
+
+**Derived (481 and 555).** The Win32 host keeps the logical canvas and
+the real client separate. It presents the shared software scene in a
+centered viewport and maps pointer coordinates using signed integer
+division. `WINDOWINFO` reads the client and frame rectangles, current
+display and native active, minimized and maximized states. `FULLSCREEN`
+uses a borderless monitor-sized window on this host. The native 481 path
+at `0x459dfd → 0x41c42c` also changes the display mode.
+
+**Host presentation.** A memory DC holds the scaled image and its black
+bars. The paint handler copies the completed client in one `BitBlt`.
+A busy image buffer leaves the previous frame up. Repeated requests for
+the same size, position or frame style avoid moving or resizing the HWND.
+
+**Observed and derived (247, 481, 500, 555).** `CGINFO ONMOUSE` returns
+the RGB pixel and `ONMOUSE2` returns alpha. The query returns `-1` outside
+the image. A transparent pixel can return `0` for alpha. The 481 sampling
+branches are at `0x43d2b5`, `0x43d3be`, `0x43d6f3` and `0x43d7b8`.
+Four-leaf reads `ONMOUSE` in the option loop at `yst00063.ybn:0x15e6`.
+The desktop reads the queried bitmap at the pointer or `SET/SET2`
+coordinates, including numbered layers and parent-group offsets. Ordinary
+cursor shapes and `MOUSE MODE/TIME` follow the manual. `MOVE/CLICK/WHEEL`
+select the events that show the cursor again.
+[MOUSE](https://yu-ris.net/manual/yu-ris/html/system/mouse.html) · [WINDOWINFO](https://yu-ris.net/manual/yu-ris/html/window/windowinfo.html)
+
+**Open.** Exclusive display-mode switching, custom cursor graphics,
+gamepad input, region and drag images, and the full native sizing and
+title-bar message matrix need further verification. The desktop has the
+same image-effect, transition and text-control gaps as the headless pass
+below. It reports the graphics operands it reaches.
+
 ## Stubs and open checks
 
 | Area | Stage A behavior |
@@ -73,21 +125,21 @@ REA records for Eroge `ev_0f58eb9988a17cbfac181e7638195811d807515cb15e090abab51a
 | Masking, transitions and transforms | `MID`, `TID/T/TA`, hardware textures and the 3D or fractional `F*` operands are logged by command, keyword and first bytecode site. Static frames use ordinary layer opacity. Transition curves, external masks and transform pivots need engine reference captures. |
 | Image effects | Other blend modes keep the current mode and report the requested operation. `SIZE3/4/5` use the bilinear filter and each approximation is logged. Unknown `CGACT` effects such as `BLUR5`, `SAIDO`, `MEIDO`, `GRADATION` and extended source rectangles are logged. Missing optional images in the startup scripts get a transparent 1×1 surface and a diagnostic. An existing image that fails decoding stops the render at the caller. |
 | Font effects | Fontdue uses the installed outline. Font rotation, `BNO`, Ruby, inline controls, and native antialias, spacing, gradient and outline pixel parity remain open. `SET=1` uses a one-pixel outline. `SET=11` draws at the shadow position supplied by the script. |
-| Window and input | Stage A captures only the main logical canvas. Desktop resizing, extra windows, pointer events and real-time animation are outside this host. `WINDOW` uses `NO`, `CGID`, `SX` and `SY` for window 0 and logs every other operand; the samples use `ACTIVE`, `CAPTION`, `CLOSEMODE`, `E`, `FULLSCREEN`, `MINMODE`, `RESIZE`, `WSX`, `WSY` and `Z`. A `WINDOW` with another `NO` is logged and ignored. |
+| Window and input | Headless capture uses the main logical canvas and the VM's scripted replay input. `WINDOW` uses `NO`, `CGID`, `SX` and `SY` for window 0. Other operands and other windows are logged. |
 | Built-in text window | Scripts draw dialogue with `CGACT TEXT`. The renderer does not draw the engine's built-in text window and logs every `TEXT` operand; the samples use `CLEAR` and `OUTPUTMODE`. |
 
 The manual covers [CG](https://yu-ris.net/manual/yu-ris/html/cg/cg.html), [CGACT](https://yu-ris.net/manual/yu-ris/html/cg/cgact.html), [CGINFO](https://yu-ris.net/manual/yu-ris/html/cg/cginfo.html), [FONT](https://yu-ris.net/manual/yu-ris/html/font/font.html) and [WINDOW](https://yu-ris.net/manual/yu-ris/html/window/window.html).
 
 ## Dependencies
 
-`yuris-host` owns the image codecs, software compositor and font rasterizer. It calls Windows GDI only to resolve a missing installed face. `yuris-core` uses the standard library. This table lists the added crates.io dependencies at their locked versions. Licenses are from the package manifests.
+`yuris-host` owns image decoding, composition and font rasterization. It calls Windows GDI to resolve a missing installed face. `yuris-desktop` uses the existing `windows-sys` dependency for Win32 windows, GDI presentation and input. `yuris-core` uses the standard library. Licenses come from the package manifests.
 
 | Package | Version | License | Use |
 |---|---|---|---|
 | `image` | 0.25.10 | MIT OR Apache-2.0 | Pixel buffers, resizing, image decoding and PNG output |
 | `fontdue` | 0.9.5 | MIT OR Apache-2.0 OR Zlib | Software glyph rasterization |
 | `ttf-parser` | 0.25.1 | MIT OR Apache-2.0 | Installed face and TrueType collection metadata |
-| `windows-sys` | 0.61.2 | MIT OR Apache-2.0 | Windows GDI calls |
+| `windows-sys` | 0.61.2 | MIT OR Apache-2.0 | Windows GDI, DPI, window messages, input and system clock |
 | `adler2` | 2.0.1 | 0BSD OR MIT OR Apache-2.0 | zlib checksum |
 | `autocfg` | 1.5.1 | Apache-2.0 OR MIT | Compiler feature detection for numeric traits |
 | `bitflags` | 2.13.2 | MIT OR Apache-2.0 | PNG decoder flags |

@@ -5,7 +5,10 @@ use std::num::NonZeroUsize;
 use std::path::Path;
 
 use encoding_rs::SHIFT_JIS;
-use yuris_core::vm::{Effect, Host, LayerOperation, Limits, Program, Site, Stop, VisualCommand};
+use yuris_core::vm::{
+    Effect, Host, InputFrame, LayerOperation, Limits, Program, Site, Stop, Time, VisualCommand,
+    VisualResult,
+};
 use yuris_core::ybn::{
     Argument, ArgumentKind, Command, Commands, Config, Labels, Script, ScriptIndex, Variables,
 };
@@ -14,9 +17,32 @@ use crate::Result;
 use crate::ybn::source::{COMMANDS, CONFIG, INDEX, LABELS, Source, VARIABLES, script_id};
 mod assets;
 mod layer;
+#[cfg(windows)]
+mod play;
 mod product;
 pub(crate) mod render;
 use assets::Assets;
+
+#[cfg(windows)]
+pub(crate) use play::play_game;
+
+#[cfg(not(windows))]
+pub(crate) fn play_game(_: &Path, _: &[OsString]) -> Result<()> {
+    Err("the desktop window currently requires Windows".into())
+}
+
+enum Output {
+    Text,
+    Capture(render::Options),
+    #[cfg(windows)]
+    Desktop(play::Options),
+}
+
+enum Display {
+    Capture(Box<render::Capture>),
+    #[cfg(windows)]
+    Desktop(Box<play::Play>),
+}
 
 pub(crate) fn preview(game: &Path, options: &[OsString]) -> Result<()> {
     let mut limits = Limits::default();
@@ -48,7 +74,7 @@ pub(crate) fn preview(game: &Path, options: &[OsString]) -> Result<()> {
             _ => return Err(format!("unknown run option {option:?}").into()),
         }
     }
-    execute(game, limits, choices, trace, None)
+    execute(game, limits, choices, trace, Output::Text)
 }
 
 fn parse_choices(value: &str) -> Result<VecDeque<NonZeroUsize>> {
@@ -64,7 +90,7 @@ fn execute(
     limits: Limits,
     choices: Option<VecDeque<NonZeroUsize>>,
     trace: bool,
-    capture: Option<render::Options>,
+    output: Output,
 ) -> Result<()> {
     let pac = game.join("pac");
     let mut bundle = pac.join("bn.ypf");
@@ -108,6 +134,7 @@ fn execute(
         script_index: index.as_ref(),
     };
     let dimensions = config
+        .as_ref()
         .map(|c| (i64::from(c.width), i64::from(c.height)))
         .unwrap_or_default();
     let mut host = TextHost {
@@ -121,17 +148,36 @@ fn execute(
         assets: Assets::new(game)?,
         layers: layer::Layers::default(),
         dimensions,
-        capture: capture
-            .map(|options| render::Capture::new(options, dimensions))
-            .transpose()?,
+        display: match output {
+            Output::Text => None,
+            Output::Capture(options) => Some(Display::Capture(Box::new(render::Capture::new(
+                options, dimensions,
+            )?))),
+            #[cfg(windows)]
+            Output::Desktop(options) => Some(Display::Desktop(Box::new(play::Play::new(
+                options,
+                dimensions,
+                config.map_or(b"".as_slice(), |config| config.caption),
+            )?))),
+        },
         steps: 0,
         words: 0,
         commands: [false; 256],
         stubs: BTreeMap::new(),
     };
     let result = program.run(&mut host, limits);
-    if let Some(capture) = host.capture {
-        return capture.finish(result?);
+    if let Some(display) = host.display {
+        return match display {
+            Display::Capture(capture) => capture.finish(result?),
+            #[cfg(windows)]
+            Display::Desktop(play) => {
+                play.finish(host.words);
+                for (name, count) in host.stubs {
+                    writeln!(host.stderr, "stubbed {}: {count}", name.escape_ascii())?;
+                }
+                result.map(|_| ()).map_err(Into::into)
+            }
+        };
     }
     host.stdout.flush()?;
     writeln!(
@@ -155,6 +201,7 @@ fn execute(
         Stop::LineLimit => "line limit",
         Stop::Choice => "choice awaiting input",
         Stop::ClickWait => "click wait",
+        Stop::Closed => "window closed",
     };
     writeln!(host.stderr, "stopped: {reason}")?;
     Ok(())
@@ -171,7 +218,7 @@ struct TextHost<'a, O, E> {
     assets: Assets,
     layers: layer::Layers,
     dimensions: (i64, i64),
-    capture: Option<render::Capture>,
+    display: Option<Display>,
     steps: usize,
     words: usize,
     commands: [bool; 256],
@@ -190,8 +237,12 @@ impl<O, E> TextHost<'_, O, E> {
 
 impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
     fn word(&mut self, _site: Site, text: &[u8]) -> io::Result<()> {
-        if let Some(capture) = &mut self.capture {
-            capture.word();
+        if let Some(display) = &mut self.display {
+            match display {
+                Display::Capture(capture) => capture.word(),
+                #[cfg(windows)]
+                Display::Desktop(_) => self.words += 1,
+            }
             return Ok(());
         }
         let text = SHIFT_JIS
@@ -219,7 +270,7 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
     }
 
     fn choose(&mut self, site: Site, items: &[&[u8]]) -> io::Result<Option<usize>> {
-        if self.capture.is_some() && self.choices.as_ref().is_none_or(VecDeque::is_empty) {
+        if self.display.is_some() && self.choices.as_ref().is_none_or(VecDeque::is_empty) {
             return Ok(None);
         }
         self.stdout.flush()?;
@@ -260,7 +311,7 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
     }
 
     fn title_menu(&mut self, site: Site) -> io::Result<Option<usize>> {
-        if let Some(capture) = &mut self.capture {
+        if let Some(Display::Capture(capture)) = &mut self.display {
             if capture.title_ready() {
                 return Ok(None);
             }
@@ -272,32 +323,72 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
     }
 
     fn title_input_ready(&mut self, clock_ms: i64) -> io::Result<bool> {
-        self.capture
-            .as_mut()
-            .map_or(Ok(true), |capture| capture.title_input_ready(clock_ms))
+        match &mut self.display {
+            Some(Display::Capture(capture)) => capture.title_input_ready(clock_ms),
+            _ => Ok(true),
+        }
     }
 
     fn script_version(&mut self, version: u32) {
-        if let Some(capture) = &mut self.capture {
-            capture.script_version(version);
+        match &mut self.display {
+            Some(Display::Capture(capture)) => capture.script_version(version),
+            #[cfg(windows)]
+            Some(Display::Desktop(play)) => play.script_version(version),
+            None => (),
         }
     }
 
     fn draws(&self) -> bool {
-        self.capture.is_some()
+        self.display.is_some()
     }
 
     fn stop_at_click(&self) -> bool {
-        self.capture
-            .as_ref()
-            .is_some_and(render::Capture::line_ready)
+        matches!(&self.display, Some(Display::Capture(capture)) if capture.line_ready())
+    }
+
+    fn real_time(&self) -> bool {
+        match self.display {
+            #[cfg(windows)]
+            Some(Display::Desktop(_)) => true,
+            _ => false,
+        }
+    }
+
+    fn poll_time(&mut self) -> io::Result<Option<Time>> {
+        match &mut self.display {
+            #[cfg(windows)]
+            Some(Display::Desktop(play)) => play.poll(),
+            _ => Ok(None),
+        }
+    }
+
+    fn next_frame(&mut self) -> io::Result<Option<InputFrame>> {
+        match &mut self.display {
+            #[cfg(windows)]
+            Some(Display::Desktop(play)) => play.next_frame(),
+            _ => Ok(None),
+        }
     }
 
     fn visual(&mut self, site: Site, command: VisualCommand<'_>) -> io::Result<()> {
-        if let Some(capture) = &mut self.capture {
-            capture.visual(site, command, &mut self.assets)?;
+        match &mut self.display {
+            Some(Display::Capture(capture)) => capture.visual(site, command, &mut self.assets),
+            #[cfg(windows)]
+            Some(Display::Desktop(play)) => play.visual(site, &command, &mut self.assets),
+            None => Ok(()),
         }
-        Ok(())
+    }
+
+    fn visual_query(
+        &mut self,
+        _site: Site,
+        _command: VisualCommand<'_>,
+    ) -> io::Result<VisualResult> {
+        match &mut self.display {
+            #[cfg(windows)]
+            Some(Display::Desktop(play)) => play.query(&_command),
+            _ => Err(io::Error::other("no desktop query host")),
+        }
     }
 
     fn asset_size(&mut self, name: &[u8], folder: bool) -> io::Result<Option<u64>> {
@@ -329,9 +420,15 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
     ) -> io::Result<Option<i64>> {
         // The render scene owns layer state. CG, CGACT and CGEND already
         // reached it through `visual`.
-        if let Some(capture) = &self.capture {
+        if let Some(display) = &self.display {
             return match command {
-                LayerOperation::Query(which) => capture.layer_query(id, number, which).map(Some),
+                LayerOperation::Query(which) => match display {
+                    Display::Capture(capture) => capture.layer_query(id, number, which).map(Some),
+                    #[cfg(windows)]
+                    Display::Desktop(play) => {
+                        play.graphics.layer_query(id, number, which).map(Some)
+                    }
+                },
                 LayerOperation::Change(_) | LayerOperation::Remove => Ok(None),
             };
         }

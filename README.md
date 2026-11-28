@@ -12,9 +12,9 @@ a copy of the game you own.
 | Crate | Role |
 |---|---|
 | `yuris-core` | YPF archives, YBN scripts, command tables, VM. Standard library only. |
-| `yuris-cli` | Inspect, unpack, disassemble and run a text preview. |
-
-Host crates for windows, rendering and audio arrive with milestone M3.
+| `yuris-cli` | Inspect, unpack, disassemble, replay scripts and open the desktop preview. |
+| `yuris-host` | Image decoding, layer composition and font rasterization. |
+| `yuris-desktop` | Windows client windows, presentation and input. |
 
 ## YPF archives
 
@@ -62,6 +62,18 @@ A run fails as stuck after 60 million instructions without dialogue or a
 choice; `--idle-limit N` changes that bound.
 `--trace` also writes each executed instruction to stderr.
 [Current VM coverage](docs/formats/vm.md)
+
+## Windows desktop preview
+
+```powershell
+cargo run --release --bin yuris -- play 'game-data-dir'
+```
+
+Open the directory containing `pac/bn.ypf` or `pac/ysbin.ypf`.
+The preview runs the game's title and dialogue scripts with a real clock,
+mouse and keyboard. `--font-substitute requested=installed` overrides the
+installed font selected for a requested face.
+[Desktop graphics coverage](docs/formats/graphics.md#windows-desktop)
 
 ## Headless frames
 

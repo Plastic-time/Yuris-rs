@@ -27,6 +27,17 @@ impl Bitmap {
         }
     }
 
+    fn pixel(&self, (x, y): (i64, i64)) -> Option<[u8; 4]> {
+        let (w, h) = self.size();
+        if !(0..w).contains(&x) || !(0..h).contains(&y) {
+            return None;
+        }
+        Some(match self {
+            Self::Solid { color, .. } => *color,
+            Self::Image(image) => image.get_pixel(x as u32, y as u32).0,
+        })
+    }
+
     pub fn pixels_mut(&mut self) -> io::Result<&mut Pixels> {
         if let Self::Solid {
             size: (width, height),
@@ -251,6 +262,27 @@ impl Scene {
             .sum()
     }
 
+    /// Reads a layer's own pixel at a canvas point, using the same parent
+    /// origins and clipping rectangles as the software compositor.
+    pub fn pixel_at(
+        &self,
+        root: &str,
+        name: &str,
+        number: i64,
+        point: (i64, i64),
+    ) -> Option<[u8; 4]> {
+        let layer = self.get(name, number)?;
+        let relative = name.strip_prefix(root)?.trim_end_matches('/');
+        let mut point = point;
+        for (end, _) in relative.match_indices('/') {
+            let group_id = &name[..root.len() + end + 1];
+            if let Some(group) = self.get(group_id, 0) {
+                point = local_point(group, point)?;
+            }
+        }
+        layer.bitmap.as_ref()?.pixel(local_point(layer, point)?)
+    }
+
     pub fn frame(&self, group: &str, size: (i64, i64), clear: [u8; 4]) -> io::Result<Pixels> {
         let mut out = surface(size.0, size.1, clear)?;
         let clip = Rect::image(&out);
@@ -279,6 +311,17 @@ impl Scene {
         draw_group(&groups, group, &mut out, (0, 0), clip, 128 * 1024 * 1024)?;
         Ok(out)
     }
+}
+
+fn local_point(layer: &Layer, point: (i64, i64)) -> Option<(i64, i64)> {
+    let x = point.0.checked_sub(layer.position.0)?;
+    let y = point.1.checked_sub(layer.position.1)?;
+    if layer.clip.0.is_some_and(|width| !(0..width).contains(&x))
+        || layer.clip.1.is_some_and(|height| !(0..height).contains(&y))
+    {
+        return None;
+    }
+    Some((x, y))
 }
 
 type Groups<'a> = BTreeMap<&'a str, Vec<(&'a str, &'a Layer)>>;
@@ -360,6 +403,23 @@ fn draw_group(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn hit_sample_keeps_transparent_pixels_and_respects_ancestor_geometry() {
+        let mut scene = Scene::default();
+        let parent = scene.get_mut(":/w1/sub/", 0, true).unwrap().unwrap();
+        parent.position = (10, 3);
+        parent.clip.0 = Some(2);
+        let layer = scene.get_mut(":/w1/sub/hit", 13, true).unwrap().unwrap();
+        layer.position = (1, 1);
+        layer.visible = false;
+        layer.bitmap = Some(Bitmap::solid(4, 2, [4, 9, 20, 0]).unwrap());
+        let pixel = |point| scene.pixel_at(":/w1/", ":/w1/sub/hit", 13, point);
+        assert_eq!(pixel((11, 4)), Some([4, 9, 20, 0]));
+        assert_eq!(pixel((10, 4)), None);
+        assert_eq!(pixel((12, 4)), None);
+        assert_eq!(pixel((11, 6)), None);
+    }
 
     #[test]
     fn composites_z_order_visibility_and_group_alpha_after_children() {

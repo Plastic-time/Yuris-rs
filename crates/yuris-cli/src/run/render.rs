@@ -6,11 +6,11 @@ use std::path::{Path, PathBuf};
 use std::time::Instant;
 
 use yuris_core::vm::{Limits, Site, Stop, VisualCommand};
-use yuris_host::{Stacking, save_png};
+use yuris_host::save_png;
 
-use super::{Assets, execute, parse_choices};
+use super::{Assets, Output, execute, parse_choices};
 use crate::Result;
-mod graphics;
+pub(super) mod graphics;
 use graphics::Graphics;
 
 enum Target {
@@ -48,19 +48,7 @@ pub(crate) fn render(game: &Path, options: &[OsString]) -> Result<()> {
                 });
             }
             Some("--out") => out = Some(PathBuf::from(value)),
-            Some("--font-substitute") => {
-                let (requested, installed) = value
-                    .to_str()
-                    .and_then(|s| s.split_once('='))
-                    .filter(|(a, b)| !a.trim().is_empty() && !b.trim().is_empty())
-                    .ok_or("--font-substitute requires requested=installed")?;
-                if substitutes
-                    .insert(requested.to_owned(), installed.to_owned())
-                    .is_some()
-                {
-                    return Err(format!("duplicate substitute for font {requested:?}").into());
-                }
-            }
+            Some("--font-substitute") => add_font_substitute(&mut substitutes, value)?,
             _ => return Err(format!("unknown render option {option:?}").into()),
         }
     }
@@ -75,12 +63,30 @@ pub(crate) fn render(game: &Path, options: &[OsString]) -> Result<()> {
         limits,
         choices,
         false,
-        Some(Options {
+        Output::Capture(Options {
             target,
             out,
             substitutes,
         }),
     )
+}
+
+pub(super) fn add_font_substitute(
+    substitutes: &mut BTreeMap<String, String>,
+    value: &std::ffi::OsStr,
+) -> Result<()> {
+    let (requested, installed) = value
+        .to_str()
+        .and_then(|s| s.split_once('='))
+        .filter(|(a, b)| !a.trim().is_empty() && !b.trim().is_empty())
+        .ok_or("--font-substitute requires requested=installed")?;
+    if substitutes
+        .insert(requested.to_owned(), installed.to_owned())
+        .is_some()
+    {
+        return Err(format!("duplicate substitute for font {requested:?}").into());
+    }
+    Ok(())
 }
 
 pub(super) struct Capture {
@@ -123,14 +129,7 @@ impl Capture {
     }
 
     pub(super) fn script_version(&mut self, version: u32) {
-        self.graphics.version = version;
-        // Equal-Z insertion compares Z only. 247 and 290 insert before the
-        // equal run; 481, 500 and 555 insert after it.
-        self.graphics.scene.stacking = if matches!(version, 247 | 290) {
-            Stacking::NewestBelow
-        } else {
-            Stacking::NewestAbove
-        };
+        self.graphics.script_version(version);
     }
 
     /// The title frame is taken once the layers are unchanged after the game
@@ -193,36 +192,7 @@ impl Capture {
     /// Answers `CGINFO` from the scene. A missing layer reads 0 in every
     /// field, as in the text host.
     pub(super) fn layer_query(&self, name: &[u8], number: i64, which: &[u8]) -> io::Result<i64> {
-        let id = graphics::id(name)?;
-        let (id, alias) = self
-            .graphics
-            .layer_key(&id, (number != 0).then_some(number));
-        let Some(layer) = self.graphics.scene.get(id, alias.unwrap_or_default()) else {
-            return Ok(0);
-        };
-        let size = layer
-            .bitmap
-            .as_ref()
-            .map(|image| image.size())
-            .unwrap_or(self.graphics.size);
-        Ok(match which {
-            b"EXIST" => 1,
-            b"X" => layer.position.0,
-            b"Y" => layer.position.1,
-            b"SX" => layer.clip.0.unwrap_or(size.0),
-            b"SY" => layer.clip.1.unwrap_or(size.1),
-            b"E" => i64::from(layer.visible),
-            b"A" => i64::from(layer.opacity),
-            b"Z" => layer.z,
-            b"LINT" => layer.user_integers[0],
-            b"LINT2" => layer.user_integers[1],
-            _ => {
-                return Err(io::Error::other(format!(
-                    "CGINFO {} is not a layer field the renderer tracks",
-                    which.escape_ascii()
-                )));
-            }
-        })
+        self.graphics.layer_query(name, number, which)
     }
 
     pub(super) fn finish(mut self, stop: Stop) -> Result<()> {

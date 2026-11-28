@@ -12,7 +12,7 @@ use super::Assets;
 const CACHE_BYTES: usize = 48 * 1024 * 1024;
 const SCENE_BYTES: usize = 768 * 1024 * 1024;
 
-pub(super) struct Graphics {
+pub(in crate::run) struct Graphics {
     pub scene: Scene,
     pub size: (i64, i64),
     root: String,
@@ -48,6 +48,42 @@ impl Graphics {
 
     pub fn draw(&self) -> io::Result<Pixels> {
         self.scene.frame(&self.root, self.size, [0, 0, 0, 255])
+    }
+
+    pub fn script_version(&mut self, version: u32) {
+        self.version = version;
+        self.scene.stacking = if matches!(version, 247 | 290) {
+            Stacking::NewestBelow
+        } else {
+            Stacking::NewestAbove
+        };
+    }
+
+    pub fn layer_query(&self, name: &[u8], number: i64, which: &[u8]) -> io::Result<i64> {
+        let id = id(name)?;
+        let (id, alias) = self.layer_key(&id, (number != 0).then_some(number));
+        let Some(layer) = self.scene.get(id, alias.unwrap_or_default()) else {
+            return Ok(0);
+        };
+        let size = layer.bitmap.as_ref().map(Bitmap::size).unwrap_or(self.size);
+        Ok(match which {
+            b"EXIST" => 1,
+            b"X" => layer.position.0,
+            b"Y" => layer.position.1,
+            b"SX" => layer.clip.0.unwrap_or(size.0),
+            b"SY" => layer.clip.1.unwrap_or(size.1),
+            b"E" => i64::from(layer.visible),
+            b"A" => i64::from(layer.opacity),
+            b"Z" => layer.z,
+            b"LINT" => layer.user_integers[0],
+            b"LINT2" => layer.user_integers[1],
+            _ => {
+                return Err(io::Error::other(format!(
+                    "CGINFO {} is not a layer field the renderer tracks",
+                    which.escape_ascii()
+                )));
+            }
+        })
     }
 
     pub fn stub(&mut self, site: Site, name: impl Into<String>) {
@@ -119,7 +155,7 @@ impl Graphics {
         Ok(())
     }
 
-    fn unused(&mut self, site: Site, cmd: &VisualCommand<'_>, used: &[&[u8]]) {
+    pub fn unused(&mut self, site: Site, cmd: &VisualCommand<'_>, used: &[&[u8]]) {
         for item in &cmd.operands {
             if !used.contains(&item.name) {
                 self.stub(
@@ -186,14 +222,20 @@ impl Graphics {
         } else {
             None
         };
-        let bitmap = file
-            .map(|asset| self.find_image(site, asset, assets))
-            .transpose()?;
+        let clip = [b"SX".as_slice(), b"SY"].map(|key| int(cmd, key));
+        let bitmap = match (self.version, file, clip) {
+            // The 247 FILE path can replace its default 1×1 blank with an
+            // explicitly sized surface before CGACT draws into it.
+            (247, Some(b""), [Some(width), Some(height)]) if !name.ends_with('/') => {
+                Some(Bitmap::solid(width, height, [0, 0, 0, 255])?)
+            }
+            (_, Some(asset), _) => Some(self.find_image(site, asset, assets)?),
+            _ => None,
+        };
         let mode = int(cmd, b"MODE").and_then(Blend::from_mode);
         if int(cmd, b"MODE").is_some() && mode.is_none() {
             self.stub(site, "CG MODE outside supported blend modes");
         }
-        let clip = [b"SX".as_slice(), b"SY"].map(|key| int(cmd, key));
         let create =
             file.is_some() || name.ends_with('/') && clip.into_iter().any(|part| part.is_some());
         let mut restack = false;
@@ -569,30 +611,30 @@ impl Graphics {
     }
 }
 
-pub(super) fn decode_text(bytes: &[u8]) -> io::Result<std::borrow::Cow<'_, str>> {
+pub(in crate::run) fn decode_text(bytes: &[u8]) -> io::Result<std::borrow::Cow<'_, str>> {
     SHIFT_JIS
         .decode_without_bom_handling_and_without_replacement(bytes)
         .ok_or_else(|| invalid("invalid Shift-JIS in graphics operand"))
 }
 
-pub(super) fn id(raw: &[u8]) -> io::Result<String> {
+pub(in crate::run) fn id(raw: &[u8]) -> io::Result<String> {
     let decoded = decode_text(raw)?.replace('\\', "/").to_ascii_lowercase();
     Ok(decoded.strip_prefix(":/w0/").unwrap_or(&decoded).to_owned())
 }
 
-fn command_id(cmd: &VisualCommand<'_>) -> io::Result<String> {
+pub(in crate::run) fn command_id(cmd: &VisualCommand<'_>) -> io::Result<String> {
     id(raw(cmd, b"ID").ok_or_else(|| invalid("graphics operation requires ID"))?)
 }
 
-fn number(cmd: &VisualCommand<'_>) -> Option<i64> {
+pub(in crate::run) fn number(cmd: &VisualCommand<'_>) -> Option<i64> {
     int(cmd, b"IDNO").or_else(|| int(cmd, b"NO"))
 }
 
-fn int(cmd: &VisualCommand<'_>, name: &[u8]) -> Option<i64> {
+pub(in crate::run) fn int(cmd: &VisualCommand<'_>, name: &[u8]) -> Option<i64> {
     cmd.operand(name).and_then(|operand| operand.integer())
 }
 
-fn raw<'a>(cmd: &'a VisualCommand<'_>, name: &[u8]) -> Option<&'a [u8]> {
+pub(in crate::run) fn raw<'a>(cmd: &'a VisualCommand<'_>, name: &[u8]) -> Option<&'a [u8]> {
     cmd.operand(name).and_then(|operand| operand.text())
 }
 

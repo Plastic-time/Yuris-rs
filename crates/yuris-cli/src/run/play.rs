@@ -1,0 +1,751 @@
+use std::collections::BTreeMap;
+use std::ffi::OsString;
+use std::io;
+use std::path::Path;
+use std::time::{Duration, Instant};
+
+use yuris_core::vm::{InputFrame, Limits, Site, Time, VisualCommand, VisualResult};
+use yuris_desktop::{FrameClock, Viewport, Window, keyboard, messages, system_time};
+use yuris_host::dimensions;
+
+use super::render::add_font_substitute;
+use super::render::graphics::{Graphics, command_id, decode_text, id, int, number, raw};
+use super::{Assets, Output, execute};
+use crate::Result;
+
+#[derive(Default)]
+pub(super) struct Options {
+    substitutes: BTreeMap<String, String>,
+}
+
+pub(crate) fn play_game(game: &Path, args: &[OsString]) -> Result<()> {
+    let mut options = Options::default();
+    let mut args = args.iter();
+    while let Some(arg) = args.next() {
+        match arg.to_str() {
+            Some("--font-substitute") => add_font_substitute(
+                &mut options.substitutes,
+                args.next()
+                    .ok_or("--font-substitute requires requested=installed")?,
+            )?,
+            _ => return Err(format!("unknown play option {arg:?}").into()),
+        }
+    }
+    execute(
+        game,
+        Limits::default(),
+        None,
+        false,
+        Output::Desktop(options),
+    )
+}
+
+struct View {
+    native: Window,
+    logical: (u32, u32),
+    root: String,
+    caption: Vec<u8>,
+    enabled: bool,
+    z: i64,
+    close_mode: i64,
+    max_mode: i64,
+    min_mode: i64,
+}
+
+impl View {
+    fn open(caption: &[u8], logical: (u32, u32), root: String) -> io::Result<Self> {
+        let native = Window::open(&decode_text(caption)?, logical)?;
+        Ok(Self {
+            native,
+            logical,
+            root,
+            caption: caption.to_vec(),
+            enabled: true,
+            z: 0,
+            close_mode: 1,
+            max_mode: 1,
+            min_mode: 1,
+        })
+    }
+
+    fn viewport(&self) -> io::Result<Option<Viewport>> {
+        Ok(Viewport::fit(self.logical, self.native.client_size()?))
+    }
+
+    fn client_size(&self, command: &VisualCommand<'_>) -> io::Result<()> {
+        let (x, y) = (int(command, b"WSX"), int(command, b"WSY"));
+        if x.is_none() && y.is_none() {
+            return Ok(());
+        }
+        let work = self.native.work_size()?;
+        let (width, height) = (i64::from(self.logical.0), i64::from(self.logical.1));
+        // WSY follows WSX in the engine. Submit the final dimensions in one move.
+        if let Some(y) = y {
+            let y = y.clamp(1, i64::from(work.1));
+            self.native
+                .resize_client(((width * y / height).max(1) as u32, y as u32))?;
+        } else if let Some(x) = x {
+            let x = x.clamp(1, i64::from(work.0));
+            self.native
+                .resize_client((x as u32, (height * x / width).max(1) as u32))?;
+        }
+        Ok(())
+    }
+}
+
+struct Pointer {
+    mode: i64,
+    timeout_ms: i64,
+    respond_to_move: bool,
+    respond_to_click: bool,
+    respond_to_wheel: bool,
+    last_keyboard: Option<i64>,
+}
+
+impl Default for Pointer {
+    fn default() -> Self {
+        Self {
+            mode: 2,
+            timeout_ms: 2500,
+            respond_to_move: true,
+            respond_to_click: true,
+            respond_to_wheel: true,
+            last_keyboard: None,
+        }
+    }
+}
+
+impl Pointer {
+    fn hidden(
+        &mut self,
+        now: i64,
+        moved: bool,
+        clicked: bool,
+        wheel: bool,
+        keyboard: bool,
+    ) -> bool {
+        if keyboard {
+            self.last_keyboard = Some(now);
+        }
+        if (self.respond_to_move && moved)
+            || (self.respond_to_click && clicked)
+            || (self.respond_to_wheel && wheel)
+        {
+            self.last_keyboard = None;
+        }
+        self.mode == 0
+            || self.mode == 1
+                && self
+                    .last_keyboard
+                    .is_some_and(|key_time| now.saturating_sub(key_time) >= self.timeout_ms)
+    }
+}
+
+pub(super) struct Play {
+    pub(super) graphics: Graphics,
+    views: [Option<View>; 4],
+    cursors: [(i64, i64, bool); 4],
+    clock: FrameClock,
+    start: Instant,
+    paused: Duration,
+    frames: u64,
+    dirty: bool,
+    closed: bool,
+    close_requested: bool,
+    run_in_background: bool,
+    accept_keyboard: bool,
+    accept_mouse: bool,
+    pointer: Pointer,
+}
+
+impl Play {
+    pub(super) fn new(options: Options, size: (i64, i64), caption: &[u8]) -> io::Result<Self> {
+        let caption = if caption.is_empty() {
+            b"YU-RIS"
+        } else {
+            caption
+        };
+        let view = View::open(caption, dimensions(size.0, size.1)?, String::new())?;
+        view.native.show(true);
+        let start = Instant::now();
+        Ok(Self {
+            graphics: Graphics::new(size, options.substitutes)?,
+            views: [Some(view), None, None, None],
+            cursors: [(0, 0, false); 4],
+            clock: FrameClock::new(start),
+            start,
+            paused: Duration::ZERO,
+            frames: 0,
+            dirty: true,
+            closed: false,
+            close_requested: false,
+            run_in_background: true,
+            accept_keyboard: true,
+            accept_mouse: true,
+            pointer: Pointer::default(),
+        })
+    }
+
+    pub(super) fn script_version(&mut self, version: u32) {
+        self.graphics.script_version(version);
+    }
+
+    pub(super) fn poll(&mut self) -> io::Result<Option<Time>> {
+        self.pump()?;
+        if !self.run_in_background && !self.active() && !self.close_requested && !self.closed {
+            let paused_at = Instant::now();
+            while !self.active() && !self.close_requested && !self.closed {
+                std::thread::sleep(Duration::from_millis(16));
+                self.pump()?;
+            }
+            self.paused += paused_at.elapsed();
+            self.clock = FrameClock::new(Instant::now());
+        }
+        let elapsed = self.start.elapsed();
+        Ok((!self.closed).then(|| Time {
+            elapsed_ms: milliseconds(elapsed),
+            game_ms: milliseconds(elapsed.saturating_sub(self.paused)),
+            system_ms: system_time(),
+        }))
+    }
+
+    fn active(&self) -> bool {
+        self.views.iter().flatten().any(|view| view.native.active())
+    }
+
+    fn pump(&mut self) -> io::Result<()> {
+        if !messages() {
+            self.closed = true;
+        }
+        for (index, slot) in self.views.iter_mut().enumerate() {
+            let Some(view) = slot.as_ref() else { continue };
+            if !view.native.take_close() {
+                continue;
+            }
+            match view.close_mode {
+                0 => self.close_requested = true,
+                1 => {
+                    if view
+                        .native
+                        .dialog("アプリケーションを終了しますか？", "終了確認", 4)
+                        == 6
+                    {
+                        self.closed = true;
+                    }
+                }
+                2 => self.closed = true,
+                3 if index != 0 => *slot = None,
+                _ => return Err(io::Error::other("invalid WINDOW CLOSEMODE")),
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn next_frame(&mut self) -> io::Result<Option<InputFrame>> {
+        if self.dirty {
+            for view in self
+                .views
+                .iter()
+                .flatten()
+                .filter(|view| view.native.visible())
+            {
+                let frame = self.graphics.scene.frame(
+                    &view.root,
+                    (i64::from(view.logical.0), i64::from(view.logical.1)),
+                    [0, 0, 0, 255],
+                )?;
+                view.native.present(view.logical, frame.as_raw())?;
+            }
+            self.dirty = false;
+        }
+        let now = Instant::now();
+        std::thread::sleep(self.clock.next(now).saturating_duration_since(now));
+        let Some(time) = self.poll()? else {
+            return Ok(None);
+        };
+        let mut keys = [false; 256];
+        let mut key_pressed = None;
+        let mut mouse_pressed = None;
+        let mut moved = false;
+        for (index, slot) in self.views.iter().enumerate() {
+            let Some(view) = slot.as_ref() else {
+                self.cursors[index] = (0, 0, false);
+                continue;
+            };
+            let point = view.native.mouse_position()?;
+            let ((x, y), inside) = view.viewport()?.map_or(((0, 0), false), |viewport| {
+                viewport.point(point, view.logical)
+            });
+            let cursor = (
+                x,
+                y,
+                inside && view.native.visible() && !view.native.minimized(),
+            );
+            let previous = std::mem::replace(&mut self.cursors[index], cursor);
+            let wheel = view.native.take_wheel();
+            let last_key = view.native.take_key();
+            let last_button = view.native.take_button();
+            if view.native.active() {
+                let state = keyboard()?;
+                if self.accept_keyboard {
+                    keys[8..].copy_from_slice(&state[8..]);
+                    key_pressed = last_key;
+                }
+                if self.accept_mouse {
+                    moved = cursor.2 && cursor != previous;
+                    let held = view.native.buttons();
+                    for button in [1usize, 2, 4] {
+                        keys[button] = (inside && state[button]) || (held & button as u8) != 0;
+                    }
+                    keys[5] = wheel > 0;
+                    keys[6] = wheel < 0;
+                    mouse_pressed = last_button.filter(|_| inside);
+                }
+            }
+        }
+        let hide = self.pointer.hidden(
+            time.elapsed_ms,
+            moved,
+            mouse_pressed.is_some(),
+            keys[5] || keys[6],
+            key_pressed.is_some(),
+        );
+        for view in self.views.iter().flatten() {
+            view.native.hide_cursor(hide);
+        }
+        self.frames += 1;
+        let work = self.views[0]
+            .as_ref()
+            .ok_or_else(|| io::Error::other("main WINDOW missing"))?
+            .native
+            .work_size()?;
+        Ok(Some(InputFrame {
+            time,
+            display_size: (i64::from(work.0), i64::from(work.1)),
+            cursors: self.cursors,
+            keys,
+            key_pressed,
+            mouse_pressed,
+            close_requested: std::mem::take(&mut self.close_requested),
+        }))
+    }
+
+    pub(super) fn visual(
+        &mut self,
+        site: Site,
+        command: &VisualCommand<'_>,
+        assets: &mut Assets,
+    ) -> io::Result<()> {
+        match command.name {
+            b"WINDOW" => self.window(site, command),
+            b"WINDOWEND" => {
+                if window_index(command)? == 0 {
+                    return Err(io::Error::other("WINDOWEND cannot hide the main window"));
+                }
+                if let Some(view) = &self.views[window_index(command)?] {
+                    view.native.show(false);
+                }
+                Ok(())
+            }
+            b"INPUT" => {
+                self.accept_keyboard = flag(command, b"KEY").unwrap_or(self.accept_keyboard);
+                self.accept_mouse = flag(command, b"MOUSE").unwrap_or(self.accept_mouse);
+                let used: &[&[u8]] = if flag(command, b"PAD").unwrap_or(false) {
+                    &[b"KEY", b"MOUSE"]
+                } else {
+                    &[b"KEY", b"MOUSE", b"PAD"]
+                };
+                self.graphics.unused(site, command, used);
+                Ok(())
+            }
+            b"MOUSE" => self.mouse(site, command),
+            b"SYSTEM" => {
+                self.graphics.size = (
+                    int(command, b"SX").unwrap_or(self.graphics.size.0),
+                    int(command, b"SY").unwrap_or(self.graphics.size.1),
+                );
+                dimensions(self.graphics.size.0, self.graphics.size.1)?;
+                if self.views[0]
+                    .as_ref()
+                    .is_some_and(|view| view.native.active())
+                {
+                    self.run_in_background =
+                        flag(command, b"BACKGROUNDEXEC").unwrap_or(self.run_in_background);
+                }
+                if let Some(allow) = flag(command, b"SCREENSAVER") {
+                    for view in self.views.iter().flatten() {
+                        view.native.allow_screensaver(allow);
+                    }
+                }
+                self.graphics.unused(
+                    site,
+                    command,
+                    &[b"SX", b"SY", b"BACKGROUNDEXEC", b"SCREENSAVER"],
+                );
+                Ok(())
+            }
+            _ => {
+                self.dirty |= matches!(command.name, b"CG" | b"CGACT" | b"CGEND");
+                self.graphics.command(site, command, assets)
+            }
+        }
+    }
+
+    fn mouse(&mut self, site: Site, command: &VisualCommand<'_>) -> io::Result<()> {
+        if let Some(mode) = int(command, b"MODE") {
+            if !(0..=2).contains(&mode) {
+                return Err(io::Error::other("MOUSE MODE must be 0 through 2"));
+            }
+            self.pointer.mode = mode;
+        }
+        if let Some(timeout) = int(command, b"TIME") {
+            self.pointer.timeout_ms = timeout.max(0);
+        }
+        if let Some(enabled) = flag(command, b"MOVE") {
+            self.pointer.respond_to_move = enabled;
+        }
+        if let Some(enabled) = flag(command, b"CLICK") {
+            self.pointer.respond_to_click = enabled;
+        }
+        if let Some(enabled) = flag(command, b"WHEEL") {
+            self.pointer.respond_to_wheel = enabled;
+        }
+        if let Some(shape) = int(command, b"CURSOR") {
+            let shape = usize::try_from(shape).map_err(io::Error::other)?;
+            for view in self.views.iter().flatten() {
+                view.native.set_cursor_shape(shape)?;
+            }
+        }
+        if int(command, b"X").is_some() || int(command, b"Y").is_some() {
+            let view = self.views[0]
+                .as_ref()
+                .ok_or_else(|| io::Error::other("MOUSE requires a main window"))?;
+            if view.native.active()
+                && let Some(port) = view.viewport()?
+            {
+                let (x, y, _) = self.cursors[0];
+                let at = (
+                    int(command, b"X").unwrap_or(x),
+                    int(command, b"Y").unwrap_or(y),
+                );
+                view.native
+                    .set_mouse_position(port.client_point(at, view.logical))?;
+            }
+        }
+        self.graphics.unused(
+            site,
+            command,
+            &[
+                b"MODE", b"TIME", b"CLICK", b"WHEEL", b"MOVE", b"CURSOR", b"X", b"Y",
+            ],
+        );
+        Ok(())
+    }
+
+    fn window(&mut self, site: Site, command: &VisualCommand<'_>) -> io::Result<()> {
+        let index = window_index(command)?;
+        let caption = raw(command, b"CAPTION");
+        if self.views[index].is_none() {
+            let caption = caption
+                .ok_or_else(|| io::Error::other("opening a secondary WINDOW needs CAPTION"))?;
+            let logical = dimensions(
+                int(command, b"SX").unwrap_or(128),
+                int(command, b"SY").unwrap_or(128),
+            )?;
+            self.views[index] = Some(View::open(caption, logical, format!(":/w{index}/"))?);
+            self.dirty = true;
+        }
+        let (before, selected) = self.views.split_at_mut(index);
+        let view = selected[0]
+            .as_mut()
+            .ok_or_else(|| io::Error::other("WINDOW does not exist"))?;
+        let main = before
+            .first()
+            .and_then(Option::as_ref)
+            .map(|view| &view.native);
+        let was_visible = view.native.visible();
+
+        if let Some(caption) = caption.filter(|&caption| caption != view.caption) {
+            view.native.set_caption(&decode_text(caption)?)?;
+            view.caption = caption.to_vec();
+        }
+        if let Some(root) = raw(command, b"CGID") {
+            let mut root = id(root)?;
+            if !root.is_empty() && !root.ends_with('/') {
+                root.push('/');
+            }
+            self.dirty |= view.root != root;
+            view.root = root;
+        }
+        let logical = dimensions(
+            int(command, b"SX").unwrap_or(i64::from(view.logical.0)),
+            int(command, b"SY").unwrap_or(i64::from(view.logical.1)),
+        )?;
+        self.dirty |= view.logical != logical;
+        view.logical = logical;
+        view.client_size(command)?;
+        if int(command, b"X").is_some() || int(command, b"Y").is_some() {
+            let (x, y) = view.native.position()?;
+            view.native
+                .move_to((coordinate(command, b"X", x)?, coordinate(command, b"Y", y)?))?;
+        }
+        if let Some(order) = int(command, b"Z").filter(|&order| order != view.z) {
+            view.native.set_order(order, main)?;
+            view.z = order;
+        }
+        if let Some(mode) = int(command, b"CLOSEMODE") {
+            if !(0..=3).contains(&mode) || (mode == 3 && index == 0) {
+                return Err(io::Error::other("invalid WINDOW CLOSEMODE for this window"));
+            }
+            view.close_mode = mode;
+        }
+        view.max_mode = int(command, b"MAXMODE").unwrap_or(view.max_mode);
+        view.min_mode = int(command, b"MINMODE").unwrap_or(view.min_mode);
+        if let Some(enabled) = flag(command, b"RESIZE") {
+            view.native.set_resizable(enabled)?;
+        }
+        if let Some(enabled) = flag(command, b"FULLSCREENBUTTON") {
+            view.native.set_maximize_button(enabled)?;
+        }
+        if let Some(count) = int(command, b"FLASH") {
+            let count = u32::try_from(count).map_err(io::Error::other)?;
+            let interval =
+                u32::try_from(int(command, b"FLASHTIME").unwrap_or(0)).map_err(io::Error::other)?;
+            view.native.flash(count, interval);
+        }
+        if let Some(enabled) = int(command, b"FULLSCREEN") {
+            if !(0..=1).contains(&enabled) {
+                return Err(io::Error::other("WINDOW FULLSCREEN must be 0 or 1"));
+            }
+            view.native.set_fullscreen(enabled == 1)?;
+        }
+        if command.operand(b"MAXIMIZE").is_some() && !view.native.fullscreen() && view.max_mode != 0
+        {
+            view.native.toggle_maximize();
+        }
+        if let Some(enabled) = flag(command, b"MINIMIZE") {
+            view.native.minimize(enabled);
+        }
+        if let Some(enabled) = flag(command, b"E") {
+            view.enabled = enabled;
+            view.native.show(enabled);
+        } else if caption.is_some() && view.enabled && !view.native.visible() {
+            view.native.show(true);
+        }
+        if flag(command, b"ACTIVE") == Some(true) {
+            view.native.activate();
+        }
+        self.dirty |= !was_visible && view.native.visible();
+        self.graphics.unused(
+            site,
+            command,
+            &[
+                b"NO",
+                b"CAPTION",
+                b"E",
+                b"X",
+                b"Y",
+                b"Z",
+                b"SX",
+                b"SY",
+                b"WSX",
+                b"WSY",
+                b"CGID",
+                b"ACTIVE",
+                b"RESIZE",
+                b"FULLSCREEN",
+                b"MINIMIZE",
+                b"MAXIMIZE",
+                b"MAXMODE",
+                b"MINMODE",
+                b"CLOSEMODE",
+                b"FULLSCREENBUTTON",
+                b"FLASH",
+                b"FLASHTIME",
+            ],
+        );
+        Ok(())
+    }
+
+    pub(super) fn query(&self, command: &VisualCommand<'_>) -> io::Result<VisualResult> {
+        match command.name {
+            b"WINDOWINFO" => self.window_info(command),
+            b"CGINFO" => self.hit(command),
+            b"DIALOG" => self.dialog(command),
+            _ => Err(io::Error::other("unknown desktop query")),
+        }
+    }
+
+    fn window_info(&self, command: &VisualCommand<'_>) -> io::Result<VisualResult> {
+        let view = self.views[window_index(command)?].as_ref();
+        let fields: Vec<_> = command
+            .operands
+            .iter()
+            .filter(|operand| !matches!(operand.name, b"NO" | b"LET"))
+            .collect();
+        let [field] = fields.as_slice() else {
+            return Err(io::Error::other(
+                "WINDOWINFO requires exactly one query field",
+            ));
+        };
+        if field.name == b"CAPTION" {
+            return Ok(VisualResult::Text(
+                view.map_or_else(Vec::new, |view| view.caption.clone()),
+            ));
+        }
+        let Some(view) = view else {
+            return Ok(VisualResult::Integer(0));
+        };
+        let number = match field.name {
+            b"EXIST" => 1,
+            b"E" => i64::from(view.enabled),
+            b"ACTIVE" => i64::from(view.native.active()),
+            b"X" => i64::from(view.native.position()?.0),
+            b"Y" => i64::from(view.native.position()?.1),
+            b"Z" => view.z,
+            b"SX" => i64::from(view.logical.0),
+            b"SY" => i64::from(view.logical.1),
+            b"WSX" => i64::from(view.native.client_size()?.0),
+            b"WSY" => i64::from(view.native.client_size()?.1),
+            b"DISPLAYNO" => view.native.display_number()?,
+            b"FULLSCREEN" => i64::from(view.native.fullscreen()),
+            b"FULLSCREEN2" => i64::from(view.native.maximized()),
+            b"MINIMIZE" => i64::from(view.native.minimized()),
+            b"MAXMODE" => view.max_mode,
+            b"MINMODE" => view.min_mode,
+            b"CLOSEMODE" => view.close_mode,
+            _ => {
+                return Err(io::Error::other(format!(
+                    "unsupported WINDOWINFO {}",
+                    field.name.escape_ascii()
+                )));
+            }
+        };
+        Ok(VisualResult::Integer(number))
+    }
+
+    fn hit(&self, command: &VisualCommand<'_>) -> io::Result<VisualResult> {
+        let id = command_id(command)?;
+        let (name, number) = self.graphics.layer_key(&id, number(command));
+        let selected = self
+            .views
+            .iter()
+            .enumerate()
+            .filter_map(|(index, view)| Some((index, view.as_ref()?)))
+            .filter(|(_, view)| name.starts_with(&view.root))
+            .max_by_key(|(index, view)| (view.root.len(), std::cmp::Reverse(*index)));
+        let pixel = selected.and_then(|(index, view)| {
+            let (x, y, inside) = self.cursors[index];
+            let (set_x, set_y) = (int(command, b"SET"), int(command, b"SET2"));
+            if !inside && (set_x.is_none() || set_y.is_none()) {
+                return None;
+            }
+            self.graphics.scene.pixel_at(
+                &view.root,
+                name,
+                number.unwrap_or_default(),
+                (set_x.unwrap_or(x), set_y.unwrap_or(y)),
+            )
+        });
+        let value = pixel.map_or(-1, |[r, g, b, a]| {
+            if command.operand(b"ONMOUSE2").is_some() {
+                i64::from(a)
+            } else {
+                i64::from(u32::from_be_bytes([0, r, g, b]))
+            }
+        });
+        Ok(VisualResult::Integer(value))
+    }
+
+    fn dialog(&self, command: &VisualCommand<'_>) -> io::Result<VisualResult> {
+        let view = self.views[0]
+            .as_ref()
+            .ok_or_else(|| io::Error::other("DIALOG requires a main window"))?;
+        let text = decode_text(raw(command, b"STR").unwrap_or_default())?;
+        let caption = decode_text(raw(command, b"CAPTION").unwrap_or(&view.caption))?;
+        let buttons = [
+            (b"YESNOCANCEL".as_slice(), 3),
+            (b"YESNO", 4),
+            (b"OKCANCEL", 1),
+        ]
+        .into_iter()
+        .find(|(name, _)| flag(command, name) == Some(true))
+        .map_or(0, |(_, buttons)| buttons);
+        if flag(command, b"INPUT") == Some(true) || command.operand(b"LETSTR").is_some() {
+            return Err(io::Error::other("DIALOG text entry is unsupported"));
+        }
+        let default = int(command, b"DEFBUTTON").unwrap_or(1);
+        let last = match buttons {
+            3 => 3,
+            1 | 4 => 2,
+            _ => 1,
+        };
+        let flags = buttons | ((default.clamp(1, last) as u32 - 1) << 8);
+        let result = match view.native.dialog(&text, &caption, flags) {
+            1 | 6 => 1,
+            7 => 2,
+            2 if buttons == 3 => 3,
+            2 => 2,
+            _ => return Err(io::Error::last_os_error()),
+        };
+        Ok(VisualResult::Integer(result))
+    }
+
+    pub(super) fn finish(self, words: usize) {
+        eprintln!(
+            "desktop: {} input rounds, {words} dialogue records, {} ms",
+            self.frames,
+            self.start.elapsed().as_millis()
+        );
+        for (requested, resolved, source) in self.graphics.resolved_faces {
+            eprintln!("font {requested:?} resolved to {resolved:?} ({source})");
+        }
+        for (name, (site, count)) in self.graphics.stubs {
+            eprintln!("stubbed {name}: {count} (first at {site})");
+        }
+    }
+}
+
+fn window_index(command: &VisualCommand<'_>) -> io::Result<usize> {
+    let index = int(command, b"NO").unwrap_or_default();
+    if !(0..4).contains(&index) {
+        return Err(io::Error::other("window NO must be 0 through 3"));
+    }
+    Ok(index as usize)
+}
+
+fn flag(command: &VisualCommand<'_>, name: &[u8]) -> Option<bool> {
+    int(command, name).map(|value| value != 0)
+}
+
+fn coordinate(command: &VisualCommand<'_>, name: &[u8], current: i32) -> io::Result<i32> {
+    i32::try_from(int(command, name).unwrap_or(i64::from(current))).map_err(io::Error::other)
+}
+
+fn milliseconds(duration: Duration) -> i64 {
+    duration.as_millis().min(i64::MAX as u128) as i64
+}
+
+#[cfg(test)]
+mod tests {
+    use super::Pointer;
+
+    #[test]
+    fn cursor_timeout_uses_keyboard_and_only_enabled_mouse_activity() {
+        let mut pointer = Pointer {
+            mode: 1,
+            timeout_ms: 25,
+            respond_to_click: false,
+            ..Pointer::default()
+        };
+        assert!(!pointer.hidden(100, false, false, false, false));
+        assert!(!pointer.hidden(200, false, false, false, true));
+        assert!(!pointer.hidden(224, false, false, false, false));
+        assert!(pointer.hidden(225, false, true, false, false));
+        assert!(!pointer.hidden(226, false, false, true, false));
+        pointer.mode = 0;
+        assert!(pointer.hidden(227, true, false, false, false));
+        pointer.mode = 2;
+        assert!(!pointer.hidden(228, false, false, false, true));
+    }
+}
