@@ -88,7 +88,9 @@ impl ScriptHeader {
     /// Recover the build's XOR key from a zero first resource offset.
     /// The key must also make the instruction argument counts add up to the
     /// descriptor count. The caller can supply a key directly for files
-    /// without that invariant.
+    /// without that invariant. Inline (247 and 290) scripts always give
+    /// `None` here: their key needs the command table, so `Script::read`
+    /// recovers it.
     pub fn derive_key(bytes: &[u8]) -> Result<Option<u32>, Error> {
         let header = Self::read(bytes)?;
         header.split_key(bytes)
@@ -188,6 +190,10 @@ impl Argument {
         let assignment = reader.u8()?;
         let (size, offset) = match (header.layout, command) {
             (ScriptLayout::Inline { return_word }, b"RETURNCODE") => {
+                // The record has no resource offset, so it cannot hold a value.
+                if value_type != 0 {
+                    return Err(invalid("inline RETURNCODE argument has a value type"));
+                }
                 (if return_word { reader.u32()? } else { 0 }, 0)
             }
             _ => (reader.u32()?, reader.u32()?),
@@ -330,6 +336,27 @@ impl Script {
             });
         }
         descriptors.finish()?;
+        if header.is_inline() {
+            // Inline targets are byte addresses, so check they start a record.
+            for instruction in &instructions {
+                for argument in &arguments[instruction.arguments.clone()] {
+                    let Some(target) = argument.branch_target() else {
+                        continue;
+                    };
+                    let address = HEADER_SIZE as u64 + u64::from(target);
+                    if target != header.instruction_bytes
+                        && instructions
+                            .binary_search_by_key(&address, |other| other.offset)
+                            .is_err()
+                    {
+                        return Err(Error::Invalid {
+                            offset: instruction.offset as usize,
+                            reason: "branch target is not an instruction start",
+                        });
+                    }
+                }
+            }
+        }
         Ok(Self {
             header,
             key,

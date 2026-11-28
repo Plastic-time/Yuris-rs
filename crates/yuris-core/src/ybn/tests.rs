@@ -47,6 +47,41 @@ fn inline_code(version: u32, code: &[u8], resources: &[u8], key: u32) -> Vec<u8>
 }
 
 #[test]
+fn rejects_inline_branches_into_a_record_and_typed_inline_return_codes() {
+    let commands_data = commands();
+    let commands = Commands::read(&commands_data).unwrap();
+    for version in [247, 290] {
+        let script = |target: u32, return_type: u8| {
+            let mut code = vec![0, 1, 7, 0, 0, 0];
+            code.extend(descriptor(0, 0, 0, 3, 0));
+            code.extend([2, 1, 8, 0, 0, 0]);
+            code.extend(descriptor(1, 0, 0, target, 3));
+            code.extend([4, 1, 9, 0, 0, 0, 5, 0, return_type, 0]);
+            if version == 290 {
+                code.extend(17u32.to_le_bytes());
+            }
+            code.extend([3, 0, 11, 0, 0, 0]);
+            let end = code.len() as u32;
+            (inline_code(version, &code, b"abc", 0x4321_abcd), end)
+        };
+        let (_, end) = script(0, 0);
+        for target in [18, 36, end - 6, end] {
+            assert!(Script::read(script(target, 0).0, &commands, None).is_ok());
+        }
+        for target in [7, 37, end - 1] {
+            assert!(matches!(
+                Script::read(script(target, 0).0, &commands, None),
+                Err(Error::Invalid { offset: 50, .. })
+            ));
+        }
+        assert!(matches!(
+            Script::read(script(36, 1).0, &commands, None),
+            Err(Error::Invalid { .. })
+        ));
+    }
+}
+
+#[test]
 fn reads_interleaved_scripts_with_versioned_return_descriptors_and_byte_addresses() {
     let commands_data = commands();
     let commands = Commands::read(&commands_data).unwrap();
