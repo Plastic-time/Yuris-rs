@@ -52,6 +52,7 @@ impl Bitmap {
         for (x, y, target) in self.pixels_mut()?.enumerate_pixels_mut() {
             target[3] = mask.pixel((i64::from(x), i64::from(y))).unwrap()[2];
         }
+        self.mark_alpha();
         Ok(())
     }
 
@@ -121,6 +122,7 @@ impl Bitmap {
                 target.put_pixel(x as u32, y as u32, Pixel(result));
             }
         }
+        self.mark_alpha();
         Ok(())
     }
 }
@@ -138,7 +140,7 @@ pub(crate) fn draw_transition(
     let bounds = Rect::new(origin.0, origin.1, width, height).intersect(clip);
     let weights = table(layer.transition.progress, layer.transition.precision)
         .map(|weight| (weight * i32::from(layer.opacity)) >> 8);
-    let transparent = source.has_transparency();
+    let transparent = source.has_alpha();
     for y in bounds.top..bounds.bottom {
         for x in bounds.left..bounds.right {
             let point = (x - origin.0, y - origin.1);
@@ -453,6 +455,27 @@ mod tests {
         assert_eq!(draw(&scene), [0, 0, 0, 255]);
         scene.get_mut("group/", 0, false).unwrap().unwrap().position = (0, 0);
         assert_eq!(draw(&scene), [240, 8, 4, 255]);
+    }
+
+    #[test]
+    fn mid_marks_opaque_pixels_for_native_alpha_interpolation() {
+        let mut scene = Scene::default();
+        let mask = Bitmap::solid(1, 1, [0, 0, 255, 255]).unwrap();
+        let mask_layer = scene.get_mut("mask", 0, true).unwrap().unwrap();
+        mask_layer.visible = false;
+        mask_layer.bitmap = Some(mask.clone());
+        let image = scene.get_mut("image", 0, true).unwrap().unwrap();
+        let mut bitmap = Bitmap::solid(1, 1, [255; 4]).unwrap();
+        bitmap.replace_alpha(&mask).unwrap();
+        image.bitmap = Some(bitmap);
+        image.transition = Transition {
+            mask: Some(("mask".to_owned(), 0)),
+            progress: 128,
+            precision: 256,
+            ..Transition::default()
+        };
+        let out = scene.frame("", (1, 1), [0, 0, 0, 255]).unwrap();
+        assert_eq!(out.get_pixel(0, 0).0, [254, 254, 254, 255]);
     }
 
     #[test]

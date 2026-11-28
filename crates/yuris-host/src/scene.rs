@@ -9,7 +9,7 @@ use crate::{Blend, Pixel, Pixels, Rect, blit, crop, dimensions, resize, surface}
 #[derive(Clone)]
 pub enum Bitmap {
     Solid { size: (i64, i64), color: [u8; 4] },
-    Image(Arc<Pixels>),
+    Image { pixels: Arc<Pixels>, alpha: bool },
 }
 
 impl Bitmap {
@@ -24,7 +24,7 @@ impl Bitmap {
     pub fn size(&self) -> (i64, i64) {
         match self {
             Self::Solid { size, .. } => *size,
-            Self::Image(image) => (image.width().into(), image.height().into()),
+            Self::Image { pixels, .. } => (pixels.width().into(), pixels.height().into()),
         }
     }
 
@@ -35,14 +35,20 @@ impl Bitmap {
         }
         Some(match self {
             Self::Solid { color, .. } => *color,
-            Self::Image(image) => image.get_pixel(x as u32, y as u32).0,
+            Self::Image { pixels, .. } => pixels.get_pixel(x as u32, y as u32).0,
         })
     }
 
-    pub(crate) fn has_transparency(&self) -> bool {
+    pub(crate) fn has_alpha(&self) -> bool {
         match self {
             Self::Solid { color, .. } => color[3] != 255,
-            Self::Image(image) => image.pixels().any(|pixel| pixel[3] != 255),
+            Self::Image { pixels, alpha } => *alpha || pixels.pixels().any(|pixel| pixel[3] != 255),
+        }
+    }
+
+    pub(crate) fn mark_alpha(&mut self) {
+        if let Self::Image { alpha, .. } = self {
+            *alpha = true;
         }
     }
 
@@ -52,10 +58,10 @@ impl Bitmap {
             color,
         } = self
         {
-            *self = Self::Image(Arc::new(surface(*width, *height, *color)?));
+            *self = surface(*width, *height, *color)?.into();
         }
         match self {
-            Self::Image(image) => Ok(Arc::make_mut(image)),
+            Self::Image { pixels, .. } => Ok(Arc::make_mut(pixels)),
             Self::Solid { .. } => unreachable!(),
         }
     }
@@ -66,7 +72,12 @@ impl Bitmap {
         }
         match self {
             Self::Solid { color, .. } => Self::solid(width, height, *color),
-            Self::Image(image) => resize(image, width, height, smooth).map(Self::from),
+            Self::Image { pixels, alpha } => {
+                resize(pixels, width, height, smooth).map(|pixels| Self::Image {
+                    pixels: Arc::new(pixels),
+                    alpha: *alpha,
+                })
+            }
         }
     }
 
@@ -84,7 +95,12 @@ impl Bitmap {
             return Self::solid(w, h, *color);
         }
         match self {
-            Self::Image(image) => crop(image, rect.left, rect.top, w, h).map(Self::from),
+            Self::Image { pixels, alpha } => {
+                crop(pixels, rect.left, rect.top, w, h).map(|pixels| Self::Image {
+                    pixels: Arc::new(pixels),
+                    alpha: *alpha,
+                })
+            }
             Self::Solid { .. } => {
                 let mut image = surface(w, h, [0; 4])?;
                 let clip = Rect::image(&image);
@@ -109,7 +125,7 @@ impl Bitmap {
         blend: Blend,
     ) {
         match self {
-            Self::Image(image) => blit(target, image, position, clip, opacity, blend),
+            Self::Image { pixels, .. } => blit(target, pixels, position, clip, opacity, blend),
             Self::Solid { size, color } => {
                 if color[3] == 0 || opacity == 0 {
                     return;
@@ -134,7 +150,10 @@ impl Bitmap {
 
 impl From<Pixels> for Bitmap {
     fn from(pixels: Pixels) -> Self {
-        Self::Image(Arc::new(pixels))
+        Self::Image {
+            pixels: Arc::new(pixels),
+            alpha: false,
+        }
     }
 }
 
@@ -264,7 +283,7 @@ impl Scene {
         self.layers
             .values()
             .filter_map(|layer| match &layer.bitmap {
-                Some(Bitmap::Image(image)) if seen.insert(Arc::as_ptr(image)) => {
+                Some(Bitmap::Image { pixels: image, .. }) if seen.insert(Arc::as_ptr(image)) => {
                     Some(image.as_raw().len())
                 }
                 _ => None,

@@ -311,7 +311,7 @@ impl Graphics {
         if restack {
             self.scene.restack(name, number);
         }
-        if file.is_some() {
+        if file.is_some() || mask.is_some() {
             self.budget()?;
         }
         Ok(())
