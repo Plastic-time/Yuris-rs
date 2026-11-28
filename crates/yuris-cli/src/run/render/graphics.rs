@@ -255,6 +255,17 @@ impl Graphics {
         if !matches!(texture, 0 | 1) {
             return Err(invalid("CG TEX expects 0 or 1"));
         }
+        if !matches!(self.version, 481 | 555) {
+            for (ignored, name) in [
+                (texture == 1, "CG TEX"),
+                (texture_target.is_some(), "CG FID"),
+                (int(cmd, b"F").is_some_and(|value| value != 0), "CG F"),
+            ] {
+                if ignored {
+                    self.stub(site, name);
+                }
+            }
+        }
         let mode = int(cmd, b"MODE").and_then(Blend::from_mode);
         if int(cmd, b"MODE").is_some() && mode.is_none() {
             self.stub(site, "CG MODE outside supported blend modes");

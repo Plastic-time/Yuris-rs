@@ -1570,8 +1570,17 @@ fn render_refuses_a_line_target_that_never_reaches_a_click_wait() {
 fn render_lists_text_and_window_operands_it_does_not_draw() {
     let folder = Temp::new();
     let table =
-        b"WORD\0\x01\0\x03\0TEXT\0\x01SPEED\0\0\0WINDOW\0\x02NO\0\0\0MOVE\0\0\0END\0\0SOUND\0\0";
-    let code = [[1, 1], [2, 1], [2, 1], [4, 0], [4, 0], [0, 1], [3, 0]];
+        b"WORD\0\x01\0\x03\0TEXT\0\x01SPEED\0\0\0WINDOW\0\x02NO\0\0\0MOVE\0\0\0END\0\0SOUND\0\0CG\0\x04ID\0\x01\0TEX\0\0\0FID\0\x01\0F\0\0\0";
+    let code = [
+        [1, 1],
+        [2, 1],
+        [2, 1],
+        [4, 0],
+        [4, 0],
+        [5, 4],
+        [0, 1],
+        [3, 0],
+    ];
     let mut data = Vec::new();
     let mut args = Vec::new();
     let mut operand = |id, kind, value: &[u8]| {
@@ -1581,9 +1590,13 @@ fn render_lists_text_and_window_operands_it_does_not_draw() {
     operand(0, 1, b"B\x01\0\x01");
     operand(1, 1, b"B\x01\0\x01");
     operand(0, 1, b"B\x01\0\x01");
+    operand(0, 3, b"M\x03\0\"m\"");
+    operand(1, 1, b"B\x01\0\x01");
+    operand(2, 3, b"M\x03\0\"n\"");
+    operand(3, 1, b"B\x01\0\x05");
     operand(0, 0, b"a");
     let (script, _) = inline_script(247, &code, args, &data);
-    let mut members = bundle(247, 5, table, &[("SYSTEM_START", 0)], &[0, 0], script);
+    let mut members = bundle(247, 6, table, &[("SYSTEM_START", 0)], &[0, 0], script);
     members.push(("yscfg.ybn", config_247()));
     let pac = folder.0.join("pac");
     fs::create_dir(&pac).unwrap();
@@ -1601,6 +1614,9 @@ fn render_lists_text_and_window_operands_it_does_not_draw() {
         "stubbed WINDOW MOVE: 1",
         "stubbed WINDOW NO other than 0: 1",
         "stubbed SOUND: 2",
+        "stubbed CG TEX: 1",
+        "stubbed CG FID: 1",
+        "stubbed CG F: 1",
     ] {
         assert!(stderr.contains(stub), "{stub}\n{stderr}");
     }
