@@ -19,7 +19,11 @@ pub(crate) struct RegisterLayout {
     pub(crate) loop_counter: u16,
     pub(crate) parameters: u16,
     pub(crate) returns: u16,
+    pub(crate) task_parameters: Option<u16>,
     pub(crate) characters: u16,
+    pub(crate) directx: Option<u16>,
+    pub(crate) file_text: Option<u16>,
+    pub(crate) left_button: u16,
     pub(crate) slots: usize,
 }
 
@@ -27,7 +31,11 @@ const EARLY_REGISTERS: RegisterLayout = RegisterLayout {
     loop_counter: 32,
     parameters: 34,
     returns: 38,
+    task_parameters: None,
     characters: 62,
+    directx: Some(52),
+    file_text: None,
+    left_button: 80,
     slots: 8,
 };
 
@@ -41,7 +49,11 @@ const MODERN: Profile = Profile {
         loop_counter: 48,
         parameters: 53,
         returns: 60,
+        task_parameters: Some(50),
         characters: 127,
+        directx: Some(114),
+        file_text: None,
+        left_button: 147,
         slots: 16,
     },
 };
@@ -63,17 +75,27 @@ pub(super) fn for_version(version: u32) -> Option<Profile> {
             caption_offset: 64,
             registers: RegisterLayout {
                 characters: 64,
+                directx: Some(54),
                 ..EARLY_REGISTERS
             },
             ..EARLY
         },
-        481 | 555 => MODERN,
+        481 => MODERN,
+        555 => Profile {
+            registers: RegisterLayout {
+                file_text: Some(52),
+                ..MODERN.registers
+            },
+            ..MODERN
+        },
         500 => Profile {
             variable_extension: false,
             script_index_text_count: false,
             caption_offset: 64,
             registers: RegisterLayout {
                 characters: 75,
+                directx: Some(62),
+                left_button: 95,
                 slots: 10,
                 ..EARLY_REGISTERS
             },

@@ -1,27 +1,43 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::ffi::OsString;
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufRead, BufWriter, Write};
 use std::num::NonZeroUsize;
 use std::path::Path;
 
 use encoding_rs::SHIFT_JIS;
-use yuris_core::vm::{Effect, Host, PreviewCall, Program, Site};
+use yuris_core::vm::{Effect, Host, LayerOperation, Program, Site};
 use yuris_core::ybn::{
-    Argument, ArgumentKind, Command, Commands, Labels, Script, ScriptIndex, Variables,
+    Argument, ArgumentKind, Command, Commands, Config, Labels, Script, ScriptIndex, Variables,
 };
 
 use crate::Result;
-use crate::ybn::source::{COMMANDS, INDEX, LABELS, Source, VARIABLES, script_id};
-
-const DEFAULT_LINES: NonZeroUsize = NonZeroUsize::new(20).unwrap();
+use crate::ybn::source::{COMMANDS, CONFIG, INDEX, LABELS, Source, VARIABLES, script_id};
+mod assets;
+mod layer;
+mod product;
+use assets::Assets;
 
 pub(crate) fn preview(game: &Path, options: &[OsString]) -> Result<()> {
-    let mut max_lines = DEFAULT_LINES;
+    let mut max_lines = NonZeroUsize::MAX;
     let mut trace = false;
+    let mut choices = None;
     let mut options = options.iter();
     while let Some(option) = options.next() {
         match option.to_str() {
             Some("--trace") => trace = true,
+            Some("--choices") => {
+                let value = options
+                    .next()
+                    .and_then(|value| value.to_str())
+                    .ok_or("--choices requires comma-separated positive integers")?;
+                choices = Some(
+                    value
+                        .split(',')
+                        .map(str::parse)
+                        .collect::<std::result::Result<_, _>>()
+                        .map_err(|_| "--choices requires comma-separated positive integers")?,
+                );
+            }
             Some("--max-lines") => {
                 max_lines = options
                     .next()
@@ -32,9 +48,14 @@ pub(crate) fn preview(game: &Path, options: &[OsString]) -> Result<()> {
         }
     }
 
-    let mut source = Source::open(&game.join("pac").join("bn.ypf"))?;
+    let pac = game.join("pac");
+    let mut bundle = pac.join("bn.ypf");
+    if !bundle.exists() {
+        bundle = pac.join("ysbin.ypf");
+    }
+    let mut source = Source::open(&bundle)?;
     let Source::Packed(archive, members) = &source else {
-        return Err("expected a packed script bundle at pac/bn.ypf".into());
+        return Err("expected a packed script bundle in pac".into());
     };
     let mut remaining = 64 * 1024 * 1024u64;
     for &index in members.values() {
@@ -51,6 +72,8 @@ pub(crate) fn preview(game: &Path, options: &[OsString]) -> Result<()> {
     let variables = Variables::read(&variable_bytes)?;
     let index_bytes = source.read(INDEX)?;
     let index = index_bytes.as_deref().map(ScriptIndex::read).transpose()?;
+    let config_bytes = source.read(CONFIG)?;
+    let config = config_bytes.as_deref().map(Config::read).transpose()?;
     let names = source.scripts();
     let mut scripts = HashMap::new();
     scripts.try_reserve(names.len())?;
@@ -70,38 +93,60 @@ pub(crate) fn preview(game: &Path, options: &[OsString]) -> Result<()> {
         stdout: BufWriter::new(io::stdout().lock()),
         stderr: io::stderr().lock(),
         trace,
+        choices,
+        choices_shown: 0,
+        product_code: None,
+        game,
+        assets: Assets::new(game)?,
+        layers: layer::Layers::default(),
+        dimensions: config
+            .map(|c| (i64::from(c.width), i64::from(c.height)))
+            .unwrap_or_default(),
         steps: 0,
         words: 0,
-        commands: BTreeSet::new(),
+        commands: [false; 256],
         stubs: BTreeMap::new(),
     };
     let result = program.run(&mut host, max_lines);
     host.stdout.flush()?;
     writeln!(
         host.stderr,
-        "executed {} instructions, {} commands, {} WORD records",
+        "executed {} instructions, {} commands, {} dialogue records, {} choices",
         host.steps,
-        host.commands.len(),
-        host.words
+        host.commands.iter().filter(|&&used| used).count(),
+        host.words,
+        host.choices_shown
     )?;
     for (name, count) in host.stubs {
         writeln!(host.stderr, "stubbed {}: {count}", name.escape_ascii())?;
+    }
+    if let Err(error) = &result
+        && let Some(command) = error.unimplemented_command()
+    {
+        writeln!(host.stderr, "unimplemented {command}: 1")?;
     }
     result?;
     Ok(())
 }
 
-struct TextHost<O, E> {
+struct TextHost<'a, O, E> {
     stdout: O,
     stderr: E,
     trace: bool,
+    choices: Option<VecDeque<NonZeroUsize>>,
+    choices_shown: usize,
+    product_code: Option<Option<i64>>,
+    game: &'a Path,
+    assets: Assets,
+    layers: layer::Layers,
+    dimensions: (i64, i64),
     steps: usize,
     words: usize,
-    commands: BTreeSet<Vec<u8>>,
+    commands: [bool; 256],
     stubs: BTreeMap<Vec<u8>, usize>,
 }
 
-impl<O, E> TextHost<O, E> {
+impl<O, E> TextHost<'_, O, E> {
     fn record_stub(&mut self, name: &[u8]) {
         if let Some(count) = self.stubs.get_mut(name) {
             *count += 1;
@@ -111,12 +156,12 @@ impl<O, E> TextHost<O, E> {
     }
 }
 
-impl<O: Write, E: Write> Host for TextHost<O, E> {
+impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
     fn word(&mut self, _site: Site, text: &[u8]) -> io::Result<()> {
         let text = SHIFT_JIS
             .decode_without_bom_handling_and_without_replacement(text)
             .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::InvalidData, "invalid Shift-JIS in WORD")
+                io::Error::new(io::ErrorKind::InvalidData, "invalid Shift-JIS in dialogue")
             })?;
         writeln!(self.stdout, "{text}")?;
         self.words += 1;
@@ -125,9 +170,7 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
 
     fn instruction(&mut self, site: Site, command: &Command<'_>) -> io::Result<()> {
         self.steps += 1;
-        if !self.commands.contains(command.name) {
-            self.commands.insert(command.name.to_vec());
-        }
+        self.commands[usize::from(site.opcode)] = true;
         if self.trace {
             writeln!(
                 self.stderr,
@@ -139,29 +182,77 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
         Ok(())
     }
 
-    fn preview_call(&mut self, target: &[u8], literal_pstr: Option<&[u8]>) -> PreviewCall {
-        let action = match target {
-            b"es.S.GO" if literal_pstr == Some(b"ES.FIRST") => PreviewCall::Jump(b"SCENARIO_MAIN"),
-            b"MAC.BG"
-            | b"es.SP.CG.SET"
-            | b"es.SP.A.SET"
-            | b"es.SP.X.SET"
-            | b"es.SP.Y.SET"
-            | b"es.SP.Z.SET"
-            | b"es.SP.TR.SET"
-            | b"es.SP.TP.SET"
-            | b"es.SP.SET.SET"
-            | b"es.WA.SET"
-            | b"es.SP.WA.SET"
-            | b"es.SP.NOP.SET"
-            | b"es.SND"
-            | b"es.BGMMODE.FLAG.SET"
-            | b"es.MakeLog"
-            | b"es.GSD.SAVE" => PreviewCall::Skip,
-            _ => return PreviewCall::Bytecode,
-        };
-        self.record_stub(target);
-        action
+    fn choose(&mut self, site: Site, items: &[&[u8]]) -> io::Result<Option<usize>> {
+        self.stdout.flush()?;
+        self.choices_shown += 1;
+        writeln!(self.stderr, "choice {} ({site})", self.choices_shown)?;
+        for (index, item) in items.iter().enumerate() {
+            let (text, _) = SHIFT_JIS.decode_without_bom_handling(item);
+            writeln!(self.stderr, "  {}. {text}", index + 1)?;
+        }
+        if let Some(choices) = &mut self.choices {
+            let Some(choice) = choices.pop_front() else {
+                return Ok(None);
+            };
+            if choice.get() > items.len() {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidInput,
+                    "replay choice is out of range",
+                ));
+            }
+            return Ok(Some(choice.get()));
+        }
+        let mut stdin = io::stdin().lock();
+        let mut line = String::new();
+        loop {
+            write!(self.stderr, "Choose 1–{}: ", items.len())?;
+            self.stderr.flush()?;
+            if stdin.read_line(&mut line)? == 0 {
+                writeln!(self.stderr)?;
+                return Ok(None);
+            }
+            if let Ok(choice) = line.trim().parse::<usize>()
+                && (1..=items.len()).contains(&choice)
+            {
+                return Ok(Some(choice));
+            }
+            line.clear();
+        }
+    }
+
+    fn asset_size(&mut self, name: &[u8], folder: bool) -> io::Result<Option<u64>> {
+        self.assets.size(name, folder)
+    }
+
+    fn read_asset(&mut self, name: &[u8], limit: usize) -> io::Result<Vec<u8>> {
+        self.assets.read(name, limit)
+    }
+
+    fn asset_list(&mut self, folder: &[u8]) -> io::Result<Vec<Vec<u8>>> {
+        self.assets.list(folder)
+    }
+
+    fn product_code(&mut self) -> io::Result<Option<i64>> {
+        if let Some(code) = self.product_code {
+            return Ok(code);
+        }
+        let code = product::code(self.game)?;
+        self.product_code = Some(code);
+        Ok(code)
+    }
+
+    fn layer(
+        &mut self,
+        id: &[u8],
+        number: i64,
+        command: LayerOperation<'_>,
+    ) -> io::Result<Option<i64>> {
+        match command {
+            LayerOperation::Change(_) => self.record_stub(b"CG drawing"),
+            LayerOperation::Remove => self.record_stub(b"CG drawing"),
+            LayerOperation::Query(_) => {}
+        }
+        self.layers.apply(id, number, command, self.dimensions)
     }
 
     fn effect(&mut self, command: &Command<'_>, _script: &Script, args: &[Argument]) -> Effect {
@@ -173,21 +264,61 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
                     .is_some_and(|definition| definition.name == name)
             })
         };
-        let (effect, name) = match command.name {
-            b"CG" => (Effect::Ignore, b"CG".as_slice()),
-            b"WINDOW" => (Effect::Ignore, b"WINDOW".as_slice()),
-            b"ERROR" if args.len() == 1 && uses(b"COM_CG") => {
-                (Effect::Ignore, b"ERROR.COM_CG".as_slice())
+        let effect = match command.name {
+            b"ERROR" | b"CG" | b"CGACT" | b"CGEND" | b"WINDOW" | b"WINDOWEND" | b"FONT"
+            | b"SOUND" | b"SOUNDEND" | b"MOVIE" | b"MOVIEEND" | b"YMV" | b"YMVEND" | b"SYSTEM"
+            | b"SAVE" | b"SAVEEND" | b"FILEACT" | b"FPS" | b"DEBUGLIST" | b"INPUT" | b"MOUSE"
+            | b"MENU" | b"MENUACT" | b"MENUEND" | b"MATH3D" => Effect::Ignore,
+            b"DIALOG" if uses(b"LET") => Effect::IntegerResult(1),
+            b"DIALOG" if !uses(b"LETSTR") => Effect::Ignore,
+            b"PRODUCT" if uses(b"COM") => {
+                let result = args.iter().find(|arg| {
+                    command
+                        .arguments
+                        .get(usize::from(arg.id))
+                        .is_some_and(|definition| definition.name == b"LET")
+                });
+                match result {
+                    Some(arg) if arg.value_type == 3 => Effect::EmptyStringResult,
+                    Some(_) => Effect::IntegerResult(0),
+                    None => Effect::Ignore,
+                }
             }
-            b"TASKINFO" if uses(b"SCRIPTPOS") && uses(b"LET") && args.len() == 3 => {
-                (Effect::EmptyStringResult, b"TASKINFO.SCRIPTPOS".as_slice())
+            b"LOAD" if !uses(b"LET") => Effect::Ignore,
+            b"TEXT" if !uses(b"FILE") && !uses(b"LET") => Effect::Ignore,
+            b"CGINFO" | b"FONTINFO" | b"SOUNDINFO" | b"MOVIEINFO" | b"YMVINFO" | b"FILEINFO"
+            | b"TEXTINFO" | b"SYSTEMINFO" | b"SAVEINFO" | b"LOAD" | b"MENUINFO"
+                if uses(b"LET") =>
+            {
+                if uses(b"MFILE") || uses(b"CAPTION") {
+                    Effect::EmptyStringResult
+                } else {
+                    Effect::IntegerResult(0)
+                }
+            }
+            b"WINDOWINFO" if uses(b"LET") => {
+                if uses(b"SX") || uses(b"WSX") {
+                    Effect::IntegerResult(self.dimensions.0)
+                } else if uses(b"SY") || uses(b"WSY") {
+                    Effect::IntegerResult(self.dimensions.1)
+                } else if uses(b"CAPTION") {
+                    Effect::EmptyStringResult
+                } else if uses(b"EXIST") || uses(b"E") || uses(b"ACTIVE") {
+                    Effect::IntegerResult(1)
+                } else {
+                    Effect::IntegerResult(0)
+                }
+            }
+            b"TASKINFO" if uses(b"SCRIPTPOS") && uses(b"LET") => Effect::EmptyStringResult,
+            b"TASKINFO" if (uses(b"TEXTLINE") || uses(b"NEXTVOICE")) && uses(b"LET") => {
+                Effect::IntegerResult(0)
             }
             b"RETURNCODE" if args.iter().all(|arg| arg.kind == ArgumentKind::Descriptor) => {
-                (Effect::Ignore, b"RETURNCODE".as_slice())
+                Effect::Ignore
             }
             _ => return Effect::Unsupported,
         };
-        self.record_stub(name);
+        self.record_stub(command.name);
         effect
     }
 }

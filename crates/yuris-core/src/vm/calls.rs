@@ -4,18 +4,18 @@ use super::Fault;
 use super::value::{Place, Selection, Value};
 
 #[derive(Default)]
-pub(super) struct Parameters<'a>([Option<Value<'a>>; 16]);
+pub(super) struct Parameters<'a>([[Option<Value<'a>>; 16]; 3]);
 
 impl<'a> Parameters<'a> {
     pub(super) fn put(
         &mut self,
         name: &[u8],
-        result: bool,
+        prefix: &[u8],
         layout: RegisterLayout,
         value: Value<'a>,
     ) -> Result<(), Fault> {
         let tail = name
-            .strip_prefix(if result { b"R" } else { b"P" })
+            .strip_prefix(prefix)
             .ok_or(Fault::Invalid("call register name"))?;
         let (kind, digits) = tail
             .split_at_checked(3)
@@ -28,20 +28,21 @@ impl<'a> Parameters<'a> {
                 .and_then(|t| t.parse::<usize>().ok())
                 .ok_or(Fault::Invalid("call register index"))?
         };
+        let (lane, value) = match kind {
+            b"INT" => (0, Value::Integer(value.int()?)),
+            b"FLT" => (1, Value::Float(value.float()?)),
+            b"STR" => (2, Value::String(value.string()?)),
+            _ => return Err(Fault::Invalid("call register type")),
+        };
         let destination = index
             .checked_sub(1)
             .filter(|&index| index < layout.slots)
-            .and_then(|index| self.0.get_mut(index))
+            .and_then(|index| self.0[lane].get_mut(index))
             .ok_or(Fault::Invalid("call register index"))?;
         if destination.is_some() {
             return Err(Fault::Invalid("duplicate call register"));
         }
-        *destination = Some(match kind {
-            b"INT" => Value::Integer(value.int()?),
-            b"FLT" => Value::Float(value.float()?),
-            b"STR" => Value::String(value.string()?),
-            _ => return Err(Fault::Invalid("call register type")),
-        });
+        *destination = Some(value);
         Ok(())
     }
 
@@ -60,18 +61,17 @@ impl<'a> Parameters<'a> {
                 index,
                 length: count as u32 + 1,
             })?;
-        let value = index
-            .checked_sub(1)
-            .and_then(|i| self.0.get(i))
-            .and_then(Option::as_ref);
-        Ok(match (field, value) {
-            (0, Some(v @ Value::Integer(_)))
-            | (1, Some(v @ Value::Float(_)))
-            | (2, Some(v @ Value::String(_))) => v.clone(),
-            (0, _) => Value::Integer(0),
-            (1, _) => Value::Float(0.0),
-            (2, _) => Value::EMPTY,
-            (3, _) => Value::Integer(i64::from(value.is_some())),
+        let read = |lane: &[Option<Value<'a>>; 16]| {
+            index
+                .checked_sub(1)
+                .and_then(|i| lane.get(i))
+                .and_then(|value| value.clone())
+        };
+        Ok(match field {
+            0 => read(&self.0[0]).unwrap_or(Value::Integer(0)),
+            1 => read(&self.0[1]).unwrap_or(Value::Float(0.0)),
+            2 => read(&self.0[2]).unwrap_or(Value::EMPTY),
+            3 => Value::Integer(i64::from(self.0.iter().any(|lane| read(lane).is_some()))),
             _ => return Err(Fault::Invalid("call register field")),
         })
     }
@@ -87,7 +87,15 @@ mod tests {
         let layout = registers(481).unwrap();
         let mut arguments = Parameters::default();
         arguments
-            .put(b"PINT2", false, layout, Value::Integer(44))
+            .put(b"PINT2", b"P", layout, Value::Integer(44))
+            .unwrap();
+        arguments
+            .put(
+                b"PSTR2",
+                b"P",
+                layout,
+                Value::String(super::super::value::Bytes::Borrowed(b"test")),
+            )
             .unwrap();
         let place = |i| Place {
             slot: 53,
@@ -96,6 +104,15 @@ mod tests {
         };
         assert_eq!(arguments.get(0, &place(2), 16).unwrap(), Value::Integer(44));
         assert_eq!(arguments.get(1, &place(2), 16).unwrap(), Value::Float(0.0));
+        assert_eq!(
+            arguments
+                .get(2, &place(2), 16)
+                .unwrap()
+                .string()
+                .unwrap()
+                .get(),
+            b"test"
+        );
         assert_eq!(arguments.get(3, &place(2), 16).unwrap(), Value::Integer(1));
         assert_eq!(arguments.get(3, &place(1), 16).unwrap(), Value::Integer(0));
     }

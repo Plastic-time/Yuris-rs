@@ -19,7 +19,7 @@ usage: yuris ypf list <archive.ypf>
        yuris ypf extract <archive.ypf> <out-dir> [--name <entry>]
        yuris ybn info <file>
        yuris ybn disasm <ysbin-dir-or-ypf> [--script <name>]
-       yuris run <game-data-dir> [--max-lines N] [--trace]";
+       yuris run <game-data-dir> [--choices 1,2,1] [--max-lines N] [--trace]";
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;
 

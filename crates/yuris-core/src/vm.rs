@@ -1,27 +1,37 @@
 //! Execution of decoded YBN scripts.
 
-use std::collections::{HashMap, TryReserveError};
+use std::collections::{HashMap, HashSet, TryReserveError};
 use std::fmt;
 use std::io;
 use std::num::NonZeroUsize;
 
 use crate::ybn::{
     Argument, ArgumentKind, Command, Commands, Expression, Label, Labels, RegisterLayout, Script,
-    ScriptIndex, Token, Variables, registers,
+    ScriptIndex, Token, VariableForm, Variables, registers,
 };
 
 mod calls;
 mod control;
+mod file_text;
+mod interaction;
+mod layer;
+mod native;
 mod storage;
+mod tasks;
 mod text;
 mod value;
 use calls::Parameters;
 use control::Blocks;
+use interaction::{Input, Interaction};
+pub use layer::{LayerChange, LayerOperation};
+use native::Operands;
 use storage::{Declarations, Variable};
-use value::{Place, Selection, Value};
+use tasks::{Context, Scheduler, Task};
+use value::{Bytes, Place, Selection, Value};
 
-const STEP_LIMIT: usize = 100_000;
+const STEP_LIMIT: usize = 60_000_000;
 const CALL_LIMIT: usize = 64;
+const FRAME_MS: i64 = 250;
 
 pub struct Program<'a> {
     pub scripts: &'a HashMap<u32, Script>,
@@ -36,6 +46,7 @@ pub struct Site {
     pub script: u32,
     pub offset: u64,
     pub line: u32,
+    pub opcode: u8,
 }
 
 impl fmt::Display for Site {
@@ -44,17 +55,11 @@ impl fmt::Display for Site {
     }
 }
 
-/// Temporary host overrides for the text preview's startup and UI calls.
-pub enum PreviewCall {
-    Bytecode,
-    Skip,
-    Jump(&'static [u8]),
-}
-
 pub enum Effect {
     Unsupported,
     Ignore,
     EmptyStringResult,
+    IntegerResult(i64),
 }
 
 pub trait Host {
@@ -64,8 +69,36 @@ pub trait Host {
         Ok(())
     }
 
-    fn preview_call(&mut self, _target: &[u8], _literal_pstr: Option<&[u8]>) -> PreviewCall {
-        PreviewCall::Bytecode
+    fn choose(&mut self, _site: Site, _items: &[&[u8]]) -> io::Result<Option<usize>> {
+        Ok(None)
+    }
+
+    fn asset_size(&mut self, _name: &[u8], _folder: bool) -> io::Result<Option<u64>> {
+        Ok(None)
+    }
+
+    fn read_asset(&mut self, _name: &[u8], _limit: usize) -> io::Result<Vec<u8>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "no asset source",
+        ))
+    }
+
+    fn asset_list(&mut self, _folder: &[u8]) -> io::Result<Vec<Vec<u8>>> {
+        Ok(Vec::new())
+    }
+
+    fn product_code(&mut self) -> io::Result<Option<i64>> {
+        Ok(None)
+    }
+
+    fn layer(
+        &mut self,
+        _id: &[u8],
+        _number: i64,
+        _op: LayerOperation<'_>,
+    ) -> io::Result<Option<i64>> {
+        Ok(None)
     }
 
     fn effect(&mut self, _command: &Command<'_>, _script: &Script, _args: &[Argument]) -> Effect {
@@ -77,12 +110,26 @@ pub trait Host {
 pub enum Stop {
     End,
     LineLimit,
+    Choice,
 }
 
 #[derive(Debug)]
 pub struct Error {
     instruction: Option<(Site, String)>,
     pub fault: Fault,
+}
+
+impl Error {
+    pub fn unimplemented_command(&self) -> Option<&str> {
+        if matches!(
+            self.fault,
+            Fault::Unsupported(_) | Fault::Operator(_) | Fault::Token(_)
+        ) {
+            self.instruction.as_ref().map(|(_, name)| name.as_str())
+        } else {
+            None
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -133,7 +180,7 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq, Eq)]
 struct Pc {
     script: u32,
     index: usize,
@@ -141,6 +188,8 @@ struct Pc {
 
 #[derive(Default)]
 struct Frame<'a> {
+    entry: Option<Pc>,
+    clicked: bool,
     return_to: Option<Pc>,
     locals: HashMap<(u32, u16), Variable<'a>>,
     parameters: Parameters<'a>,
@@ -149,10 +198,19 @@ struct Frame<'a> {
 }
 
 struct State<'a> {
+    labels: HashMap<&'a [u8], Option<&'a Label<'a>>>,
+    folded_labels: HashMap<Vec<u8>, Option<&'a Label<'a>>>,
     declarations: Declarations<'a>,
     layout: RegisterLayout,
+    text_files: file_text::TextFiles,
+    random: u64,
     shared: HashMap<usize, Variable<'a>>,
     frame: Frame<'a>,
+    clock_ms: i64,
+    left_button: Option<(i64, i64)>,
+    current: Task,
+    task_arguments: Parameters<'a>,
+    scheduler: Scheduler<'a>,
     callers: Vec<Frame<'a>>,
 }
 
@@ -171,15 +229,62 @@ impl<'a> Program<'a> {
             .ok_or_else(|| entry(Fault::MissingScript(pc.script)))?
             .header
             .version;
+        let mut labels = HashMap::new();
+        let mut folded_labels = HashMap::new();
+        labels
+            .try_reserve(self.labels.labels.len())
+            .map_err(|error| entry(Fault::Allocation(error)))?;
+        folded_labels
+            .try_reserve(self.labels.labels.len())
+            .map_err(|error| entry(Fault::Allocation(error)))?;
+        for label in &self.labels.labels {
+            labels
+                .entry(label.name)
+                .and_modify(|found| *found = None)
+                .or_insert(Some(label));
+            if label.name.is_ascii() {
+                folded_labels
+                    .entry(label.name.to_ascii_uppercase())
+                    .and_modify(|found| *found = None)
+                    .or_insert(Some(label));
+            }
+        }
         let mut state = State {
+            labels,
+            folded_labels,
             declarations: Declarations::new(self.variables, self.script_index).map_err(entry)?,
             layout: registers(version)
                 .ok_or_else(|| entry(Fault::Unsupported("register layout")))?,
+            text_files: file_text::TextFiles::default(),
+            random: 1,
             shared: HashMap::new(),
             frame: Frame::default(),
+            clock_ms: 0,
+            left_button: None,
+            current: Task {
+                name: Bytes::Borrowed(b"SYSTEM"),
+                enabled: true,
+                active: true,
+                priority: 1,
+            },
+            task_arguments: Parameters::default(),
+            scheduler: Scheduler::default(),
             callers: Vec::new(),
         };
         let mut words = 0;
+        let mut interaction = Interaction::new(self, state.layout.file_text.is_some());
+        let definitions: HashSet<_> = self
+            .script_index
+            .into_iter()
+            .flat_map(|index| &index.scripts)
+            .filter(|script| {
+                script
+                    .source_path
+                    .split(|byte| matches!(byte, b'/' | b'\\'))
+                    .any(|part| part.eq_ignore_ascii_case(b"userdefine"))
+            })
+            .map(|script| script.id)
+            .collect();
         for step in 0..=STEP_LIMIT {
             let script = self
                 .scripts
@@ -192,6 +297,7 @@ impl<'a> Program<'a> {
                 script: pc.script,
                 offset: instruction.offset,
                 line: instruction.line,
+                opcode: instruction.opcode,
             };
             let command = self
                 .commands
@@ -217,6 +323,9 @@ impl<'a> Program<'a> {
                         .argument_bytes(arg)
                         .filter(|_| arg.kind == ArgumentKind::Text)
                         .ok_or_else(|| at(Fault::Invalid("WORD payload")))?;
+                    if definitions.contains(&pc.script) {
+                        continue;
+                    }
                     host.word(site, text)
                         .map_err(|error| at(Fault::Host(error)))?;
                     words += 1;
@@ -259,8 +368,9 @@ impl<'a> Program<'a> {
                     let Value::String(target) = value else {
                         return Err(at(Fault::Invalid("jump operand type")));
                     };
-                    let label = self.label(target.get()).map_err(at)?;
+                    let label = state.label(target.get()).map_err(at)?;
                     let destination = self.label_pc(label).map_err(at)?;
+                    interaction.visit(destination);
                     if command.name == b"GO" {
                         if args.len() != 1 {
                             return Err(at(Fault::Unsupported("GO parameters")));
@@ -274,50 +384,43 @@ impl<'a> Program<'a> {
                         pc = destination;
                         continue;
                     }
-                    let literal_pstr = named_argument(command, args, b"PSTR")
-                        .and_then(|arg| expression_bytes(script, arg).ok())
-                        .and_then(literal_string);
-                    match host.preview_call(label.name, literal_pstr) {
-                        PreviewCall::Skip => {}
-                        PreviewCall::Jump(name) => {
-                            pc = self.label_pc(self.label(name).map_err(at)?).map_err(at)?;
-                        }
-                        PreviewCall::Bytecode => {
-                            let parameters = self
-                                .call_parameters(&state, script, pc.script, command, args, false)
-                                .map_err(at)?;
-                            if state.callers.len() == CALL_LIMIT {
-                                return Err(at(Fault::CallLimit));
-                            }
-                            state
-                                .callers
-                                .try_reserve(1)
-                                .map_err(|error| at(Fault::Allocation(error)))?;
-                            let callee = Frame {
-                                return_to: Some(pc),
-                                parameters,
-                                ..Frame::default()
-                            };
-                            state
-                                .callers
-                                .push(std::mem::replace(&mut state.frame, callee));
-                            pc = destination;
-                        }
-                    }
+                    let parameters = self
+                        .call_parameters(&state, script, pc.script, command, args, false)
+                        .map_err(at)?;
+                    interaction
+                        .entered(destination, state.layout, &parameters)
+                        .map_err(at)?;
+                    state.call(pc, destination, parameters).map_err(at)?;
+                    pc = destination;
                 }
                 b"RETURN" => {
                     let results = self
                         .call_parameters(&state, script, pc.script, command, args, true)
                         .map_err(at)?;
-                    pc = state
-                        .frame
-                        .return_to
-                        .ok_or_else(|| at(Fault::Invalid("RETURN at root")))?;
-                    state.frame = state
-                        .callers
-                        .pop()
-                        .ok_or_else(|| at(Fault::Invalid("call stack")))?;
-                    state.frame.results = results;
+                    interaction.returned(&state.frame);
+                    if let Some(text) = interaction
+                        .narrative(&state.frame, state.layout)
+                        .map_err(at)?
+                    {
+                        host.word(site, text.get())
+                            .map_err(|error| at(Fault::Host(error)))?;
+                        words += 1;
+                        if words == max_lines.get() {
+                            return Ok(Stop::LineLimit);
+                        }
+                    }
+                    if let Some(caller) = state.frame.return_to {
+                        pc = caller;
+                        state.frame = state
+                            .callers
+                            .pop()
+                            .ok_or_else(|| at(Fault::Invalid("call stack")))?;
+                        state.frame.results = results;
+                    } else if let Some(next) = state.switch(pc, None).map_err(at)? {
+                        pc = next;
+                    } else {
+                        return Ok(Stop::End);
+                    }
                 }
                 b"END" if args.is_empty() => return Ok(Stop::End),
                 b"IF" | b"ELSE" => {
@@ -330,10 +433,13 @@ impl<'a> Program<'a> {
                     if alternative.kind != ArgumentKind::Branch {
                         return Err(at(Fault::Invalid("conditional alternative")));
                     }
-                    let end = end
-                        .branch_target()
-                        .ok_or_else(|| at(Fault::Invalid("IF end target")))?;
-                    let end = instruction_index(script, pc.script, end).map_err(at)?;
+                    let end = match (command.name, end.branch_target()) {
+                        (b"ELSE", None) => state.frame.blocks.if_end().map_err(at)?,
+                        (_, Some(address)) => {
+                            instruction_index(script, pc.script, address).map_err(at)?
+                        }
+                        _ => return Err(at(Fault::Invalid("IF end target"))),
+                    };
                     if command.name == b"IF" {
                         state
                             .frame
@@ -442,25 +548,297 @@ impl<'a> Program<'a> {
                     )
                     .map_err(at)?;
                 }
-                _ => match host.effect(command, script, args) {
-                    Effect::Ignore => {}
-                    Effect::EmptyStringResult => {
-                        let dest = named_argument(command, args, b"LET")
-                            .ok_or_else(|| at(Fault::Invalid("host result destination")))?;
-                        self.assign(
-                            &mut state,
-                            pc.script,
-                            expression_bytes(script, dest).map_err(at)?,
-                            Value::EMPTY,
-                            b"LET",
-                            0,
-                        )
+                b"WAIT" => {
+                    let wait = Pc {
+                        script: pc.script,
+                        index: instruction.index as usize,
+                    };
+                    let action = interaction
+                        .input(wait, &mut state.frame, site, host)
                         .map_err(at)?;
+                    let click = match action {
+                        Input::Click(destination, option) => {
+                            Some((destination, Value::Integer(option as i64)))
+                        }
+                        Input::Button(destination, slot) => Some((
+                            destination,
+                            self.read(
+                                &state,
+                                destination.script,
+                                &Place {
+                                    slot,
+                                    prefix: b'@',
+                                    selection: Selection::Scalar,
+                                },
+                            )
+                            .map_err(at)?,
+                        )),
+                        Input::Stop => return Ok(Stop::Choice),
+                        Input::None => None,
+                    };
+                    if let Some((destination, button)) = click {
+                        let mut parameters = Parameters::default();
+                        parameters
+                            .put(b"PINT", b"P", state.layout, button)
+                            .map_err(at)?;
+                        state.call(pc, destination, parameters).map_err(at)?;
+                        pc = destination;
+                        continue;
                     }
-                    Effect::Unsupported => {
-                        return Err(at(Fault::Unsupported("command or operands")));
+                    if let Some((click, arguments)) = interaction
+                        .advance(&mut state.frame, wait, state.layout)
+                        .map_err(at)?
+                    {
+                        state.call(pc, click, arguments).map_err(at)?;
+                        pc = click;
+                        continue;
                     }
-                },
+                    let input = Operands {
+                        script,
+                        id: pc.script,
+                        command,
+                        args,
+                    };
+                    let frames = input.int(self, &state, b"FRAME", 1).map_err(at)?.max(1);
+                    let ms = input
+                        .int(self, &state, b"TIME", frames.saturating_mul(FRAME_MS))
+                        .map_err(at)?
+                        .max(1);
+                    let wake = state.clock_ms.saturating_add(ms);
+                    let Some(next) = state.switch(pc, Some(wake)).map_err(at)? else {
+                        return Ok(Stop::End);
+                    };
+                    pc = next;
+                }
+                b"TASK" => {
+                    let input = Operands {
+                        script,
+                        id: pc.script,
+                        command,
+                        args,
+                    };
+                    if let Some(next) = self.task(&mut state, pc, &input).map_err(at)? {
+                        pc = next;
+                    }
+                }
+                b"TASKEND" => {
+                    let input = Operands {
+                        script,
+                        id: pc.script,
+                        command,
+                        args,
+                    };
+                    let id = if args.is_empty() {
+                        state.current.name.clone()
+                    } else {
+                        input
+                            .value(self, &state, b"ID")
+                            .and_then(Value::string)
+                            .map_err(at)?
+                    };
+                    if id.get().eq_ignore_ascii_case(state.current.name.get()) {
+                        let Some(next) = state.switch(pc, None).map_err(at)? else {
+                            return Ok(Stop::End);
+                        };
+                        pc = next;
+                    } else {
+                        state.scheduler.remove(id.get());
+                    }
+                }
+                b"TASKINFO"
+                    if [b"SCRIPTPOS".as_slice(), b"TEXTLINE", b"NEXTVOICE"]
+                        .into_iter()
+                        .all(|name| named_argument(command, args, name).is_none()) =>
+                {
+                    let input = Operands {
+                        script,
+                        id: pc.script,
+                        command,
+                        args,
+                    };
+                    self.task_info(&mut state, pc, &input).map_err(at)?;
+                }
+                b"VARACT" | b"VARINFO" | b"MATH" => {
+                    let input = Operands {
+                        script,
+                        id: pc.script,
+                        command,
+                        args,
+                    };
+                    if command.name == b"MATH" {
+                        native::math(self, &mut state, &input)
+                    } else {
+                        native::variables(self, &mut state, &input)
+                    }
+                    .map_err(at)?;
+                }
+                b"SYSTEMINFO"
+                    if named_argument(command, args, b"SCRIPTNUM").is_some()
+                        || named_argument(command, args, b"SCRIPTFILE").is_some() =>
+                {
+                    let input = Operands {
+                        script,
+                        id: pc.script,
+                        command,
+                        args,
+                    };
+                    let index = self
+                        .script_index
+                        .ok_or_else(|| at(Fault::Invalid("missing script list")))?;
+                    let value = if input.argument(b"SCRIPTNUM").is_some() {
+                        Value::Integer(index.scripts.len() as i64)
+                    } else {
+                        let number = input.int(self, &state, b"NO", 1).map_err(at)?;
+                        let slot = usize::try_from(number).ok().and_then(|n| n.checked_sub(1));
+                        let entry = slot.and_then(|n| index.scripts.get(n));
+                        Value::String(Bytes::Borrowed(
+                            entry.map_or(b"".as_slice(), |s| s.source_path),
+                        ))
+                    };
+                    input.let_value(self, &mut state, value).map_err(at)?;
+                }
+                b"LABELINFO" => {
+                    let input = Operands {
+                        script,
+                        id: pc.script,
+                        command,
+                        args,
+                    };
+                    if input.argument(b"EXIST").is_none() {
+                        return Err(at(Fault::Unsupported("LABELINFO query")));
+                    }
+                    let label = input
+                        .value(self, &state, b"#")
+                        .and_then(Value::string)
+                        .map_err(at)?;
+                    let present = state.label(label.get()).is_ok();
+                    input
+                        .let_value(self, &mut state, Value::Integer(i64::from(present)))
+                        .map_err(at)?;
+                }
+                b"CGINFO"
+                    if state.layout.slots == 8
+                        && named_argument(command, args, b"ONMOUSE").is_some() =>
+                {
+                    let input = Operands {
+                        script,
+                        id: pc.script,
+                        command,
+                        args,
+                    };
+                    let id = input
+                        .value(self, &state, b"ID")
+                        .and_then(Value::string)
+                        .map_err(at)?;
+                    let number = input.int(self, &state, b"NO", 0).map_err(at)?;
+                    let hit = interaction
+                        .mouse(site, id.get(), number, host)
+                        .map_err(at)?;
+                    let Some(hit) = hit else {
+                        return Ok(Stop::Choice);
+                    };
+                    if hit {
+                        state.left_button = Some((state.clock_ms, 1));
+                    }
+                    input
+                        .let_value(self, &mut state, Value::Integer(if hit { 0 } else { -1 }))
+                        .map_err(at)?;
+                }
+                b"FILEINFO"
+                    if named_argument(command, args, b"EXIST").is_some()
+                        || named_argument(command, args, b"SIZE").is_some() =>
+                {
+                    let input = Operands {
+                        script,
+                        id: pc.script,
+                        command,
+                        args,
+                    };
+                    let folder = input.argument(b"FOLDER").is_some();
+                    let field = [b"FOLDER".as_slice(), b"FILE", b"CGFILE", b"SOUNDFILE"]
+                        .into_iter()
+                        .find(|name| input.argument(name).is_some())
+                        .ok_or_else(|| at(Fault::Unsupported("FILEINFO path operand")))?;
+                    let path = input
+                        .value(self, &state, field)
+                        .and_then(Value::string)
+                        .map_err(at)?;
+                    let mut size = host
+                        .asset_size(path.get(), folder)
+                        .map_err(|error| at(Fault::Host(error)))?;
+                    if size.is_none() && field == b"CGFILE" {
+                        let path = Bytes::Borrowed(b"cg/").join(&path).map_err(at)?;
+                        size = host
+                            .asset_size(path.get(), false)
+                            .map_err(|error| at(Fault::Host(error)))?;
+                    }
+                    let answer = if input.argument(b"EXIST").is_some() {
+                        i64::from(size.is_some())
+                    } else {
+                        size.and_then(|n| i64::try_from(n).ok()).unwrap_or(0)
+                    };
+                    input
+                        .let_value(self, &mut state, Value::Integer(answer))
+                        .map_err(at)?;
+                }
+                b"TEXT"
+                    if state.layout.file_text.is_some()
+                        && named_argument(command, args, b"FILE").is_some() =>
+                {
+                    file_text::load(
+                        self,
+                        &mut state,
+                        &Operands {
+                            script,
+                            id: pc.script,
+                            command,
+                            args,
+                        },
+                        host,
+                    )
+                    .map_err(at)?;
+                }
+                _ => {
+                    let input = Operands {
+                        script,
+                        id: pc.script,
+                        command,
+                        args,
+                    };
+                    if matches!(command.name, b"CG" | b"CGACT" | b"CGEND" | b"CGINFO")
+                        && layer::graphics(self, &mut state, &input, host).map_err(at)?
+                    {
+                        continue;
+                    }
+                    if command.name == b"PRODUCT"
+                        && version == 290
+                        && input.argument(b"LET").is_some()
+                        && input.int(self, &state, b"COM", -1).map_err(at)? == 1
+                        && let Some(code) = host
+                            .product_code()
+                            .map_err(|error| at(Fault::Host(error)))?
+                    {
+                        input
+                            .let_value(self, &mut state, Value::Integer(code))
+                            .map_err(at)?;
+                        continue;
+                    }
+                    if command.name == b"PRODUCT"
+                        && state.layout.file_text.is_some()
+                        && file_text::product(self, &mut state, &input, host).map_err(at)?
+                    {
+                        continue;
+                    }
+                    let result = match host.effect(command, script, args) {
+                        Effect::Ignore => continue,
+                        Effect::EmptyStringResult => Value::EMPTY,
+                        Effect::IntegerResult(value) => Value::Integer(value),
+                        Effect::Unsupported => {
+                            return Err(at(Fault::Unsupported("command or operands")));
+                        }
+                    };
+                    input.let_value(self, &mut state, result).map_err(at)?;
+                }
             }
         }
         Err(entry(Fault::StepLimit))
@@ -505,15 +883,125 @@ impl<'a> Program<'a> {
     }
 
     fn read(&self, state: &State<'a>, script: u32, place: &Place) -> Result<Value<'a>, Fault> {
+        self.read_at(state, script, place, 0)
+    }
+
+    fn read_at(
+        &self,
+        state: &State<'a>,
+        script: u32,
+        place: &Place,
+        depth: u8,
+    ) -> Result<Value<'a>, Fault> {
+        if depth == 64 {
+            return Err(Fault::Invalid("variable initializer reference depth"));
+        }
+        let string_handle = place.prefix == b'#'
+            && state.layout.file_text.is_some()
+            && matches!(&place.selection, Selection::Cell(indices) if indices.as_slice() == [0]);
+        if string_handle || place.prefix == b'`' {
+            let offset = match &place.selection {
+                Selection::Scalar => 0,
+                Selection::Cell(indices) => match indices.as_slice() {
+                    [index] if (0..=i64::from(u32::MAX)).contains(index) => *index,
+                    _ => {
+                        return Err(Fault::Unsupported(
+                            "address of a multidimensional array cell",
+                        ));
+                    }
+                },
+                Selection::Array => return Err(Fault::Unsupported("address of an entire array")),
+            };
+            let declaration = state.declarations.find(script, place.slot)?;
+            return Ok(Value::Integer(file_text::address(
+                place.slot,
+                offset as u32,
+                declaration,
+            )));
+        }
+        let value = self.read_value(state, script, place, depth)?;
+        if place.prefix == b'#' {
+            Ok(Value::String(value.string()?))
+        } else {
+            Ok(value)
+        }
+    }
+
+    fn read_value(
+        &self,
+        state: &State<'a>,
+        script: u32,
+        place: &Place,
+        depth: u8,
+    ) -> Result<Value<'a>, Fault> {
         let slot = place.slot;
+        if let Some(text_slot) = state.layout.file_text
+            && ((slot == text_slot && place.prefix == b'$')
+                || (matches!(slot.checked_sub(text_slot - 2), Some(0 | 1)) && place.prefix == b'@'))
+            && let Selection::Cell(indices) = &place.selection
+            && let [handle, index] = indices.as_slice()
+        {
+            let (slot, offset, declaration) = file_text::address_parts(*handle);
+            let index = offset
+                .checked_add(*index)
+                .ok_or(Fault::Invalid("variable handle index"))?;
+            if place.prefix == b'$'
+                && let Some(row) = state.text_files.row(slot, index)
+            {
+                return Ok(row);
+            }
+            let place = Place {
+                slot,
+                prefix: place.prefix,
+                selection: Selection::Cell(vec![index]),
+            };
+            if let Some(declaration) = declaration {
+                if !state.declarations.is_at_slot(declaration, slot) {
+                    return Err(Fault::Invalid("variable handle declaration"));
+                }
+                return self.read_shared(state, declaration, &place, depth);
+            }
+            if slot < 128 {
+                return Err(Fault::Invalid("variable handle"));
+            }
+            return self.read_value(state, script, &place, depth);
+        }
+        if place.selection == Selection::Scalar && place.prefix == b'@' {
+            if slot == state.layout.left_button {
+                let phase = state.clock_ms / FRAME_MS % 4;
+                let left_button = state
+                    .left_button
+                    .filter(|(clock, _)| *clock == state.clock_ms)
+                    .map_or(i64::from(phase == 1), |(_, value)| value);
+                return Ok(Value::Integer(left_button));
+            }
+            if Some(slot) == state.layout.directx {
+                return Ok(Value::Integer(9));
+            }
+            if slot == 4 {
+                return Ok(Value::Integer(1));
+            }
+        }
         if !matches!(place.prefix, b'@' | b'$' | b'#' | b'`') {
             return Err(Fault::Unsupported("variable reference"));
+        }
+        if slot == 1
+            && matches!(&place.selection, Selection::Cell(indices) if matches!(indices.as_slice(), [0] | [1]))
+            && place.prefix == b'@'
+        {
+            return Ok(Value::Integer(state.clock_ms));
         }
         if slot == state.layout.characters && place.prefix == b'$' {
             return storage::character(place);
         }
         if slot == state.layout.loop_counter && place.selection == Selection::Scalar {
             return Ok(Value::Integer(state.frame.blocks.loop_counter()));
+        }
+        if let Some(base) = state.layout.task_parameters
+            && let Some(field) = slot.checked_sub(base).filter(|&n| n < 3)
+            && matches!(&place.selection, Selection::Cell(indices) if indices.len() == 1)
+        {
+            return state.task_arguments.get(field, place, 10);
         }
         for (base, registers) in [
             (state.layout.parameters, &state.frame.parameters),
@@ -526,15 +1014,56 @@ impl<'a> Program<'a> {
         if let Some(value) = state.frame.locals.get(&(script, slot)) {
             return value.read(place);
         }
-        let index = state
-            .declarations
-            .find(script, slot)?
-            .ok_or(Fault::Variable(slot))?;
+        let Some(index) = state.declarations.find(script, slot)? else {
+            if place.selection == Selection::Scalar {
+                return self.local_default(script, slot);
+            }
+            return Err(Fault::Variable(slot));
+        };
+        self.read_shared(state, index, place, depth)
+    }
+
+    fn local_default(&self, id: u32, slot: u16) -> Result<Value<'a>, Fault> {
+        let script = self.scripts.get(&id).ok_or(Fault::MissingScript(id))?;
+        for instruction in script.instructions() {
+            let initial = match self
+                .commands
+                .get(instruction.opcode)
+                .map(|command| command.name)
+            {
+                Some(b"INT") => Value::Integer(0),
+                Some(b"FLT") => Value::Float(0.0),
+                Some(b"STR") => Value::EMPTY,
+                _ => continue,
+            };
+            if let Some(arg) = script.arguments(instruction).first()
+                && let Ok(bytes) = destination_bytes(script, arg)
+            {
+                let mut tokens = Expression::new(bytes);
+                if matches!(tokens.next(), Some(Ok(Token::Variable { form: VariableForm::Scalar, slot: candidate, .. })) if candidate == slot)
+                    && tokens.next().is_none()
+                {
+                    return Ok(initial);
+                }
+            }
+        }
+        Err(Fault::Variable(slot))
+    }
+
+    fn read_shared(
+        &self,
+        state: &State<'a>,
+        index: usize,
+        place: &Place,
+        depth: u8,
+    ) -> Result<Value<'a>, Fault> {
         if let Some(value) = state.shared.get(&index) {
             return value.read(place);
         }
         storage::cell(state.declarations.dimensions(index), place)?;
-        state.declarations.initial(index)
+        state.declarations.initial(index, |source, place| {
+            self.read_at(state, source, place, depth + 1)
+        })
     }
 
     fn assign(
@@ -568,31 +1097,181 @@ impl<'a> Program<'a> {
         }
         let value = match assignment {
             0 => value,
-            1 | 2 => value::binary(
-                if assignment == 1 { "+" } else { "-" },
-                self.read(state, script, &place)?,
-                value,
-            )?,
+            1..=8 => {
+                let op = ["+", "-", "*", "/", "%", "&", "|", "^"][usize::from(assignment) - 1];
+                value::binary(op, self.read(state, script, &place)?, value)?
+            }
             _ => return Err(Fault::Unsupported("assignment operator")),
         };
-        if let Some(local) = state.frame.locals.get_mut(&location) {
-            return local.write(&place, value);
+        if slot == state.layout.left_button
+            && place.prefix == b'@'
+            && place.selection == Selection::Scalar
+        {
+            state.left_button = Some((state.clock_ms, value.int()?));
+            return Ok(());
+        }
+        self.variable_mut(state, script, slot)?.write(&place, value)
+    }
+
+    fn variable_mut<'state>(
+        &self,
+        state: &'state mut State<'a>,
+        script: u32,
+        slot: u16,
+    ) -> Result<&'state mut Variable<'a>, Fault> {
+        let location = (script, slot);
+        if state.frame.locals.contains_key(&location) {
+            return state
+                .frame
+                .locals
+                .get_mut(&location)
+                .ok_or(Fault::Variable(slot));
         }
         let index = state
             .declarations
             .find(script, slot)?
             .ok_or(Fault::Variable(slot))?;
-        if let Some(variable) = state.shared.get_mut(&index) {
-            return variable.write(&place, value);
+        if !state.shared.contains_key(&index) {
+            let var = Variable::new(
+                state.declarations.dimensions(index),
+                state
+                    .declarations
+                    .initial(index, |source, place| self.read_at(state, source, place, 1))?,
+            )?;
+            state.shared.try_reserve(1).map_err(Fault::Allocation)?;
+            state.shared.insert(index, var);
         }
-        let mut variable = Variable::new(
-            state.declarations.dimensions(index),
-            state.declarations.initial(index)?,
-        )?;
-        variable.write(&place, value)?;
-        state.shared.try_reserve(1).map_err(Fault::Allocation)?;
-        state.shared.insert(index, variable);
-        Ok(())
+        state.shared.get_mut(&index).ok_or(Fault::Variable(slot))
+    }
+
+    fn task(
+        &self,
+        state: &mut State<'a>,
+        pc: Pc,
+        input: &Operands<'a, '_>,
+    ) -> Result<Option<Pc>, Fault> {
+        let id = match input.argument(b"ID") {
+            Some(_) => input.value(self, state, b"ID")?.string()?,
+            None => state.current.name.clone(),
+        };
+        let target = input
+            .argument(b"#")
+            .map(|_| input.value(self, state, b"#")?.string())
+            .transpose()?;
+        let enabled = input.int(self, state, b"E", 1)? != 0;
+        let active = input.int(self, state, b"A", 1)? != 0;
+        let priority = input.int(self, state, b"Z", 1)?;
+        let restart = input.int(self, state, b"RESTART", 0)? != 0;
+        if input.argument(b"SCRIPTPOS").is_some() {
+            let value = input.value(self, state, b"SCRIPTPOS")?.string()?;
+            if !value.get().is_empty() {
+                return Err(Fault::Unsupported("saved task position"));
+            }
+        }
+        if let Some(target) = target {
+            let destination = self.label_pc(state.label(target.get())?)?;
+            let mut arguments = Parameters::default();
+            for arg in input.args {
+                let name = input
+                    .command
+                    .arguments
+                    .get(usize::from(arg.id))
+                    .ok_or(Fault::Invalid("TASK operand ID"))?
+                    .name;
+                if name.starts_with(b"TINT")
+                    || name.starts_with(b"TFLT")
+                    || name.starts_with(b"TSTR")
+                {
+                    let value =
+                        self.evaluate(state, input.id, expression_bytes(input.script, arg)?)?;
+                    arguments.put(name, b"T", state.layout, value)?;
+                }
+            }
+            let task = Task {
+                name: native::copy(id.get())?,
+                enabled,
+                active,
+                priority,
+            };
+            if state.current.name.get().eq_ignore_ascii_case(id.get()) {
+                state.current = task;
+                state.frame = Frame::default();
+                state.callers.clear();
+                state.task_arguments = arguments;
+                return Ok(Some(destination));
+            }
+            state
+                .scheduler
+                .start(Context::fresh(task, destination, arguments, state.clock_ms))?;
+        } else {
+            let task = if state.current.name.get().eq_ignore_ascii_case(id.get()) {
+                Some(&mut state.current)
+            } else {
+                state
+                    .scheduler
+                    .get_mut(id.get())
+                    .map(|context| &mut context.task)
+            };
+            if let Some(task) = task {
+                if input.argument(b"E").is_some() {
+                    task.enabled = enabled;
+                }
+                if input.argument(b"A").is_some() {
+                    task.active = active;
+                }
+                if !restart && input.argument(b"Z").is_some() {
+                    task.priority = priority;
+                }
+            }
+            if !state.current.enabled || !state.current.active || restart {
+                return state.switch(pc, Some(state.clock_ms));
+            }
+        }
+        Ok(None)
+    }
+
+    fn task_info(
+        &self,
+        state: &mut State<'a>,
+        pc: Pc,
+        input: &Operands<'a, '_>,
+    ) -> Result<(), Fault> {
+        let id = match input.argument(b"ID") {
+            Some(_) => input.value(self, state, b"ID")?.string()?,
+            None => state.current.name.clone(),
+        };
+        let own = id.get().eq_ignore_ascii_case(state.current.name.get());
+        let other = state.scheduler.get(id.get());
+        let task = if own {
+            Some(&state.current)
+        } else {
+            other.map(|t| &t.task)
+        };
+        let pos = if own { Some(pc) } else { other.map(|t| t.pc) };
+        let value = if input.argument(b"EXIST").is_some() {
+            Value::Integer(i64::from(task.is_some()))
+        } else if input.argument(b"E").is_some() {
+            Value::Integer(i64::from(task.is_some_and(|t| t.enabled)))
+        } else if input.argument(b"A").is_some() {
+            Value::Integer(i64::from(task.is_some_and(|t| t.active)))
+        } else if input.argument(b"Z").is_some() {
+            Value::Integer(task.map_or(0, |t| t.priority))
+        } else if input.argument(b"FILENO").is_some() {
+            Value::Integer(pos.map_or(0, |p| i64::from(p.script)))
+        } else if input.argument(b"LINE").is_some() {
+            Value::Integer(
+                pos.and_then(|p| self.scripts.get(&p.script)?.instructions().get(p.index))
+                    .map_or(0, |i| i64::from(i.line)),
+            )
+        } else if input.argument(b"FILE").is_some() {
+            Value::String(Bytes::Borrowed(
+                pos.and_then(|p| self.script_index?.scripts.iter().find(|e| e.id == p.script))
+                    .map_or(b"".as_slice(), |e| e.source_path),
+            ))
+        } else {
+            return Err(Fault::Unsupported("TASKINFO query"));
+        };
+        input.let_value(self, state, value)
     }
 
     fn call_parameters(
@@ -615,9 +1294,62 @@ impl<'a> Program<'a> {
                 continue;
             }
             let value = self.evaluate(state, script_id, expression_bytes(script, arg)?)?;
-            values.put(name, result, state.layout, value)?;
+            values.put(name, if result { b"R" } else { b"P" }, state.layout, value)?;
         }
         Ok(values)
+    }
+}
+
+impl<'a> State<'a> {
+    fn label(&self, name: &[u8]) -> Result<&'a Label<'a>, Fault> {
+        let found = self.labels.get(name).copied().or_else(|| {
+            if name.is_ascii() {
+                self.folded_labels.get(&name.to_ascii_uppercase()).copied()
+            } else {
+                None
+            }
+        });
+        found
+            .flatten()
+            .ok_or_else(|| Fault::Label(name.escape_ascii().to_string()))
+    }
+
+    fn call(&mut self, pc: Pc, destination: Pc, parameters: Parameters<'a>) -> Result<(), Fault> {
+        if self.callers.len() == CALL_LIMIT {
+            return Err(Fault::CallLimit);
+        }
+        self.callers.try_reserve(1).map_err(Fault::Allocation)?;
+        let callee = Frame {
+            entry: Some(destination),
+            return_to: Some(pc),
+            parameters,
+            ..Frame::default()
+        };
+        self.callers
+            .push(std::mem::replace(&mut self.frame, callee));
+        Ok(())
+    }
+
+    fn switch(&mut self, pc: Pc, wake: Option<i64>) -> Result<Option<Pc>, Fault> {
+        if let Some(wake) = wake {
+            self.scheduler.start(Context {
+                task: self.current.clone(),
+                pc,
+                frame: std::mem::take(&mut self.frame),
+                callers: std::mem::take(&mut self.callers),
+                arguments: std::mem::take(&mut self.task_arguments),
+                wake,
+            })?;
+        }
+        let Some(next) = self.scheduler.next() else {
+            return Ok(None);
+        };
+        self.clock_ms = self.clock_ms.max(next.wake);
+        self.current = next.task;
+        self.frame = next.frame;
+        self.callers = next.callers;
+        self.task_arguments = next.arguments;
+        Ok(Some(next.pc))
     }
 }
 
@@ -659,12 +1391,4 @@ fn destination_bytes<'a>(script: &'a Script, arg: &Argument) -> Result<&'a [u8],
     script
         .argument_bytes(arg)
         .ok_or(Fault::Invalid("expression payload"))
-}
-
-fn literal_string(bytes: &[u8]) -> Option<&[u8]> {
-    let mut expression = Expression::new(bytes);
-    match (expression.next(), expression.next()) {
-        (Some(Ok(Token::String { bytes, .. })), None) => Some(bytes),
-        _ => None,
-    }
 }

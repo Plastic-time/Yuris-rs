@@ -13,6 +13,7 @@ use crate::{Result, open_archive};
 pub(crate) const COMMANDS: &str = "ysc.ybn";
 pub(crate) const LABELS: &str = "ysl.ybn";
 pub(crate) const VARIABLES: &str = "ysv.ybn";
+pub(crate) const CONFIG: &str = "yscfg.ybn";
 pub(crate) const INDEX: &str = "yst_list.ybn";
 
 pub(crate) enum Source {
@@ -162,8 +163,11 @@ pub(crate) fn script_id(name: &str) -> Option<u32> {
 
 fn member_name(name: &str) -> Option<String> {
     let name = name.to_ascii_lowercase();
-    (matches!(name.as_str(), COMMANDS | LABELS | VARIABLES | INDEX) || script_id(&name).is_some())
-        .then_some(name)
+    (matches!(
+        name.as_str(),
+        COMMANDS | LABELS | VARIABLES | INDEX | CONFIG
+    ) || script_id(&name).is_some())
+    .then_some(name)
 }
 
 fn packed_name(bytes: &[u8]) -> Option<String> {

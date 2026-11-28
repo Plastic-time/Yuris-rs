@@ -1,6 +1,6 @@
 use std::collections::HashMap;
 
-use crate::ybn::{ScriptIndex, VariableInitial, VariableScope, Variables};
+use crate::ybn::{ScriptIndex, ScriptIndexEntry, VariableInitial, VariableScope, Variables};
 
 use super::Fault;
 use super::value::{self, Bytes, Place, Selection, Value};
@@ -11,7 +11,7 @@ const MAX_RANK: usize = 8;
 
 pub(super) struct Declarations<'a> {
     variables: &'a Variables<'a>,
-    scripts: Option<&'a ScriptIndex<'a>>,
+    folders: HashMap<u32, &'a [u8]>,
     by_slot: HashMap<u16, Vec<usize>>,
 }
 
@@ -29,9 +29,21 @@ impl<'a> Declarations<'a> {
             entries.try_reserve(1).map_err(Fault::Allocation)?;
             entries.push(index);
         }
+        let mut folders = HashMap::new();
+        if let Some(index) = scripts {
+            folders
+                .try_reserve(index.scripts.len())
+                .map_err(Fault::Allocation)?;
+            folders.extend(
+                index
+                    .scripts
+                    .iter()
+                    .map(|script| (script.id, script.folder())),
+            );
+        }
         Ok(Self {
             variables,
-            scripts,
+            folders,
             by_slot,
         })
     }
@@ -46,8 +58,15 @@ impl<'a> Declarations<'a> {
                 VariableScope::Global => true,
                 VariableScope::Static => u32::from(variable.script_id) == script,
                 VariableScope::Folder => {
-                    let folder = self.folder(script);
-                    folder.is_some() && folder == self.folder(u32::from(variable.script_id))
+                    if script == u32::from(variable.script_id) {
+                        return true;
+                    }
+                    self.folders
+                        .get(&script)
+                        .zip(self.folders.get(&u32::from(variable.script_id)))
+                        .is_some_and(|(&folder, &owner)| {
+                            ScriptIndexEntry::folders(folder).any(|candidate| candidate == owner)
+                        })
                 }
             }
         });
@@ -61,40 +80,134 @@ impl<'a> Declarations<'a> {
         &self.variables.variables[index].dimensions
     }
 
-    pub(super) fn initial(&self, index: usize) -> Result<Value<'a>, Fault> {
-        match self.variables.variables[index].initial {
+    pub(super) fn is_at_slot(&self, index: usize, slot: u16) -> bool {
+        self.variables
+            .variables
+            .get(index)
+            .is_some_and(|var| var.slot == slot)
+    }
+
+    pub(super) fn global_kind(&self, index: usize) -> Option<(&'static [u8], u8)> {
+        let variable = &self.variables.variables[index];
+        if variable.scope != VariableScope::Global {
+            return None;
+        }
+        let kind = match variable.initial {
+            VariableInitial::Integer(_) => b"G_INT".as_slice(),
+            VariableInitial::Float(_) => b"G_FLT",
+            VariableInitial::StringExpression(_) => b"G_STR",
+            VariableInitial::Unused => return None,
+        };
+        Some((kind, variable.extension))
+    }
+
+    pub(super) fn initial(
+        &self,
+        index: usize,
+        read: impl Fn(u32, &Place) -> Result<Value<'a>, Fault>,
+    ) -> Result<Value<'a>, Fault> {
+        let variable = &self.variables.variables[index];
+        match variable.initial {
             VariableInitial::Integer(value) => Ok(Value::Integer(value)),
             VariableInitial::Float(value) => Ok(Value::Float(value)),
             VariableInitial::StringExpression([]) => Ok(Value::EMPTY),
             VariableInitial::StringExpression(bytes) => {
-                let unavailable =
-                    |_: &Place| Err(Fault::Unsupported("initializer variable reference"));
+                let read = |place: &Place| read(u32::from(variable.script_id), place);
                 Ok(Value::String(
-                    value::evaluate(bytes, unavailable)?
-                        .value(unavailable)?
-                        .string()?,
+                    value::evaluate(bytes, read)?.value(read)?.string()?,
                 ))
             }
             VariableInitial::Unused => Err(Fault::Unsupported("untyped variable initializer")),
         }
     }
-
-    fn folder(&self, id: u32) -> Option<&'a [u8]> {
-        self.scripts?
-            .scripts
-            .iter()
-            .find(|script| script.id == id)
-            .map(|script| script.folder())
-    }
 }
 
 pub(super) struct Variable<'a> {
     dims: Vec<u32>,
+    initial: Value<'a>,
     default: Value<'a>,
     cells: HashMap<usize, Value<'a>>,
 }
 
 impl<'a> Variable<'a> {
+    pub(super) fn sizes(&self) -> &[u32] {
+        &self.dims
+    }
+
+    pub(super) fn resize(&mut self, length: u32) -> Result<(), Fault> {
+        let [dim] = self.dims.as_mut_slice() else {
+            return Err(Fault::Invalid("array resize rank"));
+        };
+        let length = length as usize;
+        self.cells.retain(|&index, _| index < length);
+        *dim = length as u32;
+        Ok(())
+    }
+
+    pub(super) fn reset(&mut self, place: &Place) -> Result<(), Fault> {
+        if place.selection == Selection::Array {
+            self.default = self.initial.clone();
+            self.cells.clear();
+        } else {
+            self.write(place, self.initial.clone())?;
+        }
+        Ok(())
+    }
+
+    pub(super) fn shift(&mut self, index: i64, insert: bool) -> Result<(), Fault> {
+        let &[length] = self.dims.as_slice() else {
+            return Err(Fault::Invalid("array shift rank"));
+        };
+        let start = usize::try_from(index)
+            .ok()
+            .filter(|&index| index < length as usize)
+            .ok_or(Fault::Invalid("array shift position"))?;
+        let mut shifted = HashMap::new();
+        shifted
+            .try_reserve(self.cells.len())
+            .map_err(Fault::Allocation)?;
+        for (index, value) in self.cells.drain() {
+            if index < start {
+                shifted.insert(index, value);
+            } else if insert && index + 1 < length as usize {
+                shifted.insert(index + 1, value);
+            } else if !insert && index > start {
+                shifted.insert(index - 1, value);
+            }
+        }
+        self.cells = shifted;
+        Ok(())
+    }
+
+    pub(super) fn find(&self, value: &Value<'_>, start: i64) -> Result<i64, Fault> {
+        let &[dim] = self.dims.as_slice() else {
+            return Err(Fault::Invalid("array search rank"));
+        };
+        let low = start.max(0) as usize;
+        let highest = dim as usize;
+        // Only a written cell can differ from the initial value.
+        let equal = |other: &Value<'_>| match (value, other) {
+            (Value::String(left), Value::String(right)) => left.get() == right.get(),
+            (left, right) => left == right,
+        };
+        let present = self
+            .cells
+            .iter()
+            .filter(|(i, v)| **i >= low && equal(v))
+            .map(|(&i, _)| i)
+            .min();
+        let first_empty = if equal(&self.default) {
+            (low..highest).find(|i| !self.cells.contains_key(i))
+        } else {
+            None
+        };
+        Ok(present
+            .into_iter()
+            .chain(first_empty)
+            .min()
+            .map_or(-1, |i| i as i64))
+    }
+
     pub(super) fn new(dims: &[u32], default: Value<'a>) -> Result<Self, Fault> {
         if dims.len() > MAX_RANK {
             return Err(Fault::Invalid("array has more than eight dimensions"));
@@ -109,6 +222,7 @@ impl<'a> Variable<'a> {
         sizes.extend_from_slice(dims);
         Ok(Self {
             dims: sizes,
+            initial: default.clone(),
             default,
             cells: HashMap::new(),
         })
@@ -120,12 +234,21 @@ impl<'a> Variable<'a> {
     }
 
     pub(super) fn write(&mut self, place: &Place, value: Value<'a>) -> Result<(), Fault> {
-        let index = cell(&self.dims, place)?;
         let value = match self.default {
-            Value::Integer(_) => Value::Integer(value.int()?),
-            Value::Float(_) => Value::Float(value.float()?),
+            Value::Integer(_) => Value::Integer(value.converted_number().int()?),
+            Value::Float(_) => Value::Float(value.converted_number().float()?),
             Value::String(_) => Value::String(value.string()?),
         };
+        if place.selection == Selection::Array && !self.dims.is_empty() {
+            self.default = value;
+            self.cells.clear();
+            return Ok(());
+        }
+        let index = cell(&self.dims, place)?;
+        if value == self.default {
+            self.cells.remove(&index);
+            return Ok(());
+        }
         self.cells.try_reserve(1).map_err(Fault::Allocation)?;
         self.cells.insert(index, value);
         Ok(())
@@ -216,5 +339,26 @@ mod tests {
                 length: 2
             })
         ));
+    }
+
+    #[test]
+    fn whole_array_assignment_replaces_cells_and_init_restores_declaration() {
+        let mut array = Variable::new(&[3], Value::Integer(4)).unwrap();
+        let cell = Place {
+            slot: 1,
+            prefix: b'@',
+            selection: Selection::Cell(vec![1]),
+        };
+        let all = Place {
+            selection: Selection::Array,
+            ..cell.clone()
+        };
+        array.write(&cell, Value::Integer(8)).unwrap();
+        array.write(&all, Value::Integer(7)).unwrap();
+        assert_eq!(array.read(&cell).unwrap(), Value::Integer(7));
+        array.write(&cell, Value::EMPTY).unwrap();
+        assert_eq!(array.read(&cell).unwrap(), Value::Integer(0));
+        array.reset(&all).unwrap();
+        assert_eq!(array.read(&cell).unwrap(), Value::Integer(4));
     }
 }

@@ -1,0 +1,377 @@
+use crate::ybn::{Expression, RegisterLayout, Token, VariableForm};
+
+use super::calls::Parameters;
+use super::value::{Bytes, Place, Selection, Value};
+use super::{Fault, Frame, Host, Pc, Program, Site};
+
+pub(super) struct Interaction<'a> {
+    title: Option<Menu>,
+    title_reset: Option<Pc>,
+    title_ready: bool,
+    title_opened: bool,
+    title_button: Option<u16>,
+    story: Option<Menu>,
+    options: Vec<(usize, Bytes<'a>)>,
+    options_ready: bool,
+    narration: Option<Pc>,
+    dialogue_click: Option<(Pc, Pc)>,
+    text_click: Option<(Pc, Pc)>,
+    text_click_pending: bool,
+    movie_click: Option<Menu>,
+    legacy_setup: Option<Pc>,
+    legacy_flags: Option<Pc>,
+    legacy_enabled: [bool; 8],
+    mouse_option: Option<usize>,
+}
+
+struct Menu {
+    entry: Pc,
+    wait: Option<Pc>,
+    callback: Pc,
+}
+
+pub(super) enum Input {
+    None,
+    Stop,
+    Click(Pc, usize),
+    Button(Pc, u16),
+}
+
+impl<'a> Interaction<'a> {
+    pub(super) fn new(program: &Program<'a>, external_text: bool) -> Self {
+        let find = |name: &[u8]| program.label_pc(program.label(name).ok()?).ok();
+        let wait = |entry: Pc| {
+            let script = program.scripts.get(&entry.script)?;
+            let instructions = &script.instructions()[entry.index..];
+            let mut wait = None;
+            for (index, pair) in instructions.windows(2).enumerate() {
+                let name = program.commands.get(pair[0].opcode)?.name;
+                if name == b"RETURN" {
+                    break;
+                }
+                if name == b"WAIT" && program.commands.get(pair[1].opcode)?.name == b"LOOPEND" {
+                    wait = Some(Pc {
+                        script: entry.script,
+                        index: entry.index + index,
+                    });
+                }
+            }
+            wait
+        };
+        let mut title_button = None;
+        let title = if let (Some(entry), Some(callback)) =
+            (find(b"ES.TITLE.LOOP"), find(b"ES.TITLE.BTN.START.ON"))
+        {
+            Some(Menu {
+                entry,
+                wait: None,
+                callback,
+            })
+        } else if let (Some(entry), Some(callback)) =
+            (find(b"es.SceneTitle"), find(b"es.SceneTitle.Start"))
+        {
+            let button = find(b"es.SceneTitle.DOWN")
+                .and_then(|pc| first_button(program, pc).map(|slot| (pc, slot)));
+            let callback = match button {
+                Some((pc, slot)) => {
+                    title_button = slot;
+                    pc
+                }
+                None => callback,
+            };
+            Some(Menu {
+                entry,
+                wait: wait(entry),
+                callback,
+            })
+        } else {
+            None
+        };
+        let story = find(b"ES.SEL.SET")
+            .zip(find(b"ES.SEL.BTN.SEL.ON"))
+            .map(|(entry, callback)| Menu {
+                entry,
+                wait: wait(entry),
+                callback,
+            });
+        let legacy_setup = if story.is_none() {
+            find(b"ES.SEL.SET")
+        } else {
+            None
+        };
+        let advance =
+            find(b"ES.GAMEMAIN.TIP.CLICK.LEAVE.ONCE").or_else(|| find(b"ES.GAMEMAIN.TIP.CLICK.ON"));
+        Self {
+            title,
+            title_reset: find(b"ES.TITLE.INIT").or_else(|| find(b"SCENARIO_TITLE")),
+            title_ready: false,
+            title_opened: false,
+            title_button,
+            story,
+            options: Vec::new(),
+            options_ready: false,
+            narration: external_text.then(|| find(b"es.ScenarioAddText")).flatten(),
+            dialogue_click: find(b"es.WA.SET").zip(advance),
+            text_click: find(b"es.TX.CLICK.PRE").zip(advance),
+            text_click_pending: false,
+            movie_click: find(b"ES.CSEL.SET").zip(find(b"ES.CSEL.BTN.SEL.ON")).map(
+                |(entry, callback)| Menu {
+                    entry,
+                    callback,
+                    wait: wait(entry),
+                },
+            ),
+            legacy_setup,
+            legacy_flags: legacy_setup.and_then(|_| find(b"es.SEL.A")),
+            legacy_enabled: [true; 8],
+            mouse_option: None,
+        }
+    }
+
+    pub(super) fn visit(&mut self, destination: Pc) {
+        if self.title_reset == Some(destination) {
+            self.title_ready = false;
+            self.title_opened = false;
+        }
+    }
+
+    pub(super) fn entered(
+        &mut self,
+        destination: Pc,
+        registers: RegisterLayout,
+        parameters: &Parameters<'a>,
+    ) -> Result<(), Fault> {
+        if self.legacy_flags == Some(destination) {
+            for (offset, enabled) in self.legacy_enabled.iter_mut().enumerate() {
+                let place = Place {
+                    slot: registers.parameters,
+                    prefix: b'@',
+                    selection: Selection::Cell(vec![offset as i64 + 1]),
+                };
+                *enabled = parameters.get(0, &place, registers.slots)?.int()? == 1;
+            }
+        }
+        if self
+            .story
+            .as_ref()
+            .is_some_and(|menu| menu.entry == destination)
+            || self.legacy_setup == Some(destination)
+        {
+            self.options.clear();
+            self.options_ready = false;
+            self.mouse_option = None;
+            for index in 1..=registers.slots {
+                let text = string_parameter(registers, parameters, index)?;
+                if text.get().is_empty() {
+                    break;
+                }
+                if self.legacy_setup == Some(destination)
+                    && self.legacy_enabled.get(index - 1) == Some(&false)
+                {
+                    continue;
+                }
+                self.options.try_reserve(1).map_err(Fault::Allocation)?;
+                self.options.push((index, text));
+            }
+        }
+        Ok(())
+    }
+
+    pub(super) fn returned(&mut self, frame: &Frame<'a>) {
+        if let Some(entry) = frame.entry {
+            if self
+                .title
+                .as_ref()
+                .is_some_and(|menu| menu.entry == entry && menu.wait.is_none())
+            {
+                self.title_ready = true;
+            }
+            if self
+                .story
+                .as_ref()
+                .is_some_and(|menu| menu.entry == entry && menu.wait.is_none())
+            {
+                self.options_ready = true;
+            }
+            if self.text_click.is_some_and(|(ready, _)| entry == ready) {
+                self.text_click_pending = true;
+            }
+        }
+    }
+
+    pub(super) fn narrative(
+        &self,
+        frame: &Frame<'a>,
+        layout: RegisterLayout,
+    ) -> Result<Option<Bytes<'a>>, Fault> {
+        if self.narration.is_some() && frame.entry == self.narration {
+            let text = string_parameter(layout, &frame.parameters, 1)?;
+            return Ok((!text.get().is_empty()).then_some(text));
+        }
+        Ok(None)
+    }
+
+    pub(super) fn mouse(
+        &mut self,
+        site: Site,
+        layer: &[u8],
+        number: i64,
+        host: &mut impl Host,
+    ) -> Result<Option<bool>, Fault> {
+        if !layer.eq_ignore_ascii_case(b"SEL.CG") || self.legacy_setup.is_none() {
+            return Ok(Some(false));
+        }
+        if !self.options.is_empty() && self.mouse_option.is_none() {
+            let options: Vec<_> = self.options.iter().map(|(_, text)| text.get()).collect();
+            let Some(option) = host.choose(site, &options).map_err(Fault::Host)? else {
+                return Ok(None);
+            };
+            if !(1..=options.len()).contains(&option) {
+                return Err(Fault::Invalid("choice index"));
+            }
+            self.mouse_option = Some(self.options[option - 1].0);
+        }
+        let hit = usize::try_from(number)
+            .ok()
+            .is_some_and(|number| self.mouse_option == Some(number));
+        if hit {
+            self.options.clear();
+            self.mouse_option = None;
+        }
+        Ok(Some(hit))
+    }
+
+    pub(super) fn input(
+        &mut self,
+        pc: Pc,
+        frame: &mut Frame<'a>,
+        site: Site,
+        host: &mut impl Host,
+    ) -> Result<Input, Fault> {
+        if let Some(title) = &self.title
+            && ((!self.title_opened && self.title_ready)
+                || (!frame.clicked && title.wait == Some(pc)))
+        {
+            self.title_opened = true;
+            frame.clicked = true;
+            let action = choose(host, site, &[b"New game"], title.callback)?;
+            return Ok(match (action, self.title_button) {
+                (Input::Click(pc, _), Some(slot)) => Input::Button(pc, slot),
+                (action, _) => action,
+            });
+        }
+        if let Some(story) = &self.story
+            && !self.options.is_empty()
+            && (self.options_ready || story.wait == Some(pc))
+        {
+            let options: Vec<_> = self.options.iter().map(|(_, text)| text.get()).collect();
+            let action = choose(host, site, &options, story.callback)?;
+            self.options.clear();
+            self.options_ready = false;
+            return Ok(action);
+        }
+        Ok(Input::None)
+    }
+
+    pub(super) fn advance(
+        &mut self,
+        frame: &mut Frame<'a>,
+        pc: Pc,
+        layout: RegisterLayout,
+    ) -> Result<Option<(Pc, Parameters<'a>)>, Fault> {
+        if self.text_click_pending
+            && let Some((_, click)) = self.text_click
+        {
+            self.text_click_pending = false;
+            return Ok(Some((click, Parameters::default())));
+        }
+        if frame.clicked {
+            return Ok(None);
+        }
+        if let Some((wait, click)) = self.dialogue_click
+            && frame.entry == Some(wait)
+        {
+            frame.clicked = true;
+            return Ok(Some((click, Parameters::default())));
+        }
+        if let Some(menu) = &self.movie_click
+            && menu.wait == Some(pc)
+            && frame.entry == Some(menu.entry)
+        {
+            let place = Place {
+                slot: layout.parameters,
+                prefix: b'@',
+                selection: Selection::Cell(vec![1]),
+            };
+            if frame.parameters.get(0, &place, layout.slots)?.int()? == 1 {
+                let mut parameters = Parameters::default();
+                parameters.put(b"PINT", b"P", layout, Value::Integer(1))?;
+                frame.clicked = true;
+                return Ok(Some((menu.callback, parameters)));
+            }
+        }
+        Ok(None)
+    }
+}
+
+fn first_button(program: &Program<'_>, callback: Pc) -> Option<Option<u16>> {
+    let script = program.scripts.get(&callback.script)?;
+    let first_test = script.instructions().get(callback.index + 1)?;
+    let command = program.commands.get(first_test.opcode)?.name;
+    let arguments = script.arguments(first_test);
+    let arg = match command {
+        b"IF" => arguments.first()?,
+        b"LET" => arguments.get(1)?,
+        _ => return None,
+    };
+    let mut expression = Expression::new(script.argument_bytes(arg)?);
+    if !matches!(
+        expression.next(),
+        Some(Ok(Token::Variable {
+            form: VariableForm::Scalar,
+            ..
+        }))
+    ) {
+        return None;
+    }
+    let slot = match expression.next()? {
+        Ok(Token::Integer(1)) => None,
+        Ok(Token::Variable {
+            form: VariableForm::Scalar,
+            slot,
+            prefix: b'@',
+        }) => Some(slot),
+        _ => return None,
+    };
+    if !matches!(expression.next(), Some(Ok(Token::Operator("==")))) || expression.next().is_some()
+    {
+        return None;
+    }
+    Some(slot)
+}
+
+fn choose(host: &mut impl Host, site: Site, items: &[&[u8]], target: Pc) -> Result<Input, Fault> {
+    match host.choose(site, items).map_err(Fault::Host)? {
+        Some(answer) if (1..=items.len()).contains(&answer) => Ok(Input::Click(target, answer)),
+        Some(_) => Err(Fault::Invalid("choice index")),
+        None => Ok(Input::Stop),
+    }
+}
+
+fn string_parameter<'a>(
+    registers: RegisterLayout,
+    parameters: &Parameters<'a>,
+    index: usize,
+) -> Result<Bytes<'a>, Fault> {
+    let slot = registers.parameters + 2;
+    let place = Place {
+        slot,
+        prefix: b'$',
+        selection: Selection::Cell(vec![index as i64]),
+    };
+    let value = parameters.get(2, &place, registers.slots)?;
+    match value {
+        Value::String(bytes) => Ok(bytes),
+        _ => Err(Fault::Invalid("string parameter register")),
+    }
+}
