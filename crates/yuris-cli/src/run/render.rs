@@ -244,9 +244,6 @@ impl Capture {
             )
             .into());
         }
-        if self.graphics.resolved_faces.is_empty() {
-            self.graphics.resolve_face()?;
-        }
         let start = Instant::now();
         let frame = self.graphics.draw()?;
         let draw = start.elapsed();
@@ -270,12 +267,29 @@ mod tests {
     use super::*;
 
     fn title_capture() -> Capture {
+        capture_to(PathBuf::new(), BTreeMap::new())
+    }
+
+    fn capture_to(out: PathBuf, substitutes: BTreeMap<String, String>) -> Capture {
         let options = Options {
             target: Target::Title,
-            out: PathBuf::new(),
-            substitutes: BTreeMap::new(),
+            out,
+            substitutes,
         };
         Capture::new(options, (64, 48)).unwrap()
+    }
+
+    #[test]
+    fn a_frame_without_text_needs_no_font() {
+        let out = std::env::temp_dir().join(format!("yuris-no-text-{}.png", std::process::id()));
+        let missing = BTreeMap::from([("MS Gothic".to_owned(), "No Such Face".to_owned())]);
+        let mut capture = capture_to(out.clone(), missing);
+        assert!(capture.title_ready());
+        let result = capture.finish(Stop::Choice);
+        let written = out.is_file();
+        let _ = std::fs::remove_file(&out);
+        result.unwrap();
+        assert!(written);
     }
 
     fn set_opacity(capture: &mut Capture, opacity: u16) {

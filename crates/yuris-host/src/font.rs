@@ -35,10 +35,13 @@ pub struct Fonts {
 }
 
 impl Fonts {
+    /// The system Fonts folder, then the current user's, which Windows uses
+    /// for fonts installed without administrator rights.
     pub fn windows() -> Self {
-        let windows =
-            std::env::var_os("WINDIR").map_or_else(|| PathBuf::from("C:/Windows"), PathBuf::from);
-        Self::in_directories(vec![windows.join("Fonts")])
+        Self::in_directories(windows_font_directories(
+            std::env::var_os("WINDIR"),
+            std::env::var_os("LOCALAPPDATA"),
+        ))
     }
 
     fn in_directories(directories: Vec<PathBuf>) -> Self {
@@ -233,6 +236,23 @@ fn face_key(name: &str) -> String {
         .collect()
 }
 
+fn windows_font_directories(
+    windows: Option<std::ffi::OsString>,
+    local_app_data: Option<std::ffi::OsString>,
+) -> Vec<PathBuf> {
+    let windows = windows.map_or_else(|| PathBuf::from("C:/Windows"), PathBuf::from);
+    let mut directories = vec![windows.join("Fonts")];
+    if let Some(local) = local_app_data.filter(|local| !local.is_empty()) {
+        directories.push(
+            PathBuf::from(local)
+                .join("Microsoft")
+                .join("Windows")
+                .join("Fonts"),
+        );
+    }
+    directories
+}
+
 /// Indexes the family, full and typographic family names of every face in
 /// the directories. The first file in directory and path order wins a name.
 fn index_faces(directories: &[PathBuf]) -> io::Result<FaceIndex> {
@@ -375,6 +395,25 @@ mod tests {
         let error = fonts
             .resolve("No Such Face", i64::MAX, false, FontCharset::Default)
             .unwrap_err();
-        assert!(error.to_string().contains("does not fit a LOGFONT"), "{error}");
+        assert!(
+            error.to_string().contains("does not fit a LOGFONT"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn searches_the_system_then_the_user_font_folder() {
+        let directories = windows_font_directories(Some("W".into()), Some("L".into()));
+        assert_eq!(
+            directories,
+            [
+                PathBuf::from("W").join("Fonts"),
+                PathBuf::from("L")
+                    .join("Microsoft")
+                    .join("Windows")
+                    .join("Fonts"),
+            ]
+        );
+        assert_eq!(windows_font_directories(Some("W".into()), None).len(), 1);
     }
 }
