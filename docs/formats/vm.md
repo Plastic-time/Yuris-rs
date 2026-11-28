@@ -10,17 +10,17 @@ system scripts.
 
 The core evaluates signed 64-bit integers, double-precision floats and
 strings in their original Shift-JIS bytes. YSVR supplies initial values for
-global, static and folder variables. Folder variables use the source folder
-from YSTL. Frame-local declarations live in the current call frame. Array
-storage bounds-checks each index and allocates cells as scripts write them.
+global, static and folder variables. Folder variables use the source folders
+from YSTL, including ancestor folders. Frame-local declarations live in the
+current call frame. Array storage bounds-checks each index and allocates cells as
+scripts write them.
 Each call frame has typed slots for its incoming arguments and call results.
 
 The host receives raw dialogue and handles presentation, input and read-only
-asset access. The terminal host decodes dialogue for stdout. A choice will
-pause the VM with ordered options. The CLI will supply a validated 1-based
-selection from stdin or `--choices`, and the VM will resume through the
-script's choice result. For external 555 scenarios, the host will load
-`scenario/*.txt` and the VM will execute the supplied script lexer.
+asset access. The terminal host decodes dialogue for stdout and retains inline
+speaker names. It writes choices to stderr and reads a 1-based selection from
+stdin or `--choices`. The VM resumes through the game's button handler or
+hit-test branch.
 
 ## Stage A evidence
 
@@ -41,38 +41,64 @@ threshold. The reached `STR` and `LET` operands perform scalar assignment.
 The opening `WORD` instructions have raw-text arguments. The host receives
 those bytes in executed order.
 
-**Inferred (481).** A plain `GOSUB` without parameter operands enters with
-fresh locals and returns to the next caller instruction. This covers the
-opening's `es.POSDATA.SET` call. An operand-free `END` terminates execution.
-Parameterized calls and their return slots remain open.
+**Derived.** `GOSUB` creates fresh locals and saves the caller's next address.
+`RETURN` restores the caller and publishes the result registers. An
+operand-free `END` terminates execution.
 
-## Preview host
+## Entry and input
 
-| Stage A override | Behavior |
-| --- | --- |
-| `es.S.GO` with `PSTR="ES.FIRST"` | Enter the bundle's `SCENARIO_MAIN` as the headless new-game step. The remainder of the boot and title flow is outside this preview. |
-| `CG`, `WINDOW`, `ERROR.COM_CG` | Ignore the display requests and its error-policy setting. |
-| `MAC.BG`, `es.SP.{CG,A,X,Y,Z,TR,TP,SET}.SET` | Skip background and sprite calls. |
-| `es.WA.SET`, `es.SP.WA.SET`, `es.SP.NOP.SET` | Advance immediately. |
-| `es.SND`, `es.BGMMODE.FLAG.SET`, `es.MakeLog`, `es.GSD.SAVE` | Skip sound, gallery flags, logging and persistence. |
-| `TASKINFO SCRIPTPOS` | Assign an empty string to `LET`. The reached call stores a position for later use. |
-| `RETURNCODE` | Advance with no output. |
+**Observed.** All nine samples declare `SYSTEM_START`. Erewhon, euphoria,
+Maggot baits, Fraternite and SACRIFICE VILLAINS also have an
+`es.S.GO("ES.FIRST")` call and a compiled `SCENARIO_MAIN`. Four-leaf,
+the 290 sample and both external-text 555 samples lack that compiled
+label. The external scripts can define their own scenario labels.
 
-Each executed override is counted on stderr. The preview stops at 20 WORD
-records by default, at an operand-free `END`, or on an error. Run limits are
-100,000 instructions, 64 nested calls, and a 64 MiB unpacked script bundle.
-Expression stack growth is bounded by the argument's framed tokens.
-Unsupported commands and expressions report the script and byte offset.
-The full title flow, speaker handling, choices
-and external 555 text are outside the current execution subset.
+The VM runs the boot code, including `ES.FIRST` and the system tasks. The
+terminal offers New game when a supported title loop is ready. The selection
+runs the compiled title button handler. A script transition back to the
+title can open the prompt again. For modern story choices the E-ris
+scripts supply option strings in the `ES.SEL.SET` parameter registers.
+The terminal dispatches the selected number to the compiled button handler
+at a `WAIT`. The legacy selector reads the `SEL.CG` hit test and the
+left-button state. Its `es.SEL.A` arguments determine the enabled options.
+The terminal stops when replay choices are exhausted or stdin
+closes at a prompt.
 
-**Observed (481, stage A).** In the Japanese installation the preview
-reached 20 records in 153 instructions.
+**Derived.** Tasks keep separate call frames, incoming arguments and wait
+positions. `TASK` starts or configures a task. An omitted ID selects the
+current task. `E` and `A` govern whether it runs and `Z` gives its priority.
+`TASKINFO` reports its availability, state and decoded position.
+`TASKEND` removes it. `RESTART` requests another scheduler pass without
+resetting the current script position. `nekonin.exe` sets the restart flag
+at `0x450375` and checks it in the scheduler at `0x404231`.
+`WAIT` advances a virtual clock and schedules the next runnable task.
+`SYSTEMINFO SCRIPTNUM` and `SCRIPTFILE` use the indexed source paths.
+The E-ris scripts read a file index starting at 1.
+[YU-RIS TASK](https://yu-ris.net/manual/yu-ris/html/control/task.html)
 
-The Erewhon regression covers five known script archives. It checks the
-archive listing hash, YPF payload hashes in archive order, disassembly counts
-and the first 20 output records. The source WORD records agree byte for byte
-with MeguLit before terminal decoding. [Erewhon sample notes](../games/erewhon.md)
+**Inferred.** The terminal advances one frame wait by 250 virtual
+milliseconds. This speeds up animation timers in a text session. The
+headless input state advances ordinary clicks and retains writes to the
+button count until time advances. An E-ris click wait can dispatch the
+bundle's compiled click callback. The 555 text path requests this callback
+after `es.TX.CLICK.PRE` returns. The movie selector's one-button mode uses
+its own callback. Animations advance through the game's timer and sprite
+tasks. The graphics host tracks layer IDs, dimensions and enable state.
+Layers without explicit dimensions use the configured window size.
+
+The VM stops at 60 million instructions, an operand-free `END`, a requested
+`--max-lines` limit or an unresolved choice. It bounds call and control
+nesting at 64, the task queue at 256 and the unpacked script bundle at 64 MiB.
+Expression stack growth is bounded by the argument's framed tokens. Unsupported
+operations include the script and byte offset. The run summary counts
+executed instructions, distinct commands, dialogue, choices and host stubs.
+
+The opt-in suite checks script archive listings, extraction digests and
+disassembly counts. It replays a fixed opening for each title. The original
+Erewhon `WORD` records agree byte for byte with MeguLit before terminal
+decoding. euphoria has 216 `WORD` records in `userdefine` scene definitions.
+The terminal excludes those definition records from the dialogue transcript.
+[Erewhon sample notes](../games/erewhon.md)
 
 ## Expression evaluation
 
@@ -85,15 +111,32 @@ in source order. [YU-RIS basic syntax](https://yu-ris.net/manual/yu-ris/html/bas
 
 **Inferred.** Integer arithmetic wraps at 64 bits. Mixed numeric operations
 use floating point. Converting a string to a number reads a decimal value
-and yields zero for an unparseable string.
+and yields zero for an unparseable string. The 555 backlog scripts assign an
+empty string to an integer array element when clearing it.
+
+**Derived.** Bytecode literals double a Shift-JIS backslash. The VM
+unescapes those pairs at character boundaries. `VARACT COPY` and `CUT`
+use one-based character offsets. `DIMSIZE`, `PUSH` and `POP` use the
+declared array and its sparse cells. An assignment to the whole array
+fills every element. `VARINFO` reads ranks, sizes, character properties
+and search results. In the 555 text scripts, `STRTYPE % 10` distinguishes
+single-byte and double-byte characters as 1 and 2. A 555 folder declaration
+is visible in its subtree.
+[YU-RIS VARACT](https://yu-ris.net/manual/yu-ris/html/variable/varact.html)
+
+**Inferred.** Before a conditional scalar declaration runs, reads yield
+the type's zero or empty value. The numeric `MATH RND` generator uses a
+fixed seed for replay. Other supported `MATH` variants use standard
+floating-point operations. [YU-RIS MATH](https://yu-ris.net/manual/yu-ris/html/math/math.html)
 
 ## Call registers and text expressions
 
 **Derived (247, 290, 481, 500, 555).** The command table names the typed
 parameter and return lanes. Their slot offsets agree with same-family
-subroutines such as `es._strmid`. Parameters and results are one-based,
-and both are saved across nested calls. The bundle's variable table declares
-arrays of 9, 11 or 17 elements including the unused slot zero.
+subroutines such as `es._strmid`. Parameters and results are one-based.
+Each type has its own lane and the registers are saved across nested calls.
+The bundle's variable table declares arrays of 9, 11 or 17 elements including
+the unused slot zero.
 [YU-RIS system variables](https://yu-ris.net/manual/yu-ris/html/basic/svariable.html)
 
 **Derived (290, 481, 500, 555).** `_` evaluates its operand and inserts the
@@ -119,3 +162,58 @@ body for zero iterations and uses `-1` for an unbounded loop. `LOOPEND`
 and `LOOPCONTINUE` advance the counter. The `LV` operand on block
 breaks and continues selects an enclosing level. The manual specifies
 a nesting limit of 64. [YU-RIS LOOP reference](https://yu-ris.net/manual/yu-ris/html/control/loop.html)
+
+## Product commands and external text
+
+**Observed (290).** In `eroge~.exe` the branch at `0x43db7b` selects
+`COM=1` and jumps to `0x43f830`. This block passes an embedded 64-bit
+number to `0x429898`. Ghidra identified the callee as a bounds-checked
+numeric variable writer. The game's bytecode checks the returned engine ID.
+The terminal host reads the immediate from the local PE32 code section
+when it recognizes a unique dispatch.
+
+**Observed (555).** The two external-text bundles use opcode 98
+(`TEXT FILE/LET`) in `yst00054.ybn` and `yst00055.ybn` at offsets
+`0x24` and `0x30`. They read the resulting rows through a handle in
+`V$52`. Their macro path also reads typed rows through `V@50`. The
+compiled scenario lexer passes story text to `es.ScenarioAddText`.
+
+**Observed (555).** Ghidra located the YSTB loader in `nekonin.exe` at
+`0x450dc5`. It reads the handler table at `0x794a80`. The opcode 98 entry is
+set at `0x4635d4` and points to the `TEXT` handler at `0x4529f8`. That handler
+appends CRLF to the input at `0x452c51`. It writes each row ending in CR
+through `0x45bc9c` and follows the last row with an empty string. A physical
+blank line still contains its CR token.
+
+**Derived (555).** The host reads the game's `pac` archives and the VM stores
+the CR-terminated Shift-JIS rows in the destination array. The scenario lexer
+uses CR to end a token. The compiled reader uses an empty string to end the
+file. The terminal emits the argument passed to `es.ScenarioAddText` after
+the callback returns. The lexer has already taken out macro operands and
+record IDs by that point. Speaker names embedded in the dialogue remain.
+
+**Observed and inferred (555).** In `nekonin.exe`, `PRODUCT COM=21` branches
+to `0x45a2e4` to normalize a path and enumerate entries. The `COM=23` helper
+at `0x45be34` counts bytes up to NUL and writes each length, including a
+trailing zero. The VM uses managed variable handles for these calls.
+`COM=22` at `0x45ab18` is a separate native tokenizer. The VM supplies the
+leading label and macro classification used by the compiled index builder.
+The remaining native token categories and `COM=24` enumeration details are
+inferred. The corresponding `drapri.exe` dispatch can be traced from the
+script filename pattern at `0x878b46`.
+
+## Native stubs
+
+| Command or query | Headless behavior |
+| --- | --- |
+| `CG`, `CGACT`, `CGEND` | Track layer state and skip drawing. |
+| `MATH3D` | Keep the supplied inputs and outputs. |
+| `FONT`, `WINDOW`, `SOUND`, `MOVIE`, `YMV` and their end commands | Skip rendering, sound and window effects. |
+| `WINDOWINFO` | Use configured width and height and report an active window. |
+| `CGINFO`, `FONTINFO`, `SOUNDINFO`, `MOVIEINFO`, `YMVINFO`, `TEXTINFO` | Return neutral values outside the supported layer queries. |
+| `FILEINFO` | Check supported file and folder queries against the game data. Other queries return a neutral result. |
+| `SYSTEMINFO TEXTNUM`, `SAVEINFO`, `LOAD`, `SAVE`, `SAVEEND` | Use empty history and save state. |
+| `TASKINFO SCRIPTPOS`, `TEXTLINE`, `NEXTVOICE` | Return an empty saved position, zero text position and zero pending voice lines. |
+| `DIALOG` | Use the first confirmation result. |
+| `PRODUCT` | Use zero, an empty string or no effect for private subcommands without a confirmed result. |
+| `RETURNCODE`, `TEXT` settings, `ERROR`, `FILEACT`, `FPS`, `DEBUGLIST`, `INPUT`, `MOUSE`, `SYSTEM`, `MENU`, `MENUACT`, `MENUEND`, `MENUINFO` | Count unsupported presentation, policy and desktop-menu effects. |

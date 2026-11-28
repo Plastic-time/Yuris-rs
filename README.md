@@ -2,7 +2,7 @@
 
 A Rust reimplementation of the YU-RIS visual novel engine.
 
-**Status:** early. The text VM can preview the opening of Erewhon. See [Milestones](#milestones).
+The text VM runs compiled scripts and accepts terminal choices. See [Milestones](#milestones).
 
 yuris-rs contains engine code only. It ships no game data. To play, point it at
 a copy of the game you own.
@@ -47,21 +47,24 @@ symbolic labels and variable slots. The reader decodes YSTB versions
 247, 290, 481, 500 and 555.
 See the [YBN format notes](docs/formats/ybn.md) for field and token coverage.
 
-## Text preview
+## Text mode
 
 ```sh
-cargo run --release --bin yuris -- run game-data-dir --max-lines 20 --trace
+cargo run --release --bin yuris -- run game-data-dir
+cargo run --release --bin yuris -- run game-data-dir --choices 1,2,1 --max-lines 20
 ```
 
-Use the directory containing `pac/bn.ypf`. The preview prints up to 20 WORD
-records by default. `--trace` adds executed instructions to stderr.
-The runtime behavior and its current coverage are documented in the
-[VM notes](docs/formats/vm.md).
+Use the directory containing `pac/bn.ypf` or `pac/ysbin.ypf`.
+Dialogue goes to stdout. Choices and the coverage summary go to stderr.
+Enter the number of an option or pass a comma-separated replay sequence.
+Use `--max-lines` to stop after a fixed number of dialogue records.
+`--trace` also writes each executed instruction to stderr.
+[Current VM coverage](docs/formats/vm.md)
 
-Set `YURIS_EREWHON` to a local Erewhon data directory to enable the real-game
-regression. The sample-root setting `YURIS_SAMPLES` is reserved for the other
-titles' tests. Run `cargo test --test real_games -- --nocapture` to see results
-or the skip message.
+Set `YURIS_EREWHON` to a local Erewhon data directory. Set `YURIS_SAMPLES`
+to the local root of the eight sample installations. Run
+`cargo test --release --test real_games -- --nocapture` to see the optional
+game regressions or their skip messages.
 
 ## Milestones
 
