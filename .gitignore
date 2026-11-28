@@ -1,0 +1,32 @@
+target/
+/local/
+.vscode/
+.DS_Store
+# Game data stays outside the repository. Point tools at your own install.
+*.ypf
+*.ybn
+*.exe
+*.dll
+*.dat
+*.mys
+*.ogg
+*.wav
+*.png
+*.bmp
+*.jpg
+*.webp
+*.iso
+*.mds
+*.rar
+*.7z
+*.zip
+# Reverse-engineering databases
+*.i64
+*.idb
+*.id0
+*.id1
+*.id2
+*.nam
+*.til
+*.gpr
+*.rep/

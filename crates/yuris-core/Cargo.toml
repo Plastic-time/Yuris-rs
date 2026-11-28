@@ -1,0 +1,15 @@
+[package]
+name = "yuris-core"
+description = "YU-RIS archives, scripts and VM. Standard library only, no hardware access."
+license.workspace = true
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true
+
+# yuris-core stays dependency-free. Hardware, windows, audio and decoding of
+# media formats belong to host crates.
+[dependencies]

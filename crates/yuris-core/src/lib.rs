@@ -1,0 +1,10 @@
+//! Core of a clean-room YU-RIS engine reimplementation.
+//!
+//! This crate reads the files a player already owns: YPF archives, YBN
+//! scripts and their command tables. It depends only on the standard library
+//! and never touches windows, GPUs, audio devices or the file system layout of
+//! a particular platform. Hosts supply those through traits.
+//!
+//! Nothing here contains game data. Tests use synthetic fixtures.
+
+#![forbid(unsafe_code)]
