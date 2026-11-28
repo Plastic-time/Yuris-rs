@@ -787,6 +787,107 @@ mod tests {
     }
 
     #[test]
+    fn a_bitmap_fade_marks_its_target_for_alpha_interpolation() {
+        let first = Bitmap::solid(1, 1, [1, 2, 3, 255]).unwrap();
+        let mut target = Bitmap::from(surface(1, 1, [9, 9, 9, 255]).unwrap());
+        let fade = || BitmapFade::Crossfade(9);
+        target.apply_fade(&first, &first, (1, 0), fade()).unwrap();
+        assert!(!target.has_alpha());
+        target.apply_fade(&first, &first, (0, 0), fade()).unwrap();
+        assert!(target.has_alpha());
+        assert!(target.cropped(Rect::new(0, 0, 1, 1)).unwrap().has_alpha());
+        assert!(target.resized(2, 2, false).unwrap().has_alpha());
+        // A decoded picture with one transparent pixel has alpha as well.
+        let mut pixels = surface(2, 1, [9, 9, 9, 255]).unwrap();
+        pixels.put_pixel(1, 0, Pixel([9, 9, 9, 254]));
+        assert!(Bitmap::from(pixels).has_alpha());
+    }
+
+    fn masked_scene(source: [u8; 4], mask: [u8; 4], t: u16, ta: i16) -> Scene {
+        let mut scene = Scene::default();
+        let layer = scene.get_mut("mask", 0, true).unwrap().unwrap();
+        layer.bitmap = Some(Bitmap::solid(1, 1, mask).unwrap());
+        layer.visible = false;
+        let layer = scene.get_mut("set/image", 0, true).unwrap().unwrap();
+        layer.bitmap = Some(Bitmap::solid(1, 1, source).unwrap());
+        layer.transition.mask = Some(("mask".to_owned(), 0));
+        layer.transition.progress = t;
+        layer.transition.precision = ta;
+        scene
+    }
+
+    fn pixel(scene: &Scene, clear: [u8; 4]) -> [u8; 4] {
+        let frame = scene.frame("set/", (1, 1), clear).unwrap();
+        frame.get_pixel(0, 0).0
+    }
+
+    #[test]
+    fn a_mask_weight_of_one_draws_nothing() {
+        // T=0 hides the layer, so a small opacity makes the weight.
+        for (opacity, expected) in [(1, 255), (2, 253)] {
+            let mut scene = masked_scene([0, 0, 0, 255], [0, 0, 255, 255], 255, 256);
+            let layer = scene.get_mut("set/image", 0, false).unwrap().unwrap();
+            layer.opacity = opacity;
+            assert_eq!(pixel(&scene, [255; 4])[0], expected);
+        }
+    }
+
+    #[test]
+    fn a_masked_layer_blends_and_fills_transparent_targets() {
+        let mut scene = masked_scene([100, 50, 0, 255], [0, 0, 255, 255], 255, 256);
+        // A transparent target takes the colour instead of a mix with black.
+        assert_eq!(pixel(&scene, [0; 4]), [100, 50, 0, 255]);
+        let layer = scene.get_mut("set/image", 0, false).unwrap().unwrap();
+        layer.blend = Blend::Add;
+        assert_eq!(pixel(&scene, [10, 20, 30, 255]), [110, 70, 30, 255]);
+    }
+
+    #[test]
+    fn textured_layers_round_to_nearest_and_need_equal_sizes() {
+        let textured = |color, red, t, ta, opacity| {
+            let mut scene = masked_scene(color, [red, 0, 0, 255], t, ta);
+            let layer = scene.get_mut("set/image", 0, false).unwrap().unwrap();
+            layer.transition.texture.enabled = true;
+            layer.opacity = opacity;
+            scene
+        };
+        // sat(T * (TA + 2) / 512 - red * TA / 2): 1/4 * 66/2 - 4.0157... > 1.
+        let white = [255; 4];
+        assert_eq!(pixel(&textured(white, 32, 128, 64, 256), [0; 4])[3], 255);
+        // Below zero the pixel is gone.
+        assert_eq!(pixel(&textured(white, 255, 64, 64, 256), [0; 4])[3], 0);
+        // 100 * (128 * 66 / 512 - 128 * 32 / 255) = 43.7, then halved: 21.9.
+        let color = [1, 2, 3, 100];
+        assert_eq!(pixel(&textured(color, 128, 128, 64, 256), [0; 4])[3], 44);
+        assert_eq!(pixel(&textured(color, 128, 128, 64, 128), [0; 4])[3], 22);
+        // TA=0 leaves the ordinary draw, whatever T and the mask say.
+        assert_eq!(pixel(&textured(white, 255, 0, 0, 256), [0; 4])[3], 255);
+
+        // (3 * 128 + 4 * 128) / 256 = 3.5 rounds up, and so does its alpha.
+        let mut scene = textured([3, 0, 0, 101], 0, 256, 0, 256);
+        let layer = scene.get_mut("other", 0, true).unwrap().unwrap();
+        layer.visible = false;
+        layer.bitmap = Some(Bitmap::solid(1, 1, [4, 0, 0, 102]).unwrap());
+        let image = scene.get_mut("set/image", 0, false).unwrap().unwrap();
+        image.transition.texture.target = Some(("other".to_owned(), 0));
+        image.transition.texture.progress = 128;
+        assert_eq!(pixel(&scene, [0; 4]), [4, 0, 0, 102]);
+
+        for name in ["mask", "other"] {
+            let mut scene = textured(white, 0, 128, 64, 256);
+            let image = scene.get_mut("set/image", 0, false).unwrap().unwrap();
+            if name == "other" {
+                image.transition.mask = None;
+                image.transition.texture.target = Some(("other".to_owned(), 0));
+                image.transition.texture.progress = 128;
+            }
+            let layer = scene.get_mut(name, 0, true).unwrap().unwrap();
+            layer.bitmap = Some(Bitmap::solid(2, 1, white).unwrap());
+            assert!(scene.frame("set/", (1, 1), [0; 4]).is_err(), "{name}");
+        }
+    }
+
+    #[test]
     fn mask_transition_distinguishes_source_alpha_and_size_errors() {
         let mut scene = Scene::default();
         let layer = scene.get_mut("mask", 0, true).unwrap().unwrap();

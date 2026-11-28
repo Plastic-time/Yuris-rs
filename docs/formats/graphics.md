@@ -243,7 +243,8 @@ mask and writes into `ID4` (`0x42dc30 → 0x43b53c`). It uses
 lookup precision. The two endpoints copy a source. In between,
 `0x43b8c6–0x43b983` writes `b - (((b-a)*w) >> 8)`, including alpha.
 `X/Y` set the destination origin. The following dispatch slot at
-`0x42dc50` is `XOR`.
+`0x42dc50` is `XOR`. The command tables of 290 and 500 have `TRANSITION`
+alone, and that of 555 has both. The host treats them alike.
 
 **Observed (290, 481, 500 and 555).** The start-up code fills a pointer
 with one of several row routines, by CPU tier. In 481 the pointer is

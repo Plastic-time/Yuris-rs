@@ -1015,6 +1015,177 @@ mod tests {
         assert!(bench.stubs().is_empty());
     }
 
+    const VERSIONS: [u32; 5] = [247, 290, 481, 500, 555];
+
+    impl Bench {
+        fn put(&mut self, name: &str, number: i64, color: [u8; 4]) {
+            let layer = self.graphics.scene.get_mut(name, number, true);
+            layer.unwrap().unwrap().bitmap = Some(Bitmap::solid(2, 1, color).unwrap());
+        }
+
+        fn row(&self, name: &str, number: i64) -> [[u8; 4]; 2] {
+            let layer = self.graphics.scene.get(name, number).unwrap();
+            let mut bitmap = layer.bitmap.clone().unwrap();
+            let pixels = bitmap.pixels_mut().unwrap();
+            [0, 1].map(|x| pixels.get_pixel(x, 0).0)
+        }
+    }
+
+    #[test]
+    fn a_sized_empty_file_is_an_opaque_bitmap_in_every_version() {
+        for version in VERSIONS {
+            let mut bench = Bench::new(version);
+            let size = [("SX", 3), ("SY", 2)];
+            bench.cg(&[("ID", "a"), ("FILE", "")], &size).unwrap();
+            bench.cg(&[("ID", "a/"), ("FILE", "")], &size).unwrap();
+            let bitmap = bench.layer("a").bitmap.clone().unwrap();
+            assert_eq!(bitmap.size(), (3, 2), "{version}");
+            assert!(!bitmap.has_alpha());
+            // A layer set keeps its 1x1 pixel and takes the size as its clip.
+            let set = bench.layer("a/");
+            assert_eq!(set.bitmap.as_ref().unwrap().size(), (1, 1));
+            assert_eq!(set.clip, (Some(3), Some(2)));
+        }
+    }
+
+    #[test]
+    fn transition_operands_are_stored_with_their_layer_numbers() {
+        for version in VERSIONS {
+            let mut bench = Bench::new(version);
+            bench.put("a", 0, [0; 4]);
+            let set = |bench: &mut Bench, text: &[(&str, &str)], numbers: &[(&str, i64)]| {
+                let text = [&[("ID", "a")], text].concat();
+                bench.cg(&text, numbers).unwrap();
+                bench.layer("a").transition.clone()
+            };
+            let key = |name: &str, number| Some((name.to_owned(), number));
+            let tid = [("TID", "M")];
+            assert_eq!(set(&mut bench, &tid, &[]).mask, key("m", 0));
+            assert_eq!(set(&mut bench, &tid, &[("TNO", 3)]).mask, key("m", 3));
+            let both = [("TNO", 3), ("TIDNO", 2)];
+            assert_eq!(set(&mut bench, &tid, &both).mask, key("m", 2));
+            assert_eq!(set(&mut bench, &[], &[("T", 7)]).mask, key("m", 2));
+            assert_eq!(set(&mut bench, &[("TID", "")], &[]).mask, None);
+            for (given, stored) in [(300, 256), (-1, 0), (100, 100)] {
+                assert_eq!(set(&mut bench, &[], &[("T", given)]).progress, stored);
+            }
+            assert_eq!(set(&mut bench, &[], &[("TA", 64)]).precision, 64);
+
+            let textured = matches!(version, 481 | 555);
+            let only = |value| if textured { value } else { None };
+            let fade = set(&mut bench, &[("FID", "N")], &[("TEX", 1), ("F", 300)]).texture;
+            assert_eq!(fade.enabled, textured);
+            assert_eq!(fade.target, only(key("n", 0)));
+            assert_eq!(fade.progress, if textured { 256 } else { 0 });
+            // TEX=0 leaves a textured layer as it is.
+            let fade = set(&mut bench, &[], &[("TEX", 0), ("F", -1)]).texture;
+            assert_eq!((fade.enabled, fade.progress), (textured, 0));
+            assert_eq!(set(&mut bench, &[("FID", "")], &[]).texture.target, None);
+        }
+    }
+
+    #[test]
+    fn mid_copies_the_mask_at_command_time() {
+        for version in [481, 555] {
+            let mut bench = Bench::new(version);
+            bench.put("m", 0, [10, 20, 90, 255]);
+            bench.put("a", 0, [1, 2, 3, 255]);
+            bench.cg(&[("ID", "a"), ("MID", "m")], &[]).unwrap();
+            bench.put("m", 0, [0; 4]);
+            assert_eq!(bench.row("a", 0), [[1, 2, 3, 90]; 2]);
+            for missing in ["", "absent"] {
+                bench.cg(&[("ID", "a"), ("MID", missing)], &[]).unwrap();
+                assert_eq!(bench.row("a", 0), [[1, 2, 3, 90]; 2]);
+            }
+        }
+    }
+
+    #[test]
+    fn bitmap_transitions_use_every_numbered_operand() {
+        let fresh = || {
+            let mut bench = Bench::new(481);
+            for (name, number, color) in [
+                ("a", 1, [200, 0, 0, 255]),
+                ("b", 2, [0, 100, 0, 255]),
+                ("c", 3, [0, 0, 128, 255]),
+                ("d", 4, [9, 9, 9, 255]),
+            ] {
+                bench.put(name, 0, [77, 88, 99, 255]);
+                bench.put(name, number, color);
+            }
+            bench
+        };
+        let names = [("ID", "a"), ("ID2", "b"), ("ID3", "c"), ("ID4", "d")];
+        let run = |bench: &mut Bench, count: usize, extra: &[(&str, i64)]| {
+            let numbers = [("NO", 1), ("NO2", 2), ("NO3", 3), ("NO4", 4)];
+            let numbers = [&numbers[..count], extra].concat();
+            bench.run(b"CGACT", &names[..count], &numbers)
+        };
+        let (a, b, c) = ([200, 0, 0, 255], [0, 100, 0, 255], [0, 0, 128, 255]);
+        for (extra, left, right) in [
+            (&[("SET", 63)][..], [150, 25, 0, 255], [150, 25, 0, 255]),
+            (&[("SET", 63), ("X", 1)], c, [150, 25, 0, 255]),
+            (&[("SET", 63), ("X", -1)], [150, 25, 0, 255], c),
+            (&[("SET", 63), ("Y", 1)], c, c),
+            (&[("SET", -1)], a, a),
+            (&[("SET", 255)], b, b),
+            (&[("SET", 900)], b, b),
+        ] {
+            for value in [0, 1] {
+                let mut bench = fresh();
+                let extra = [&[("TRANSITION", value)], extra].concat();
+                run(&mut bench, 3, &extra).unwrap();
+                assert_eq!(bench.row("c", 3), [left, right], "{extra:?}");
+                assert!(bench.stubs().is_empty());
+                // IDNO2 and IDNO3 name the same numbers as NO2 and NO3.
+                let mut bench = fresh();
+                let numbers = [("IDNO", 1), ("IDNO2", 2), ("IDNO3", 3)];
+                let numbers = [&numbers[..], &extra].concat();
+                bench.run(b"CGACT", &names[..3], &numbers).unwrap();
+                assert_eq!(bench.row("c", 3), [left, right], "{extra:?}");
+            }
+        }
+        for (extra, result) in [
+            // The mask is blue 128. Reverse progress 256 - 64 with SET2=64:
+            // 4096 + 32*192 - 8192 + 192 + 1 = 2241, so the first bitmap shows.
+            (&[("SET", 64), ("SET2", 64)][..], a),
+            // 4096 + 32*64 - 8192 + 64 + 1 = -1983, so the second one does.
+            (&[("SET", 192), ("SET2", 64)], b),
+            // Without SET2 the first bitmap weighs 256 - 127 + 1 = 130:
+            // 0 - ((-200 * 130) >> 8) and 100 - ((100 * 130) >> 8).
+            (&[("SET", 127)], [102, 50, 0, 255]),
+            (&[("SET", 0)], a),
+            (&[("SET", 400)], b),
+        ] {
+            let mut bench = fresh();
+            let extra = [&[("TRANSITION2", 1)], extra].concat();
+            run(&mut bench, 4, &extra).unwrap();
+            assert_eq!(bench.row("d", 4), [result; 2], "{extra:?}");
+            assert_eq!(bench.row("c", 3), [c; 2]);
+            assert!(bench.stubs().is_empty());
+        }
+        for (count, bad) in [
+            (3, [("TRANSITION", 2), ("SET", 0)]),
+            (3, [("TRANSITION", -1), ("SET", 0)]),
+            (3, [("TRANSITION", 1), ("SET", -2)]),
+            (4, [("TRANSITION2", 2), ("SET", 0)]),
+            (4, [("TRANSITION2", 1), ("SET", -1)]),
+        ] {
+            assert!(run(&mut fresh(), count, &bad).is_err(), "{bad:?}");
+        }
+        for (name, number, count, op) in [
+            ("a", 1, 3, "TRANSITION"),
+            ("b", 2, 3, "TRANSITION"),
+            ("c", 3, 3, "TRANSITION"),
+            ("c", 3, 4, "TRANSITION2"),
+            ("d", 4, 4, "TRANSITION2"),
+        ] {
+            let mut bench = fresh();
+            bench.graphics.scene.remove(name, Some(number));
+            assert!(run(&mut bench, count, &[(op, 1), ("SET", 9)]).is_err());
+        }
+    }
+
     #[test]
     fn a_247_mask_on_a_layer_the_byte_rows_do_not_cover_is_reported() {
         let report = |version, alpha, name: &str, mode, t| {
