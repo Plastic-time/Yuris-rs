@@ -40,6 +40,14 @@ mod tests {
     use super::*;
 
     #[test]
+    fn zero_is_a_seed_and_does_not_select_the_default_mt_sequence() {
+        let mut rng = Mt19937::new(0);
+        for expected in [2_357_136_044, 2_546_248_239, 3_071_714_933] {
+            assert_eq!(rng.next(), expected);
+        }
+    }
+
+    #[test]
     fn seed_5489_matches_tempered_words_across_two_twists() {
         // The state recurrence and tempering are read from the native MT
         // initializer and generator, including the in-place wrap at 227.

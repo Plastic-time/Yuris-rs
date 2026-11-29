@@ -271,8 +271,6 @@ impl Graphics {
                 self.size = main_canvas(cmd, self.size)?;
                 return Ok(());
             }
-            // The built-in text window is not drawn. Scripts draw dialogue
-            // with CGACT TEXT, so every TEXT operand is listed.
             _ => (),
         }
         self.unused(site, cmd, used);

@@ -6,6 +6,7 @@ struct Fixture {
     commands: Vec<(&'static str, Vec<&'static str>)>,
     code: Vec<[u8; 4]>,
     args: Vec<(u16, u8, u32, u32)>,
+    return_metadata: Vec<(usize, u32, u32)>,
     data: Vec<u8>,
     labels: Vec<(&'static str, u32)>,
 }
@@ -20,10 +21,12 @@ impl Fixture {
         self.args.push((0, 0, end, 0));
         self.code.last_mut().unwrap()[1] += 1;
     }
-    fn return_code(&mut self, line: u16, next_voice: u32) {
+    fn return_code(&mut self, line: u32, next_voice: u32) {
         self.emit("RETURNCODE", &[]);
         self.code.last_mut().unwrap()[1] = 1;
-        self.args.push((line, 0, next_voice, 0));
+        self.return_metadata
+            .push((self.args.len(), line, next_voice));
+        self.args.push((0, 0, 0, 0));
     }
 
     fn emit(&mut self, name: &'static str, fields: &[(&'static str, Vec<u8>)]) {
@@ -82,6 +85,16 @@ impl Fixture {
             }
         }
         let mut script = script_with_arguments(&self.code, self.args.into_iter(), &self.data);
+        for (index, line, voice) in self.return_metadata {
+            let offset = 32 + 4 * self.code.len() + 12 * index;
+            let raw = [line.to_le_bytes(), voice.to_le_bytes()].concat();
+            for (target, (byte, key)) in script[offset..offset + 8]
+                .iter_mut()
+                .zip(raw.iter().zip(super::KEY.to_le_bytes().iter().cycle()))
+            {
+                *target = byte ^ key;
+            }
+        }
         script[4..8].copy_from_slice(&version.to_le_bytes());
         self.labels.insert(0, ("SYSTEM_START", 0));
         let mut members = bundle(
@@ -316,6 +329,15 @@ fn task_text_queries_read_returncode_metadata_per_task() {
 }
 
 #[test]
+fn textline_reads_the_whole_descriptor_dword_with_signed_extension() {
+    let mut vm = Fixture::default();
+    vm.return_code(0x89ab_3579, 0x2468_abcd);
+    vm.emit("TASKINFO", &[("TEXTLINE", integer(1)), ("LET", output())]);
+    vm.emit("_", &[("", output())]);
+    assert_eq!(vm.run(false).0, "-1985268359\n");
+}
+
+#[test]
 fn strfirst_selects_the_first_bytewise_minimum_in_its_inclusive_range() {
     // Drapri 0x45592d..0x455a2e compares unsigned bytes up to NUL.
     // Equal strings keep the earlier index; a reversed range keeps NO.
@@ -363,6 +385,26 @@ fn rnd_uses_the_native_32_bit_mt_stream_and_defaults_set2_to_zero() {
     }
     // 4282876139 % 35 = 24; 3093770124 % 8 = 4.
     assert_eq!(vm.run(false).0, "1791095845\n13\n4\n");
+}
+
+#[test]
+fn rnd_consumes_equal_endpoints_and_sorts_a_signed_reversed_range() {
+    let mut vm = Fixture::default();
+    for (low, high) in [(17, 17), (0, 12), (23, -11)] {
+        vm.emit(
+            "MATH",
+            &[
+                ("SET", integer(low)),
+                ("SET2", integer(high)),
+                ("RND", integer(1)),
+                ("LET", output()),
+            ],
+        );
+        vm.emit("_", &[("", output())]);
+    }
+    // Seed 1's second word is 4282876139, whose remainder modulo 13 is 9.
+    // Its third word is 3093770124: modulo 35 gives 4, then add -11.
+    assert_eq!(vm.run(false).0, "17\n9\n-7\n");
 }
 
 #[test]
@@ -479,4 +521,231 @@ fn system_textnum_reads_the_selected_script_index_record() {
         );
         assert_eq!(actual, "0\n0\n37\n83\n0\n", "YSTB {version}");
     }
+}
+
+impl Fixture {
+    fn run_task_route(mut self, version: u32) -> String {
+        assert!(matches!(version, 247 | 290 | 500));
+        self.emit("END", &[]);
+        let mut table = Vec::new();
+        for (name, args) in &self.commands {
+            table.extend(name.as_bytes());
+            table.extend([0, args.len() as u8]);
+            for arg in args {
+                table.extend(arg.as_bytes());
+                table.extend([0, 0, 0]);
+            }
+        }
+        let script = if matches!(version, 247 | 290) {
+            // This fixture deliberately has no RETURNCODE: inline_script's
+            // ordinary 12-byte argument records suffice for every instruction.
+            let headers: Vec<_> = self.code.iter().map(|c| [c[0], c[1]]).collect();
+            let (bytes, positions) = super::inline_script(version, &headers, self.args, &self.data);
+            // 6-byte header + 12 bytes per argument, including END at 162.
+            assert_eq!(positions, [0, 30, 60, 78, 96, 114, 144, 162]);
+            bytes
+        } else {
+            let mut bytes = script_with_arguments(&self.code, self.args.into_iter(), &self.data);
+            bytes[4..8].copy_from_slice(&version.to_le_bytes());
+            bytes
+        };
+        let mut members = bundle(
+            version,
+            self.commands.len() as u32,
+            &table,
+            &[("SYSTEM_START", 0)],
+            &[0, 0], // Zero declarations; STR below declares a frame local.
+            script,
+        );
+        let mut index = file(b"YSTL");
+        index[4..8].copy_from_slice(&version.to_le_bytes());
+        index.extend(1u32.to_le_bytes());
+        index.extend(1u32.to_le_bytes());
+        index.extend(14u32.to_le_bytes());
+        index.extend(b"source/main.ks");
+        // These three profiles have no modern TEXTNUM DWORD.
+        index.extend([0; 16]);
+        members.push(("yst_list.ybn", index));
+        let folder = Temp::new();
+        fs::create_dir(folder.0.join("pac")).unwrap();
+        write_archive(&folder.0.join("pac/bn.ypf"), &members);
+        success(
+            Command::new(env!("CARGO_BIN_EXE_yuris"))
+                .arg("run")
+                .arg(&folder.0)
+                .output()
+                .unwrap(),
+        )
+    }
+
+    fn task_route_program(saved: &[u8]) -> Self {
+        let mut vm = Self::default();
+        vm.emit(
+            "STR",
+            &[("SET", reference(b'$', 1001)), ("SET", string(""))],
+        ); // 0
+        vm.emit(
+            "TASKINFO",
+            &[("SCRIPTPOS", integer(1)), ("LET", reference(b'$', 1001))],
+        ); // 1: capture the next PC; source line 2 inline / 12 split.
+        vm.emit("_", &[("", reference(b'$', 1001))]); // 2
+        vm.emit("TASK", &[("SCRIPTPOS", string_bytes(saved))]); // 3
+        vm.emit("_", &[("", string("must be skipped"))]); // 4
+        vm.emit(
+            "TASKINFO",
+            &[("SCRIPTPOS", integer(1)), ("LET", reference(b'$', 1001))],
+        ); // 5: target of the manual payload; retain frame storage.
+        vm.emit("_", &[("", reference(b'$', 1001))]); // 6
+        vm
+    }
+}
+
+#[test]
+fn task_route_247_saves_source_line_byte_pc_and_restores_the_file_number() {
+    let saved = [
+        b"\x01\x02\x03\x04\x05\x06\x07\x08".as_slice(),
+        b"aa",       // IF count 0
+        b"ah",       // native +a4 = 7
+        b"aa",       // call count 0
+        b"aa",       // LOOP count 0
+        b"ag",       // native +2c0 = 6
+        b"bcdefghi", // saved source line 0x12345678
+        b"aaaaaahc", // inline byte PC 114, instruction 5
+        b"aaaaaaab", // native file number 1
+    ]
+    .concat();
+    let first = [
+        b"\x01\x02\x03\x04\x05\x06\x07\x08".as_slice(),
+        b"aa",
+        b"aa",
+        b"aa",
+        b"aa",
+        b"aa",
+        b"aaaaaaac", // source line 2, not TEXTLINE 0
+        b"aaaaaadm", // next inline byte PC 60, not instruction index 2
+        b"aaaaaaab", // file 1; no path length or bytes
+    ]
+    .concat();
+    let second = [
+        b"\x01\x02\x03\x04\x05\x06\x07\x08".as_slice(),
+        b"aa",
+        b"ah",
+        b"aa",
+        b"aa",
+        b"ag",
+        b"aaaaaaag", // source line is updated to 6 at the target instruction
+        b"aaaaaaja", // next inline byte PC 144
+        b"aaaaaaab",
+    ]
+    .concat();
+    assert_eq!((saved.len(), first.len(), second.len()), (42, 42, 42));
+    let expected = [first.as_slice(), b"\n", second.as_slice(), b"\n"].concat();
+    assert_eq!(
+        Fixture::task_route_program(&saved)
+            .run_task_route(247)
+            .as_bytes(),
+        expected,
+    );
+}
+
+#[test]
+fn task_route_290_uses_source_line_byte_pc_and_case_insensitive_source_path() {
+    let saved = [
+        b"\x01\x02\x03\x04\x05\x06\x07\x08".as_slice(),
+        b"aa",
+        b"ah",
+        b"aa",
+        b"aa",
+        b"ag",
+        b"bcdefghi", // source line, not TEXTLINE
+        b"aaaaaahc", // byte PC 114, instruction 5
+        b"aaaaaaao",
+        b"SOURCE/main.ks", // length 14, ASCII-folded lookup
+    ]
+    .concat();
+    let first = [
+        b"\x01\x02\x03\x04\x05\x06\x07\x08".as_slice(),
+        b"aa",
+        b"aa",
+        b"aa",
+        b"aa",
+        b"aa",
+        b"aaaaaaac",
+        b"aaaaaadm", // source line 2; next byte PC 60
+        b"aaaaaaao",
+        b"source/main.ks",
+    ]
+    .concat();
+    let second = [
+        b"\x01\x02\x03\x04\x05\x06\x07\x08".as_slice(),
+        b"aa",
+        b"ah",
+        b"aa",
+        b"aa",
+        b"ag",
+        b"aaaaaaag",
+        b"aaaaaaja", // source line 6; next byte PC 144
+        b"aaaaaaao",
+        b"source/main.ks", // emit original source spelling
+    ]
+    .concat();
+    assert_eq!((saved.len(), first.len(), second.len()), (56, 56, 56));
+    let expected = [first.as_slice(), b"\n", second.as_slice(), b"\n"].concat();
+    assert_eq!(
+        Fixture::task_route_program(&saved)
+            .run_task_route(290)
+            .as_bytes(),
+        expected,
+    );
+}
+
+#[test]
+fn task_route_500_uses_textline_instruction_index_and_both_array_state_bytes() {
+    let saved = [
+        b"\x01\x02\x03\x04\x05\x06\x07\x08".as_slice(),
+        b"aa",
+        b"ah",
+        b"aa",
+        b"aa",
+        b"ag",
+        b"bcdefghi", // TEXTLINE = 0x12345678
+        b"aaaaaaaf", // split instruction index 5, not byte offset 114
+        b"aaaaaaao",
+        b"SOURCE/main.ks",
+    ]
+    .concat();
+    let first = [
+        b"\x01\x02\x03\x04\x05\x06\x07\x08".as_slice(),
+        b"aa",
+        b"aa",
+        b"aa",
+        b"aa",
+        b"aa",
+        b"aaaaaaaa", // fresh TEXTLINE 0; fetched source line is 12
+        b"aaaaaaac", // next split instruction index 2
+        b"aaaaaaao",
+        b"source/main.ks",
+    ]
+    .concat();
+    let second = [
+        b"\x01\x02\x03\x04\x05\x06\x07\x08".as_slice(),
+        b"aa",
+        b"ah",
+        b"aa",
+        b"aa",
+        b"ag",
+        b"bcdefghi", // restored TEXTLINE survives source-line updates
+        b"aaaaaaag", // next split instruction index 6
+        b"aaaaaaao",
+        b"source/main.ks",
+    ]
+    .concat();
+    assert_eq!((saved.len(), first.len(), second.len()), (56, 56, 56));
+    let expected = [first.as_slice(), b"\n", second.as_slice(), b"\n"].concat();
+    assert_eq!(
+        Fixture::task_route_program(&saved)
+            .run_task_route(500)
+            .as_bytes(),
+        expected,
+    );
 }
