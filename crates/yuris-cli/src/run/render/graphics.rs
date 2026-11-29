@@ -26,7 +26,7 @@ pub(in crate::run) struct Graphics {
     root: String,
     pub fonts: FontState,
     pub stubs: BTreeMap<String, (Site, usize)>,
-    cache: HashMap<Vec<u8>, Option<Bitmap>>,
+    cache: HashMap<Vec<u8>, Bitmap>,
     cache_bytes: usize,
     pub version: u32,
     blur_variant: Option<Option<BlurVariant>>,
@@ -222,12 +222,7 @@ impl Graphics {
         }
     }
 
-    fn find_image(
-        &mut self,
-        site: Site,
-        asset: &[u8],
-        assets: &mut Assets,
-    ) -> io::Result<Option<Bitmap>> {
+    fn find_image(&mut self, asset: &[u8], assets: &mut Assets) -> io::Result<Bitmap> {
         let fills_transparent_rgb = matches!(self.version, 290 | 481 | 500 | 555);
         let empty = || {
             if fills_transparent_rgb {
@@ -240,7 +235,7 @@ impl Graphics {
             }
         };
         if asset.is_empty() {
-            return empty().map(Some);
+            return empty();
         }
         if let Some(cached) = self.cache.get(asset) {
             return Ok(cached.clone());
@@ -256,15 +251,10 @@ impl Graphics {
                         pixel.0 = [128, 128, 128, 0];
                     }
                 }
-                Some(bitmap)
+                bitmap
             }
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                if fills_transparent_rgb {
-                    Some(empty()?)
-                } else {
-                    self.stub(site, "CG FILE absent");
-                    None
-                }
+            Err(error) if error.kind() == io::ErrorKind::NotFound && fills_transparent_rgb => {
+                empty()?
             }
             Err(error) => {
                 return Err(io::Error::new(
@@ -273,15 +263,13 @@ impl Graphics {
                 ));
             }
         };
-        if let Some(bitmap) = &bitmap {
-            let (width, height) = bitmap.size();
-            let bytes = (width * height * 4) as usize;
-            if self.cache_bytes + bytes > CACHE_BYTES || self.cache.len() >= 512 {
-                self.cache.clear();
-                self.cache_bytes = 0;
-            }
-            self.cache_bytes += bytes;
+        let (width, height) = bitmap.size();
+        let bytes = (width * height * 4) as usize;
+        if self.cache_bytes + bytes > CACHE_BYTES || self.cache.len() >= 512 {
+            self.cache.clear();
+            self.cache_bytes = 0;
         }
+        self.cache_bytes += bytes;
         self.cache.insert(asset.to_vec(), bitmap.clone());
         Ok(bitmap)
     }
@@ -317,13 +305,7 @@ impl Graphics {
         } else {
             None
         };
-        let bitmap = match (file, file_size) {
-            (Some(asset), _) => self.find_image(site, asset, assets)?,
-            _ => None,
-        };
-        if file.is_some() && bitmap.is_none() {
-            return Ok(());
-        }
+        let bitmap = file.map(|name| self.find_image(name, assets)).transpose()?;
         let mask = if let Some(raw_id) = raw(cmd, b"MID").filter(|id| !id.is_empty()) {
             if !matches!(self.version, 290 | 481 | 500 | 555) {
                 self.stub(site, "CG MID");
@@ -2134,7 +2116,7 @@ mod tests {
         bench
             .graphics
             .cache
-            .insert(b"a.png".to_vec(), Some(image.into()));
+            .insert(b"a.png".to_vec(), image.into());
         let file = [("ID", "a"), ("FILE", "a.png")];
         bench.cg(&file, &[("SX", 3), ("SY", 5)]).unwrap();
         let out = bench
@@ -2188,21 +2170,41 @@ mod tests {
     }
 
     #[test]
+    fn a_single_file_dimension_reports_a_fatal_error() {
+        for version in VERSIONS {
+            for field in ["SX", "SY"] {
+                let mut bench = Bench::new(version);
+                bench.put("a", 0, [53, 107, 173, 255]);
+                let error = bench
+                    .cg(&[("ID", "a"), ("FILE", "")], &[(field, 7), ("A", 156)])
+                    .unwrap_err();
+                assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+                assert!(error.to_string().contains("requires SX and SY together"));
+                let layer = bench.layer("a");
+                assert_eq!(
+                    (layer.bitmap.as_ref().unwrap().size(), layer.opacity),
+                    ((2, 1), 256)
+                );
+            }
+        }
+    }
+
+    #[test]
     fn a_missing_file_replaces_the_bitmap_whatever_its_extension() {
         for version in VERSIONS {
             for file in ["__missing.png", "__missing.ext", "__missing"] {
                 let mut bench = Bench::new(version);
                 bench.put("a", 0, [200, 10, 20, 255]);
-                bench
-                    .cg(&[("ID", "a"), ("FILE", file)], &[("A", 128)])
-                    .unwrap();
+                let result = bench.cg(&[("ID", "a"), ("FILE", file)], &[("A", 128)]);
                 let layer = bench.layer("a");
                 let image = layer.bitmap.as_ref().unwrap();
                 if version == 247 {
-                    // 247 reports the file and leaves the layer alone.
+                    let error = result.unwrap_err();
+                    assert_eq!(error.kind(), io::ErrorKind::NotFound);
                     assert_eq!((image.size(), layer.opacity), ((2, 1), 256));
-                    assert_eq!(bench.stubs(), ["CG FILE absent"]);
+                    assert!(bench.stubs().is_empty());
                 } else {
+                    result.unwrap();
                     assert_eq!((image.size(), layer.opacity), ((1, 1), 128));
                     assert!(!image.has_alpha());
                     assert_eq!(texel(image, 0, 0), [128, 128, 128, 0]);

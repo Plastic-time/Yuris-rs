@@ -262,13 +262,16 @@ named file the two sizes crop or pad the decoded image. The native copy at
 `0x42b0c9–0x42b22b` clears the destination to opaque black, then copies the
 overlapping RGBA bytes. An empty name loads its 1x1 bitmap first and goes
 through the same copy, so texel (0, 0) keeps that pixel. A single size produces
-the diagnostic at `0x42b290`. `MID` is found by name in group slot 0. Only
+the fatal diagnostic `0x18793` at `0x42b290`. Four-leaf, Eroge,
+euphoria and Drapri pass the same fatal flag. `MID` is found by name in group slot 0. Only
 CGACT reads `MNO` (Drapri `0x423af3–0x423b3c`, `0x4276ac`).
 
 **Observed (290, 481, 500 and 555).** A search that finds no file returns 1,
 with or without an extension in the name. The loader then creates the same
-bitmap as an empty name and the command goes on. 247 reports the file and
-fails the command (Four-leaf `0x413e9d–0x413eb4`).
+bitmap as an empty name and the command goes on. Four-leaf stops the
+script when lookup fails. Its loader reports `0x18704` at `0x413ea7`.
+The reporter stores the fatal flag at `0x432acb`. The interpreter checks
+that flag at `0x4027cf` after the command returns.
 The 481 paths are `0x40c994`, `0x40cbd8` and `0x40c5e0`. The 555 paths are
 `0x43f5fc`, `0x43f848` and `0x425b74`. Eroge uses `0x415788` and euphoria
 uses `0x41ee57` for the empty bitmap. The file-load workers replace RGB
