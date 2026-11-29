@@ -281,7 +281,11 @@ on the opposite side; equality with the half boundary does not refill.
 The native worker may run its first refill in the same iteration as PLAY.
 
 **Observed.** A logical loop boundary adjusts TIME and the loop counter
-without seeking the physical ring cursor. **Derived.** The virtual cursor
+without seeking the physical ring cursor. The decoder's loop first resets
+RESTART to zero when it is at or beyond END, only in 481, 500 and 555 (555
+`0x41e5e7`). Its seek then replaces a time at or beyond TOTALTIME by
+TOTALTIME - 10, as PLAY's seek does (247 `0x40fd40` and `0x40f94c`). The
+boundary itself sets TIME to RESTART unchanged. **Derived.** The virtual cursor
 keeps its fractional source frames across these boundaries. A real seek
 starts a new physical position and clears that fraction.
 

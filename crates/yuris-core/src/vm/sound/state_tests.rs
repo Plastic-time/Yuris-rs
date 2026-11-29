@@ -124,3 +124,62 @@ fn each_native_queue_reserves_the_full_marker_slot() {
         );
     }
 }
+
+fn wave(frames: u64) -> Node {
+    let mut node = Node::new();
+    node.file = SoundFile {
+        name: b"tone".to_vec(),
+        file_type: 2,
+        codec: 0,
+        channels: 1,
+        bits_per_sample: 16,
+        sample_rate: 1000,
+        frames,
+        total_ms: frames as i64,
+    };
+    node.end = frames as i32;
+    node.state = 3;
+    node.buffer = true;
+    node
+}
+
+#[test]
+fn a_loop_seeks_like_a_start_and_resets_restart_only_from_481() {
+    for version in [247, 290, 481, 500, 555] {
+        for (restart, old, new) in [
+            (0, 0, 0),
+            (489, 489, 489),
+            (499, 499, 499),
+            // At or beyond TOTALTIME: 10 ms before it.
+            (500, 490, 0),
+            (700, 490, 0),
+        ] {
+            let mut node = wave(500);
+            node.restart = restart;
+            node.seek(0);
+            node.prefill(version).unwrap();
+            let modern = version >= 481;
+            let source = if modern { new } else { old };
+            // 481 and 555 fill 500 ms, so their first half ends at the seam.
+            node.fill_half(version, node.ring_bytes(version) / 2)
+                .unwrap();
+            assert_eq!(
+                node.pcm.source_at(1000),
+                Some(Some(2 * source)),
+                "{version}/{restart}"
+            );
+            assert_eq!(
+                node.restart,
+                if modern { new as i32 } else { restart },
+                "{version}/{restart}"
+            );
+        }
+        // START uses the same seek.
+        for (start, source) in [(499, 499), (500, 490), (700, 490)] {
+            let mut node = wave(500);
+            node.seek(start);
+            assert_eq!(node.time(), source);
+            assert_eq!(node.decoder_position, 2 * source);
+        }
+    }
+}

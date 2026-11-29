@@ -159,18 +159,24 @@ impl Node {
         }
     }
 
-    fn seek(&mut self, requested: i32) {
+    /// Move the decoder to a time and return its byte position.
+    fn seek_decoder(&mut self, requested: i32) -> i64 {
         let requested = if i64::from(requested) >= self.file.total_ms {
             (self.file.total_ms as i32).wrapping_sub(10)
         } else {
             requested
         };
-        self.position = i64::from(requested).wrapping_mul(self.byte_rate()) / 1000;
+        let position = i64::from(requested).wrapping_mul(self.byte_rate()) / 1000;
         let align = self.block_align();
-        let source_frame = if align == 0 { 0 } else { self.position / align };
-        self.frame_fraction = 0;
+        let source_frame = if align == 0 { 0 } else { position / align };
         self.decoder_position = source_frame.max(0).wrapping_mul(align);
         self.silence_bytes = source_frame.min(0).wrapping_neg().wrapping_mul(align);
+        position
+    }
+
+    fn seek(&mut self, requested: i32) {
+        self.position = self.seek_decoder(requested);
+        self.frame_fraction = 0;
         self.ring_position = 0;
         self.refill_half = 1;
         self.pcm.clear();
@@ -356,12 +362,10 @@ impl Node {
             if matches!(version, 481 | 555) && self.end != 0 {
                 self.seam = Some((self.end, self.restart));
             }
-            if self.restart >= self.end {
+            if version >= 481 && self.restart >= self.end {
                 self.restart = 0;
             }
-            let position = i64::from(self.restart).wrapping_mul(self.byte_rate()) / 1000;
-            self.decoder_position = (position / align).max(0) * align;
-            self.silence_bytes = (position / align).min(0).wrapping_neg() * align;
+            self.seek_decoder(self.restart);
             if end <= self.decoder_position && self.silence_bytes == 0 {
                 return Err(Fault::Invalid("sound loop has no PCM frames"));
             }

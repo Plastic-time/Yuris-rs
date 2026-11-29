@@ -274,3 +274,33 @@ fn volume_is_ignored_in_state_zero_only_in_247() {
         );
     }
 }
+
+#[test]
+fn a_loop_keeps_restart_beyond_end_in_the_old_versions() {
+    for version in [247, 290] {
+        // The setter keeps the value, so every later pass ends at once.
+        check(
+            version,
+            &[
+                File(b"v", b"tone44k"),
+                Sound(b"v", &[(b"RESTART", 1400), (b"PLAY", 1)]),
+                Wait(5000),
+                Query(b"v", &[b"RESTART", b"TIME", b"LOOPCOUNT"]),
+            ],
+            &[1400, 1400, 201],
+        );
+    }
+    for version in [481, 500, 555] {
+        // The first pass that reaches END clears RESTART.
+        check(
+            version,
+            &[
+                File(b"v", b"tone44k"),
+                Sound(b"v", &[(b"RESTART", 800), (b"END", 700), (b"PLAY", 1)]),
+                Wait(720),
+                Query(b"v", &[b"RESTART", b"TIME", b"LOOPCOUNT"]),
+            ],
+            &[0, 20, 1],
+        );
+    }
+}
