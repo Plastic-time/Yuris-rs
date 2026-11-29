@@ -36,7 +36,7 @@ use native::Operands;
 pub use native_text::{NativeTextActions, NativeTextState};
 use realtime::{CaptionClock, Live};
 pub use realtime::{INPUT_KEYS, InputFrame, Time};
-pub use sound::{SoundAsset, SoundFile};
+pub use sound::{SoundAsset, SoundFile, SoundPosition, SoundSamplePosition};
 use storage::{Declarations, Variable};
 use tasks::{Context, Scheduler, Task, Wake};
 pub use text::normalize_expression;
@@ -242,8 +242,11 @@ pub trait Host {
         Ok(true)
     }
 
-    /// The native source-byte position. None selects the VM's virtual clock.
-    fn sound_position(&mut self, _id: &[u8]) -> io::Result<Option<i64>> {
+    /// Current logical time and the source mapped to the playback cursor.
+    /// The worker samples time; DATA queries sample the cursor independently.
+    /// Hosts resolve loop, prefetch and padding boundaries. None selects the
+    /// VM's virtual clock and source spans.
+    fn sound_position(&mut self, _id: &[u8]) -> io::Result<Option<SoundPosition>> {
         Ok(None)
     }
 

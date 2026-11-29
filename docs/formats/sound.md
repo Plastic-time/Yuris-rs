@@ -179,6 +179,16 @@ at byte offset 4, beyond the one-frame lock, rather than offset 2. An
 interior buffer position therefore reads the next frame's left sample.
 The physical end-of-buffer case remains a runtime-dependent read.
 
+**Observed (481, 555).** TIME reads the worker's accumulated counter.
+DATA queries obtain the DirectSound cursor at the instant of the query;
+reading DATA does not refresh TIME or flush queued commands.
+**Inferred: host contract.** `SoundPosition` carries `time_bytes` and a
+separate source mapping, `SourceByte`, `Silence` or `Unavailable`. The
+worker samples only `time_bytes`. Each DATA query takes a fresh source
+mapping. The host resolves loop and padding boundaries; a source offset
+is never reduced modulo the virtual ring size. `None` selects the
+deterministic virtual worker and its source spans.
+
 ## Clocks, fades and loops
 
 **Observed.** Sound workers use `timeGetTime`, separate from caption-

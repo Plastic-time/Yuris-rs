@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 
 use super::super::{Fault, Host};
 use super::names::{self, Name};
-use super::{Decoded, SoundAsset, SoundFile};
+use super::{Decoded, SoundAsset, SoundFile, SoundSamplePosition};
 
 #[derive(Clone, Copy)]
 enum Operation {
@@ -254,10 +254,10 @@ impl Node {
         if !self.internal
             && let Some(position) = host.sound_position(id).map_err(Fault::Host)?
         {
-            self.position = position;
+            self.position = position.time_bytes;
             let align = self.block_align();
             if align != 0 {
-                self.source_frame = position / align;
+                self.source_frame = position.time_bytes / align;
             }
             return Ok(());
         }
@@ -909,15 +909,13 @@ impl Runtime {
                 node.byte_rate()
             }
             b"DATALEFT" | b"DATARIGHT" => {
-                if !node.buffer
-                    || !node.prepared
-                    || !matches!(node.file.channels, 1 | 2)
+                if !matches!(node.file.channels, 1 | 2)
                     || !matches!(node.file.bits_per_sample, 8 | 16)
                 {
                     return Ok(-1);
                 }
                 if node.internal {
-                    return Ok(0);
+                    return Ok(if node.buffer && node.prepared { 0 } else { -1 });
                 }
                 let right = field == b"DATARIGHT" && node.file.channels == 2;
                 let displacement = if right {
@@ -929,21 +927,37 @@ impl Runtime {
                 } else {
                     0
                 };
-                let byte = node.ring_position + displacement;
-                if byte >= node.ring_bytes(self.version) {
-                    return Ok(-1);
-                }
-                let source = match node.pcm.source_at(byte) {
-                    Some(Some(source)) => source,
-                    Some(None) => return Ok(0),
-                    None => return Ok(-1),
+                let source = if let Some(position) = host.sound_position(id).map_err(Fault::Host)? {
+                    match position.sample {
+                        SoundSamplePosition::SourceByte(byte) => {
+                            let Some(source) = byte.checked_add(displacement as u64) else {
+                                return Ok(-1);
+                            };
+                            source
+                        }
+                        SoundSamplePosition::Silence => return Ok(0),
+                        SoundSamplePosition::Unavailable => return Ok(-1),
+                    }
+                } else {
+                    if !node.buffer || !node.prepared {
+                        return Ok(-1);
+                    }
+                    let byte = node.ring_position + displacement;
+                    if byte >= node.ring_bytes(self.version) {
+                        return Ok(-1);
+                    }
+                    match node.pcm.source_at(byte) {
+                        Some(Some(source)) => source as u64,
+                        Some(None) => return Ok(0),
+                        None => return Ok(-1),
+                    }
                 };
-                let frame = (source / node.block_align()) as u64;
+                let frame = source / node.block_align() as u64;
                 if frame >= node.file.frames {
                     return Ok(-1);
                 }
-                let channel = ((source % node.block_align())
-                    / i64::from(node.file.bits_per_sample / 8))
+                let channel = ((source % node.block_align() as u64)
+                    / u64::from(node.file.bits_per_sample / 8))
                     as u16;
                 let Some(sample) = host
                     .sound_sample(&node.file.name, frame, channel)

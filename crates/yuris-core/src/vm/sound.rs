@@ -262,6 +262,23 @@ pub enum SoundAsset {
     Invalid { name: Vec<u8>, file_type: i8 },
 }
 
+/// The logical counter and physical source can differ across a loop or padding.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct SoundPosition {
+    /// Signed PCM byte count used by TIME, sampled only by the sound worker.
+    pub time_bytes: i64,
+    /// Source at this instant, before gain or pan, used only by DATA queries.
+    pub sample: SoundSamplePosition,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum SoundSamplePosition {
+    /// Byte offset in the decoded source, with playback boundaries resolved.
+    SourceByte(u64),
+    Silence,
+    Unavailable,
+}
+
 fn integer(value: &Value<'_>) -> Result<i64, Fault> {
     match value {
         Value::Float(number)

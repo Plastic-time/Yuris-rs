@@ -1,8 +1,8 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::num::NonZeroUsize;
 
-use super::{SoundAsset, SoundFile};
+use super::{SoundAsset, SoundFile, SoundPosition, SoundSamplePosition};
 use crate::vm::{Effect, Host, Limits, Program, Site, Stop};
 use crate::ybn::{
     Command, CommandArgument, Commands, Label, Labels, Script, Variable, VariableInitial,
@@ -324,13 +324,13 @@ impl Fixture {
         self.instructions[conditional].1[2].branch = Some(if_end);
     }
 
-    fn run(self, host: &mut Recording) -> Result<Stop, crate::vm::Error> {
+    fn run(self, host: &mut impl Host) -> Result<Stop, crate::vm::Error> {
         self.run_with_limits(host, Limits::default())
     }
 
     fn run_with_limits(
         mut self,
-        host: &mut Recording,
+        host: &mut impl Host,
         limits: Limits,
     ) -> Result<Stop, crate::vm::Error> {
         self.command(5, &[]);
@@ -819,6 +819,115 @@ fn data_queries_use_old_byte_rate_and_modern_next_frame_left_sample() {
             }),
             "{version}"
         );
+    }
+}
+
+#[test]
+fn host_sound_position_separates_worker_time_from_instant_samples_and_padding() {
+    struct Positioned {
+        recording: Recording,
+        positions: VecDeque<Option<SoundPosition>>,
+        calls: usize,
+    }
+    impl Host for Positioned {
+        fn word(&mut self, site: Site, text: &[u8]) -> io::Result<()> {
+            self.recording.word(site, text)
+        }
+        fn effect(&mut self, _: &Command<'_>, _: &Script, _: &[crate::ybn::Argument]) -> Effect {
+            Effect::Ignore
+        }
+        fn sound_asset(&mut self, name: &[u8]) -> io::Result<SoundAsset> {
+            let mut asset = self.recording.sound_asset(name)?;
+            if let SoundAsset::Loaded(file) = &mut asset {
+                file.frames = 2000;
+                file.total_ms = 2000;
+            }
+            Ok(asset)
+        }
+        fn sound_prepare(&mut self, name: &[u8]) -> io::Result<bool> {
+            self.recording.sound_prepare(name)
+        }
+        fn sound_position(&mut self, _: &[u8]) -> io::Result<Option<SoundPosition>> {
+            self.calls += 1;
+            Ok(self.positions.pop_front().expect("unexpected cursor read"))
+        }
+        fn sound_sample(
+            &mut self,
+            name: &[u8],
+            frame: u64,
+            channel: u16,
+        ) -> io::Result<Option<i16>> {
+            Ok((name == b"audio/tone.wav" && frame < 2000).then(|| {
+                if channel == 0 {
+                    frame as i16 * 13 - 723
+                } else {
+                    509
+                }
+            }))
+        }
+    }
+    for version in [481, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"tone");
+        fixture.sound(b"voice", &[(b"LOOP", 1), (b"PLAY", 1)]);
+        fixture.wait(20);
+        for field in [
+            b"TIME".as_slice(),
+            b"DATALEFT",
+            b"DATARIGHT",
+            b"TIME",
+            b"DATALEFT",
+            b"DATARIGHT",
+            b"DATALEFT",
+            b"DATARIGHT",
+            b"DATARIGHT",
+            b"TIME",
+        ] {
+            fixture.query(b"voice", field);
+        }
+        let mut host = Positioned {
+            recording: Recording::default(),
+            positions: [
+                (148, SoundSamplePosition::Unavailable),
+                (812, SoundSamplePosition::SourceByte(364)),
+                (812, SoundSamplePosition::SourceByte(364)),
+                (812, SoundSamplePosition::SourceByte(4364)),
+                (812, SoundSamplePosition::SourceByte(4364)),
+                (812, SoundSamplePosition::Silence),
+                (812, SoundSamplePosition::Unavailable),
+                (812, SoundSamplePosition::SourceByte(u64::MAX)),
+            ]
+            .map(|(time_bytes, sample)| Some(SoundPosition { time_bytes, sample }))
+            .into(),
+            calls: 0,
+        };
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        // PCM stereo16 at 1 kHz: 148 bytes is 37 ms. Source byte 364 is
+        // frame 91; left=91*13-723=460, native right=frame 92 left=473.
+        // Source byte 4364 exceeds the 4000-byte ring: frames 1091/1092
+        // give 13460/13473. Reducing it modulo the ring would give 460/473.
+        assert_eq!(
+            host.recording.lines,
+            lines(&[37, 460, 473, 37, 13460, 13473, 0, -1, -1, 37]),
+            "{version}"
+        );
+        assert_eq!(host.calls, 8);
+
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"tone");
+        fixture.sound(b"voice", &[(b"LOOP", 1), (b"PLAY", 1)]);
+        fixture.wait(20);
+        for field in [b"TIME".as_slice(), b"DATALEFT", b"DATARIGHT", b"TIME"] {
+            fixture.query(b"voice", field);
+        }
+        let mut host = Positioned {
+            recording: Recording::default(),
+            positions: [None; 3].into(),
+            calls: 0,
+        };
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        assert_eq!(host.recording.lines, lines(&[20, 463, 450, 20]));
+        assert_eq!(host.calls, 3);
     }
 }
 
