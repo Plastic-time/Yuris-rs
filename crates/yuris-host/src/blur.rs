@@ -149,7 +149,11 @@ mod tests {
                 .blur5(Rect::new(0, 0, 1, 1), 13, Blur5::Weighted)
                 .is_err()
         );
-        assert!(source.blur5(area, 128, Blur5::Weighted).is_err());
+        // This rectangle still contains positive weights at radius 128.
+        // The table-length check is the only reason to reject it.
+        let large = Bitmap::solid(129, 131, [27, 31, 71, 113]).unwrap();
+        let large_area = Rect::new(0, 0, 129, 131);
+        assert!(large.blur5(large_area, 128, Blur5::Weighted).is_err());
         assert!(source.blur5(area, 257, Blur5::Box([0; 3])).is_err());
     }
 }
