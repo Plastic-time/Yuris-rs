@@ -257,7 +257,7 @@ impl Fonts {
         }
         let glyph = self.glyph(&request, bytes)?;
         Ok(glyph.measure(
-            (request.style.width, request.style.height),
+            request.version.measure_size(request.style),
             bytes.len(),
             request.pitch,
         ))
@@ -289,12 +289,11 @@ impl Fonts {
             let glyph = self.glyph(&request, bytes)?;
             let within = request.stamp(pixels, &glyph, pen);
             if within || request.version != TextVersion::V247 {
-                let height = if matches!(request.version, TextVersion::V290 | TextVersion::V500) {
-                    style.width
-                } else {
-                    style.height
-                };
-                let (advance, _) = glyph.measure((style.width, height), bytes.len(), request.pitch);
+                let (advance, _) = glyph.measure(
+                    request.version.measure_size(style),
+                    bytes.len(),
+                    request.pitch,
+                );
                 pen.0 = pen.0.saturating_add(advance);
             }
             text = &text[bytes.len()..];

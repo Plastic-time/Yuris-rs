@@ -918,6 +918,31 @@ mod tests {
     }
 
     #[test]
+    fn fixed_size2_uses_inclusive_default_source_end() {
+        let mut bench = Bench::new(555);
+        let source = yuris_host::Pixels::from_fn(5, 3, |x, y| {
+            yuris_host::Pixel([(13 + 11 * x + 7 * y) as u8, 37, 91, 255])
+        });
+        bench.layer("crop").bitmap = Some(source.into());
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", "crop")],
+                &[("SIZE2", 1), ("FX", 25), ("FSX", 301), ("FSY", 100)],
+            )
+            .unwrap();
+        let image = bench
+            .layer("crop")
+            .bitmap
+            .as_mut()
+            .unwrap()
+            .pixels_mut()
+            .unwrap();
+        assert_eq!(image.dimensions(), (3, 1));
+        assert_eq!(image.get_pixel(2, 0).0, [52, 37, 91, 255]);
+    }
+
+    #[test]
     fn fixed_size2_crops_with_signed_hundredths_and_truncates_destination_extent() {
         for version in [481, 555] {
             let mut bench = Bench::new(version);
@@ -963,6 +988,63 @@ mod tests {
             assert_eq!(image.get_pixel(0, 0).0, expected);
             assert!(bench.stubs().is_empty());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn font_bank_text_command_uses_the_selected_style_on_id() {
+        let mut bench = Bench::new(481);
+        bench.layer("source").bitmap = Some(Bitmap::solid(36, 29, [0; 4]).unwrap());
+        bench.layer("other").bitmap = Some(Bitmap::solid(36, 29, [41, 52, 63, 255]).unwrap());
+        let base = [
+            ("SX", 17),
+            ("SY", 11),
+            ("COLOR", 0x914b1c),
+            ("GRADATION", 0),
+            ("ANTIALIASING", 0),
+            ("DRAWMODE", 1),
+        ];
+        bench.run(b"FONT", &[("NAME", "Arial")], &base).unwrap();
+        let bank = [
+            ("BNO", 7),
+            ("SX", 19),
+            ("SY", 17),
+            ("COLOR", 0x3897da),
+            ("GRADATION", 0),
+            ("ANTIALIASING", 0),
+            ("DRAWMODE", 1),
+        ];
+        bench.run(b"FONT", &[("NAME", "Arial")], &bank).unwrap();
+        let text = [("ID", "source"), ("ID2", "other"), ("SETSTR", "M")];
+        bench
+            .run(
+                b"CGACT",
+                &text,
+                &[("TEXT", 0), ("BNO", 7), ("X", 3), ("Y", 5)],
+            )
+            .unwrap();
+        bench
+            .run(b"CGACT", &text, &[("TEXT", 1), ("X", 19), ("Y", 5)])
+            .unwrap();
+        let other = bench
+            .layer("other")
+            .bitmap
+            .as_mut()
+            .unwrap()
+            .pixels_mut()
+            .unwrap();
+        assert!(other.pixels().all(|pixel| pixel.0 == [41, 52, 63, 255]));
+        let source = bench
+            .layer("source")
+            .bitmap
+            .as_mut()
+            .unwrap()
+            .pixels_mut()
+            .unwrap();
+        assert!(source.pixels().any(|pixel| pixel.0 == [56, 151, 218, 255]));
+        assert!(source.pixels().any(|pixel| pixel.0 == [145, 75, 28, 255]));
+        assert!(bench.stubs().is_empty());
+        assert!(bench.run(b"FONT", &[], &[("BNO", 8)]).is_err());
     }
 
     #[test]

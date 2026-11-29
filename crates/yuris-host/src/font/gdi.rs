@@ -33,6 +33,10 @@ fn wide_chars(code_page: u32, face: &[u8]) -> io::Result<([u16; 32], i32)> {
     Ok((wide, length))
 }
 
+fn glyph_text(raw: &[u8]) -> io::Result<([u16; 32], i32)> {
+    wide_chars(932, raw)
+}
+
 fn logfont(requested: &str, height: i64, bold: bool, charset: FontCharset) -> io::Result<LOGFONTW> {
     let mut face = LOGFONTW {
         lfHeight: i32::try_from(height).map_err(|_| {
@@ -192,7 +196,7 @@ pub(super) fn raster(
     };
     // The script encodes its glyphs as CP932. Calling the ANSI API on
     // a different system code page would reinterpret them before drawing.
-    let (wide, length) = wide_chars(932, text)?;
+    let (wide, length) = glyph_text(text)?;
     let mut bits = ptr::null_mut();
     let mut copied = vec![255; side * stride];
     // The 1-bpp DIB owns side * stride bytes. Its bits remain valid until the
@@ -326,7 +330,7 @@ mod tests {
 
     #[test]
     fn glyph_bytes_are_decoded_in_the_script_code_page() {
-        let (wide, length) = wide_chars(932, b"\x82\xa0").unwrap();
+        let (wide, length) = glyph_text(b"\x82\xa0").unwrap();
         assert_eq!(&wide[..length as usize], &[0x3042]);
     }
 }

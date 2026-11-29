@@ -2221,6 +2221,90 @@ mod tests {
     }
 
     #[test]
+    fn font_query_runs_without_a_renderer_and_can_leave_let_untouched() {
+        struct FontHost {
+            result: Option<VisualResult>,
+            sets: usize,
+            queries: usize,
+        }
+
+        impl Host for FontHost {
+            fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
+                Ok(())
+            }
+
+            fn visual(&mut self, _: Site, command: VisualCommand<'_>) -> io::Result<()> {
+                assert_eq!(command.name, b"FONT");
+                self.sets += 1;
+                Ok(())
+            }
+
+            fn visual_query(
+                &mut self,
+                _: Site,
+                cmd: VisualCommand<'_>,
+            ) -> io::Result<VisualResult> {
+                assert_eq!(cmd.name, b"FONTINFO");
+                self.queries += 1;
+                Ok(self.result.take().unwrap())
+            }
+        }
+
+        let mut table =
+            b"YSCM\xe1\x01\0\0\x03\0\0\0\0\0\0\0FONT\0\0FONTINFO\0\x01LET\0\0\0END\0\0".to_vec();
+        table.extend([0; 37 + 256]);
+        let commands = Commands::read(&table).unwrap();
+        let labels = Labels {
+            buckets: [0; 256],
+            labels: vec![Label {
+                name: b"SYSTEM_START",
+                checksum: 0,
+                instruction: 0,
+                script_id: 1,
+                if_depth: 0,
+                loop_depth: 0,
+            }],
+        };
+        let variables = Variables {
+            variables: Vec::new(),
+        };
+        for (kind, result) in [
+            (0, VisualResult::Unchanged),
+            (1, VisualResult::Text(b"Face".to_vec())),
+            (3, VisualResult::Integer(31)),
+        ] {
+            let mut code = b"YSTB\xe1\x01\0\0".to_vec();
+            for word in [3u32, 12, 12, 6, 12, 0] {
+                code.extend(word.to_le_bytes());
+            }
+            code.extend([0, 0, 0, 0, 1, 1, 0, 0, 2, 0, 0, 0]);
+            code.extend([0, 0, kind, 0, 6, 0, 0, 0, 0, 0, 0, 0]);
+            code.extend(b"H\x03\0@\xe8\x03");
+            code.extend([0; 12]);
+            let scripts = HashMap::from([(1, Script::read(code, &commands, Some(0)).unwrap())]);
+            let program = Program {
+                scripts: &scripts,
+                commands: &commands,
+                labels: &labels,
+                variables: &variables,
+                script_index: None,
+            };
+            let mut host = FontHost {
+                result: Some(result),
+                sets: 0,
+                queries: 0,
+            };
+            let stop = program.run(&mut host, Limits::default());
+            if kind == 0 {
+                assert_eq!(stop.unwrap(), Stop::End);
+            } else {
+                assert!(stop.unwrap_err().to_string().contains("FONTINFO LET type"));
+            }
+            assert_eq!((host.sets, host.queries), (1, 1));
+        }
+    }
+
+    #[test]
     fn indexes_one_scalar_default_per_script_and_slot() {
         let commands = Commands::read(b"YSCM\xe1\x01\0\0\x02\0\0\0\0\0\0\0INT\0\0STR\0\0").unwrap();
         let make_script = |opcodes: [u8; 2]| {

@@ -99,6 +99,10 @@ impl Bank {
         }
     }
 
+    fn antialiased(&self) -> bool {
+        self.aa == 1
+    }
+
     fn style(&self, face: String) -> TextStyle {
         TextStyle {
             face,
@@ -109,7 +113,7 @@ impl Bank {
             gradient: self.grade as u8,
             rotation: self.rotation as u8,
             bold: self.bold as u8 != 0,
-            antialias: self.aa != 0,
+            antialias: self.antialiased(),
             compose: self.draw_mode != 0,
         }
     }
@@ -257,7 +261,7 @@ impl FontState {
         } else {
             let (face, mapped) = self.fonts.resolve(
                 &requested,
-                version.raster_height(i64::from(bank.size.0), bank.aa != 0),
+                version.raster_height(i64::from(bank.size.0), bank.antialiased()),
                 bank.bold as u8 != 0,
                 version.charset(),
             )?;
@@ -330,7 +334,7 @@ impl FontState {
             (!is_247 && has(b"SY"), base.size.1),
             (
                 !matches!(self.version, 247 | 290) && has(b"BOLD"),
-                base.bold,
+                i32::from(base.bold as i8),
             ),
         ];
         if let Some((_, value)) = scalar.into_iter().find(|&(present, _)| present) {
@@ -547,6 +551,21 @@ mod tests {
     }
 
     #[test]
+    fn font_uses_antialiasing_only_for_a_byte_equal_to_one() {
+        let mut fonts = FontState::new(BTreeMap::new());
+        for version in [247, 290, 481, 500, 555] {
+            fonts.script_version(version);
+            for (value, active) in [(0, false), (1, true), (2, false), (255, false)] {
+                fonts
+                    .command(&command(b"FONT", &[(b"ANTIALIASING", value)]))
+                    .unwrap();
+                let style = fonts.banks[0].style(String::new());
+                assert_eq!(style.antialias, active, "{version} AA={value}");
+            }
+        }
+    }
+
+    #[test]
     fn fontinfo_uses_versioned_size_and_base_color2_defaults() {
         let mut fonts = FontState::new(BTreeMap::new());
         fonts.script_version(247);
@@ -572,6 +591,11 @@ mod tests {
             -1
         );
         assert_eq!(fonts.banks[0].color2, 0xffffff);
+        fonts.command(&command(b"FONT", &[(b"BOLD", 255)])).unwrap();
+        assert_eq!(
+            integer(fonts.query(&command(b"FONTINFO", &[(b"BOLD", 0)])).unwrap()),
+            -1
+        );
         fonts.script_version(290);
         fonts
             .command(&command(b"FONT", &[(b"BOLD", 1), (b"SX", 11), (b"SY", 23)]))

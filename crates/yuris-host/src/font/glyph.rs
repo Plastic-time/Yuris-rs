@@ -26,6 +26,16 @@ impl TextVersion {
         width.saturating_mul(scale)
     }
 
+    #[cfg(any(windows, test))]
+    pub(super) fn measure_size(self, style: &TextStyle) -> (i64, i64) {
+        let height = if matches!(self, Self::V290 | Self::V500) {
+            style.width
+        } else {
+            style.height
+        };
+        (style.width, height)
+    }
+
     fn early(self) -> bool {
         matches!(self, Self::V247 | Self::V290)
     }
@@ -369,6 +379,9 @@ mod tests {
         let mut blank = Pixel([233, 99, 66, 0]);
         apply(&mut blank, color, 0, &style, TextVersion::V481);
         assert_eq!(blank.0, [0, 173, 200, 0]);
+        let mut old = Pixel([23, 19, 131, 23]);
+        apply(&mut old, color, 0, &style, TextVersion::V247);
+        assert_eq!(old.0, [23, 19, 131, 23]);
     }
 
     #[test]
@@ -436,6 +449,8 @@ mod tests {
 
     #[test]
     fn glyph_native_offsets_and_rotation_preserve_axes_and_order() {
+        let (offsets, amount) = TextVersion::V247.offsets(3);
+        assert_eq!((offsets, amount), (&[(0, 0)][..], 0));
         let mask = mono(&[(0, 0, 0x7f), (0, 1, 0xbf)]);
         let mut style = TextStyle {
             width: 3,
@@ -484,12 +499,110 @@ mod tests {
     }
 
     #[test]
+    fn glyph_native_gradients_keep_corner_order_and_signed_midpoints() {
+        let p = [14, 91, 233];
+        let q = [89, 12, 60];
+        let m = [51, 52, 147];
+        let mut style = TextStyle {
+            color: p,
+            color2: Some(q),
+            ..TextStyle::default()
+        };
+        let maps = [
+            [p, p, p, p],
+            [p, p, q, q],
+            [q, q, p, p],
+            [p, q, p, q],
+            [q, p, q, p],
+            [p, m, m, q],
+            [m, p, q, m],
+            [q, m, m, p],
+            [m, q, p, m],
+        ];
+        let directions = [
+            [0, 1, 2, 3, 4, 5, 6, 7, 8],
+            [0, 3, 4, 2, 1, 8, 5, 6, 7],
+            [0, 2, 1, 4, 3, 7, 8, 5, 6],
+            [0, 4, 3, 1, 2, 6, 7, 8, 5],
+        ];
+        for (rotation, arrow) in directions.into_iter().enumerate() {
+            for (grade, map) in arrow.into_iter().enumerate() {
+                style.gradient = grade as u8;
+                assert_eq!(colors(&style, TextVersion::V481, rotation as u8), maps[map]);
+            }
+        }
+        style.color2 = None;
+        assert_eq!(colors(&style, TextVersion::V481, 1), [p; 4]);
+    }
+
+    #[test]
+    fn glyph_native_non_aa_distinguishes_opaque_black_from_untouched_pixels() {
+        let mut style = TextStyle::default();
+        let color = [103, 31, 202];
+        for version in [TextVersion::V481, TextVersion::V500, TextVersion::V555Cross] {
+            let mut pixel = Pixel([11, 22, 33, 44]);
+            style.compose = true;
+            apply(&mut pixel, color, 0, &style, version);
+            assert_eq!(pixel.0, [11, 22, 33, 44]);
+            style.compose = false;
+            apply(&mut pixel, color, 0, &style, version);
+            assert_eq!(pixel.0, [0, 0, 0, 255]);
+            apply(&mut pixel, color, 255, &style, version);
+            assert_eq!(pixel.0, [103, 31, 202, 255]);
+        }
+    }
+
+    #[test]
+    fn glyph_native_checks_each_shifted_rectangle_and_rotates_its_ink() {
+        let mask = mono(&[(0, 0, 0x7f)]);
+        let mut style = TextStyle {
+            width: 3,
+            height: 5,
+            compose: true,
+            ..TextStyle::default()
+        };
+        let mut pixels = surface(9, 8, [0; 4]).unwrap();
+        GlyphPaint {
+            style: &style,
+            version: TextVersion::V555Cross,
+            set: 1,
+            pitch: 0,
+        }
+        .stamp(&mut pixels, &mask, (-1, 2));
+        assert_eq!(pixels.get_pixel(0, 2)[3], 255);
+        assert_eq!(pixels.get_pixel(0, 1)[3], 0);
+        for (rotation, (x, y)) in [(0, (2, 1)), (1, (6, 1)), (2, (4, 5)), (3, (2, 3))] {
+            style.rotation = rotation;
+            let mut pixels = surface(9, 8, [0; 4]).unwrap();
+            GlyphPaint {
+                style: &style,
+                version: TextVersion::V481,
+                set: 0,
+                pitch: 0,
+            }
+            .stamp(&mut pixels, &mask, (2, 1));
+            assert_eq!(pixels.get_pixel(x, y)[3], 255, "{rotation}");
+        }
+    }
+
+    #[test]
     fn glyph_native_advance_uses_the_byte_width_and_catalog_pitch() {
         let mask = mono(&[(1, 7, 0xdf)]);
         assert_eq!(mask.measure((19, 13), 1, 0), (9, 13));
         assert_eq!(mask.measure((19, 13), 2, 0), (19, 13));
         assert_eq!(mask.measure((19, 13), 2, 1), (6, 6));
         assert_eq!(mask.measure((19, 13), 2, -1), (4, 4));
+        let style = TextStyle {
+            width: 19,
+            height: 13,
+            ..TextStyle::default()
+        };
+        for version in [TextVersion::V290, TextVersion::V500] {
+            assert_eq!(version.measure_size(&style), (19, 19));
+        }
+        for version in [TextVersion::V481, TextVersion::V555Cross] {
+            assert_eq!(version.measure_size(&style), (19, 13));
+        }
         assert_eq!(next_char(&[0xa6, 0x81, 0xe0]).unwrap(), &[0xa6]);
         assert_eq!(next_char(&[0xe0, 0x83, b'!']).unwrap(), &[0xe0, 0x83]);
         assert!(next_char(&[0xfc]).is_err());
