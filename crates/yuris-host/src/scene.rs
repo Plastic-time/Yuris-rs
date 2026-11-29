@@ -401,9 +401,6 @@ impl Scene {
         only_bitmaps: bool,
         keep_equal_z: bool,
     ) -> io::Result<()> {
-        if src == dst {
-            return Ok(());
-        }
         let Some(mut a) = self.get_mut(src.0, src.1, false)?.cloned() else {
             return Ok(());
         };
@@ -789,6 +786,20 @@ impl GroupDraw<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_solid_put_into_a_kept_buffer_takes_the_target_flag() {
+        let opaque = surface(2, 2, [9, 9, 9, 255]).unwrap();
+        let mut layer = Layer {
+            bitmap: Some(Bitmap::with_native_alpha(opaque, false)),
+            ..Layer::default()
+        };
+        let solid = Bitmap::solid(2, 2, [1, 2, 3, 40]).unwrap();
+        layer.set_resized_bitmap(solid, true, true).unwrap();
+        let bitmap = layer.bitmap.unwrap();
+        assert!(!bitmap.has_alpha());
+        assert_eq!(bitmap.pixel((0, 0)), Some([1, 2, 3, 40]));
+    }
 
     #[test]
     fn a_cropped_picture_keeps_its_alpha_mark() {

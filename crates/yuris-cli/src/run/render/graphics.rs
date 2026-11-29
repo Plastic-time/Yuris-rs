@@ -646,6 +646,10 @@ impl Graphics {
             return self.budget();
         }
         if matches!(op, b"SWAP" | b"SWAP2") {
+            if !named_destination {
+                self.stub(site, "CGACT SWAP without ID2");
+                return Ok(());
+            }
             self.scene.swap(
                 (src_id, src_number),
                 (dst_id, dst_number),
@@ -1547,6 +1551,55 @@ mod tests {
             top_down.reverse();
             assert_eq!(top_down, expected, "{version}");
         }
+    }
+
+    #[test]
+    fn swap_of_a_layer_with_itself_inserts_it_again() {
+        // Drapri `0x42c084` takes both nodes out and inserts them, also when
+        // they are one node. Four-leaf `0x418fb6` returns on equal Z. A new
+        // equal goes to the bottom in 247 and 290. Two layers overlap, and
+        // the first one is swapped with itself.
+        for (version, top) in [(247, 1), (290, 2), (481, 1), (500, 1), (555, 1)] {
+            for op in ["SWAP", "SWAP2"] {
+                let mut bench = Bench::new(version);
+                bench.put("a", 0, [1, 0, 0, 255]);
+                bench.put("b", 0, [2, 0, 0, 255]);
+                let before = bench.graphics.draw().unwrap().get_pixel(0, 0)[0];
+                bench
+                    .run(b"CGACT", &[("ID", "a"), ("ID2", "a")], &[(op, 1)])
+                    .unwrap();
+                let after = bench.graphics.draw().unwrap().get_pixel(0, 0)[0];
+                assert_eq!(after, top, "{version} {op}, was {before}");
+            }
+        }
+    }
+
+    #[test]
+    fn swap_without_a_second_layer_is_reported() {
+        // Drapri `0x428d63` and Erewhon `0x42ea6e` report a missing ID2.
+        for op in ["SWAP", "SWAP2"] {
+            let mut bench = Bench::new(481);
+            bench.put("a", 0, [1, 0, 0, 255]);
+            bench.put("b", 0, [2, 0, 0, 255]);
+            bench.run(b"CGACT", &[("ID", "a")], &[(op, 1)]).unwrap();
+            assert_eq!(bench.graphics.draw().unwrap().get_pixel(0, 0)[0], 2);
+            assert!(!bench.stubs().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_247_swap_of_unequal_z_inserts_both_again() {
+        // A new equal goes to the bottom, so b stays below c. It would be on
+        // top with the older place of a.
+        let mut bench = Bench::new(247);
+        for (name, z, color) in [("a", 0, 1), ("c", 1, 2), ("b", 1, 3)] {
+            bench.put(name, 0, [color, 0, 0, 255]);
+            bench.layer(name).z = z;
+        }
+        bench
+            .run(b"CGACT", &[("ID", "a"), ("ID2", "b")], &[("SWAP", 1)])
+            .unwrap();
+        assert_eq!(bench.graphics.draw().unwrap().get_pixel(0, 0)[0], 2);
     }
 
     #[test]
