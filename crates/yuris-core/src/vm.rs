@@ -310,7 +310,8 @@ struct State<'a> {
     frame: Frame<'a>,
     clock_ms: i64,
     live: Option<Live>,
-    left_button: Option<(i64, i64)>,
+    /// Key slots a click or a script wrote, with the time of the write.
+    keys: HashMap<u16, (i64, i64)>,
     pending_click: Option<i64>,
     current: Task,
     task_arguments: Parameters<'a>,
@@ -349,6 +350,24 @@ fn register(layout: RegisterLayout, place: &Place) -> Option<(Register, u16, usi
 }
 
 impl<'a> State<'a> {
+    /// Without a live host no key is down except the left button of a click.
+    fn key_count(&self, slot: u16) -> i64 {
+        match self.keys.get(&slot) {
+            Some(&(clock, value)) if clock == self.clock_ms => value,
+            Some(&(clock, value)) => {
+                let elapsed = ((self.clock_ms - clock) / FRAME_MS).max(1);
+                value.min(0).saturating_sub(elapsed)
+            }
+            // The engine has counted a round before the first script runs.
+            None => -(self.clock_ms / FRAME_MS).max(1),
+        }
+    }
+
+    fn press_left_button(&mut self) {
+        self.keys
+            .insert(self.layout.left_button, (self.clock_ms, 1));
+    }
+
     fn registers(&self, register: Register) -> &Parameters<'a> {
         match register {
             Register::Task => &self.task_arguments,
@@ -434,7 +453,7 @@ impl<'a> Program<'a> {
             } else {
                 None
             },
-            left_button: None,
+            keys: HashMap::new(),
             pending_click: None,
             current: Task {
                 name: Bytes::Borrowed(b"SYSTEM"),
@@ -1077,7 +1096,7 @@ impl<'a> Program<'a> {
                         return Ok(Stop::Choice);
                     };
                     if hit {
-                        state.left_button = Some((state.clock_ms, 1));
+                        state.press_left_button();
                     }
                     let result = match (hit, input.argument(b"ONMOUSE2").is_some()) {
                         (false, _) => -1,
@@ -1390,20 +1409,24 @@ impl<'a> Program<'a> {
         {
             return Ok(Value::Integer(value));
         }
+        if state.live.is_none()
+            && place.prefix == b'@'
+            && slot == state.layout.key_table()
+            && let Selection::Cell(index) = &place.selection
+        {
+            // Cells are Win32 virtual keys, and 1 is the left button.
+            return Ok(Value::Integer(match index.as_slice() {
+                [1] => state.key_count(state.layout.left_button),
+                [2..=255] => state.key_count(slot),
+                _ => 0,
+            }));
+        }
         if place.selection == Selection::Scalar && place.prefix == b'@' {
             if slot == 10 {
                 return Ok(Value::Float(std::f64::consts::PI));
             }
-            if slot == state.layout.left_button {
-                let left_button = match state.left_button {
-                    Some((clock, value)) if clock == state.clock_ms => value,
-                    Some((clock, value)) => {
-                        let elapsed = ((state.clock_ms - clock) / FRAME_MS).max(1);
-                        value.min(0).saturating_sub(elapsed)
-                    }
-                    None => -(state.clock_ms / FRAME_MS),
-                };
-                return Ok(Value::Integer(left_button));
+            if state.layout.is_key(slot) {
+                return Ok(Value::Integer(state.key_count(slot)));
             }
             // The engine fills this slot from GetDeviceCaps(BITSPIXEL).
             if Some(slot) == state.layout.color_depth {
@@ -1510,11 +1533,17 @@ impl<'a> Program<'a> {
             _ => return Err(Fault::Unsupported("assignment operator")),
         };
         if state.live.is_none()
-            && slot == state.layout.left_button
+            && state.layout.is_key(slot)
             && place.prefix == b'@'
             && place.selection == Selection::Scalar
         {
-            state.left_button = Some((state.clock_ms, value.int()?));
+            let value = value.int()?;
+            // Only the click the host made holds a button down.
+            let value = match state.keys.get(&slot) {
+                Some(&(clock, held)) if clock == state.clock_ms && held > 0 => value.max(0),
+                _ => value.min(0),
+            };
+            state.keys.insert(slot, (state.clock_ms, value));
             return Ok(());
         }
         self.store(state, script, &place, value)
@@ -1894,7 +1923,7 @@ impl<'a> State<'a> {
         }
         if self.pending_click.is_some_and(|wake| self.clock_ms >= wake) {
             self.pending_click = None;
-            self.left_button = Some((self.clock_ms, 1));
+            self.press_left_button();
         }
         self.word_buffer.resume(next.task.name.get());
         self.current = next.task;

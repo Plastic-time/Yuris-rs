@@ -1318,6 +1318,67 @@ fn refuses_a_legacy_menu_whose_enable_flags_it_cannot_read() {
 }
 
 #[test]
+fn key_counters_count_released_rounds_without_a_window() {
+    let folder = Temp::new();
+    let table = b"IF\0\0WORD\0\x01\0\x03\0IFEND\0\0LET\0\x01\0\0\0END\0\0";
+    let control: &[u8] = b"H\x03\0@\xf7\0";
+    let cell = |index: u8| [b"V\x03\0@\x90\0B\x01\0".as_slice(), &[index], b")\x01\0\0"].concat();
+    let released = |value: &[u8]| [value, b"B\x01\0\x01R\0\0=\0\0"].concat();
+    let zero = |value: &[u8]| [value, b"B\x01\0\0=\0\0"].concat();
+    let checks = [
+        (released(control), "control"),
+        (released(b"H\x03\0@\x93\0"), "left"),
+        (released(&cell(17)), "cell"),
+        (released(&cell(1)), "left cell"),
+        (zero(&cell(0)), "no key"),
+        (released(b"H\x03\0@\x11\x01"), "last"),
+        (zero(control), "written"),
+    ];
+    let mut code = Vec::new();
+    let mut args: Vec<(u16, u8, u32, u32)> = Vec::new();
+    let mut data = Vec::new();
+    for (index, (condition, word)) in checks.iter().enumerate() {
+        let mut operand = |kind, bytes: &[u8], target: Option<u32>| {
+            let size = target.unwrap_or(bytes.len() as u32);
+            args.push((0, kind, size, data.len() as u32));
+            data.extend(bytes);
+        };
+        if index + 1 == checks.len() {
+            // A script cannot hold a released key down.
+            operand(1, control, None);
+            operand(1, b"B\x01\0\x05", None);
+            code.push([3, 2, 0, 0]);
+        }
+        let end = code.len() as u32 + 2;
+        operand(1, condition, None);
+        operand(0, b"", Some(0));
+        operand(0, b"", Some(end));
+        operand(0, word.as_bytes(), None);
+        code.extend([[0, 3, 0, 0], [1, 1, 0, 0], [2, 0, 0, 0]]);
+    }
+    code.push([4, 0, 0, 0]);
+    let script = script_with_arguments(&code, args.into_iter(), &data);
+    run_bundle(
+        &folder.0,
+        481,
+        5,
+        table,
+        &[("SYSTEM_START", 0)],
+        &[0, 0],
+        script,
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_yuris"))
+        .arg("run")
+        .arg(&folder.0)
+        .output()
+        .unwrap();
+    assert_eq!(
+        success(output),
+        "control\nleft\ncell\nleft cell\nno key\nlast\nwritten\n"
+    );
+}
+
+#[test]
 fn click_wait_sees_one_press_and_a_release_without_periodic_presses() {
     let folder = Temp::new();
     let table = b"WAIT\0\0IF\0\0WORD\0\x01\0\x03\0IFEND\0\0GOSUB\0\x01#\0\x02\0END\0\0LOOP\0\0LOOPEND\0\0RETURN\0\0";

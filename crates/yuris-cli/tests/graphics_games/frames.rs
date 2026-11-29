@@ -33,7 +33,7 @@ const EXPECTED: [FrameExpectations; 8] = [
         size: (800, 600),
         hashes: [
             "8850ad7775d9cdc91db53a286e2e7db26bf0b07e2841fa1ed3d9c33464e71072",
-            "66599326a0ceab35a28cf61632036d27e5a613690fd657a6e43977db8b128d0c",
+            "728744cab189b79405eecd4dee71396ee0e723e56f8ca17c60b03bdfadc255fe",
         ],
         choices: &[],
         faces: [&[EROGE_GDI], &[EROGE_GDI]],

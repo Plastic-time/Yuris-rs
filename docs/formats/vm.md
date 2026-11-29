@@ -384,6 +384,7 @@ devices. The original-engine column describes static evidence where available.
 | `@1[0]`, `@1[1]` | The virtual clock in milliseconds | `[0]` reads system uptime and `[1]` uses an engine start baseline. |
 | Colour-depth slot (`@52` in 247, `@54` in 290, `@62` in 500, `@114` in 481 and 555) | 32, a common display depth | These slots return `GetDeviceCaps(BITSPIXEL)`. Every sample reads it once, in a `<= 8` guard. The engine reads the DirectX major version through `@3`. |
 | Left button | One press from a recognised wait or a menu hit, then a signed release count | The slot counts consecutive pressed or released frames. |
+| Other keys, by slot and by virtual-key code | Never down, a release count from -1 | The same counters. Eroge draws the message shadow only while `@182` is negative (`yst00131.ybn:0x3cce`). |
 | `PRODUCT COM=21`, `COM=24` in drapri | Write slots 14 and 15 from the host's asset list | COM=21 lists loose names. COM=24 lists archive paths. |
 | `PRODUCT COM=29` | 0 | The resource-mode flag selects an enumeration branch in Drapri `yst00051`. |
 | `DIALOG ... LET` | 1 | Win32 results map to one-based button positions. The native default comes from `DEFBUTTON`. |

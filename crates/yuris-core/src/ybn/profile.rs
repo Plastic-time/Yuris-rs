@@ -28,6 +28,18 @@ pub(crate) struct RegisterLayout {
     pub(crate) slots: usize,
 }
 
+impl RegisterLayout {
+    /// The named key counters start at the left button in every version.
+    pub(crate) fn is_key(&self, slot: u16) -> bool {
+        (self.left_button..=self.left_button + 126).contains(&slot)
+    }
+
+    /// The same counters by virtual-key code.
+    pub(crate) fn key_table(&self) -> u16 {
+        self.left_button - 3
+    }
+}
+
 const EARLY_REGISTERS: RegisterLayout = RegisterLayout {
     loop_counter: 32,
     parameters: 34,
@@ -113,4 +125,23 @@ pub(super) fn for_version(version: u32) -> Option<Profile> {
 
 pub(crate) fn registers(version: u32) -> Option<RegisterLayout> {
     for_version(version).map(|profile| profile.registers)
+}
+
+#[cfg(test)]
+mod tests {
+    #[test]
+    fn key_counters_cover_127_slots_in_every_version() {
+        for (version, first, table) in [
+            (247, 80, 77),
+            (290, 82, 79),
+            (481, 147, 144),
+            (500, 95, 92),
+            (555, 147, 144),
+        ] {
+            let layout = super::registers(version).unwrap();
+            assert_eq!(layout.key_table(), table);
+            assert!(layout.is_key(first) && layout.is_key(first + 126));
+            assert!(!layout.is_key(first - 1) && !layout.is_key(first + 127));
+        }
+    }
 }
