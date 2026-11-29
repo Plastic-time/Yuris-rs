@@ -615,6 +615,43 @@ fn lines(values: &[i64]) -> Vec<Vec<u8>> {
         .collect()
 }
 
+fn private_sound_id(version: u32) -> &'static [u8] {
+    if version == 247 {
+        b":YU-RIS_SYSTEM_MUTE_999999999"
+    } else {
+        b":ROOT"
+    }
+}
+
+fn query_sound_metadata(fixture: &mut Fixture, id: &[u8]) {
+    for field in [
+        b"FILE".as_slice(),
+        b"FILETYPE",
+        b"EXIST",
+        b"PLAY",
+        b"VOLUME",
+        b"TOTALTIME",
+        b"END",
+        b"CHANNEL",
+        b"BIT",
+        b"SAMPLING",
+    ] {
+        fixture.query(id, field);
+    }
+    if matches!(fixture.version, 481 | 555) {
+        fixture.query(id, b"CODEC");
+    }
+}
+
+fn metadata_lines(filename: &[u8], values: &[i64]) -> Vec<Vec<u8>> {
+    let mut result = Vec::new();
+    if !filename.is_empty() {
+        result.push(filename.to_vec());
+    }
+    result.extend(lines(values));
+    result
+}
+
 #[test]
 fn sound_all_numeric_fields_and_query_priority_use_the_native_order() {
     for version in [247, 290, 481, 500, 555] {
@@ -1421,6 +1458,162 @@ fn reserved_root_uses_each_versions_private_silent_wave_without_host_asset_acces
             assert_eq!(host.lines, expected, "{version}");
         }
         assert_eq!((host.assets, host.prepared), (0, 0));
+    }
+}
+
+#[test]
+fn private_sound_uid_initializes_the_named_247_mute() {
+    let id = private_sound_id(247);
+    let mut fixture = Fixture::new(247);
+    query_sound_metadata(&mut fixture, id);
+    for field in [b"LOOP".as_slice(), b"LOOPCOUNT", b"DATALEFT", b"DATARIGHT"] {
+        fixture.query(id, field);
+    }
+    let mut host = Recording::default();
+    assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+    let mut expected = metadata_lines(b" ", &[2, 1, 1, 2, 10, 10, 2, 16, 44100]);
+    expected.extend(lines(&[0, 0, 176400, 176400]));
+    assert_eq!(host.lines, expected);
+    assert_eq!((host.assets, host.prepared), (0, 0));
+
+    let mut fixture = Fixture::new(247);
+    fixture.query(id, b"EXIST");
+    let mut host = Recording {
+        disabled: true,
+        ..Recording::default()
+    };
+    assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+    assert_eq!(host.lines, lines(&[0]));
+}
+
+#[test]
+fn private_sound_uid_keeps_wave_source_across_files_but_not_node_deletion() {
+    for version in [290, 481, 500, 555, 247] {
+        let id = private_sound_id(version);
+        let old = matches!(version, 247 | 290 | 500);
+        let (total, channels, bits, rate) = if old {
+            (10, 2, 16, 44100)
+        } else {
+            (500, 1, 8, 8000)
+        };
+        let mut values = vec![2, 1, 0, 2, total, total, channels, bits, rate];
+        if matches!(version, 481 | 555) {
+            values.push(0);
+        }
+        let mut fixture = Fixture::new(version);
+        let mut expected = Vec::new();
+        fixture.file(id, b"missing");
+        query_sound_metadata(&mut fixture, id);
+        expected.extend(metadata_lines(b"", &values));
+        fixture.file(id, b"tone44k");
+        query_sound_metadata(&mut fixture, id);
+        expected.extend(metadata_lines(b"audio/tone44k.wav", &values));
+        // The resource kind is WAV even when its external header is bad.
+        // A private UID still loads its own valid RIFF bytes.
+        fixture.file(id, b"broken-wav");
+        query_sound_metadata(&mut fixture, id);
+        expected.extend(metadata_lines(b"audio/broken.wav", &values));
+        fixture.sound(id, &[(b"PLAY", 1)]);
+        fixture.wait(20);
+        query_sound_metadata(&mut fixture, id);
+        values[2] = 1;
+        expected.extend(metadata_lines(b"audio/broken.wav", &values));
+        fixture.command(1, &[(b"ID", string(id), 3)]);
+        fixture.file(id, b"tone44k");
+        fixture.sound(id, &[(b"PLAY", 1)]);
+        fixture.wait(20);
+        query_sound_metadata(&mut fixture, id);
+        let mut ordinary = vec![2, 1, 1, 256, 1000, 1000, 2, 16, 44100];
+        if matches!(version, 481 | 555) {
+            ordinary.push(0);
+        }
+        expected.extend(metadata_lines(b"audio/tone44k.wav", &ordinary));
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        assert_eq!(host.lines, expected, "{version}");
+        assert_eq!((host.assets, host.prepared), (4, 1));
+    }
+}
+
+#[test]
+fn private_sound_uid_uses_real_ogg_only_in_247() {
+    for version in [555, 290, 481, 500, 247] {
+        let id = private_sound_id(version);
+        let mut unsupported = Fixture::new(version);
+        unsupported.file(id, b"unsupported");
+        let mut host = Recording::default();
+        assert!(matches!(
+            unsupported.run(&mut host).unwrap_err().fault,
+            crate::vm::Fault::Invalid(_)
+        ));
+
+        let mut fixture = Fixture::new(version);
+        fixture.file(id, b"vorbis");
+        let mut expected = Vec::new();
+        if version == 555 {
+            let mut values = vec![1, 1, 0, 2, 500, 0, 1, 8, 8000, 0];
+            for play in [false, true] {
+                if play {
+                    fixture.sound(id, &[(b"PLAY", 1)]);
+                }
+                query_sound_metadata(&mut fixture, id);
+                fixture.query(id, b"TIME");
+                expected.extend(metadata_lines(b"audio/tone.ogg", &values));
+                expected.extend(lines(&[0]));
+            }
+            // The failed private Ogg source also blocks a later WAV reload.
+            fixture.file(id, b"tone44k");
+            values[0] = 2;
+            for play in [false, true] {
+                if play {
+                    fixture.sound(id, &[(b"PLAY", 1)]);
+                }
+                query_sound_metadata(&mut fixture, id);
+                fixture.query(id, b"TIME");
+                expected.extend(metadata_lines(b"audio/tone44k.wav", &values));
+                expected.extend(lines(&[0]));
+            }
+            fixture.command(1, &[(b"ID", string(id), 3)]);
+            fixture.file(id, b"vorbis");
+            fixture.sound(id, &[(b"PLAY", 1)]);
+            fixture.wait(20);
+            query_sound_metadata(&mut fixture, id);
+            expected.extend(metadata_lines(
+                b"audio/tone.ogg",
+                &[1, 1, 1, 256, 500, 500, 2, 16, 1000, 1],
+            ));
+        } else if version == 247 {
+            fixture.sound(id, &[(b"PLAY", 1)]);
+            fixture.wait(20);
+            query_sound_metadata(&mut fixture, id);
+            expected.extend(metadata_lines(
+                b"audio/tone.ogg",
+                &[1, 1, 1, 2, 500, 500, 2, 16, 1000],
+            ));
+            fixture.file(id, b"broken-wav");
+            fixture.sound(id, &[(b"PLAY", 1)]);
+            fixture.wait(20);
+            query_sound_metadata(&mut fixture, id);
+            expected.extend(metadata_lines(
+                b"audio/broken.wav",
+                &[2, 1, 1, 2, 10, 10, 2, 16, 44100],
+            ));
+        }
+        let mut host = Recording::default();
+        if matches!(version, 290 | 481 | 500) {
+            assert!(matches!(
+                fixture.run(&mut host).unwrap_err().fault,
+                crate::vm::Fault::Invalid(_)
+            ));
+            assert_eq!((host.assets, host.prepared), (1, 0));
+        } else {
+            assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+            assert_eq!(host.lines, expected, "{version}");
+            assert_eq!(
+                (host.assets, host.prepared),
+                (if version == 555 { 3 } else { 2 }, 1)
+            );
+        }
     }
 }
 

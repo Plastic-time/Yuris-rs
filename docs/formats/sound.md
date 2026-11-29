@@ -100,15 +100,27 @@ on these paths; scripts choose IDs and groups for those roles.
 481, 500 and 555. Advancing the write index onto the read index reports
 native diagnostic `0x1ae78`.
 
-**Observed (290, 481, 500, 555).** Successful sound initialization also
-creates a separate root leaf named `ROOT`, with FILE equal to one space,
-FILETYPE 2, volume 2 and unlimited playback. It does not use a game asset.
-290 and selected 500 copy the same embedded PCM WAV header: stereo,
-44100 Hz, 16 bits and 468 frames; TOTALTIME truncates to 10 ms. 481 and
+**Observed (247, 290, 481, 500, 555).** Successful sound initialization also
+creates a private leaf named `YU-RIS_SYSTEM_MUTE_999999999` in 247 and
+`ROOT` in later versions. FILE is one space, FILETYPE 2, volume 2 and
+playback unlimited. Initialization does not look up a game asset.
+247, 290 and selected 500 embed stereo PCM WAV data at 44100 Hz,
+16 bits and 468 frames; TOTALTIME truncates to 10 ms. 481 and
 555 construct mono 8000 Hz, 8-bit WAV data with 4000 silent frames
-(500 ms). Native initialization sites are 290 `0x446936`,
+(500 ms). Native initialization sites are 247 `0x43013a`, 290 `0x446936`,
 481 `0x461178`, selected 500 `0x44f487` and 555 `0x464ee8`.
 These are reserved-source properties, not defaults for ordinary files.
+
+The private UID survives FILE replacement. Resource lookup still supplies
+the new filename and kind. WAV kind loads the private RIFF bytes even when
+the external WAV header is invalid. 247 loads a real Ogg source for Ogg
+kind, then returns to the private bytes if FILE changes back to WAV.
+From 290 onward, Ogg kind instead sends the private RIFF to the Ogg
+metadata loader and fails. 555 retains its old duration/format/CODEC,
+with END and TIME zero; its occupied source also blocks later WAV/PLAY
+requests. Legacy versions report a fatal decode error.
+SOUNDEND deletes the UID. Recreating the same name creates an ordinary
+node that loads the supplied game asset.
 
 ## Parameters and execution order
 
@@ -381,6 +393,8 @@ collisions fail when the affected sound is first requested; the original
 detects them during initialization. Cached sources are assumed immutable.
 The virtual device reports enabled for a positive signed configuration
 request byte. It opens no physical sound device.
+The asset interface still probes replacement headers. A private WAV UID
+ignores that WAV codec result; host I/O errors remain VM faults.
 
 **Open.** PCM quantization uses the platform's default nearest-even x87
 rounding as a static derivation. The original worker control word has

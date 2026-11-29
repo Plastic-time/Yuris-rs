@@ -27,7 +27,7 @@ struct Pending {
 
 struct Node {
     group: bool,
-    internal: bool,
+    private_uid: bool,
     file: SoundFile,
     enabled: i8,
     paused: bool,
@@ -67,7 +67,7 @@ impl Node {
     fn new(group: bool) -> Self {
         Self {
             group,
-            internal: false,
+            private_uid: false,
             file: SoundFile {
                 name: Vec::new(),
                 file_type: 0,
@@ -114,6 +114,10 @@ impl Node {
 
     fn block_align(&self) -> i64 {
         i64::from(self.file.channels) * i64::from(self.file.bits_per_sample / 8)
+    }
+
+    fn uses_private_wave(&self, version: u32) -> bool {
+        self.private_uid && (version != 247 || self.file.file_type != 1)
     }
 
     fn byte_rate(&self) -> i64 {
@@ -253,7 +257,7 @@ impl Node {
         if !self.playing() || !self.buffer || self.paused {
             return Ok(());
         }
-        if !self.internal
+        if !self.uses_private_wave(version)
             && let Some(position) = host.sound_position(id).map_err(Fault::Host)?
         {
             self.position = position.time_bytes;
@@ -378,6 +382,20 @@ impl Node {
     }
 }
 
+fn private_wave(version: u32, name: Vec<u8>) -> SoundFile {
+    let old = matches!(version, 247 | 290 | 500);
+    SoundFile {
+        name,
+        file_type: 2,
+        codec: 0,
+        channels: if old { 2 } else { 1 },
+        bits_per_sample: if old { 16 } else { 8 },
+        sample_rate: if old { 44100 } else { 8000 },
+        frames: if old { 468 } else { 4000 },
+        total_ms: if old { 10 } else { 500 },
+    }
+}
+
 pub(super) struct Runtime {
     version: u32,
     pub(super) enabled: bool,
@@ -403,36 +421,31 @@ impl Runtime {
         };
         if version != 247 {
             result.insert(b"S0", true)?;
-            if enabled {
-                result.insert(b"ROOT", false)?;
-                let root = result
-                    .nodes
-                    .get_mut(b"ROOT".as_slice())
-                    .ok_or(Fault::Invalid("private sound root"))?;
-                let old = matches!(version, 290 | 500);
-                root.internal = true;
-                root.file = SoundFile {
-                    name: names::bytes(b" ")?,
-                    file_type: 2,
-                    codec: 0,
-                    channels: if old { 2 } else { 1 },
-                    bits_per_sample: if old { 16 } else { 8 },
-                    sample_rate: if old { 44100 } else { 8000 },
-                    frames: if old { 468 } else { 4000 },
-                    total_ms: if old { 10 } else { 500 },
-                };
-                root.end = root.file.total_ms as i32;
-                root.volume = 2;
-                root.target = 2;
-                root.reference = 2;
-                root.pitch = 256;
-                root.state = 2;
-                root.slope = 2048;
-                root.buffer = true;
-                root.prepared = true;
-                root.prefill(version)?;
-                result.mark_active(b"ROOT")?;
-            }
+        }
+        if enabled {
+            let id: &[u8] = if version == 247 {
+                b"YU-RIS_SYSTEM_MUTE_999999999"
+            } else {
+                b"ROOT"
+            };
+            result.insert(id, false)?;
+            let root = result
+                .nodes
+                .get_mut(id)
+                .ok_or(Fault::Invalid("private sound root"))?;
+            root.private_uid = true;
+            root.file = private_wave(version, names::bytes(b" ")?);
+            root.end = root.file.total_ms as i32;
+            root.volume = 2;
+            root.target = 2;
+            root.reference = 2;
+            root.pitch = 256;
+            root.state = 2;
+            root.slope = 2048;
+            root.buffer = true;
+            root.prepared = true;
+            root.prefill(version)?;
+            result.mark_active(id)?;
         }
         Ok(result)
     }
@@ -620,7 +633,7 @@ impl Runtime {
                             node.position = 0;
                             node.end = node.file.total_ms as i32;
                         }
-                        if !node.internal
+                        if !node.uses_private_wave(self.version)
                             && !host.sound_prepare(&node.file.name).map_err(Fault::Host)?
                         {
                             if self.version == 555 {
@@ -715,7 +728,9 @@ impl Runtime {
                 if node.start >= node.end {
                     node.start = 0;
                 }
-                if !node.internal && !host.sound_prepare(&node.file.name).map_err(Fault::Host)? {
+                if !node.uses_private_wave(self.version)
+                    && !host.sound_prepare(&node.file.name).map_err(Fault::Host)?
+                {
                     if self.version == 555 {
                         continue;
                     }
@@ -773,13 +788,32 @@ impl Runtime {
             node.decoder_loops = 0;
             node.pan = 256;
             node.pitch = 256;
-            node.internal = false;
-            let asset = match asset {
-                SoundAsset::Loaded(file) if node.source_failed => SoundAsset::Invalid {
-                    name: file.name,
-                    file_type: file.file_type,
-                },
-                asset => asset,
+            let asset = if node.source_failed {
+                match asset {
+                    SoundAsset::Loaded(file) => SoundAsset::Invalid {
+                        name: file.name,
+                        file_type: file.file_type,
+                    },
+                    asset => asset,
+                }
+            } else if node.private_uid {
+                match asset {
+                    SoundAsset::Loaded(file) if file.file_type == 2 => {
+                        SoundAsset::Loaded(private_wave(self.version, file.name))
+                    }
+                    SoundAsset::Invalid { name, file_type: 2 } => {
+                        SoundAsset::Loaded(private_wave(self.version, name))
+                    }
+                    SoundAsset::Loaded(file) if self.version != 247 && file.file_type == 1 => {
+                        SoundAsset::Invalid {
+                            name: file.name,
+                            file_type: 1,
+                        }
+                    }
+                    asset => asset,
+                }
+            } else {
+                asset
             };
             match asset {
                 SoundAsset::Loaded(file) => {
@@ -923,7 +957,7 @@ impl Runtime {
                 {
                     return Ok(-1);
                 }
-                if node.internal {
+                if node.uses_private_wave(self.version) {
                     return Ok(if node.buffer && node.prepared { 0 } else { -1 });
                 }
                 let right = field == b"DATARIGHT" && node.file.channels == 2;
