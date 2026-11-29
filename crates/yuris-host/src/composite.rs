@@ -7,8 +7,21 @@ pub enum Blend {
     Add,
     Subtract,
     Multiply,
+    Divide,
     Screen,
     Lighten,
+    Darken,
+    Difference,
+    Exclusion,
+    Overlay,
+    ColorDodge,
+    ColorBurn,
+    LinearBurn,
+    HardLight,
+    SoftLight,
+    VividLight,
+    LinearLight,
+    PinLight,
 }
 
 impl Blend {
@@ -18,22 +31,73 @@ impl Blend {
             1 => Self::Add,
             2 => Self::Subtract,
             3 => Self::Multiply,
+            4 => Self::Divide,
             5 => Self::Screen,
             6 => Self::Lighten,
+            7 => Self::Darken,
+            8 => Self::Difference,
+            9 => Self::Exclusion,
+            10 => Self::Overlay,
+            11 => Self::ColorDodge,
+            12 => Self::ColorBurn,
+            13 => Self::LinearBurn,
+            14 => Self::HardLight,
+            15 => Self::SoftLight,
+            16 => Self::VividLight,
+            17 => Self::LinearLight,
+            18 => Self::PinLight,
             _ => return None,
         })
     }
 
-    fn channel(self, src: u32, dst: u32) -> u32 {
+    pub(super) fn channel(self, src: u32, dst: u32) -> u32 {
         match self {
             Self::Normal => src,
             Self::Add => (src + dst).min(255),
             Self::Subtract => dst.saturating_sub(src),
             Self::Multiply => (src * dst + 127) / 255,
+            Self::Divide => (255 * src / dst.max(1)).min(255),
             Self::Screen => 255 - ((255 - src) * (255 - dst) + 127) / 255,
             Self::Lighten => src.max(dst),
+            Self::Darken => src.min(dst),
+            Self::Difference => src.abs_diff(dst),
+            Self::Exclusion => src + dst - 2 * (src * dst / 255),
+            Self::Overlay => overlay(src, dst),
+            Self::ColorDodge => (dst * 256 / (256 - src)).min(255),
+            Self::ColorBurn => 255_u32.saturating_sub((255 - dst) * 256 / (src + 1)),
+            Self::LinearBurn => (src + dst).saturating_sub(255),
+            Self::HardLight => overlay(dst, src),
+            Self::SoftLight => soft_light(src, dst),
+            Self::VividLight => match src {
+                0 => 0,
+                1..=127 => (src * 510 + dst * 255).saturating_sub(65025) / (2 * src),
+                128..=254 => (dst * 255 / (510 - 2 * src)).min(255),
+                _ => 255,
+            },
+            Self::LinearLight => (2 * src + dst).saturating_sub(256).min(255),
+            Self::PinLight if src < 128 => dst.min(2 * src),
+            Self::PinLight => dst.max(2 * src - 255),
         }
     }
+}
+
+fn overlay(src: u32, dst: u32) -> u32 {
+    match dst {
+        0..=127 => src * (2 * dst) / 255,
+        128 => src,
+        _ => (src * (512 - 2 * dst) / 255 + 2 * dst - 1) & 255,
+    }
+}
+
+fn soft_light(src: u32, dst: u32) -> u32 {
+    let root = f64::from(256 - dst).sqrt();
+    let (curve, shift) = if src >= 128 && dst <= 32 {
+        (root * f64::from(768 - 16 * dst), 15)
+    } else {
+        (root, if src < 128 { 15 } else { 16 })
+    };
+    let weight = (16_384.0 - curve) as i32;
+    (dst as i32 + (((src as i32 - 128) * weight) >> shift)).clamp(0, 255) as u32
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -76,6 +140,18 @@ pub fn blit(
     opacity: u16,
     blend: Blend,
 ) {
+    blit_pixels(target, source, position, clip, opacity, blend, true);
+}
+
+pub(super) fn blit_pixels(
+    target: &mut Pixels,
+    source: &Pixels,
+    position: (i64, i64),
+    clip: Rect,
+    opacity: u16,
+    blend: Blend,
+    use_alpha: bool,
+) {
     let (x, y) = position;
     let bounds = Rect::new(x, y, source.width().into(), source.height().into())
         .intersect(clip)
@@ -85,7 +161,10 @@ pub fn blit(
     }
     for row in bounds.top..bounds.bottom {
         for col in bounds.left..bounds.right {
-            let src = *source.get_pixel((col - x) as u32, (row - y) as u32);
+            let mut src = *source.get_pixel((col - x) as u32, (row - y) as u32);
+            if !use_alpha {
+                src[3] = 255;
+            }
             let dst = target.get_pixel_mut(col as u32, row as u32);
             paint(dst, src, opacity, blend);
         }
@@ -93,6 +172,25 @@ pub fn blit(
 }
 
 pub(super) fn paint(dst: &mut Pixel<u8>, src: Pixel<u8>, opacity: u16, blend: Blend) {
+    if dst[3] == 255
+        && !matches!(
+            blend,
+            Blend::Normal
+                | Blend::Add
+                | Blend::Subtract
+                | Blend::Multiply
+                | Blend::Screen
+                | Blend::Lighten
+        )
+    {
+        let weight = ((i32::from(src[3]) + 1) * i32::from(opacity.min(256))) >> 8;
+        for index in 0..3 {
+            let target = u32::from(dst[index]);
+            let change = blend.channel(u32::from(src[index]), target) as i32 - target as i32;
+            dst[index] = (target as i32 + ((change * weight) >> 8)) as u8;
+        }
+        return;
+    }
     let sa = (u32::from(opacity.min(256)) * u32::from(src[3]) + 128) / 256;
     if sa == 0 {
         return;
@@ -150,7 +248,36 @@ mod tests {
                 "mode {mode}"
             );
         }
-        assert!(Blend::from_mode(4).is_none());
+        assert!(Blend::from_mode(19).is_none());
+    }
+
+    #[test]
+    fn advanced_modes_match_the_integer_table_entries() {
+        for (mode, expected) in [
+            (4, 131),
+            (7, 91),
+            (8, 86),
+            (9, 142),
+            (10, 153),
+            (11, 255),
+            (12, 38),
+            (13, 13),
+            (14, 126),
+            (15, 158),
+            (16, 145),
+            (17, 103),
+            (18, 177),
+        ] {
+            let blend = Blend::from_mode(mode).unwrap();
+            assert_eq!(blend.channel(91, 177), expected, "mode {mode}");
+        }
+        assert_eq!(Blend::Divide.channel(0, 0), 0);
+        assert_eq!(Blend::Divide.channel(91, 0), 255);
+        assert_eq!(Blend::Overlay.channel(91, 128), 91);
+        assert_eq!(Blend::VividLight.channel(0, 178), 0);
+        assert_eq!(Blend::VividLight.channel(193, 97), 199);
+        assert_eq!(Blend::VividLight.channel(255, 0), 255);
+        assert_eq!(Blend::PinLight.channel(219, 136), 183);
     }
 
     #[test]
