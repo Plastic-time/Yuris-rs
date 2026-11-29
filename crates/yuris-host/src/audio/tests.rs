@@ -419,12 +419,15 @@ fn vorbis_complete_physical_eof_without_eos_keeps_all_completed_frames() {
     assert_eq!(audio.streams[0].frames(), 96);
     assert_eq!(audio.streams[0].samples, vec![0; 192]);
 
-    assert!(decode_audio(&bytes[..bytes.len() - 1]).is_err());
+    // A truncated last page is never read, so the stream ends before it.
+    let short = &bytes[..bytes.len() - 1];
+    assert_eq!(probe_audio(short).unwrap()[0].frames, 48);
+    assert_eq!(decode_audio(short).unwrap().streams[0].frames(), 48);
     let mut partial_page = page(13, 5, 0, u64::MAX, &[255], &[0; 255]);
     partial_page.pop();
     bytes.extend_from_slice(&partial_page);
-    assert!(decode_audio(&bytes).is_err());
-    assert!(probe_audio(&bytes).is_err());
+    assert_eq!(probe_audio(&bytes).unwrap()[0].frames, 96);
+    assert_eq!(decode_audio(&bytes).unwrap().streams[0].frames(), 96);
 }
 
 #[test]
@@ -443,10 +446,13 @@ fn vorbis_physical_eof_discards_only_the_unfinished_packet_tail() {
     assert!(decode_audio(&bytes[..bytes.len() - 1]).is_err());
     let mut eos = prefix.clone();
     eos.extend_from_slice(&page(13, 3, 4, 96, &[1, 1, 1, 255], &body));
-    assert!(decode_audio(&eos).is_err());
+    assert_eq!(decode_audio(&eos).unwrap().streams[0].frames(), 96);
+    // Nothing of an ended stream's tail reaches the next stream.
+    eos.extend_from_slice(&silent_ogg(29, 1, 22051));
+    assert_eq!(decode_audio(&eos).unwrap().streams[1].frames(), 91);
     let mut no_granule = prefix.clone();
     no_granule.extend_from_slice(&page(13, 3, 0, u64::MAX, &[1, 1, 1, 255], &body));
-    assert!(decode_audio(&no_granule).is_err());
+    assert_eq!(decode_audio(&no_granule).unwrap().streams[0].frames(), 96);
     let mut inconsistent = bytes.clone();
     inconsistent.extend_from_slice(&page(13, 4, 0, 128, &[1], &[0]));
     assert!(decode_audio(&inconsistent).is_err());
@@ -492,6 +498,54 @@ fn vorbis_chains_preserve_each_stream_format_and_comment() {
     let infos = probe_audio(&bytes).unwrap();
     assert_eq!(infos.len(), 2);
     assert_eq!(infos[1].frames, 91);
+}
+
+#[test]
+fn bytes_outside_ogg_pages_are_skipped() {
+    let bytes = silent_ogg(13, 2, 32003);
+    let frames = |bytes: &[u8]| {
+        let frames = decode_audio(bytes).unwrap().streams[0].frames();
+        assert_eq!(probe_audio(bytes).unwrap()[0].frames, frames as u64);
+        frames
+    };
+    let second = 27 + 1 + 30;
+    assert_eq!(&bytes[second..second + 4], b"OggS");
+    let mut fake = page(13, 1, 0, 0, &[9], &[0; 9]);
+    fake[22] ^= 1;
+    for garbage in [&b"junk"[..], &fake] {
+        for at in [0, second, bytes.len()] {
+            let mut bytes = bytes.clone();
+            bytes.splice(at..at, garbage.iter().copied());
+            // The file itself must still start with a page's mark.
+            if at == 0 && garbage == b"junk" {
+                assert!(decode_audio(&bytes).is_err());
+            } else {
+                assert_eq!(frames(&bytes), 91);
+            }
+        }
+    }
+    // An end page without a packet ends the stream without trimming it.
+    let mut empty_end = bytes[..bytes.len() - 33].to_vec();
+    empty_end.extend_from_slice(&page(13, 3, 0, 96, &[1, 1, 1], &[0, 2, 0]));
+    empty_end.extend_from_slice(&page(13, 4, 4, 91, &[], &[]));
+    assert_eq!(frames(&empty_end), 96);
+}
+
+#[test]
+fn many_damaged_ogg_pages_are_an_error_instead_of_quadratic_work() {
+    let mut bytes = silent_ogg(13, 2, 32003);
+    let mut header = [0; 27];
+    header[..4].copy_from_slice(b"OggS");
+    header[26] = 255;
+    // Overlapping headers that each claim a page of several thousand bytes.
+    for _ in 0..40_000 {
+        bytes.extend_from_slice(&header);
+    }
+    bytes.extend_from_slice(&[255; 70_000]);
+    assert_eq!(
+        decode_audio(&bytes).unwrap_err(),
+        "too many damaged Ogg pages"
+    );
 }
 
 #[test]

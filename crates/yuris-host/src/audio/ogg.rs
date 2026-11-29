@@ -28,11 +28,12 @@ fn packets_with_budget(bytes: &[u8], mut budget: usize) -> Result<Vec<Vec<Packet
     let mut pending = Vec::new();
     let mut continued = false;
     let mut cursor = 0usize;
-    while cursor < bytes.len() {
-        let header = bytes
-            .get(cursor..cursor.saturating_add(27))
-            .ok_or("truncated Ogg page")?;
-        if &header[..4] != b"OggS" || header[4] != 0 || header[5] & !7 != 0 {
+    // Bytes outside pages are skipped. Each candidate page is summed once, so
+    // bound the work that overlapping fake headers could cause.
+    let mut summed = bytes.len().saturating_mul(4);
+    while let Some(page) = next_page(bytes, &mut cursor, &mut summed)? {
+        let header = &page[..27];
+        if header[4] != 0 || header[5] & !7 != 0 {
             return Err("invalid Ogg page header".into());
         }
         let flags = header[5];
@@ -68,19 +69,9 @@ fn packets_with_budget(bytes: &[u8], mut budget: usize) -> Result<Vec<Vec<Packet
         }
         sequence = sequence.wrapping_add(1);
         let count = usize::from(header[26]);
-        let table_start = cursor + 27;
-        let table_end = table_start + count;
-        let laces = bytes
-            .get(table_start..table_end)
-            .ok_or("truncated Ogg lacing table")?;
-        let payload_size: usize = laces.iter().map(|&value| usize::from(value)).sum();
-        let end = table_end
-            .checked_add(payload_size)
-            .ok_or("Ogg page size overflow")?;
-        let page = bytes.get(cursor..end).ok_or("truncated Ogg page payload")?;
-        if checksum(page) != u32le(header, 22)? {
-            return Err("Ogg page checksum mismatch".into());
-        }
+        let laces = &page[27..27 + count];
+        let end = cursor;
+        let table_end = end - page.len() + 27 + count;
         let raw_granule =
             u64::from_le_bytes(header[6..14].try_into().map_err(|_| "Ogg granule width")?);
         let granule = (raw_granule != u64::MAX).then_some(raw_granule);
@@ -135,24 +126,49 @@ fn packets_with_budget(bytes: &[u8], mut budget: usize) -> Result<Vec<Vec<Packet
                 packet.granule = granule;
                 packet.eos = flags & 4 != 0;
             }
-        } else if granule.is_some() {
-            return Err("Ogg page without a completed packet has a granule".into());
         }
         if flags & 4 != 0 {
-            if continued || stream.len() == old_count {
-                return Err("Ogg end page has an incomplete packet".into());
-            }
+            // An end page may hold no packet, or leave one unfinished.
+            pending.clear();
+            continued = false;
             serial = None;
         }
-        cursor = end;
     }
     // At physical EOF the engine consumes completed packets and ignores an
-    // unfinished tail. Page boundaries, CRCs and continuation flags above must
-    // still be valid; the caller checks the complete headers and final granule.
+    // unfinished tail. A damaged page leaves a gap in the sequence, which the
+    // engine's reader reports as an error; the caller checks the headers.
     if streams.is_empty() {
         return Err("unterminated Ogg logical stream".into());
     }
     Ok(streams)
+}
+
+/// Finds the next whole page with a valid checksum, as the original's page
+/// sync does. An incomplete page at the end of the file is ignored.
+fn next_page<'a>(
+    bytes: &'a [u8],
+    cursor: &mut usize,
+    summed: &mut usize,
+) -> Result<Option<&'a [u8]>, String> {
+    while let Some(skipped) = bytes[*cursor..].windows(4).position(|w| w == b"OggS") {
+        let start = *cursor + skipped;
+        let size = bytes.get(start..start + 27).and_then(|header| {
+            let laces = bytes.get(start + 27..start + 27 + usize::from(header[26]))?;
+            Some(27 + laces.len() + laces.iter().map(|&lace| usize::from(lace)).sum::<usize>())
+        });
+        let Some(page) = size.and_then(|size| bytes.get(start..start + size)) else {
+            break;
+        };
+        *summed = summed
+            .checked_sub(page.len())
+            .ok_or("too many damaged Ogg pages")?;
+        if checksum(page) == u32le(page, 22)? {
+            *cursor = start + page.len();
+            return Ok(Some(page));
+        }
+        *cursor = start + 1;
+    }
+    Ok(None)
 }
 
 pub(super) fn checksum(page: &[u8]) -> u32 {
@@ -237,12 +253,19 @@ mod tests {
             page(13, 2, 4, 1, &[1], &[9]),
             page(13, 1, 5, 1, &[1], &[9]),
             page(29, 1, 4, 1, &[1], &[9]),
-            page(13, 1, 4, u64::MAX, &[255], &body),
-            page(13, 1, 0, 0, &[255], &body),
         ] {
             let mut bytes = first.clone();
             bytes.extend_from_slice(&invalid);
             assert!(packets(&bytes).is_err());
+        }
+        // The unfinished packet is dropped, whatever the page says about it.
+        for unfinished in [
+            page(13, 1, 4, u64::MAX, &[255], &body),
+            page(13, 1, 0, 0, &[255], &body),
+        ] {
+            let mut bytes = first.clone();
+            bytes.extend_from_slice(&unfinished);
+            assert_eq!(packets(&bytes).unwrap()[0].len(), 1);
         }
         let mut bytes = page(13, 0, 2, u64::MAX, &[255], &body);
         bytes.extend_from_slice(&page(13, 1, 4, 1, &[0], &[]));

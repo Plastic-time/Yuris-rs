@@ -6,6 +6,8 @@ mod floor;
 mod mdct;
 mod residue;
 
+use std::ops::Range;
+
 use bits::{Bits, Error, ilog};
 use book::Book;
 use floor::Floor;
@@ -336,6 +338,17 @@ fn uncouple(spectrum: &mut [Vec<f64>], coupling: &[(usize, usize)]) {
     }
 }
 
+impl Headers {
+    /// The next audio packet's header. A packet that ends before its mode is
+    /// complete, such as an empty one, is dropped like a non-audio packet.
+    fn audio_header(&self, bits: &mut Bits<'_>) -> Result<Option<FrameHeader>, String> {
+        match self.setup.frame_header(bits, &self.identification) {
+            Err(Error::End) => Ok(None),
+            result => result.map_err(|error| error.to_string()),
+        }
+    }
+}
+
 fn headers(packets: &[Packet<'_>]) -> Result<Headers, String> {
     if packets.len() < 3 {
         return Err("Vorbis stream has fewer than three headers".into());
@@ -350,89 +363,94 @@ fn headers(packets: &[Packet<'_>]) -> Result<Headers, String> {
     })
 }
 
-struct Timeline {
-    skip: u64,
-    frames: u64,
+/// Which frames of each decoded block are played. Observed in 555 `0x488c87`
+/// (block input): the first granule trims the start, an end-of-stream granule
+/// trims the end, and other granules only move the position.
+#[derive(Default)]
+struct Trim {
+    previous: Option<usize>,
+    raw_frames: u64,
+    /// Frames since the start or since the last packet without audio, which
+    /// the original sees as a gap in the packet numbers.
+    counted: Option<u64>,
+    position: Option<i128>,
 }
 
-fn timeline(headers: &Headers, packets: &[Packet<'_>]) -> Result<Timeline, String> {
-    let mut previous: Option<usize> = None;
-    let mut raw_frames = 0u64;
-    let mut first_span = 0u64;
-    let mut offset = None;
-    let mut final_granule = None;
-    for packet in &packets[3..] {
-        let mut bits = Bits::new(&packet.data);
-        if let Some(frame) = headers
-            .setup
-            .frame_header(&mut bits, &headers.identification)
-            .map_err(|error| error.to_string())?
-        {
-            if let Some(old) = previous {
-                let span = (old / 4 + frame.n / 4) as u64;
-                if first_span == 0 {
-                    first_span = span;
-                }
-                // Decoding time follows the packets, not the trimmed length.
-                raw_frames += span;
-                if raw_frames * headers.identification.channels as u64 > MAX_PCM_SAMPLES as u64 {
-                    return Err("decoded Vorbis exceeds the PCM sample limit".into());
-                }
+impl Trim {
+    fn skip(&mut self) {
+        self.counted = None;
+        self.position = None;
+    }
+
+    /// Returns the played range of the span that this block completes.
+    fn block(&mut self, n: usize, granule: Option<u64>, eos: bool) -> Range<usize> {
+        let span = self.previous.map_or(0, |old| old / 4 + n / 4);
+        self.previous = Some(n);
+        self.raw_frames += span as u64;
+        let counted = self.counted.map_or(0, |counted| counted + span as u64);
+        self.counted = Some(counted);
+        let expected = match self.position {
+            Some(position) => position + span as i128,
+            None => i128::from(counted),
+        };
+        let first = self.position.is_none();
+        let Some(granule) = granule.map(i128::from) else {
+            if !first {
+                self.position = Some(expected);
             }
-            previous = Some(frame.n);
-            if let Some(granule) = packet.granule {
-                if packet.eos {
-                    final_granule = Some(granule);
-                } else if raw_frames > 0 {
-                    let new_offset = i128::from(granule) - i128::from(raw_frames);
-                    if let Some(old_offset) = offset {
-                        if old_offset != new_offset {
-                            return Err("inconsistent Vorbis page granule position".into());
-                        }
-                    } else {
-                        offset = Some(new_offset);
-                    }
-                }
-            }
+            return 0..span;
+        };
+        self.position = Some(granule);
+        // Only the frames that this block adds are still unread.
+        let extra = (expected - granule).clamp(0, span as i128) as usize;
+        if eos {
+            0..span - extra
+        } else if first {
+            extra..span
+        } else {
+            0..span
         }
     }
-    // A complete physical EOF may omit EOS. Its last completed packet still
-    // needs a granule; the span checks below never invent missing PCM.
-    let granule = final_granule
-        .or_else(|| packets.last().and_then(|packet| packet.granule))
-        .ok_or("Vorbis stream has no final granule position")?;
-    let offset = offset.unwrap_or(0);
-    let skip = u64::try_from((-offset).max(0)).map_err(|_| "Vorbis starting offset overflow")?;
-    if skip > first_span {
-        return Err("Vorbis initial trimming exceeds the first overlap span".into());
+}
+
+/// Frames to play. Bounds the whole packet sequence before any is decoded.
+fn timeline(headers: &Headers, packets: &[Packet<'_>]) -> Result<u64, String> {
+    let mut trim = Trim::default();
+    let mut frames = 0;
+    for packet in &packets[3..] {
+        if let Some(frame) = headers.audio_header(&mut Bits::new(&packet.data))? {
+            frames += trim.block(frame.n, packet.granule, packet.eos).len() as u64;
+            // Decoding time follows the packets, not the trimmed length.
+            if trim.raw_frames * headers.identification.channels as u64 > MAX_PCM_SAMPLES as u64 {
+                return Err("decoded Vorbis exceeds the PCM sample limit".into());
+            }
+        } else {
+            trim.skip();
+        }
     }
-    let raw_end = i128::from(granule) - offset;
-    if raw_end < i128::from(skip) || raw_end > i128::from(raw_frames) {
-        return Err("Vorbis final granule exceeds decoded packet span".into());
+    if trim.raw_frames == 0 {
+        return Err("Vorbis stream has no audio".into());
     }
-    Ok(Timeline {
-        skip,
-        frames: raw_end as u64 - skip,
-    })
+    Ok(frames)
 }
 
 pub(super) fn probe(packets: &[Packet<'_>]) -> Result<AudioInfo, String> {
     let headers = headers(packets)?;
-    let timeline = timeline(&headers, packets)?;
+    let frames = timeline(&headers, packets)?;
     Ok(AudioInfo {
         sample_rate: headers.identification.rate,
         channels: headers.identification.channels as u16,
         bits_per_sample: 16,
-        frames: timeline.frames,
+        frames,
         comments: headers.comments,
     })
 }
 
 pub(super) fn decode(packets: &[Packet<'_>], sample_limit: usize) -> Result<Pcm, String> {
     let headers = headers(packets)?;
-    let timeline = timeline(&headers, packets)?;
+    let frames = timeline(&headers, packets)?;
     let id = &headers.identification;
-    let count = usize::try_from(timeline.frames)
+    let count = usize::try_from(frames)
         .ok()
         .and_then(|frames| frames.checked_mul(id.channels))
         .ok_or("Vorbis sample count overflow")?;
@@ -445,32 +463,26 @@ pub(super) fn decode(packets: &[Packet<'_>], sample_limit: usize) -> Result<Pcm,
         Mdct::new(id.blocks[1], id.blocks[0]),
     ];
     let mut previous: Option<Vec<Vec<f64>>> = None;
-    let mut raw_frame = 0u64;
+    let mut trim = Trim::default();
     for packet in &packets[3..] {
         let mut bits = Bits::new(&packet.data);
-        let Some(frame) = headers
-            .setup
-            .frame_header(&mut bits, id)
-            .map_err(|error| error.to_string())?
-        else {
+        let Some(frame) = headers.audio_header(&mut bits)? else {
+            trim.skip();
             continue;
         };
         let block = headers
             .setup
             .frame(&mut bits, id, &frame, &transforms)
             .map_err(|error| error.to_string())?;
+        let played = trim.block(frame.n, packet.granule, packet.eos);
         if let Some(old) = previous {
             let output = mdct::overlap(&old, &block);
-            for values in output.chunks_exact(id.channels) {
-                if raw_frame >= timeline.skip && raw_frame - timeline.skip < timeline.frames {
-                    samples.extend(
-                        values
-                            .iter()
-                            .map(|&value| quantize(f64::from(value as f32))),
-                    );
-                }
-                raw_frame += 1;
-            }
+            let played = played.start * id.channels..played.end * id.channels;
+            samples.extend(
+                output[played]
+                    .iter()
+                    .map(|&value| quantize(f64::from(value as f32))),
+            );
         }
         previous = Some(block);
         if samples.len() == count {
@@ -619,16 +631,66 @@ mod tests {
     }
 
     #[test]
-    fn granules_support_negative_start_trimming_positive_origins_and_tail_trimming() {
+    fn the_first_and_final_granules_trim_only_the_block_that_carries_them() {
         let headers = timeline_headers();
-        let negative = timeline(&headers, &timeline_packets(43, 91)).unwrap();
-        assert_eq!((negative.skip, negative.frames), (5, 91));
-        let positive = timeline(&headers, &timeline_packets(53, 101)).unwrap();
-        assert_eq!((positive.skip, positive.frames), (0, 96));
-        let truncated = timeline(&headers, &timeline_packets(48, 89)).unwrap();
-        assert_eq!((truncated.skip, truncated.frames), (0, 89));
-        assert!(timeline(&headers, &timeline_packets(48, 97)).is_err());
-        // Trimming to one frame does not make the packets cheaper to decode.
+        let frames = |packets: &[Packet<'_>]| timeline(&headers, packets).unwrap();
+        // Blocks 64, 128, 64 give spans of 48 and 48 frames.
+        let ranges = |granules: [Option<u64>; 3], eos: bool| {
+            let mut trim = Trim::default();
+            trim.block(64, granules[0], false);
+            [
+                trim.block(128, granules[1], false),
+                trim.block(64, granules[2], eos),
+            ]
+        };
+        assert_eq!(ranges([None, Some(43), Some(91)], true), [5..48, 0..48]);
+        assert_eq!(ranges([None, Some(53), Some(101)], true), [0..48, 0..48]);
+        assert_eq!(ranges([None, Some(48), Some(89)], true), [0..48, 0..41]);
+        // Neither trim reaches past its own block.
+        assert_eq!(ranges([None, Some(0), Some(48)], true), [48..48, 0..48]);
+        assert_eq!(ranges([None, Some(48), Some(1)], true), [0..48, 0..0]);
+        assert_eq!(ranges([None, None, Some(89)], true), [0..48, 0..41]);
+        assert_eq!(ranges([None, None, Some(89)], false), [0..48, 7..48]);
+        // A position past the packets adds nothing. Without an end-of-stream
+        // flag a short one removes nothing.
+        assert_eq!(ranges([None, Some(48), Some(97)], true), [0..48, 0..48]);
+        assert_eq!(ranges([None, Some(48), Some(89)], false), [0..48, 0..48]);
+        assert_eq!(ranges([None, None, None], false), [0..48, 0..48]);
+        assert_eq!(frames(&timeline_packets(43, 91)), 91);
+        // A jump moves the position the final trim is measured from.
+        let mut jump = timeline_packets(48, 91);
+        jump[5].eos = false;
+        jump.push(Packet {
+            data: Cow::Borrowed(&[0]),
+            granule: Some(91 + 30),
+            eos: true,
+        });
+        assert_eq!(frames(&jump), 48 + 48 + 30);
+    }
+
+    #[test]
+    fn packets_without_audio_leave_the_overlap_alone() {
+        let headers = timeline_headers();
+        let mut packets = timeline_packets(48, 96);
+        // An empty packet, and one that ends inside its mode number and flags.
+        for data in [&[][..], &[1]] {
+            packets.insert(
+                4,
+                Packet {
+                    data: Cow::Borrowed(data),
+                    granule: Some(7),
+                    eos: false,
+                },
+            );
+        }
+        assert_eq!(timeline(&headers, &packets).unwrap(), 96);
+        packets.truncate(4);
+        assert!(timeline(&headers, &packets).is_err());
+    }
+
+    #[test]
+    fn trimming_does_not_lift_the_packet_length_limit() {
+        let headers = timeline_headers();
         let mut trimmed = timeline_packets(48, 1);
         let long = (0..MAX_PCM_SAMPLES / 2 / 64).map(|_| Packet {
             data: Cow::Borrowed(&[2][..]),
@@ -642,19 +704,6 @@ mod tests {
             eos: true,
         });
         assert!(timeline(&headers, &trimmed).is_err());
-        let mut inconsistent = timeline_packets(48, 91);
-        inconsistent[5].eos = false;
-        assert!(timeline(&headers, &inconsistent).is_err());
-        let mut overtrim = timeline_packets(48, 91);
-        overtrim[4].granule = None;
-        overtrim[5].eos = false;
-        overtrim[5].granule = Some(0);
-        overtrim.push(Packet {
-            data: Cow::Borrowed(&[0]),
-            granule: Some(1),
-            eos: true,
-        });
-        assert!(timeline(&headers, &overtrim).is_err());
     }
 
     #[test]

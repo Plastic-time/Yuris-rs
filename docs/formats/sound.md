@@ -379,13 +379,25 @@ These are host validation policies, not measured native allocation limits.
 
 **Observed (555).** Seekable open `0x485e17`, stream-length discovery
 `0x486371` and read `0x48761e` accept a complete physical EOF without an
-EOS-marked page. The last completed packet must still provide a usable
-granule. Native packet extraction `0x575ba4` exposes only completed
+EOS-marked page. Native packet extraction `0x575ba4` exposes only completed
 packets; physical EOF reaches the reader's normal zero-length return at
 `0x487678`, leaving an unfinished final packet unconsumed. **Derived.**
 The host retains that completed prefix without inventing missing PCM.
-Truncated physical pages, inconsistent continuation flags, bad CRC,
-discontinuous sequences and EOS-marked incomplete packets remain errors.
+
+**Observed (555, open `0x4859ca` and read `0x48761e` emulated alone on
+synthetic streams).** Bytes outside pages are skipped, including after the
+last one. A truncated last page, an EOS page without a packet and an EOS
+page's unfinished packet all end the stream. A packet that ends before its
+mode is complete adds nothing. Granules only move the position, except
+that the first one trims the start of its block and an EOS one trims the
+end of its block. Neither reaches past that block, and neither adds
+frames. A packet without audio forgets the position.
+
+A bad CRC or a missing page opens, but the read that meets it returns -3,
+which the caller `0x41e17a` treats as an error. **Host policy.** Such a file
+is invalid as a whole, as are inconsistent continuation flags, multiplexed
+streams and streams without any frame. `TOTALTIME` counts the frames that
+can be read.
 
 ## Text and voice metadata
 
