@@ -709,7 +709,7 @@ impl Graphics {
                 } else if self.version == 500 {
                     bitmap.resized_fixed_500(axes, ResizePass::for_host())?
                 } else if matches!(self.version, 247 | 290) {
-                    bitmap.resized_legacy(axes, self.version)?
+                    bitmap.resized_legacy(axes, self.version, ResizePass::for_host())?
                 } else {
                     bitmap.resized_fixed(axes, ResizePass::for_host())?
                 };
@@ -1434,10 +1434,14 @@ mod tests {
 
     #[test]
     fn c2_legacy_size_and_size2_count_rows_from_the_bottom() {
+        let legacy = match ResizePass::for_host() {
+            ResizePass::Worker => 44,
+            ResizePass::Scalar => 45,
+        };
         for version in [247, 290] {
             for (op, expected) in [
                 ("SIZE", 48),
-                ("SIZE2", if version == 247 { 51 } else { 45 }),
+                ("SIZE2", if version == 247 { 51 } else { legacy }),
             ] {
                 let mut bench = Bench::new(version);
                 let source = Pixels::from_fn(5, 3, |x, y| {

@@ -73,13 +73,20 @@ impl Bitmap {
         })
     }
 
-    pub fn resized_legacy(&self, axes: ResizeAxes, version: u32) -> io::Result<Self> {
+    /// 247 has no SSE pass for this filter.
+    pub fn resized_legacy(
+        &self,
+        axes: ResizeAxes,
+        version: u32,
+        pass: ResizePass,
+    ) -> io::Result<Self> {
         let x = axes.x.map(|value| i64::from(value / 100));
         let y = axes.y.map(|value| i64::from(value / 100));
         let (w, h) = self.size();
         let (width, height) = (x[2], y[2]);
         let alpha = self.has_alpha();
         let dib = version == 247;
+        let pass = if dib { ResizePass::Scalar } else { pass };
         let mut output = surface(
             width,
             height,
@@ -116,7 +123,7 @@ impl Bitmap {
                     }
                     let corners = [p, p + stride, p + pitch, p + pitch + stride]
                         .map(|pos| u32::from(read(pos, channel)));
-                    interpolate(corners, fx, fy, ResizePass::Scalar)
+                    interpolate(corners, fx, fy, pass)
                 });
                 output.put_pixel(dx, height as u32 - 1 - dy, Pixel(color));
             }
@@ -133,7 +140,8 @@ impl Bitmap {
         dimensions(width, height)?;
         let (w, h) = self.size();
         let columns = samples(axes.x, w, true, early);
-        let rows = samples(axes.y, h, false, early);
+        // The 500 worker sharpens both weights, the later ones only X.
+        let rows = samples(axes.y, h, early && pass == ResizePass::Worker, early);
         let mut output = surface(width, height, [0; 4])?;
         let read = |offset: usize| match self {
             // The native four neighbours are adjacent in linear image memory.
@@ -216,7 +224,7 @@ fn legacy_samples(axis: [i64; 3], source: i64, dib: bool) -> Vec<(u32, u32, u32)
     samples
 }
 
-fn samples(axis: [i32; 3], source: i64, horizontal: bool, early: bool) -> Vec<(u32, usize, u32)> {
+fn samples(axis: [i32; 3], source: i64, sharpen: bool, early: bool) -> Vec<(u32, usize, u32)> {
     let [start, end, length] = axis.map(i64::from);
     let extent = end - start;
     let base = start / 100;
@@ -239,7 +247,7 @@ fn samples(axis: [i32; 3], source: i64, horizontal: bool, early: bool) -> Vec<(u
             break;
         }
         let t = q & 255;
-        let weight = if horizontal {
+        let weight = if sharpen {
             ((5 * t - 128) / 4).clamp(0, 255)
         } else {
             t
@@ -284,8 +292,8 @@ mod tests {
         assert_eq!(target.get_pixel(1, 1).0, [19, 63, 211, 255]);
     }
 
-    fn samples(axis: [i32; 3], source: i64, horizontal: bool) -> Vec<(u32, usize, u32)> {
-        super::samples(axis, source, horizontal, false)
+    fn samples(axis: [i32; 3], source: i64, sharpen: bool) -> Vec<(u32, usize, u32)> {
+        super::samples(axis, source, sharpen, false)
     }
 
     #[test]
@@ -318,6 +326,59 @@ mod tests {
         );
         // An equal length keeps the fraction out of the scaled position.
         assert_eq!(samples([25, 525, 500], 7, false)[4], (4, 5, 64));
+    }
+
+    #[test]
+    fn the_500_worker_sharpens_both_axes() {
+        let source = crate::Pixels::from_fn(4, 4, |_, y| Pixel([40 * y as u8, 0, 0, 255]));
+        let rows = |pass, early: bool| {
+            let bitmap = Bitmap::from(source.clone());
+            let axes = ResizeAxes {
+                x: [0, 300, 400],
+                y: [0, 300, 800],
+            };
+            let mut resized = if early {
+                bitmap.resized_fixed_500(axes, pass).unwrap()
+            } else {
+                bitmap.resized_fixed(axes, pass).unwrap()
+            };
+            let pixels = resized.pixels_mut().unwrap();
+            [0, 1, 2, 3, 4, 5, 6, 7].map(|y| pixels.get_pixel(1, y)[0])
+        };
+        // q is 0, 109, 219, 1:73, 1:182, 2:36, 2:146 and 3:0. The worker
+        // turns the fractions into 104, 241, 59, 195, 13 and 150.
+        assert_eq!(
+            rows(ResizePass::Worker, true),
+            [0, 16, 37, 48, 69, 81, 103, 120]
+        );
+        // Row 2 is 40*219/256, and row 4 is 40 + 40*182/256.
+        assert_eq!(rows(ResizePass::Scalar, true)[2..5], [34, 51, 68]);
+        assert_eq!(rows(ResizePass::Worker, false)[2], 34);
+    }
+
+    #[test]
+    fn the_290_worker_rounds_each_row_product() {
+        let source =
+            crate::Pixels::from_fn(4, 4, |x, y| Pixel([(60 * x + 20 * y) as u8, 0, 0, 255]));
+        let resized = |version, pass| {
+            let axes = ResizeAxes {
+                x: [0, 300, 300],
+                y: [0, 300, 300],
+            };
+            let mut resized = Bitmap::from(source.clone())
+                .resized_legacy(axes, version, pass)
+                .unwrap();
+            let pixels = resized.pixels_mut().unwrap();
+            [0, 1, 2].map(|y| [0, 1, 2].map(|x| pixels.get_pixel(x, y)[0]))
+        };
+        // Positions are 0, 1:85 and 2:170, with rows counted from the bottom.
+        assert_eq!(
+            resized(290, ResizePass::Worker),
+            [[6, 86, 166], [32, 113, 192], [60, 139, 219]]
+        );
+        assert_eq!(resized(290, ResizePass::Scalar)[1], [33, 112, 192]);
+        let dib = resized(247, ResizePass::Scalar);
+        assert_eq!(resized(247, ResizePass::Worker), dib);
     }
 
     #[test]
