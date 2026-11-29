@@ -338,3 +338,171 @@ fn moving_end_before_the_decoder_ends_its_pass() {
         );
     }
 }
+
+#[test]
+fn play_keeps_the_time_of_an_earlier_pause() {
+    check(
+        555,
+        &[
+            File(b"v", b"tone44k"),
+            Sound(b"v", &[(b"PLAY", 1)]),
+            Wait(110),
+            Sound(b"v", &[(b"PAUSE", 1)]),
+            // The pause counts the time since the last update.
+            Query(b"v", &[b"TIME"]),
+            Wait(300),
+            // The paused buffer is gone, and FILE keeps the pause time.
+            File(b"v", b"tone44k"),
+            Sound(b"v", &[(b"PLAY", 1), (b"FADE", 1000)]),
+            Wait(200),
+            Sound(b"v", &[(b"PAUSE", 0)]),
+            Wait(500),
+            Query(b"v", &[b"VOLUME"]),
+        ],
+        // The fade's start moved by the 500 ms since the pause.
+        &[110, 51],
+    );
+}
+
+#[test]
+fn a_released_sibling_stops_the_ones_after_it() {
+    let steps: &[Step] = &[
+        Sound(b"g/", &[]),
+        File(b"g/x", FILE),
+        Sound(b"g/h/", &[]),
+        File(b"g/h/z", FILE),
+        File(b"g/y", FILE),
+        File(b"other", FILE),
+        Sound(b"g/x", &[(b"PLAY", 1)]),
+        Wait(100),
+        // This releases x's buffer. y and z start while the group is paused.
+        Sound(b"g/", &[(b"PAUSE", 1)]),
+        Sound(b"g/y", &[(b"LOOP", 1), (b"PLAY", 1)]),
+        Sound(b"g/h/z", &[(b"LOOP", 1), (b"PLAY", 1)]),
+        Sound(b"other", &[(b"LOOP", 1), (b"PLAY", 1)]),
+        Wait(400),
+        Query(b"other", &[b"TIME"]),
+        Wait(2600),
+        Query(b"g/x", &[b"PLAY", b"TIME"]),
+        Query(b"g/y", &[b"PLAY", b"TIME"]),
+        Query(b"g/h/z", &[b"PLAY", b"TIME"]),
+        Query(b"other", &[b"PLAY"]),
+    ];
+    for version in [481, 500, 555] {
+        check(version, steps, &[400, 1, 100, 1, 0, 1, 0, 0]);
+    }
+    // 290 adds new objects in front, so x comes last and stops nothing.
+    check(290, steps, &[400, 1, 100, 0, 0, 0, 0, 0]);
+    let reversed: &[Step] = &[
+        Sound(b"g/", &[]),
+        File(b"g/y", FILE),
+        File(b"g/x", FILE),
+        Sound(b"g/x", &[(b"PLAY", 1)]),
+        Wait(100),
+        Sound(b"g/", &[(b"PAUSE", 1)]),
+        Sound(b"g/y", &[(b"LOOP", 1), (b"PLAY", 1)]),
+        Wait(3000),
+        Query(b"g/y", &[b"PLAY", b"TIME"]),
+    ];
+    check(290, reversed, &[1, 0]);
+    for version in [481, 500, 555] {
+        check(version, reversed, &[0, 0]);
+    }
+}
+
+#[test]
+fn a_stopping_sound_does_not_count_its_last_update() {
+    for version in [247, 290, 481, 500, 555] {
+        // The fade ends before the same update reads the cursor.
+        check(
+            version,
+            &[
+                File(b"v", FILE),
+                Sound(b"v", &[(b"PLAY", 1)]),
+                Wait(100),
+                Sound(b"v", &[(b"PLAY", 0), (b"FADE", 10)]),
+                Wait(100),
+                Query(b"v", &[b"PLAY", b"TIME"]),
+            ],
+            &[0, if version <= 290 { 120 } else { 103 }],
+        );
+        // A missing replacement stops the sound between two updates.
+        check(
+            version,
+            &[
+                File(b"v", FILE),
+                Sound(b"v", &[(b"PLAY", 1)]),
+                Wait(115),
+                File(b"v", b"absent"),
+                Query(b"v", &[b"PLAY", b"TIME"]),
+            ],
+            &[0, 100],
+        );
+    }
+}
+
+#[test]
+fn frequent_synchronous_commands_do_not_hold_up_the_worker() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut steps = vec![
+            File(b"w", FILE),
+            File(b"v", FILE),
+            Sound(b"v", &[(b"LOOP", 1), (b"PLAY", 1)]),
+        ];
+        for _ in 0..100 {
+            steps.push(Wait(10));
+            steps.push(File(b"w", FILE));
+        }
+        steps.push(Query(b"v", &[b"PLAY"]));
+        check(version, &steps, &[0]);
+    }
+}
+
+#[test]
+fn a_resume_at_or_beyond_end_starts_again_only_from_481() {
+    for version in MODERN {
+        // At 1.5 times the speed, 670 ms reaches 1004 ms of 1000.
+        check(
+            version,
+            &[
+                File(b"v", b"tone44k"),
+                Sound(b"v", &[(b"PITCH", 512), (b"PLAY", 1)]),
+                Wait(670),
+                Sound(b"v", &[(b"PAUSE", 1)]),
+                Query(b"v", &[b"TIME"]),
+                Sound(b"v", &[(b"PAUSE", 0)]),
+                Query(b"v", &[b"START", b"TIME"]),
+            ],
+            if version == 290 {
+                // The seek replaces a time at or beyond TOTALTIME.
+                &[1004, 1004, 990]
+            } else {
+                &[1004, 0, 0]
+            },
+        );
+    }
+}
+
+#[test]
+fn a_source_loaded_during_a_pause_blocks_the_resume_in_555() {
+    check(
+        555,
+        &[
+            File(b"v", b"tone44k"),
+            Sound(b"v", &[(b"PLAY", 1)]),
+            Wait(100),
+            Sound(b"v", &[(b"PAUSE", 1)]),
+            File(b"v", b"tone44k"),
+            Sound(b"v", &[(b"PLAY", 1)]),
+            Wait(200),
+            // The new buffer kept playing, uncounted, and keeps playing.
+            Query(b"v", &[b"TIME"]),
+            Sound(b"v", &[(b"PAUSE", 0)]),
+            Query(b"v", &[b"PAUSE", b"PLAY", b"START", b"TIME"]),
+            Wait(20),
+            Query(b"v", &[b"TIME"]),
+        ],
+        // The resume forgot the counted cursor, so it counts all of it.
+        &[0, 0, 1, 0, 0, 220],
+    );
+}

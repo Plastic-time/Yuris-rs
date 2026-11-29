@@ -183,3 +183,18 @@ fn a_loop_seeks_like_a_start_and_resets_restart_only_from_481() {
         }
     }
 }
+
+#[test]
+fn an_own_pause_stops_refills() {
+    for version in [290, 481, 500, 555] {
+        for paused in [false, true] {
+            let mut node = wave(500);
+            node.decoder_loops = 9;
+            node.prefill(version).unwrap();
+            let loops = node.decoder_loops;
+            node.paused = paused;
+            node.refill(version).unwrap();
+            assert_eq!(node.decoder_loops == loops, paused, "{version}");
+        }
+    }
+}

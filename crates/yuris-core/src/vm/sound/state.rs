@@ -59,7 +59,9 @@ struct Node {
     seam: Option<(i32, i32)>,
     decoder_position: i64,
     silence_bytes: i64,
+    // The buffer's play cursor, and the one that the worker counted last.
     ring_position: i64,
+    counted_position: i64,
     refill_half: u8,
     pcm: super::spans::Window,
 }
@@ -108,6 +110,7 @@ impl Node {
             decoder_position: 0,
             silence_bytes: 0,
             ring_position: 0,
+            counted_position: 0,
             refill_half: 1,
             pcm: super::spans::Window::default(),
         }
@@ -178,6 +181,7 @@ impl Node {
         self.position = self.seek_decoder(requested);
         self.frame_fraction = 0;
         self.ring_position = 0;
+        self.counted_position = 0;
         self.refill_half = 1;
         self.pcm.clear();
     }
@@ -252,22 +256,11 @@ impl Node {
         Ok(())
     }
 
-    fn advance_position(
-        &mut self,
-        id: &[u8],
-        now: i64,
-        version: u32,
-        host: &mut impl Host,
-    ) -> Result<(), Fault> {
+    /// Move the buffer's play cursor. The worker counts its movement later.
+    fn advance_cursor(&mut self, now: i64, version: u32) -> Result<(), Fault> {
         let elapsed = now.saturating_sub(self.position_tick).max(0);
         self.position_tick = now;
-        if !self.playing() || !self.buffer || self.paused {
-            return Ok(());
-        }
-        if !self.uses_private_wave(version)
-            && let Some(position) = host.sound_position(id).map_err(Fault::Host)?
-        {
-            self.position = position.time_bytes;
+        if !self.playing() || !self.buffer {
             return Ok(());
         }
         let base = self.file.sample_rate as i32;
@@ -284,7 +277,6 @@ impl Node {
         self.frame_fraction = (frames % 1000) as i64;
         let frames = (frames / 1000) as i64;
         let bytes = frames.wrapping_mul(self.block_align());
-        self.position = self.position.wrapping_add(bytes);
         if self.ring_bytes(version) != 0 {
             self.ring_position = self
                 .ring_position
@@ -294,13 +286,35 @@ impl Node {
         Ok(())
     }
 
-    fn natural_end(&mut self, version: u32) {
-        if !self.playing() || !self.buffer || self.paused {
-            return;
+    /// Add the cursor's movement since the last call to the position.
+    fn count_position(
+        &mut self,
+        id: &[u8],
+        version: u32,
+        host: &mut impl Host,
+    ) -> Result<(), Fault> {
+        let moved = self.ring_position - self.counted_position;
+        self.counted_position = self.ring_position;
+        if !self.uses_private_wave(version)
+            && let Some(position) = host.sound_position(id).map_err(Fault::Host)?
+        {
+            self.position = position.time_bytes;
+        } else if moved != 0 {
+            self.position = self
+                .position
+                .wrapping_add(moved.rem_euclid(self.ring_bytes(version)));
         }
+        Ok(())
+    }
+
+    fn natural_end(&mut self, id: &[u8], version: u32, host: &mut impl Host) -> Result<(), Fault> {
+        if !self.playing() || !self.buffer || self.paused {
+            return Ok(());
+        }
+        self.count_position(id, version, host)?;
         let (end, restart) = self.seam.unwrap_or((self.end, self.restart));
         if self.time() < i64::from(end) {
-            return;
+            return Ok(());
         }
         self.seam = None;
         let count = self.loop_count.wrapping_add(1);
@@ -317,6 +331,7 @@ impl Node {
             self.loop_count = count;
             self.position = i64::from(restart).wrapping_mul(self.byte_rate()) / 1000;
         }
+        Ok(())
     }
 
     fn prefill(&mut self, version: u32) -> Result<(), Fault> {
@@ -373,7 +388,7 @@ impl Node {
     }
 
     fn refill(&mut self, version: u32) -> Result<(), Fault> {
-        if !self.playing() || !self.buffer {
+        if !self.playing() || !self.buffer || self.paused {
             return Ok(());
         }
         let half = self.ring_bytes(version) / 2;
@@ -409,6 +424,7 @@ pub(super) struct Runtime {
     queue: VecDeque<Pending>,
     now: i64,
     next_worker: i64,
+    last_update: i64,
 }
 
 impl Runtime {
@@ -422,6 +438,7 @@ impl Runtime {
             queue: VecDeque::new(),
             now: 0,
             next_worker: 20,
+            last_update: 0,
         };
         if version != 247 {
             result.insert(b"S0/")?;
@@ -487,13 +504,81 @@ impl Runtime {
         Ok(())
     }
 
-    fn accumulate(&mut self, now: i64, host: &mut impl Host) -> Result<(), Fault> {
+    /// Consume the queue at the current time, with every cursor up to date.
+    fn consume(&mut self, host: &mut impl Host) -> Result<(), Fault> {
         for id in &self.active {
             if let Some(node) = self.nodes.get_mut(id) {
-                node.advance_position(id, now, self.version, host)?;
+                node.advance_cursor(self.now, self.version)?;
             }
         }
+        while let Some(pending) = self.queue.pop_front() {
+            self.apply(&pending.id, pending.operation, host)?;
+        }
         Ok(())
+    }
+
+    /// The rest of a worker iteration.
+    fn update(&mut self, host: &mut impl Host) -> Result<(), Fault> {
+        self.last_update = self.now;
+        for id in &self.active {
+            if let Some(node) = self.nodes.get_mut(id) {
+                node.fade(self.now, self.version);
+            }
+        }
+        let skipped = self.skipped()?;
+        let updated = |id: &&Vec<u8>| !skipped.contains(id);
+        for id in self.active.iter().filter(updated) {
+            if let Some(node) = self.nodes.get_mut(id) {
+                node.natural_end(id, self.version, host)?;
+            }
+        }
+        for id in self.active.iter().filter(updated) {
+            if let Some(node) = self.nodes.get_mut(id) {
+                node.refill(self.version)?;
+            }
+        }
+        self.active
+            .retain(|id| self.nodes.get(id).is_some_and(Node::playing));
+        Ok(())
+    }
+
+    /// The active objects that the recursive worker does not reach. It returns
+    /// from a group at a playing sound whose buffer was released, for example
+    /// by an ancestor's pause.
+    fn skipped(&self) -> Result<Vec<Vec<u8>>, Fault> {
+        let mut skipped = Vec::new();
+        let released = |id: &&Vec<u8>| {
+            let node = &self.nodes[*id];
+            node.playing() && !node.paused && !node.buffer
+        };
+        if !self.active.iter().any(|id| released(&id)) {
+            return Ok(skipped);
+        }
+        let rank = |id: &[u8]| {
+            let rank = self.order.iter().position(|other| other == id);
+            // 290 adds a new object in front of its siblings.
+            rank.map(|rank| {
+                if self.version == 290 {
+                    -(rank as i64)
+                } else {
+                    rank as i64
+                }
+            })
+        };
+        for id in &self.active {
+            let unreached = self.active.iter().filter(released).any(|stop| {
+                let parent = names::parents(stop).last().unwrap_or_default();
+                let sibling = names::parents(id)
+                    .chain([id.as_slice()])
+                    .find(|name| name.len() > parent.len());
+                id.starts_with(parent) && sibling.is_some_and(|sibling| rank(sibling) > rank(stop))
+            });
+            if unreached {
+                skipped.try_reserve(1).map_err(Fault::Allocation)?;
+                skipped.push(names::bytes(id)?);
+            }
+        }
+        Ok(skipped)
     }
 
     pub(super) fn advance(&mut self, now: i64, host: &mut impl Host) -> Result<(), Fault> {
@@ -502,17 +587,8 @@ impl Runtime {
         }
         while self.next_worker <= now && (!self.queue.is_empty() || !self.active.is_empty()) {
             self.now = self.next_worker;
-            self.accumulate(self.now, host)?;
             self.consume(host)?;
-            for id in &self.active {
-                if let Some(node) = self.nodes.get_mut(id) {
-                    node.fade(self.now, self.version);
-                    node.natural_end(self.version);
-                    node.refill(self.version)?;
-                }
-            }
-            self.active
-                .retain(|id| self.nodes.get(id).is_some_and(Node::playing));
+            self.update(host)?;
             self.next_worker =
                 self.now
                     .saturating_add(if self.queue.is_empty() || self.version <= 290 {
@@ -529,8 +605,11 @@ impl Runtime {
     }
 
     fn flush(&mut self, host: &mut impl Host) -> Result<(), Fault> {
-        self.accumulate(self.now, host)?;
         self.consume(host)?;
+        // Each flush postpones the worker, so frequent ones must not stop it.
+        if self.now.saturating_sub(self.last_update) >= 20 {
+            self.update(host)?;
+        }
         self.next_worker = self.now.saturating_add(20);
         Ok(())
     }
@@ -542,17 +621,11 @@ impl Runtime {
     pub(super) fn clock_origin(&mut self, now: i64) {
         self.now = now;
         self.next_worker = now.saturating_add(20);
+        self.last_update = now;
         for node in self.nodes.values_mut() {
             node.position_tick = now;
             node.fade_start = node.fade_start.wrapping_add(now as u32);
         }
-    }
-
-    fn consume(&mut self, host: &mut impl Host) -> Result<(), Fault> {
-        while let Some(pending) = self.queue.pop_front() {
-            self.apply(&pending.id, pending.operation, host)?;
-        }
-        Ok(())
     }
 
     fn mark_active(&mut self, id: &[u8]) -> Result<(), Fault> {
@@ -654,7 +727,6 @@ impl Runtime {
                         node.seek(node.start);
                         node.buffer = true;
                         node.prepared = true;
-                        node.pause_tick = 0;
                         node.position_tick = self.now;
                         node.prefill(self.version)?;
                         node.set_fade(self.now, 0, node.target, fade, 2)?;
@@ -717,6 +789,7 @@ impl Runtime {
             }
             if pause {
                 if node.pause_tick == 0 && node.buffer {
+                    node.count_position(&key, self.version, host)?;
                     node.buffer = false;
                     node.prepared = false;
                     node.pause_tick = self.now as u32;
@@ -727,10 +800,19 @@ impl Runtime {
                 }
             } else if enabled == 1 && !paused && node.pause_tick != 0 {
                 node.start = node.time() as i32;
+                if self.version == 555 && node.buffer {
+                    // A source loaded during the pause occupies the buffer, so
+                    // the new one fails after these fields changed.
+                    node.position = 0;
+                    node.counted_position = 0;
+                    node.silence_bytes = 0;
+                    node.refill_half = 1;
+                    continue;
+                }
                 if matches!(self.version, 290 | 500) {
                     node.end = node.file.total_ms as i32;
                 }
-                if node.start >= node.end {
+                if self.version >= 481 && node.start >= node.end {
                     node.start = 0;
                 }
                 if !node.uses_private_wave(self.version)

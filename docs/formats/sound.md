@@ -247,8 +247,11 @@ deterministic virtual worker and its source spans.
 
 **Observed.** Sound workers use `timeGetTime`, separate from caption-
 compensated script game time. The older worker sleeps 20 ms. The sampled
-481 and 500 workers sleep 3 ms with pending queue entries and 20 ms while
-idle. Native states are 0 unloaded, 1 ready, 2 fading in/changing level,
+481, 500 and 555 workers sleep 3 ms with pending queue entries and 20 ms while
+idle (555 `0x41c725` and `0x41c72f`). One iteration consumes the queue, then
+runs all fades, all natural ends and all refills. TIME moves only in the
+natural-end step, so a sound that a fade or a command ended keeps the time
+of its last one. Native states are 0 unloaded, 1 ready, 2 fading in/changing level,
 3 playing and 4 fading out. Loading does not automatically play.
 
 **Observed.** Fades use a wrapping signed 32-bit slope:
@@ -273,6 +276,23 @@ resume derives START from saved time and restores END to TOTALTIME.
 Ancestor pause can stop a child buffer while that child's PAUSE query
 remains zero. Fade updates inspect the object's own pause flag and the
 global pause flag; ancestor-only pause does not freeze the child's fade.
+
+**Observed.** A pause counts the cursor's movement before it releases the
+buffer. A resume in 481, 500 and 555 starts at zero when the saved time is
+at or beyond END (500 `0x417d71`); 290 keeps it, and the seek's bound applies.
+An object's own pause stops its position and refills but not a buffer that
+PLAY started afterwards. PLAY does not clear the stored pause time, so a
+later resume moves the fade's start by the time since that pause. A resume
+whose buffer already exists fails: 555 ignores the failure after it has
+cleared the position (`0x41cb4d..0x41cbb9`), and the older workers report it.
+**Host policy.** The VM rebuilds that buffer in the older versions.
+
+**Observed.** The worker visits a group's objects recursively, in creation
+order, or in reverse order in 290. Natural end and refill return from the
+whole list at a playing object without a buffer whose own pause flag is clear
+(555 `0x46ac4c` and `0x41dc6b`), and the caller ignores that result. Ancestor
+pause therefore also stops the siblings behind a paused sound that start
+during the pause, with everything below them.
 
 **Observed.** The streaming ring holds one second of source PCM in 481
 and 555, and two seconds in 247, 290 and selected 500. Fresh playback
@@ -431,7 +451,9 @@ operand. See [the text VM](vm.md).
 ## Open
 
 **Inferred: deterministic scheduling.** Headless playback uses a separate
-virtual audio clock. It takes positive virtual game-clock deltas and adds
+virtual audio clock. A synchronous command only consumes the queue, unless
+20 ms have passed since the last complete iteration. The clock
+takes positive virtual game-clock deltas and adds
 one millisecond per 1024 instructions without a yield while sound work is
 pending. It does not advance `@1` or the rendering clock. The virtual
 worker consumes queued operations at fixed 3/20 ms update points and
