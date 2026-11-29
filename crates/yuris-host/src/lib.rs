@@ -7,6 +7,7 @@ mod effects;
 mod fixed_resize;
 mod font;
 mod jpeg;
+mod png;
 mod resample;
 mod scene;
 mod texture;

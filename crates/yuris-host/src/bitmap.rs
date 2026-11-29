@@ -92,33 +92,48 @@ fn out_of_bounds(width: i64, height: i64) -> io::Error {
 }
 
 pub fn decode(bytes: &[u8]) -> io::Result<Pixels> {
-    decode_pixels(bytes, None)
+    decode_pixels(bytes, checked_format(bytes)?, None)
 }
 
 /// Decodes a game asset using the engine's scanline layout.
 pub fn decode_asset(bytes: &[u8], version: u32) -> io::Result<Bitmap> {
-    decode_pixels(bytes, Some(version)).map(Bitmap::from)
+    let format = checked_format(bytes)?;
+    if format == ImageFormat::Png {
+        return crate::png::decode(bytes, image_limits(), version);
+    }
+    decode_pixels(bytes, format, Some(version)).map(Bitmap::from)
 }
 
-fn decode_pixels(bytes: &[u8], version: Option<u32>) -> io::Result<Pixels> {
+fn checked_format(bytes: &[u8]) -> io::Result<ImageFormat> {
     if bytes.len() > MAX_FILE_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
             "image file exceeds 64 MiB",
         ));
     }
-    let format = format(bytes)
-        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unknown image signature"))?;
+    format(bytes)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unknown image signature"))
+}
+
+fn decode_pixels(bytes: &[u8], format: ImageFormat, version: Option<u32>) -> io::Result<Pixels> {
     if format == ImageFormat::Jpeg {
         return crate::jpeg::decode(bytes, version);
     }
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
+    reader.limits(image_limits());
+    let decoder = reader.into_decoder().map_err(io::Error::other)?;
+    Ok(checked_image(decoder)?.into_rgba8())
+}
+
+fn image_limits() -> Limits {
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
     limits.max_image_height = Some(MAX_SIDE);
     limits.max_alloc = Some(MAX_PIXEL_BYTES * 2);
-    reader.limits(limits);
-    let decoder = reader.into_decoder().map_err(io::Error::other)?;
+    limits
+}
+
+pub(crate) fn checked_image(decoder: impl ImageDecoder) -> io::Result<DynamicImage> {
     let (width, height) = decoder.dimensions();
     dimensions(width.into(), height.into())?;
     if decoder.total_bytes() > MAX_PIXEL_BYTES * 2 {
@@ -127,9 +142,7 @@ fn decode_pixels(bytes: &[u8], version: Option<u32>) -> io::Result<Pixels> {
             "native image pixels exceed 128 MiB",
         ));
     }
-    Ok(DynamicImage::from_decoder(decoder)
-        .map_err(io::Error::other)?
-        .into_rgba8())
+    DynamicImage::from_decoder(decoder).map_err(io::Error::other)
 }
 
 pub fn surface(width: i64, height: i64, color: [u8; 4]) -> io::Result<Pixels> {

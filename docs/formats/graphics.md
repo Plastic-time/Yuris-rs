@@ -26,6 +26,12 @@
 
 **Checked.** Isolated emulation compared 250,000 IDCT, upsampling and color conversion cases across nine executable builds. The host also matched the projected game output for 71 complete JPEGs per build, including 35 progressive and six CMYK/YCCK cases. All 114 JPEGs from the nine sample installations matched libjpeg ISLOW. The JPEG regression fixtures are generated from numeric inputs.
 
+**Observed and derived.** The game PNG loaders set screen gamma to the single-precision representation of 2.2. The 8-bit color table rounds `255 × (x/255)^(1/(file_gamma × screen_gamma))` to the nearest integer. RGB and gray use it when the product differs from 1 by more than 0.05. GA and RGBA also use it inside that threshold. Indexed PNG uses it inside the threshold unless its tRNS entries are all 0 or 255. sRGB supplies file gamma 0.45455. The original accepts a later gAMA value from 45000 through 46000. iCCP and cHRM alone leave the output colors unchanged. The 16-bit path uses an input-indexed gamma table before discarding low bits, with its index width set by sBIT. Alpha keeps its original high byte. The pixel decoder expands Adam7 passes before these per-color operations.
+
+**Observed.** Eroge calls `png_set_gamma` at `0x41830d` and euphoria at `0x421741`. The Four-leaf, Maggot Baits, Fraternité HD, Erewhon and 555 PNG paths use the same gamma rules. For PNG tRNS, Four-leaf writes opaque pixels. Newer paths preserve the expanded alpha byte and leave the independent layer flag clear. A PNG with an explicit alpha channel sets that flag.
+
+**Checked.** The host matched 68 synthetic PNG fixtures on 12 PE or DLL targets. The euphoria title draws `title/back` under the disabled `BTN.EXTRA` image at `(645,395)` with Normal mode and opacity 256. Both files have gAMA 45000. The background is RGB and stays unchanged. The button is RGBA and its color channels go through the table. This accounts for all 143 differing title pixels.
+
 ## Layers and composition
 
 | Evidence | Behavior |
