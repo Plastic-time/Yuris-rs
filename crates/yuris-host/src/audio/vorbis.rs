@@ -16,6 +16,9 @@ use residue::Residue;
 
 use super::{AudioInfo, MAX_PCM_SAMPLES, Pcm, allocated, ogg::Packet, quantize, u32le};
 
+/// Bounds the descriptors of empty comments, which outweigh the file's bytes.
+const MAX_COMMENT_BYTES: usize = 64 * 1024 * 1024;
+
 struct Identification {
     rate: u32,
     channels: usize,
@@ -95,6 +98,9 @@ fn comments(packet: &[u8]) -> Result<Vec<Vec<u8>>, String> {
     cursor += 4;
     if count > bytes.len().saturating_sub(cursor) / 4 {
         return Err("Vorbis comment count exceeds packet".into());
+    }
+    if count > MAX_COMMENT_BYTES / std::mem::size_of::<Vec<u8>>() {
+        return Err("too many Vorbis comments".into());
     }
     let mut comments = allocated(count)?;
     for _ in 0..count {
@@ -383,7 +389,7 @@ impl Trim {
     }
 
     /// Returns the played range of the span that this block completes.
-    fn block(&mut self, n: usize, granule: Option<u64>, eos: bool) -> Range<usize> {
+    fn block(&mut self, n: usize, granule: Option<i64>, eos: bool) -> Range<usize> {
         let span = self.previous.map_or(0, |old| old / 4 + n / 4);
         self.previous = Some(n);
         self.raw_frames += span as u64;
@@ -492,11 +498,7 @@ pub(super) fn decode(packets: &[Packet<'_>], sample_limit: usize) -> Result<Pcm,
         if let Some(old) = previous {
             let output = mdct::overlap(&old, &block);
             let played = played.start * id.channels..played.end * id.channels;
-            samples.extend(
-                output[played]
-                    .iter()
-                    .map(|&value| quantize(f64::from(value as f32))),
-            );
+            samples.extend(output[played].iter().map(|&value| pcm(value)));
         }
         previous = Some(block);
         if samples.len() == count {
@@ -513,6 +515,11 @@ pub(super) fn decode(packets: &[Packet<'_>], sample_limit: usize) -> Result<Pcm,
         samples,
         comments: headers.comments,
     })
+}
+
+/// The original's decoder keeps its output as `f32` before it rounds.
+fn pcm(value: f64) -> i16 {
+    quantize(f64::from(value as f32))
 }
 
 #[cfg(test)]
@@ -589,7 +596,7 @@ mod tests {
         }
     }
 
-    fn timeline_packets(first_granule: u64, final_granule: u64) -> Vec<Packet<'static>> {
+    fn timeline_packets(first_granule: i64, final_granule: i64) -> Vec<Packet<'static>> {
         let mut packets = (0..3)
             .map(|_| Packet {
                 data: Cow::Borrowed(&[]),
@@ -649,7 +656,7 @@ mod tests {
         let headers = timeline_headers();
         let frames = |packets: &[Packet<'_>]| timeline(&headers, packets).unwrap();
         // Blocks 64, 128, 64 give spans of 48 and 48 frames.
-        let ranges = |granules: [Option<u64>; 3], eos: bool| {
+        let ranges = |granules: [Option<i64>; 3], eos: bool| {
             let mut trim = Trim::default();
             trim.block(64, granules[0], false);
             [
@@ -671,6 +678,20 @@ mod tests {
         assert_eq!(ranges([None, Some(48), Some(89)], false), [0..48, 0..48]);
         assert_eq!(ranges([None, None, None], false), [0..48, 0..48]);
         assert_eq!(frames(&timeline_packets(43, 91)), 91);
+        // Blocks without a granule still move a known position.
+        let mut quiet = timeline_packets(48, 96);
+        quiet[5].granule = None;
+        quiet[5].eos = false;
+        quiet.push(Packet {
+            data: Cow::Borrowed(&[0]),
+            granule: Some(48 + 48 + 30),
+            eos: true,
+        });
+        assert_eq!(frames(&quiet), 48 + 48 + 30);
+        // A stream may trim to nothing.
+        let mut nothing = timeline_packets(0, 0);
+        nothing[5].eos = true;
+        assert_eq!(frames(&nothing), 0);
         // A jump moves the position the final trim is measured from.
         let mut jump = timeline_packets(48, 91);
         jump[5].eos = false;
@@ -680,6 +701,37 @@ mod tests {
             eos: true,
         });
         assert_eq!(frames(&jump), 48 + 48 + 30);
+    }
+
+    #[test]
+    fn output_is_narrowed_to_f32_before_it_is_rounded() {
+        // Above the half as an f64, exactly the half as an f32.
+        let value = 0.5 / 32768.0 * (1.0 + 1e-9);
+        assert_eq!(quantize(value), 1);
+        assert_eq!(pcm(value), 0);
+    }
+
+    #[test]
+    fn comment_descriptors_are_bounded_before_allocation() {
+        let count = MAX_COMMENT_BYTES / std::mem::size_of::<Vec<u8>>() + 1;
+        let mut packet = b"\x03vorbis\0\0\0\0".to_vec();
+        packet.extend_from_slice(&(count as u32).to_le_bytes());
+        packet.resize(packet.len() + count * 4, 0);
+        packet.push(1);
+        assert!(comments(&packet).is_err());
+        packet[11..15].copy_from_slice(&(count as u32 - 1).to_le_bytes());
+        let end = packet.len() - 1 - 4;
+        packet.truncate(end);
+        packet.push(1);
+        assert_eq!(comments(&packet).unwrap().len(), count - 1);
+    }
+
+    fn packet_without_audio() -> Packet<'static> {
+        Packet {
+            data: Cow::Borrowed(&[1]),
+            granule: None,
+            eos: false,
+        }
     }
 
     #[test]
@@ -699,6 +751,42 @@ mod tests {
         }
         assert_eq!(timeline(&headers, &packets).unwrap(), 96);
         packets.truncate(4);
+        assert!(timeline(&headers, &packets).is_err());
+        // The position is forgotten, and counting restarts at the next block:
+        // an end granule measured from the start no longer trims.
+        let mut packets = timeline_packets(48, 91);
+        packets.insert(
+            5,
+            Packet {
+                data: Cow::Borrowed(&[1]),
+                granule: None,
+                eos: false,
+            },
+        );
+        assert_eq!(timeline(&headers, &packets).unwrap(), 96);
+        // Forgetting the position makes the next granule a first one, which
+        // is compared with the frames since the gap.
+        let mut packets = timeline_packets(48, 5);
+        packets.insert(5, packet_without_audio());
+        packets.push(Packet {
+            data: Cow::Borrowed(&[0]),
+            granule: Some(25),
+            eos: true,
+        });
+        packets[6].eos = false;
+        assert_eq!(timeline(&headers, &packets).unwrap(), 48 + 48 + 20);
+        let mut packets = timeline_packets(48, 5);
+        packets.truncate(5);
+        packets.push(packet_without_audio());
+        for (granule, eos) in [(None, false), (Some(20), true)] {
+            packets.push(Packet {
+                data: Cow::Borrowed(&[0]),
+                granule,
+                eos,
+            });
+        }
+        assert_eq!(timeline(&headers, &packets).unwrap(), 48 + 48 + 20);
+        packets.truncate(3);
         assert!(timeline(&headers, &packets).is_err());
     }
 

@@ -98,7 +98,13 @@ fn wav_reading_stops_once_the_format_and_data_are_found() {
     let size = swapped.len() as u32 - 8;
     swapped[4..8].copy_from_slice(&size.to_le_bytes());
     assert_eq!(samples(&swapped), [0x1235]);
-    assert_eq!(samples(&wav(1, 2, 16, &[1, 0, 2, 0, 3])), [1, 2]);
+    assert_eq!(samples(&wav(1, 2, 16, &[1, 0, 2, 0, 3, 0, 9])), [1, 2]);
+    let mut formats = original[..36].to_vec();
+    formats.extend_from_slice(&wav(1, 1, 8, &[])[12..36]);
+    formats.extend_from_slice(&original[36..]);
+    let size = formats.len() as u32 - 8;
+    formats[4..8].copy_from_slice(&size.to_le_bytes());
+    assert_eq!(samples(&formats), [0x1235]);
     // Chunks past the RIFF length are not part of the file.
     let mut outside = original.clone();
     outside[4..8].copy_from_slice(&28u32.to_le_bytes());
@@ -298,11 +304,28 @@ fn setup_with(changes: &[(&str, u32)]) -> Vec<u8> {
     put("mapping.count", 0, 6);
     put("mapping.type", 0, 16);
     put("mapping.submaps.flag", 0, 1);
+    if changes.contains(&("mapping.submaps.flag", 1)) {
+        put("mapping.submaps.count", 1, 4);
+    }
     put("mapping.coupling.flag", 0, 1);
+    let has = |name| changes.contains(&(name, 1));
+    if has("mapping.coupling.flag") {
+        put("mapping.coupling.count", 0, 8);
+        let width = if has("four.channels") { 2 } else { 1 };
+        put("mapping.magnitude", 0, width);
+        put("mapping.angle", 1, width);
+    }
     put("mapping.reserved", 0, 2);
-    put("mapping.time", 0, 8);
-    put("mapping.floor", 0, 8);
-    put("mapping.residue", 0, 8);
+    if has("mapping.submaps.flag") {
+        for _ in 0..if has("four.channels") { 4 } else { 2 } {
+            put("mapping.mux", 1, 4);
+        }
+    }
+    for _ in 0..if has("mapping.submaps.flag") { 2 } else { 1 } {
+        put("mapping.time", 0, 8);
+        put("mapping.floor", 0, 8);
+        put("mapping.residue", 0, 8);
+    }
     put("mode.count", 1, 6);
     for long in [0, 1] {
         put("mode.long", long, 1);
@@ -450,9 +473,9 @@ fn busy_setup() -> Vec<u8> {
         put(0, 8);
         put(1, 3); // Class 0: stage 0.
         put(0, 1);
-        put(2, 3); // Class 1: stages 1 and 4.
+        put(4, 3); // Class 1: stages 2 and 3.
         put(1, 1);
-        put(2, 5);
+        put(1, 5);
         for book in [1, 2, 1] {
             put(book, 8);
         }
@@ -640,6 +663,35 @@ fn vorbis_rejects_reserved_setup_types_and_invalid_indices() {
 }
 
 #[test]
+fn vorbis_coupling_and_submap_indices_are_checked_at_their_widths() {
+    let coupled = ("mapping.coupling.flag", 1);
+    let submaps = ("mapping.submaps.flag", 1);
+    let four = ("four.channels", 1);
+    for (channels, changes, valid) in [
+        (2, vec![coupled], true),
+        (2, vec![coupled, ("mapping.magnitude", 1)], false),
+        (2, vec![coupled, ("mapping.angle", 0)], false),
+        (2, vec![submaps], true),
+        (2, vec![submaps, ("mapping.mux", 2)], false),
+        (4, vec![coupled, four], true),
+        (4, vec![coupled, four, ("mapping.angle", 3)], true),
+        // Three channels also take two bits, but have no channel 3.
+        (3, vec![coupled, four, ("mapping.angle", 3)], false),
+        (3, vec![coupled, four, ("mapping.magnitude", 3)], false),
+        (3, vec![coupled, four], true),
+        (4, vec![coupled, submaps, four], true),
+        (4, vec![submaps, four, ("mapping.mux", 2)], false),
+    ] {
+        let bytes = silent_ogg_with_setup(13, channels, 32003, setup_with(&changes));
+        assert_eq!(
+            decode_audio(&bytes).is_ok(),
+            valid,
+            "{channels} {changes:?}"
+        );
+    }
+}
+
+#[test]
 fn vorbis_continued_setup_short_long_overlap_and_final_granule() {
     let bytes = silent_ogg(0x1357_2468, 2, 32003);
     let pcm = decode_audio(&bytes).unwrap();
@@ -782,6 +834,26 @@ fn bytes_outside_ogg_pages_are_skipped() {
     empty_end.extend_from_slice(&page(13, 3, 0, 96, &[1, 1, 1], &[0, 2, 0]));
     empty_end.extend_from_slice(&page(13, 4, 4, 91, &[], &[]));
     assert_eq!(frames(&empty_end), 96);
+}
+
+#[test]
+fn negative_granules_and_reserved_page_flags_are_accepted() {
+    let mut prefix = silent_ogg(13, 2, 32003);
+    prefix.truncate(prefix.len() - 33);
+    let frames = |pages: [(u8, i64); 3]| {
+        let mut bytes = prefix.clone();
+        for (index, (flags, granule)) in pages.into_iter().enumerate() {
+            let body = [[0u8], [2], [0]][index];
+            let sequence = 3 + index as u32;
+            bytes.extend_from_slice(&page(13, sequence, flags, granule as u64, &[1], &body));
+        }
+        decode_audio(&bytes).unwrap().streams[0].frames()
+    };
+    assert_eq!(frames([(0, -5), (8, 43), (0xf4, 91)]), 96);
+    assert_eq!(frames([(0, 0), (0, -5), (4, 43)]), 96);
+    assert_eq!(frames([(0, 0), (0, 48), (4, -5)]), 48);
+    // Minus one is not a position.
+    assert_eq!(frames([(0, 0), (0, -1), (4, 91)]), 91);
 }
 
 #[test]

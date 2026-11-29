@@ -6,7 +6,7 @@ use super::{Audio, AudioInfo, allocated, u32le, vorbis};
 
 pub(super) struct Packet<'a> {
     pub data: Cow<'a, [u8]>,
-    pub granule: Option<u64>,
+    pub granule: Option<i64>,
     pub eos: bool,
 }
 
@@ -33,8 +33,8 @@ fn packets_with_budget(bytes: &[u8], mut budget: usize) -> Result<Vec<Vec<Packet
     let mut summed = bytes.len().saturating_mul(4);
     while let Some(page) = next_page(bytes, &mut cursor, &mut summed)? {
         let header = &page[..27];
-        if header[4] != 0 || header[5] & !7 != 0 {
-            return Err("invalid Ogg page header".into());
+        if header[4] != 0 {
+            return Err("unknown Ogg page version".into());
         }
         let flags = header[5];
         let page_serial = u32le(header, 14)?;
@@ -73,11 +73,8 @@ fn packets_with_budget(bytes: &[u8], mut budget: usize) -> Result<Vec<Vec<Packet
         let end = cursor;
         let table_end = end - page.len() + 27 + count;
         let raw_granule =
-            u64::from_le_bytes(header[6..14].try_into().map_err(|_| "Ogg granule width")?);
-        let granule = (raw_granule != u64::MAX).then_some(raw_granule);
-        if granule.is_some_and(|value| value > i64::MAX as u64) {
-            return Err("negative Ogg granule position".into());
-        }
+            i64::from_le_bytes(header[6..14].try_into().map_err(|_| "Ogg granule width")?);
+        let granule = (raw_granule != -1).then_some(raw_granule);
         let stream = streams
             .last_mut()
             .ok_or("Ogg page precedes beginning of stream")?;
