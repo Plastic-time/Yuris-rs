@@ -457,7 +457,8 @@ virtual audio clock. A synchronous command only consumes the queue, unless
 20 ms have passed since the last complete iteration. The clock
 takes positive virtual game-clock deltas and adds
 one millisecond per 1024 instructions without a yield while sound work is
-pending. It does not advance `@1` or the rendering clock. The virtual
+pending, and more after each 500 of those, so that a loop without WAIT sees
+the end of a long sound before the instruction budget ends. It does not advance `@1` or the rendering clock. The virtual
 worker consumes queued operations at fixed 3/20 ms update points and
 synchronous command barriers. Live operation uses host system time.
 Native OS scheduling and the first DirectSound cursor value are not

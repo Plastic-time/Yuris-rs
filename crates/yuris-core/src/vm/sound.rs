@@ -9,6 +9,8 @@ pub(super) struct Sound {
     runtime: state::Runtime,
     virtual_ms: i64,
     last_game_ms: i64,
+    // Calls of `work` since the game's clock moved.
+    spins: i64,
     live_origin_set: bool,
 }
 
@@ -19,6 +21,7 @@ impl Sound {
             runtime: state::Runtime::new(version, enabled)?,
             virtual_ms: 0,
             last_game_ms: 0,
+            spins: 0,
             live_origin_set: false,
         })
     }
@@ -113,9 +116,11 @@ pub(super) fn advance(state: &mut State<'_>, host: &mut impl Host) -> Result<(),
         live.time.system_ms
     } else {
         let sound = &mut state.sound;
-        sound.virtual_ms = sound
-            .virtual_ms
-            .saturating_add(state.clock_ms.saturating_sub(sound.last_game_ms).max(0));
+        let elapsed = state.clock_ms.saturating_sub(sound.last_game_ms).max(0);
+        sound.virtual_ms = sound.virtual_ms.saturating_add(elapsed);
+        if elapsed != 0 {
+            sound.spins = 0;
+        }
         sound.last_game_ms = state.clock_ms;
         sound.virtual_ms
     };
@@ -127,7 +132,11 @@ pub(super) fn work(state: &mut State<'_>) {
         && state.clock_ms == state.sound.last_game_ms
         && state.sound.runtime.has_work()
     {
-        state.sound.virtual_ms = state.sound.virtual_ms.saturating_add(1);
+        // A loop that only polls a sound must see its end before the
+        // instruction budget ends the run.
+        let elapsed = 1 + state.sound.spins / 500;
+        state.sound.spins += 1;
+        state.sound.virtual_ms = state.sound.virtual_ms.saturating_add(elapsed);
     }
 }
 

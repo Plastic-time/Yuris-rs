@@ -2498,6 +2498,53 @@ fn finite_sound_polling_is_repeatable_without_changing_game_time_or_idle_limits(
 }
 
 #[test]
+fn a_busy_wait_reaches_the_end_of_a_long_sound() {
+    for version in [247, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"tone44k");
+        // Four seconds, with only a query and a branch per pass.
+        fixture.sound(b"voice", &[(b"LOOP", 4), (b"PLAY", 1)]);
+        fixture.poll_until_stopped();
+        fixture.query(b"voice", b"PLAY");
+        let mut host = Recording::default();
+        let limits = Limits {
+            idle_instructions: NonZeroUsize::new(2_000_000).unwrap(),
+            ..Limits::default()
+        };
+        assert_eq!(
+            fixture.run_with_limits(&mut host, limits).unwrap(),
+            Stop::End
+        );
+        assert_eq!(host.lines, lines(&[0]), "{version}");
+    }
+}
+
+#[test]
+fn a_moving_clock_ends_a_busy_wait() {
+    Fixture::new(555).with_program(|program| {
+        let mut state = state_for_sound(program, 555);
+        let mut host = Recording::default();
+        let mut work = |state: &mut State<'_>, count| {
+            let before = state.sound.virtual_ms;
+            for _ in 0..count {
+                super::work(state);
+                super::advance(state, &mut host).unwrap();
+            }
+            state.sound.virtual_ms - before
+        };
+        // One millisecond at first, and faster while nothing else moves.
+        assert_eq!(work(&mut state, 500), 500);
+        assert_eq!(work(&mut state, 500), 1000);
+        assert_eq!(work(&mut state, 1), 3);
+        state.clock_ms += 1;
+        assert_eq!(work(&mut state, 1), 1);
+        assert_eq!(work(&mut state, 499), 499);
+        assert_eq!(work(&mut state, 1), 1);
+        assert_eq!(work(&mut state, 1), 2);
+    });
+}
+
+#[test]
 fn queued_volume_precedes_fade_and_queued_end_precedes_position_on_the_worker() {
     for version in [247, 290, 481, 500, 555] {
         let delay = if version <= 290 { 20 } else { 3 };
