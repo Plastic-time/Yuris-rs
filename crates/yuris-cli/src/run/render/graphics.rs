@@ -1851,6 +1851,12 @@ mod tests {
         assert_eq!((bench.layer("a").z, bench.layer("b").z), (5, 1));
         // The original a bitmap now draws at b, still above a.
         assert_eq!(bench.graphics.draw().unwrap().get_pixel(0, 0)[0], 79);
+        // The native insertion scans raw Z in current list order. It
+        // encounters a's Z=5 before b's Z=1, and inserts Z=3 before a.
+        bench.put("between", 0, [241, 0, 0, 255]);
+        bench.cg(&[("ID", "between")], &[("Z", 3)]).unwrap();
+        bench.cg(&[("ID", "b")], &[("E", 0)]).unwrap();
+        assert_eq!(bench.graphics.draw().unwrap().get_pixel(0, 0)[0], 193);
     }
 
     #[test]

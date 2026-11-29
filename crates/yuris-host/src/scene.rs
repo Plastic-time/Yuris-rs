@@ -274,7 +274,7 @@ pub struct Layer {
     pub texture_mode: Option<i8>,
     pub user_integers: [i64; 2],
     order: u64,
-    /// Four-leaf can change a node's reported Z after list insertion.
+    /// Four-leaf's sibling position after SWAP2 has put raw Z out of order.
     inserted_z: Option<i64>,
 }
 
@@ -435,6 +435,9 @@ impl Scene {
                     ..Layer::default()
                 },
             );
+            if self.version == 247 {
+                self.place_four_leaf_sibling(&key, 0, false);
+            }
         }
         Ok(self.layers.get_mut(&key))
     }
@@ -442,10 +445,49 @@ impl Scene {
     /// Inserts an existing layer again among its equal-Z siblings, as the
     /// engine does when the scripts set its Z.
     pub fn restack(&mut self, name: &str, number: i64) {
-        if let Some(layer) = self.layers.get_mut(&(name.to_owned(), number)) {
+        let key = (name.to_owned(), number);
+        if let Some(layer) = self.layers.get_mut(&key) {
             self.order = self.order.saturating_add(1);
             layer.order = self.order;
-            layer.inserted_z = None;
+            let z = layer.z;
+            if self.version == 247 {
+                self.place_four_leaf_sibling(&key, z, false);
+            }
+        }
+    }
+
+    fn place_four_leaf_sibling(&mut self, key: &(String, i64), z: i64, force: bool) {
+        let parent = layer_parent(&key.0);
+        let siblings = self
+            .layers
+            .range((parent.to_owned(), i64::MIN)..)
+            .take_while(|((name, _), _)| name.starts_with(parent))
+            .filter(|(other, _)| *other != key && layer_parent(&other.0) == parent);
+        if !force
+            && !siblings
+                .clone()
+                .any(|(_, layer)| layer.inserted_z.is_some())
+        {
+            self.layers.get_mut(key).unwrap().inserted_z = None;
+            return;
+        }
+        let mut siblings: Vec<_> = siblings.collect();
+        siblings.sort_unstable_by_key(|(_, layer)| {
+            (
+                layer.inserted_z.unwrap_or(layer.z),
+                std::cmp::Reverse(layer.order),
+            )
+        });
+        // 0x41903c scans the linked list from the head and compares raw Z.
+        // SWAP2 may have changed those values without moving the nodes.
+        let position = siblings
+            .iter()
+            .position(|(_, layer)| z <= layer.z)
+            .unwrap_or(siblings.len());
+        let mut order: Vec<_> = siblings.into_iter().map(|(key, _)| key.clone()).collect();
+        order.insert(position, key.clone());
+        for (index, key) in order.iter().enumerate() {
+            self.layers.get_mut(key).unwrap().inserted_z = Some(index as i64);
         }
     }
 
@@ -467,7 +509,17 @@ impl Scene {
         std::mem::swap(&mut a, &mut b);
         std::mem::swap(&mut a.z, &mut b.z);
         std::mem::swap(&mut a.position, &mut b.position);
-        if version != 247 || a.z != b.z {
+        let src_key = (src.0.to_owned(), src.1);
+        let dst_key = (dst.0.to_owned(), dst.1);
+        let ordered_247 = version == 247 && layer_parent(src.0) == layer_parent(dst.0);
+        if ordered_247 && a.z != b.z {
+            self.layers.get_mut(&src_key).unwrap().z = b.z;
+            self.place_four_leaf_sibling(&src_key, b.z, true);
+            self.layers.get_mut(&dst_key).unwrap().z = a.z;
+            self.place_four_leaf_sibling(&dst_key, a.z, true);
+            a.inserted_z = self.layers[&dst_key].inserted_z;
+            b.inserted_z = self.layers[&src_key].inserted_z;
+        } else if version != 247 || a.z != b.z {
             b.order = self.order.saturating_add(1);
             a.order = self.order.saturating_add(2);
             self.order = a.order;
@@ -488,13 +540,15 @@ impl Scene {
                 std::mem::swap(&mut a.dib_mask.offset, &mut b.dib_mask.offset);
             }
             if version == 247 && a.z != b.z {
-                a.inserted_z = Some(a.z);
-                b.inserted_z = Some(b.z);
+                if !ordered_247 {
+                    a.inserted_z = Some(a.z);
+                    b.inserted_z = Some(b.z);
+                }
                 std::mem::swap(&mut a.z, &mut b.z);
             }
         }
-        self.layers.insert((src.0.to_owned(), src.1), a);
-        self.layers.insert((dst.0.to_owned(), dst.1), b);
+        self.layers.insert(src_key, a);
+        self.layers.insert(dst_key, b);
         Ok(())
     }
 
@@ -616,8 +670,7 @@ impl Scene {
         let clip = Rect::image(&out);
         let mut groups: BTreeMap<&str, Vec<(&str, &Layer)>> = BTreeMap::new();
         for ((id, _), layer) in &self.layers {
-            let name = id.trim_end_matches('/');
-            let parent = name.rfind('/').map_or("", |index| &id[..=index]);
+            let parent = layer_parent(id);
             if id.starts_with(":/") && parent == ":/" {
                 continue;
             }
@@ -655,6 +708,12 @@ impl Scene {
         )?;
         Ok(out)
     }
+}
+
+fn layer_parent(id: &str) -> &str {
+    id.trim_end_matches('/')
+        .rfind('/')
+        .map_or("", |index| &id[..=index])
 }
 
 fn local_point(layer: &Layer, point: (i64, i64)) -> Option<(i64, i64)> {

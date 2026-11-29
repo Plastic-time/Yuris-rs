@@ -44,7 +44,8 @@ pixels. The writebacks are Four-leaf `0x418e8d–0x418f76`, Eroge
 `0x42679a–0x426889` and Drapri `0x42bf8d–0x42c04d`. Four-leaf also
 restores the old mask offsets and flags. It exchanges the two Z values
 again at `0x418e8d–0x418eae` while leaving the nodes in their new list
-positions.
+positions. The next insertion scans the existing sibling order and tests
+each node's current Z (`0x41905c–0x419071`).
 
 **Capture policy, not engine behavior.** The engine accepts title input at any time. The renderer takes the title frame once every layer's visibility, opacity, position, Z and clip are unchanged after the game clock advances. Several tasks can reach the title wait at the same clock, so those checks do not count as a frame. A title that keeps changing for 512 checks is an error. Bitmap contents are not compared. **Observed**, Drapri `yst00142.ybn:0x634`: `ES.TITLE.LOOPDIRECTION` lowers the `ES.TITLE.TIP.FADE` button layers by 6 each title loop until they reach zero, so its title frame is taken after that fade.
 
