@@ -285,6 +285,11 @@ the first two configured sound slots. 290 maps slot code 1 to WAV and 2 to
 Ogg. 481, 500 and 555 map 1 to Ogg and 2 to WAV. The other two copied
 slot bytes have no reader in the inspected lookup code.
 
+**Observed (247, 290).** An empty FILE still reaches extension lookup.
+290 normalizes internal parent components before looking up the resource
+(`0x4158c7..0x4158d2`); repeated slashes before `../` do not prevent the
+parent component from being removed.
+
 **Observed (290, 481, 500, 555).** Resource locators search registered
 resource lists before their loose-file and pack alternatives. Their mode
 flag chooses the order of the latter two. 247's locator checks loose files
@@ -431,6 +436,9 @@ The virtual device reports enabled for a positive signed configuration
 request byte. It opens no physical sound device.
 The asset interface still probes replacement headers. A private WAV UID
 ignores that WAV codec result; host I/O errors remain VM faults.
+Sound paths may contain parent components that stay within the game root.
+The host validates the complete CP932 input before removing components.
+Absolute paths, root escapes, colons and NUL bytes remain errors.
 
 **Open.** PCM quantization uses the platform's default nearest-even x87
 rounding as a static derivation. The original worker control word has

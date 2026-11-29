@@ -1,6 +1,7 @@
 use std::collections::BTreeMap;
 use std::io;
 
+use encoding_rs::SHIFT_JIS;
 use yuris_core::vm::{SoundAsset, SoundFile};
 use yuris_host::{AudioInfo, Pcm, decode_audio, probe_audio};
 
@@ -102,6 +103,9 @@ impl SoundHost {
         }
         let mut asset = SoundAsset::Missing;
         for candidate in self.candidates(&name) {
+            if candidate.is_empty() {
+                continue;
+            }
             let data = match assets.read_sound(
                 &candidate,
                 MAX_AUDIO_BYTES,
@@ -217,24 +221,30 @@ impl SoundHost {
 }
 
 fn canonical_name(raw: &[u8]) -> io::Result<Vec<u8>> {
-    if super::assets::name(raw).is_none() {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "invalid sound asset path",
-        ));
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid sound asset path");
+    if raw.starts_with(b"/")
+        || raw.starts_with(b"\\")
+        || raw.contains(&b':')
+        || raw.contains(&0)
+        || SHIFT_JIS
+            .decode_without_bom_handling_and_without_replacement(raw)
+            .is_none()
+    {
+        return Err(invalid());
     }
     // Split only single-byte separators. A CP932 trail byte can be 0x5c.
-    let mut name = Vec::new();
+    let mut components = Vec::new();
     let mut start = 0;
     let mut position = 0;
     while position <= raw.len() {
         if position == raw.len() || matches!(raw[position], b'/' | b'\\') {
             let part = &raw[start..position];
-            if !part.is_empty() && part != b"." {
-                if !name.is_empty() {
-                    name.push(b'/');
+            if part == b".." {
+                if components.pop().is_none() {
+                    return Err(invalid());
                 }
-                name.extend_from_slice(part);
+            } else if !part.is_empty() && part != b"." {
+                components.push(part);
             }
             start = position + 1;
         } else if matches!(raw[position], 0x81..=0x9f | 0xe0..=0xfc) {
@@ -242,6 +252,7 @@ fn canonical_name(raw: &[u8]) -> io::Result<Vec<u8>> {
         }
         position += 1;
     }
+    let mut name = components.join(&b'/');
     let mut position = 0;
     while position < name.len() {
         if matches!(name[position], 0x81..=0x9f | 0xe0..=0xfc) {
@@ -649,6 +660,57 @@ mod tests {
             disabled_slots.asset(&mut assets, b"tone.wav").unwrap(),
             SoundAsset::Loaded(_)
         ));
+    }
+
+    #[test]
+    fn sound_empty_file_names_still_try_native_suffix_candidates() {
+        let dir = Scratch::new();
+        let mut assets = Assets::new(&dir.0).unwrap();
+        let mut empty = host(247, [1, 2, 0, 0], false);
+        let asset = empty.asset(&mut assets, b"");
+        assert!(asset.is_ok());
+        assert_eq!(asset.unwrap(), SoundAsset::Missing);
+
+        dir.loose(".wav", &wave(1, 16, 1000, &23i16.to_le_bytes()));
+        let mut suffix = host(247, [1, 2, 0, 0], false);
+        let asset = suffix.asset(&mut assets, b"");
+        assert!(matches!(&asset, Ok(SoundAsset::Loaded(_))));
+        let file = loaded(asset.unwrap());
+        assert_eq!(file.name, b".wav");
+        assert_eq!(
+            suffix.sample(&mut assets, &file.name, 0, 0).unwrap(),
+            Some(23)
+        );
+    }
+
+    #[test]
+    fn sound_parent_components_can_resolve_inside_the_asset_root() {
+        let dir = Scratch::new();
+        dir.loose("voice/tone.wav", &wave(1, 16, 1000, &29i16.to_le_bytes()));
+        let mut assets = Assets::new(&dir.0).unwrap();
+        let mut host = host(290, [1, 2, 0, 0], false);
+        let asset = host.asset(&mut assets, b"se//../voice/TONE");
+        assert!(matches!(&asset, Ok(SoundAsset::Loaded(_))));
+        let file = loaded(asset.unwrap());
+        assert_eq!(file.name, b"voice\\tone.wav");
+        assert_eq!(
+            host.sample(&mut assets, &file.name, 0, 0).unwrap(),
+            Some(29)
+        );
+        let asset = host.asset(&mut assets, b"se//../voice/missing");
+        assert!(asset.is_ok());
+        assert_eq!(asset.unwrap(), SoundAsset::Missing);
+        for path in [
+            b"../voice/tone".as_slice(),
+            b"se//../../voice/tone",
+            b"/se//../voice/tone",
+            b"\\se//../voice/tone",
+            b"C:se//../voice/tone",
+            b"se\0//../voice/tone",
+            b"\x81\x7f/../voice/tone",
+        ] {
+            assert!(host.asset(&mut assets, path).is_err());
+        }
     }
 
     #[test]
