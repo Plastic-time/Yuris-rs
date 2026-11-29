@@ -140,7 +140,7 @@ pub fn blit(
     opacity: u16,
     blend: Blend,
 ) {
-    blit_pixels(target, source, position, clip, opacity, blend, true);
+    blit_pixels(target, source, position, clip, opacity, blend, None);
 }
 
 pub(super) fn blit_pixels(
@@ -150,7 +150,7 @@ pub(super) fn blit_pixels(
     clip: Rect,
     opacity: u16,
     blend: Blend,
-    use_alpha: bool,
+    alpha: Option<bool>,
 ) {
     let (x, y) = position;
     let bounds = Rect::new(x, y, source.width().into(), source.height().into())
@@ -159,35 +159,44 @@ pub(super) fn blit_pixels(
     if opacity == 0 || bounds.left >= bounds.right || bounds.top >= bounds.bottom {
         return;
     }
+    let opaque = blend == Blend::Difference
+        && !alpha.unwrap_or_else(|| source.pixels().any(|pixel| pixel[3] != 255));
     for row in bounds.top..bounds.bottom {
         for col in bounds.left..bounds.right {
             let mut src = *source.get_pixel((col - x) as u32, (row - y) as u32);
-            if !use_alpha {
+            if alpha == Some(false) {
                 src[3] = 255;
             }
             let dst = target.get_pixel_mut(col as u32, row as u32);
-            paint(dst, src, opacity, blend);
+            paint_row(dst, src, opacity, blend, opaque);
         }
     }
 }
 
 pub(super) fn paint(dst: &mut Pixel<u8>, src: Pixel<u8>, opacity: u16, blend: Blend) {
-    if dst[3] == 255
-        && !matches!(
-            blend,
-            Blend::Normal
-                | Blend::Add
-                | Blend::Subtract
-                | Blend::Multiply
-                | Blend::Screen
-                | Blend::Lighten
-        )
-    {
+    paint_row(dst, src, opacity, blend, false);
+}
+
+/// The opaque rows of a bitmap without alpha differ from the alpha rows only
+/// in how Difference rounds.
+pub(super) fn paint_row(
+    dst: &mut Pixel<u8>,
+    src: Pixel<u8>,
+    opacity: u16,
+    blend: Blend,
+    opaque: bool,
+) {
+    if dst[3] == 255 && !matches!(blend, Blend::Normal | Blend::Add | Blend::Screen) {
         let weight = ((i32::from(src[3]) + 1) * i32::from(opacity.min(256))) >> 8;
         for index in 0..3 {
             let target = u32::from(dst[index]);
             let change = blend.channel(u32::from(src[index]), target) as i32 - target as i32;
-            dst[index] = (target as i32 + ((change * weight) >> 8)) as u8;
+            let change = if opaque && blend == Blend::Difference {
+                change * weight / 256
+            } else {
+                (change * weight) >> 8
+            };
+            dst[index] = (target as i32 + change) as u8;
         }
         return;
     }
@@ -253,6 +262,37 @@ mod tests {
             assert_eq!(dst, Pixel([r, g, b, 255]), "mode {mode}");
         }
         assert!(Blend::from_mode(19).is_none());
+    }
+
+    #[test]
+    fn table_modes_shift_the_weighted_change() {
+        // weight = (137 + 1) * 223 >> 8 = 120. Drapri 0x4131dc.
+        for (mode, expected) in [(2, 46), (3, 43), (6, 75)] {
+            let mut dst = Pixel([62, 62, 62, 255]);
+            let blend = Blend::from_mode(mode).unwrap();
+            paint(&mut dst, Pixel([91, 91, 91, 137]), 223, blend);
+            assert_eq!(dst, Pixel([expected, expected, expected, 255]), "{mode}");
+        }
+    }
+
+    #[test]
+    fn an_opaque_difference_rounds_the_change_toward_zero() {
+        // (86 - 177) * 128 / 256 = -45.5. The opaque row reads Drapri's
+        // division table at 0x5cf9a0 and the alpha row at 0x413f54 shifts.
+        let draw = |bitmap: crate::Bitmap| {
+            let mut target = surface(1, 1, [177, 177, 177, 255]).unwrap();
+            let clip = Rect::image(&target);
+            bitmap.draw(&mut target, (0, 0), clip, 128, Blend::Difference);
+            target.get_pixel(0, 0)[0]
+        };
+        let pixels = || surface(1, 1, [91, 91, 91, 255]).unwrap();
+        assert_eq!(draw(pixels().into()), 132);
+        assert_eq!(draw(crate::Bitmap::with_native_alpha(pixels(), false)), 132);
+        assert_eq!(
+            draw(crate::Bitmap::solid(1, 1, [91, 91, 91, 255]).unwrap()),
+            132
+        );
+        assert_eq!(draw(crate::Bitmap::with_native_alpha(pixels(), true)), 131);
     }
 
     #[test]

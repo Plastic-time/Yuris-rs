@@ -3,7 +3,7 @@ use std::io;
 use std::sync::Arc;
 
 use crate::bitmap::extent;
-use crate::composite::{blit_pixels, paint};
+use crate::composite::{blit_pixels, paint_row};
 use crate::transition::{Transition, draw_texture, draw_transition};
 use crate::{
     Blend, Pixel, Pixels, Rect, Texture, TextureDraw, TextureTransform, blit, crop, resize, surface,
@@ -192,15 +192,7 @@ impl Bitmap {
     ) {
         match self {
             Self::Image { pixels, alpha } => {
-                blit_pixels(
-                    target,
-                    pixels,
-                    position,
-                    clip,
-                    opacity,
-                    blend,
-                    *alpha != Some(false),
-                );
+                blit_pixels(target, pixels, position, clip, opacity, blend, *alpha);
             }
             Self::Solid { size, color } => {
                 if color[3] == 0 || opacity == 0 {
@@ -211,11 +203,12 @@ impl Bitmap {
                     .intersect(Rect::image(target));
                 for y in area.top..area.bottom {
                     for x in area.left..area.right {
-                        paint(
+                        paint_row(
                             target.get_pixel_mut(x as u32, y as u32),
                             Pixel(*color),
                             opacity,
                             blend,
+                            color[3] == 255,
                         );
                     }
                 }
