@@ -399,10 +399,11 @@ mod tests {
         scheduler
             .start(text_wait_context(b"worker", 7, false))
             .unwrap();
-        let ready = Some(Wake {
+        let due = Wake {
             frame: 4,
             millis: 50,
-        });
+        };
+        let ready = Some(due);
         assert_eq!(scheduler.next(ready).unwrap().task.name.get(), b"worker");
         assert!(scheduler.next(ready).is_none());
         assert!(scheduler.next(None).is_none());
@@ -416,7 +417,7 @@ mod tests {
         let mut paused = text_wait_context(b"paused", 0, true);
         paused.task.active = false;
         scheduler.start(paused).unwrap();
-        scheduler.release_text(ready.unwrap());
+        scheduler.release_text(due);
         assert!(scheduler.get(b"paused").unwrap().task.text_wait);
         scheduler.remove(b"paused");
         assert!(!scheduler.get(b"first").unwrap().task.text_wait);
