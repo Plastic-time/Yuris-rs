@@ -247,7 +247,20 @@ impl FontState {
             return Ok(resolved.clone());
         }
         let catalog = self.fonts.catalog()?;
-        let entry = selected_entry(catalog, bank);
+        // The default names are CP932 bytes, so on a system with another code
+        // page the native search ends at the first record. Draw those banks
+        // with the font the games expect.
+        let unmatched =
+            bank.request.is_none() && bank.index.is_none() && default_record(catalog).is_none();
+        let entry = if unmatched {
+            catalog.iter().find(|entry| {
+                entry
+                    .display_name()
+                    .is_ok_and(|name| matches!(name.as_str(), "ＭＳ ゴシック" | "MS Gothic"))
+            })
+        } else {
+            selected_entry(catalog, bank)
+        };
         let pitch = entry.map_or(0, |entry| entry.pitch);
         let requested = match (&bank.request, entry) {
             (Some(raw), _) => decode_text(raw)?.into_owned(),
@@ -444,22 +457,25 @@ fn valid_index(index: i64, length: usize) -> io::Result<usize> {
 }
 
 fn selected_entry<'a>(catalog: &'a [FontEntry], bank: &Bank) -> Option<&'a FontEntry> {
-    let index = bank.index.unwrap_or_else(|| {
-        let find = |face: &[u8]| catalog.iter().position(|entry| entry.name == face);
-        find(b"\x82\x6c\x82\x72 \x83\x53\x83\x56\x83\x62\x83\x4e").unwrap_or_else(|| {
-            [
-                &b"\x95\x57\x8f\x80\x83\x53\x83\x56\x83\x62\x83\x4e"[..], // 標準ゴシック
-                b"\x82\x6c\x82\x72 \x82\x6f\x83\x53\x83\x56\x83\x62\x83\x4e", // ＭＳ Ｐゴシック
-                b"\x82\x6c\x82\x72 \x96\xbe\x92\xa9",                     // ＭＳ 明朝
-                b"\x95\x57\x8f\x80\x96\xbe\x92\xa9",                      // 標準明朝
-            ]
-            .into_iter()
-            .rev()
-            .find_map(find)
-            .unwrap_or(0)
-        })
-    });
+    let index = bank
+        .index
+        .unwrap_or_else(|| default_record(catalog).unwrap_or(0));
     catalog.get(index)
+}
+
+fn default_record(catalog: &[FontEntry]) -> Option<usize> {
+    let find = |face: &[u8]| catalog.iter().position(|entry| entry.name == face);
+    find(b"\x82\x6c\x82\x72 \x83\x53\x83\x56\x83\x62\x83\x4e").or_else(|| {
+        [
+            &b"\x95\x57\x8f\x80\x83\x53\x83\x56\x83\x62\x83\x4e"[..], // 標準ゴシック
+            b"\x82\x6c\x82\x72 \x82\x6f\x83\x53\x83\x56\x83\x62\x83\x4e", // ＭＳ Ｐゴシック
+            b"\x82\x6c\x82\x72 \x96\xbe\x92\xa9",                     // ＭＳ 明朝
+            b"\x95\x57\x8f\x80\x96\xbe\x92\xa9",                      // 標準明朝
+        ]
+        .into_iter()
+        .rev()
+        .find_map(find)
+    })
 }
 
 fn matching_pitch(catalog: &[FontEntry], face: &str, default: i8) -> i8 {
@@ -652,6 +668,73 @@ mod tests {
         let used = fonts.command(&change).unwrap();
         assert!(used.contains(&b"SY".as_slice()) && !used.contains(&b"SX".as_slice()));
         assert_eq!(fonts.banks[0].size, (20, 31));
+    }
+
+    fn record(name: &[u8], pitch: i8) -> FontEntry {
+        FontEntry {
+            name: name.to_vec(),
+            language: 1,
+            pitch,
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn default_font_is_ms_gothic_when_the_records_use_another_code_page() {
+        let system = vec![record(b"System", 1), record(b"MS Gothic", 0)];
+        let mut fonts = FontState::new(BTreeMap::new());
+        fonts.fonts = Fonts::windows().with_catalog(system);
+        for version in [247, 290, 481, 500, 555] {
+            fonts.script_version(version);
+            let raster = fonts.raster_version(false);
+            // FONTINFO still names the record the native search selects.
+            let name = fonts.query(&command(b"FONTINFO", &[(b"NAME", 1)])).unwrap();
+            assert!(matches!(name, VisualResult::Text(name) if name == b"System"));
+            assert_eq!(
+                fonts.face(raster, 0).unwrap(),
+                ("MS Gothic".to_owned(), 0),
+                "{version}"
+            );
+            // A record the script selects itself is kept.
+            fonts.banks[0].index = Some(0);
+            fonts.banks[0].resolved = None;
+            assert_eq!(
+                fonts.face(raster, 0).unwrap(),
+                ("System".to_owned(), 1),
+                "{version}"
+            );
+        }
+    }
+
+    #[test]
+    fn default_font_prefers_ms_gothic_then_the_last_native_candidate() {
+        // CP932 for ＭＳ ゴシック, ＭＳ Ｐゴシック and ＭＳ 明朝.
+        let gothic = [
+            0x82, 0x6c, 0x82, 0x72, 0x20, 0x83, 0x53, 0x83, 0x56, 0x83, 0x62, 0x83, 0x4e,
+        ];
+        let p_gothic = [
+            0x82, 0x6c, 0x82, 0x72, 0x20, 0x82, 0x6f, 0x83, 0x53, 0x83, 0x56, 0x83, 0x62, 0x83,
+            0x4e,
+        ];
+        let mincho = [0x82, 0x6c, 0x82, 0x72, 0x20, 0x96, 0xbe, 0x92, 0xa9];
+        let bank = Bank::new(481);
+        let find = |names: &[&[u8]]| {
+            let catalog: Vec<_> = names.iter().map(|name| record(name, 1)).collect();
+            selected_entry(&catalog, &bank).map(|entry| entry.name.clone())
+        };
+        let found = find(&[b"System", &p_gothic, &mincho, &gothic]);
+        assert_eq!(found.as_deref(), Some(&gothic[..]));
+        for names in [
+            [&b"System"[..], &p_gothic, &mincho],
+            [b"System", &mincho, &p_gothic],
+        ] {
+            assert_eq!(find(&names).as_deref(), Some(&mincho[..]));
+        }
+        assert_eq!(
+            find(&[b"System", b"Arial"]).as_deref(),
+            Some(&b"System"[..])
+        );
+        assert_eq!(find(&[]), None);
     }
 
     #[test]

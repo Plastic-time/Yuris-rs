@@ -9,7 +9,7 @@ use yuris_host::decode;
 use super::super::{SAMPLES, find_game, game_dir, run};
 
 const MS_GOTHIC: &str = "font resolved \"ＭＳ ゴシック\" -> \"ＭＳ ゴシック\" (installed)";
-const SYSTEM: &str = "font resolved \"System\" -> \"System\" (installed)";
+const DEFAULT: &str = "font resolved \"MS Gothic\" -> \"MS Gothic\" (installed)";
 const EROGE_GDI: &str = "font resolved \"HG丸ｺﾞｼｯｸM-PRO\" -> \"MS PGothic\" (GDI)";
 
 struct FrameExpectations {
@@ -51,19 +51,19 @@ const EXPECTED: [FrameExpectations; 8] = [
         size: (1152, 720),
         hashes: [
             "a9f48dfea41b40d2f46760e317b359656fa4f3ed7e51fb1191f1ed080667df0e",
-            "e76fe0e4e1b28c85fb42b894903379a9cb8d9ff9852adc586db802d3d5bdcaf9",
+            "f921114edcb3c99496a2072d775dd36e5e4cb65422d71bd6c0283be4672927b9",
         ],
         choices: &[],
-        faces: [&[], &[SYSTEM, MS_GOTHIC]],
+        faces: [&[], &[DEFAULT, MS_GOTHIC]],
     },
     FrameExpectations {
         size: (1728, 1080),
         hashes: [
             "f1a05cc8684d419f802e8172d2c398b67db05fca5528ab39d4e72754afadf8fa",
-            "7aece573cf6f3cb65bd7b812859b0387fb1ce423ca9561ea0a9748516e6320fd",
+            "817dd7a0dc997fd159c3c7e6efd26caea97914af8bd30824569db765b73d60d5",
         ],
         choices: &[],
-        faces: [&[], &[SYSTEM, MS_GOTHIC]],
+        faces: [&[], &[DEFAULT, MS_GOTHIC]],
     },
     FrameExpectations {
         size: (1280, 720),
@@ -300,10 +300,10 @@ fn erewhon_title_and_first_line_match_their_rgba_hashes() {
         size: (1152, 720),
         hashes: [
             "6975b950e8523975ef721ee6a9725f82f3a25ea8cd4b33ffb91d94047ceb3eb0",
-            "57cfaea2f3f94f90e5bf61d24b1d0801c7d4432d82a4fe9820415592d17b3d1a",
+            "a81d9a151e2b82ce59fa9e2b4cff2b3ff373fdd20c8b4ec4e24fd61279fb5f17",
         ],
         choices: &[],
-        faces: [&[], &[SYSTEM, MS_GOTHIC]],
+        faces: [&[], &[DEFAULT, MS_GOTHIC]],
     };
     verify_frames(&find_game(&root, "bn.ypf"), &expected);
 }
