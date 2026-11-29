@@ -101,6 +101,11 @@ pub fn decode_asset(bytes: &[u8], version: u32) -> io::Result<Bitmap> {
     if format == ImageFormat::Png {
         return crate::png::decode(bytes, image_limits(), version);
     }
+    if format == ImageFormat::Bmp
+        && let Some(bitmap) = decode_bitmap_info(bytes)?
+    {
+        return Ok(bitmap);
+    }
     decode_pixels(bytes, format, Some(version)).map(Bitmap::from)
 }
 
@@ -143,6 +148,62 @@ pub(crate) fn checked_image(decoder: impl ImageDecoder) -> io::Result<DynamicIma
         ));
     }
     DynamicImage::from_decoder(decoder).map_err(io::Error::other)
+}
+
+fn decode_bitmap_info(bytes: &[u8]) -> io::Result<Option<Bitmap>> {
+    let Some(header) = bytes.get(..54) else {
+        return Ok(None);
+    };
+    let info_bytes = u32::from_le_bytes(header[14..18].try_into().unwrap()) as usize;
+    if info_bytes < 40 {
+        return Ok(None);
+    }
+    let width = i32::from_le_bytes(header[18..22].try_into().unwrap());
+    let height = i32::from_le_bytes(header[22..26].try_into().unwrap());
+    let (width, height) = dimensions(width.into(), height.into())?;
+    let depth = u16::from_le_bytes(header[28..30].try_into().unwrap());
+    match depth {
+        1 | 4 | 8 | 24 => return Ok(None),
+        32 => {}
+        _ => {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("game BMP has no {depth}-bit pixel reader"),
+            ));
+        }
+    }
+    let offset = u32::from_le_bytes(header[10..14].try_into().unwrap()) as usize;
+    let planes = u16::from_le_bytes(header[26..28].try_into().unwrap());
+    let compression = u32::from_le_bytes(header[30..34].try_into().unwrap());
+    if offset < 14 + info_bytes || planes != 1 || !matches!(compression, 0 | 3 | 6) {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid 32-bit BMP header",
+        ));
+    }
+    let row_bytes = width as usize * 4;
+    let source = bytes
+        .get(offset..)
+        .and_then(|data| data.get(..height as usize * row_bytes))
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "truncated 32-bit BMP rows"))?;
+    let mut pixels = surface(width.into(), height.into(), [0; 4])?;
+    // The game reads positive-height rows as BGRA, including the fourth byte
+    // in BI_RGB and in files that provide separate bitfield masks.
+    for (source, target) in source
+        .chunks_exact(row_bytes)
+        .rev()
+        .zip(pixels.as_mut().chunks_exact_mut(row_bytes))
+    {
+        for (&[blue, green, red, alpha], pixel) in source
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .zip(target.as_chunks_mut::<4>().0)
+        {
+            *pixel = [red, green, blue, alpha];
+        }
+    }
+    Ok(Some(Bitmap::with_native_alpha(pixels, true)))
 }
 
 pub fn surface(width: i64, height: i64, color: [u8; 4]) -> io::Result<Pixels> {
@@ -265,5 +326,28 @@ mod tests {
         bmp[22..26].copy_from_slice(&4096i32.to_le_bytes());
         let error = decode(&bmp).unwrap_err();
         assert!(error.to_string().contains("64 MiB RGBA"), "{error}");
+    }
+
+    #[test]
+    fn game_bmp_reads_the_fourth_byte_of_unmasked_32_bit_rows() {
+        let mut bmp = [0; 62];
+        bmp[0..2].copy_from_slice(b"BM");
+        bmp[2..6].copy_from_slice(&62u32.to_le_bytes());
+        bmp[10..14].copy_from_slice(&54u32.to_le_bytes());
+        bmp[14..18].copy_from_slice(&40u32.to_le_bytes());
+        bmp[18..22].copy_from_slice(&1u32.to_le_bytes());
+        bmp[22..26].copy_from_slice(&2u32.to_le_bytes());
+        bmp[26..28].copy_from_slice(&1u16.to_le_bytes());
+        bmp[28..30].copy_from_slice(&32u16.to_le_bytes());
+        bmp[54..].copy_from_slice(&[20, 30, 40, 0, 5, 15, 25, 128]);
+        for version in [247, 290, 481, 500, 555] {
+            let bitmap = decode_asset(&bmp, version).unwrap();
+            assert_eq!(bitmap.pixel((0, 0)), Some([25, 15, 5, 128]));
+            assert_eq!(bitmap.pixel((0, 1)), Some([40, 30, 20, 0]));
+            assert!(bitmap.has_alpha());
+            assert!(decode_asset(&bmp[..61], version).is_err());
+        }
+        bmp[22..26].copy_from_slice(&(-2i32).to_le_bytes());
+        assert!(decode_asset(&bmp, 555).is_err());
     }
 }

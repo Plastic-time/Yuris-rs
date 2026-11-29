@@ -32,6 +32,8 @@
 
 **Checked.** The host matched 68 synthetic PNG fixtures on 12 PE or DLL targets. The euphoria title draws `title/back` under the disabled `BTN.EXTRA` image at `(645,395)` with Normal mode and opacity 256. Both files have gAMA 45000. The background is RGB and stays unchanged. The button is RGBA and its color channels go through the table. This accounts for all 143 differing title pixels.
 
+**Observed and checked.** The software BMP reader takes the fourth byte of positive-height 32-bit rows as alpha, including for BI_RGB (Four-leaf `0x4178de`, Erewhon `0x40df10`, Drapri `0x41a969`). It reads BGRA bytes without applying alternate channel masks. Six supported fixtures per build matched in ten builds. The game loader rejects negative heights. Four-leaf and Eroge can pass them to native allocation. Their Rust path has the same bounds as the later versions. A 16-bit asset reaches no native pixel loop and can return uninitialized bytes. The game asset decoder reports an error for that depth.
+
 ## Layers and composition
 
 | Evidence | Behavior |
