@@ -313,6 +313,17 @@ boundary itself sets TIME to RESTART unchanged. **Derived.** The virtual cursor
 keeps its fractional source frames across these boundaries. A real seek
 starts a new physical position and clears that fraction.
 
+**Observed.** The decoder counts the bytes since the start of the source, with
+padding before a negative START. A seek sets the count to
+`trunc0(time * byte_rate / 1000)` and reads from the last whole frame at or
+before it. Each read takes 4096 bytes, or the whole frames before
+`trunc0(END * byte_rate / 1000)` when the count is within 4096 bytes of it. A
+pass that starts off a frame therefore ends up to one frame early (555
+`0x41e547..0x41e56b`). Vorbis treats fewer than 32 bytes as the end. It seeks
+with `ov_time_seek(time / 1000.0)`, which multiplies by the rate again and
+truncates (247 `0x40fa38`, 290 `0x40f3d6`, 481 `0x424476`, 500 `0x419212`,
+555 `0x41e2c2`); 350 ms at 44100 Hz is frame 15434.
+
 **Observed (247, 290, 481, 500, 555).** The frequency request is
 `rate + trunc0(wrap_i32((pitch - 256) * trunc0(rate / 2)) / 256)`,
 with a wrapping i32 addition. The helper substitutes 256 for a pitch outside

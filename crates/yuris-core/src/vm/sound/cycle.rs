@@ -157,6 +157,7 @@ fn repeats(node: &Node, snapshot: &Node, now: i64, exact: bool) -> bool {
     let same = plain(&node) && plain(snapshot);
     node.seam = snapshot.seam;
     node.decoder_position = snapshot.decoder_position;
+    node.decoder_time = snapshot.decoder_time;
     node.decoder_loops = snapshot.decoder_loops;
     node.silence_bytes = snapshot.silence_bytes;
     node.pcm = snapshot.pcm.clone();

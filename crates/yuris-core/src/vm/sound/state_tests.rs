@@ -185,6 +185,67 @@ fn a_loop_seeks_like_a_start_and_resets_restart_only_from_481() {
 }
 
 #[test]
+fn a_pass_ends_where_the_unaligned_time_reaches_end() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut node = wave(5000);
+        node.file.sample_rate = 11025;
+        node.file.total_ms = 453;
+        node.end = 453;
+        // 140 ms are byte 3087 and END is byte 9988. The decoder starts at
+        // byte 3086, and its last read has 2804 of the remaining 2805 bytes.
+        node.seek(140);
+        assert_eq!(node.position, 3087);
+        node.prefill(version).unwrap();
+        assert_eq!(node.pcm.source_at(0), Some(Some(3086)));
+        assert_eq!(node.pcm.source_at(6899), Some(Some(9985)));
+        assert_eq!(node.pcm.source_at(6900), Some(Some(0)));
+    }
+}
+
+#[test]
+fn a_loop_that_cannot_read_anything_is_a_fault() {
+    for version in [247, 290, 481, 500, 555] {
+        // Vorbis passes below 32 bytes and passes below one frame are empty.
+        for (file_type, rate, end, fails) in [
+            (1, 1000, 15, true),
+            (1, 1000, 16, false),
+            (2, 1000, 1, false),
+            (2, 900, 1, true),
+            (2, 1000, 0, true),
+        ] {
+            let mut node = wave(500);
+            node.file.file_type = file_type;
+            node.file.sample_rate = rate;
+            node.end = end;
+            node.seek(0);
+            assert_eq!(
+                matches!(
+                    node.prefill(version),
+                    Err(Fault::Invalid("sound loop has no PCM frames"))
+                ),
+                fails,
+                "{version}/{file_type}/{rate}/{end}"
+            );
+        }
+    }
+}
+
+#[test]
+fn vorbis_seeks_by_floating_point_seconds() {
+    for (start, frame) in [(43, 429), (44, 440), (141, 1409), (142, 1419)] {
+        let mut node = wave(50000);
+        node.file.sample_rate = 10000;
+        node.file.total_ms = 5000;
+        node.seek(start);
+        assert_eq!(node.decoder_position, 20 * i64::from(start));
+        node.file.file_type = 1;
+        node.seek(start);
+        assert_eq!(node.position, 20 * i64::from(start));
+        assert_eq!(node.decoder_position, 2 * frame, "{start}");
+    }
+}
+
+#[test]
 fn an_own_pause_stops_refills() {
     for version in [290, 481, 500, 555] {
         for paused in [false, true] {

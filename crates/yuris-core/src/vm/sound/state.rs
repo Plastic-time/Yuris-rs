@@ -59,6 +59,8 @@ struct Node {
     position_tick: i64,
     seam: Option<(i32, i32)>,
     decoder_position: i64,
+    // The bytes since the start of the source, which END is compared with.
+    decoder_time: i64,
     silence_bytes: i64,
     // The buffer's play cursor, and the one that the worker counted last.
     ring_position: i64,
@@ -109,6 +111,7 @@ impl Node {
             position_tick: 0,
             seam: None,
             decoder_position: 0,
+            decoder_time: 0,
             silence_bytes: 0,
             ring_position: 0,
             counted_position: 0,
@@ -178,7 +181,14 @@ impl Node {
         let position = i64::from(requested).wrapping_mul(self.byte_rate()) / 1000;
         let align = self.block_align();
         let source_frame = if align == 0 { 0 } else { position / align };
-        self.decoder_position = source_frame.max(0).wrapping_mul(align);
+        // ov_time_seek takes seconds.
+        let decoder_frame = if self.file.file_type == 1 {
+            (f64::from(requested) / 1000.0 * f64::from(self.file.sample_rate)) as i64
+        } else {
+            source_frame
+        };
+        self.decoder_position = decoder_frame.max(0).wrapping_mul(align);
+        self.decoder_time = position;
         self.silence_bytes = source_frame.min(0).wrapping_neg().wrapping_mul(align);
         position
     }
@@ -348,6 +358,24 @@ impl Node {
         Ok(positioned)
     }
 
+    /// The length of the next read from the source.
+    fn read_length(&self, align: i64) -> i64 {
+        let end = i64::from(self.end).wrapping_mul(self.byte_rate()) / 1000;
+        let requested = if self.decoder_time + 4096 < end {
+            4096
+        } else {
+            let remaining = end - self.decoder_time;
+            remaining - remaining % align
+        };
+        // END can move before the decoder. The original then copies a
+        // negative length, which writes outside its buffer.
+        if requested < 0 || self.file.file_type == 1 && requested < 32 {
+            0
+        } else {
+            requested
+        }
+    }
+
     fn prefill(&mut self, version: u32) -> Result<(), Fault> {
         self.fill_half(version, 0)
     }
@@ -363,23 +391,15 @@ impl Node {
             if self.silence_bytes > 0 {
                 let length = self.silence_bytes.min(remaining);
                 self.silence_bytes -= length;
+                self.decoder_time += length;
                 self.pcm.push(None, length)?;
                 continue;
             }
-            let end = i64::from(self.end).wrapping_mul(self.byte_rate()) / 1000;
-            let end = end - end % align;
-            let requested = (end - self.decoder_position).min(4096);
-            let requested = requested - requested % align;
-            // END can move before the decoder. The original then copies a
-            // negative length, which writes outside its buffer.
-            let length = if requested < 0 || self.file.file_type == 1 && requested < 32 {
-                0
-            } else {
-                requested
-            };
+            let length = self.read_length(align);
             if length > 0 {
                 self.pcm.push(Some(self.decoder_position), length)?;
                 self.decoder_position += length;
+                self.decoder_time += length;
                 continue;
             }
             if self.decoder_loops != 0 && self.decoder_loops < 2 {
@@ -394,7 +414,7 @@ impl Node {
                 self.restart = 0;
             }
             self.seek_decoder(self.restart);
-            if end <= self.decoder_position && self.silence_bytes == 0 {
+            if self.silence_bytes == 0 && self.read_length(align) == 0 {
                 return Err(Fault::Invalid("sound loop has no PCM frames"));
             }
         }
