@@ -74,25 +74,38 @@ impl<'a> Scheduler<'a> {
             .any(|c| c.task.enabled && c.task.active)
     }
 
-    pub(super) fn has_text_wait(&self) -> bool {
-        self.contexts
-            .iter()
-            .any(|c| c.task.enabled && c.task.active && c.task.text_wait)
+    /// When the virtual clock next visits a task that waits for text, unless
+    /// another task runs earlier. A task that is due has been visited already
+    /// and is visited again in the next frame.
+    pub(super) fn text_visit(&self, clock: i64, frame: i64) -> Option<i64> {
+        let runnable = |waiting| {
+            self.contexts
+                .iter()
+                .filter(move |c| c.task.enabled && c.task.active && c.task.text_wait == waiting)
+                .map(|c| c.wake.millis)
+        };
+        let visit = runnable(true)
+            .map(|wake| {
+                if wake > clock {
+                    wake
+                } else {
+                    clock.saturating_add(frame)
+                }
+            })
+            .min()?;
+        runnable(false).all(|wake| visit <= wake).then_some(visit)
     }
 
     pub(super) fn text_wait_due(&self, now: Wake) -> bool {
-        self.contexts.iter().any(|c| {
-            c.task.enabled
-                && c.task.active
-                && c.task.text_wait
-                && c.wake.frame <= now.frame
-                && c.wake.millis <= now.millis
-        })
+        self.contexts.iter().any(|c| c.text_wait_due(now))
     }
 
-    pub(super) fn release_text(&mut self) {
+    /// The text is complete. Only the tasks this frame visits continue.
+    pub(super) fn release_text(&mut self, now: Wake) {
         for context in &mut self.contexts {
-            context.task.text_wait = false;
+            if context.text_wait_due(now) {
+                context.task.text_wait = false;
+            }
         }
     }
 
@@ -145,6 +158,14 @@ impl Task {
 }
 
 impl<'a> Context<'a> {
+    fn text_wait_due(&self, now: Wake) -> bool {
+        self.task.enabled
+            && self.task.active
+            && self.task.text_wait
+            && self.wake.frame <= now.frame
+            && self.wake.millis <= now.millis
+    }
+
     pub(super) fn fresh(task: Task, pc: Pc, arguments: Parameters<'a>, wake: Wake) -> Self {
         Self {
             task,
@@ -297,7 +318,6 @@ mod tests {
                 millis: 49
             }));
             let expected = enabled && active && waiting;
-            assert_eq!(scheduler.has_text_wait(), expected);
             assert_eq!(
                 scheduler.text_wait_due(Wake {
                     frame: 4,
@@ -334,9 +354,19 @@ mod tests {
         assert_eq!(scheduler.next(ready).unwrap().task.name.get(), b"worker");
         assert!(scheduler.next(ready).is_none());
         assert!(scheduler.next(None).is_none());
-        assert!(scheduler.has_text_wait());
-        scheduler.release_text();
-        assert!(!scheduler.has_text_wait());
+        for early in [(3, 50), (4, 49)] {
+            scheduler.release_text(Wake {
+                frame: early.0,
+                millis: early.1,
+            });
+            assert!(scheduler.get(b"first").unwrap().task.text_wait);
+        }
+        let mut paused = text_wait_context(b"paused", 0, true);
+        paused.task.active = false;
+        scheduler.start(paused).unwrap();
+        scheduler.release_text(ready.unwrap());
+        assert!(scheduler.get(b"paused").unwrap().task.text_wait);
+        scheduler.remove(b"paused");
         assert!(!scheduler.get(b"first").unwrap().task.text_wait);
         assert!(!scheduler.get(b"second").unwrap().task.text_wait);
         assert!(

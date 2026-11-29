@@ -1089,3 +1089,39 @@ fn a_label_for_an_existing_task_is_an_error_in_the_older_engines() {
         }
     }
 }
+
+#[test]
+fn a_text_wait_ends_before_a_later_timer_of_another_task() {
+    for wait in ["RETURNCODE", "WAIT"] {
+        let mut vm = Fixture::default();
+        vm.task("o", Some("other"), false, &[]);
+        vm.emit("WAIT", &[("FRAME", integer(3))]);
+        vm.emit("_", &[("", cell(b'@', 1, 1))]);
+        if wait == "WAIT" {
+            vm.emit("WAIT", &[("FRAME", integer(1))]);
+        } else {
+            vm.return_code(7, 8);
+        }
+        vm.emit("_", &[("", cell(b'@', 1, 1))]);
+        vm.emit("END", &[]);
+        vm.label("other");
+        vm.emit("WAIT", &[("TIME", integer(5000))]);
+        vm.emit("_", &[("", string("other ran"))]);
+        assert_eq!(vm.run(false).0, "750\n1000\n", "{wait}");
+    }
+}
+
+#[test]
+fn another_task_runs_first_when_its_timer_is_earlier_than_the_text_wait() {
+    let mut vm = Fixture::default();
+    vm.task("o", Some("other"), false, &[]);
+    vm.emit("WAIT", &[("FRAME", integer(1))]);
+    vm.return_code(7, 8);
+    vm.emit("_", &[("", cell(b'@', 1, 1))]);
+    vm.emit("END", &[]);
+    vm.label("other");
+    vm.emit("WAIT", &[("TIME", integer(499))]);
+    vm.emit("_", &[("", cell(b'@', 1, 1))]);
+    vm.emit("WAIT", &[("TIME", integer(5000))]);
+    assert_eq!(vm.run(false).0, "499\n500\n");
+}

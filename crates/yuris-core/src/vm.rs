@@ -2117,8 +2117,7 @@ impl<'a> State<'a> {
             self.text_stop = Some(Stop::ClickWait);
         }
         if step == 0 {
-            self.scheduler.release_text();
-            self.current.text_wait = false;
+            self.scheduler.release_text(self.now());
         }
         Ok(())
     }
@@ -2224,19 +2223,21 @@ impl<'a> State<'a> {
             if self.text_stop.is_some() {
                 return Ok(None);
             }
+            if self.live.is_none()
+                && let Some(visit) = self.scheduler.text_visit(self.clock_ms, FRAME_MS)
+            {
+                if host.headless_frame(self.clock_ms).map_err(Fault::Host)? {
+                    self.text_stop = Some(Stop::Frame);
+                    return Ok(None);
+                }
+                self.clock_ms = visit;
+                continue;
+            }
             let ready = self.live.as_ref().map(|_| self.now());
             if let Some(next) = self.scheduler.next(ready) {
                 break next;
             }
             let Some(live) = &mut self.live else {
-                if self.scheduler.has_text_wait() {
-                    if host.headless_frame(self.clock_ms).map_err(Fault::Host)? {
-                        self.text_stop = Some(Stop::Frame);
-                        return Ok(None);
-                    }
-                    self.clock_ms = self.clock_ms.saturating_add(FRAME_MS);
-                    continue;
-                }
                 return Ok(None);
             };
             if !self.scheduler.has_active() {
