@@ -611,13 +611,17 @@ mod tests {
             color: [9, 8, 7],
             ..TextStyle::default()
         };
-        let mask = mono(&[(0, 0, 0x7f)]);
+        let [left, right] = [0x7f, 0xdf].map(|ink| mono(&[(0, 0, ink)]));
         // Without composition a stamp also writes black around its ink, so
         // the listed ink is what the later stamps leave.
-        for (version, set, ink) in [
-            (TextVersion::V555Cross, 1, &[(4, 5), (5, 4)][..]),
-            (TextVersion::V555Nine, 1, &[(4, 4), (4, 5), (4, 6)]),
-            (TextVersion::V555Cross, 11, &[(5, 6), (6, 5), (6, 6)]),
+        let cross = TextVersion::V555Cross;
+        let square = TextVersion::V555Nine;
+        for (version, set, mask, ink) in [
+            (cross, 1, &left, &[(4, 5), (5, 4)][..]),
+            (cross, 1, &right, &[(6, 5), (7, 4), (7, 5), (7, 6), (8, 5)]),
+            (square, 1, &left, &[(4, 4), (4, 5), (4, 6)]),
+            (cross, 11, &left, &[(5, 6), (6, 5), (6, 6)]),
+            (cross, 11, &right, &[(8, 5), (8, 6)]),
         ] {
             let mut pixels = surface(12, 12, [0; 4]).unwrap();
             GlyphPaint {
@@ -626,14 +630,14 @@ mod tests {
                 set,
                 pitch: 0,
             }
-            .stamp(&mut pixels, &mask, (5, 5));
-            let mut left: Vec<_> = pixels
+            .stamp(&mut pixels, mask, (5, 5));
+            let mut remaining: Vec<_> = pixels
                 .enumerate_pixels()
                 .filter(|pixel| pixel.2.0 == [9, 8, 7, 255])
                 .map(|(x, y, _)| (x, y))
                 .collect();
-            left.sort_unstable();
-            assert_eq!(left, ink, "{version:?} {set}");
+            remaining.sort_unstable();
+            assert_eq!(remaining, ink, "{version:?} {set}");
         }
     }
 
