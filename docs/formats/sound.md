@@ -277,6 +277,14 @@ not make every shortened audio packet invalid. Header/setup truncation,
 container inconsistency and invalid framed indices return errors.
 [Vorbis I specification](https://xiph.org/vorbis/doc/Vorbis_I_spec.html).
 
+**Observed (555).** Seekable open `0x485e17`, stream-length discovery
+`0x486371` and read `0x48761e` accept a complete physical EOF without an
+EOS-marked page. The last completed page must still provide a usable
+granule. Physical EOF reaches the reader's normal zero-length return at
+`0x487678`. **Derived.** The host accepts that form without inventing
+missing PCM. Truncated pages, incomplete continued packets, bad CRC and
+discontinuous page sequences remain errors.
+
 ## Text and voice metadata
 
 **Observed.** The sampled TEXT tables contain no native voice-binding or

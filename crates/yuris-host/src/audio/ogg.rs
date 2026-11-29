@@ -146,7 +146,9 @@ fn packets_with_budget(bytes: &[u8], mut budget: usize) -> Result<Vec<Vec<Packet
         }
         cursor = end;
     }
-    if serial.is_some() || continued || streams.is_empty() {
+    // The engine also reads a clean physical EOF without an EOS-marked page.
+    // All page boundaries and the final packet must still be complete.
+    if continued || streams.is_empty() {
         return Err("unterminated Ogg logical stream".into());
     }
     Ok(streams)
@@ -244,7 +246,7 @@ mod tests {
         let mut bytes = page(13, 0, 2, u64::MAX, &[255], &body);
         bytes.extend_from_slice(&page(13, 1, 4, 1, &[0], &[]));
         assert!(packets(&bytes).is_err()); // The continuation flag is missing.
-        assert!(packets(&first).is_err()); // No end-of-stream page.
+        assert!(decode(&first).is_err()); // The Vorbis headers are incomplete.
         let mut duplicate = page(13, 0, 6, 0, &[1], &[7]);
         duplicate.extend_from_slice(&page(13, 0, 6, 0, &[1], &[9]));
         assert!(packets(&duplicate).is_err());

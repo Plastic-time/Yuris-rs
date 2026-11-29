@@ -394,14 +394,10 @@ fn timeline(headers: &Headers, packets: &[Packet<'_>]) -> Result<Timeline, Strin
             }
         }
     }
+    // A complete physical EOF may omit EOS. Its last completed packet still
+    // needs a granule; the span checks below never invent missing PCM.
     let granule = final_granule
-        .or_else(|| {
-            if previous.is_none() {
-                packets.last().and_then(|packet| packet.granule)
-            } else {
-                None
-            }
-        })
+        .or_else(|| packets.last().and_then(|packet| packet.granule))
         .ok_or("Vorbis stream has no final granule position")?;
     let offset = offset.unwrap_or(0);
     let skip = u64::try_from((-offset).max(0)).map_err(|_| "Vorbis starting offset overflow")?;

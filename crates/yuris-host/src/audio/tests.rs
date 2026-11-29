@@ -388,6 +388,26 @@ fn vorbis_continued_setup_short_long_overlap_and_final_granule() {
 }
 
 #[test]
+fn vorbis_complete_physical_eof_without_eos_keeps_all_completed_frames() {
+    let mut bytes = silent_ogg(13, 2, 32003);
+    bytes.truncate(bytes.len() - 33);
+    bytes.extend_from_slice(&page(13, 3, 0, 48, &[1, 1], &[0, 2]));
+    bytes.extend_from_slice(&page(13, 4, 0, 96, &[1], &[0]));
+    let infos = probe_audio(&bytes).unwrap();
+    assert_eq!(infos.len(), 1);
+    assert_eq!(infos[0].frames, 96);
+    let audio = decode_audio(&bytes).unwrap();
+    assert_eq!(audio.streams.len(), 1);
+    assert_eq!(audio.streams[0].frames(), 96);
+    assert_eq!(audio.streams[0].samples, vec![0; 192]);
+
+    assert!(decode_audio(&bytes[..bytes.len() - 1]).is_err());
+    bytes.extend_from_slice(&page(13, 5, 0, u64::MAX, &[255], &[0; 255]));
+    assert!(decode_audio(&bytes).is_err());
+    assert!(probe_audio(&bytes).is_err());
+}
+
+#[test]
 fn valid_compact_silence_packets_are_not_rejected_by_descriptor_expansion() {
     let mut bytes = silent_ogg(13, 2, 32003);
     bytes.truncate(bytes.len() - 33);
