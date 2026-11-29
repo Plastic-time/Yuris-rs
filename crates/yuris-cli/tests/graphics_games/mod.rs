@@ -3,7 +3,7 @@ use std::io::{self, Read};
 use std::path::Path;
 
 use yuris_core::ypf::Archive;
-use yuris_host::{MAX_FILE_BYTES, decode, image_extension};
+use yuris_host::{MAX_FILE_BYTES, decode_asset, image_extension};
 
 use super::{SAMPLES, find_game, game_dir};
 
@@ -12,14 +12,15 @@ mod frames;
 
 const EXPECTED_IMAGES: [usize; 8] = [388, 5598, 5376, 5554, 3859, 9159, 11515, 10541];
 
-fn count_images(root: &Path) -> (usize, Vec<String>) {
+fn count_images(root: &Path, version: u32) -> (usize, Vec<String>) {
     let mut decoded = 0;
     let mut failed = Vec::new();
-    let mut check =
-        |data: io::Result<Vec<u8>>, path: String| match data.and_then(|data| decode(&data)) {
-            Ok(_) => decoded += 1,
-            Err(error) => failed.push(format!("{path}: {error}")),
-        };
+    let mut check = |data: io::Result<Vec<u8>>, path: String| match data
+        .and_then(|data| decode_asset(&data, version))
+    {
+        Ok(_) => decoded += 1,
+        Err(error) => failed.push(format!("{path}: {error}")),
+    };
     let mut pending = vec![root.to_owned()];
     while let Some(dir) = pending.pop() {
         for entry in fs::read_dir(dir).unwrap() {
@@ -77,8 +78,8 @@ fn read_image(file: File) -> io::Result<Vec<u8>> {
     Ok(data)
 }
 
-fn assert_images(path: &Path, expected: usize) {
-    let (decoded, failed) = count_images(path);
+fn assert_images(path: &Path, version: u32, expected: usize) {
+    let (decoded, failed) = count_images(path, version);
     eprintln!(
         "{}: {decoded} decoded, {} failed",
         path.display(),
@@ -101,6 +102,7 @@ fn sample_images_decode() {
     for (sample, expected) in SAMPLES.iter().zip(EXPECTED_IMAGES) {
         assert_images(
             &find_game(&root.join(sample.directory), sample.name),
+            sample.version,
             expected,
         );
     }
@@ -111,5 +113,5 @@ fn erewhon_images_decode() {
     let Some(root) = game_dir(None) else {
         return;
     };
-    assert_images(&find_game(&root, "bn.ypf"), 4488);
+    assert_images(&find_game(&root, "bn.ypf"), 481, 4488);
 }
