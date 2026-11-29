@@ -373,9 +373,11 @@ fn timeline(headers: &Headers, packets: &[Packet<'_>]) -> Result<Timeline, Strin
                 if first_span == 0 {
                     first_span = span;
                 }
-                raw_frames = raw_frames
-                    .checked_add(span)
-                    .ok_or("Vorbis PCM length overflow")?;
+                // Decoding time follows the packets, not the trimmed length.
+                raw_frames += span;
+                if raw_frames * headers.identification.channels as u64 > MAX_PCM_SAMPLES as u64 {
+                    return Err("decoded Vorbis exceeds the PCM sample limit".into());
+                }
             }
             previous = Some(frame.n);
             if let Some(granule) = packet.granule {
@@ -471,6 +473,9 @@ pub(super) fn decode(packets: &[Packet<'_>], sample_limit: usize) -> Result<Pcm,
             }
         }
         previous = Some(block);
+        if samples.len() == count {
+            break;
+        }
     }
     if samples.len() != count {
         return Err("Vorbis output length does not match granule position".into());
@@ -623,6 +628,20 @@ mod tests {
         let truncated = timeline(&headers, &timeline_packets(48, 89)).unwrap();
         assert_eq!((truncated.skip, truncated.frames), (0, 89));
         assert!(timeline(&headers, &timeline_packets(48, 97)).is_err());
+        // Trimming to one frame does not make the packets cheaper to decode.
+        let mut trimmed = timeline_packets(48, 1);
+        let long = (0..MAX_PCM_SAMPLES / 2 / 64).map(|_| Packet {
+            data: Cow::Borrowed(&[2][..]),
+            granule: None,
+            eos: false,
+        });
+        trimmed.splice(5.., long);
+        trimmed.push(Packet {
+            data: Cow::Borrowed(&[0]),
+            granule: Some(1),
+            eos: true,
+        });
+        assert!(timeline(&headers, &trimmed).is_err());
         let mut inconsistent = timeline_packets(48, 91);
         inconsistent[5].eos = false;
         assert!(timeline(&headers, &inconsistent).is_err());

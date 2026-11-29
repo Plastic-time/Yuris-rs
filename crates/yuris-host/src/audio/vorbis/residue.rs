@@ -176,10 +176,8 @@ impl Residue {
         } else {
             let mut position = 0;
             while position < output.len() {
-                for value in book.vector(bits)? {
-                    if position < output.len() {
-                        output[position] += value;
-                    }
+                for (target, value) in output[position..].iter_mut().zip(book.vector(bits)?) {
+                    *target += value;
                     position += 1;
                 }
             }
@@ -253,6 +251,51 @@ mod tests {
                 }
             }
         }
+    }
+
+    #[test]
+    fn a_partition_takes_only_the_vector_values_it_can_hold() {
+        // A 65535-value vector fills a one-value partition. Walking all of it
+        // would take tens of seconds for this small packet.
+        let mut b = BitWriter::default();
+        b.put(0x564342, 24);
+        b.put(65535, 16);
+        b.put(2, 24);
+        b.put(0, 2);
+        b.put(0, 10);
+        b.put(1, 4);
+        b.put(0, 32);
+        b.put((788 << 21) | 1, 32);
+        b.put(4, 4);
+        b.put(0, 1);
+        b.put(3, 5);
+        let wide = Book::read(&mut Bits::new(&b.bytes), &mut 10000).unwrap();
+        let books = [book(2, false), wide];
+        let residue = Residue {
+            kind: 1,
+            begin: 0,
+            end: 8192,
+            partition: 1,
+            classifications: 1,
+            classbook: 0,
+            books: vec![[Some(1), None, None, None, None, None, None, None]],
+        };
+        // Each partition takes one class bit and one vector bit.
+        let packet = [0; 16384];
+        let channels: Vec<_> = (0..8).collect();
+        let started = std::time::Instant::now();
+        let mut output = vec![vec![0.0; 8192]; 8];
+        residue
+            .decode(
+                &mut Bits::new(&packet),
+                &books,
+                &channels,
+                &[false; 8],
+                &mut output,
+            )
+            .unwrap();
+        assert_eq!(output, vec![vec![3.0; 8192]; 8]);
+        assert!(started.elapsed().as_secs() < 5);
     }
 
     #[test]

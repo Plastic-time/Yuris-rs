@@ -96,13 +96,11 @@ impl Floor0 {
         let mut coefficients = Vec::with_capacity(self.order);
         let mut last = 0.0;
         while coefficients.len() < self.order {
-            let values = book.vector(bits)?;
+            let room = self.order - coefficients.len();
             let mut next_last = last;
-            for value in values {
+            for value in book.vector(bits)?.take(room) {
                 next_last = value + last;
-                if coefficients.len() < self.order {
-                    coefficients.push(next_last);
-                }
+                coefficients.push(next_last);
             }
             last = next_last;
         }
