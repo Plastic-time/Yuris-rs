@@ -1,15 +1,16 @@
-use std::collections::{BTreeMap, BTreeSet, HashMap};
+use std::collections::{BTreeMap, HashMap};
 use std::io;
 
 use encoding_rs::SHIFT_JIS;
 use yuris_core::vm::{Site, VisualCommand};
 use yuris_host::{
-    Bitmap, BitmapFade, Blend, Blur5, FontCharset, Fonts, Layer, Pixels, Rect, Scene, Stacking,
-    TextStyle, dimensions,
+    Bitmap, BitmapFade, Blend, Blur5, Layer, Pixels, Rect, Scene, Stacking,
+    dimensions,
 };
 
 use super::Assets;
 use crate::run::product::{self, BlurVariant};
+use crate::run::text_font::FontState;
 
 const CACHE_BYTES: usize = 48 * 1024 * 1024;
 const SCENE_BYTES: usize = 768 * 1024 * 1024;
@@ -20,16 +21,13 @@ pub(in crate::run) struct Graphics {
     /// Canvases of the other windows, by the layer set each one shows.
     pub secondary: BTreeMap<String, (i64, i64)>,
     root: String,
-    fonts: Fonts,
-    style: TextStyle,
+    pub fonts: FontState,
     pub stubs: BTreeMap<String, (Site, usize)>,
-    pub resolved_faces: BTreeSet<(String, String, &'static str)>,
-    substitutes: BTreeMap<String, String>,
     cache: HashMap<Vec<u8>, Option<Bitmap>>,
     cache_bytes: usize,
     pub version: u32,
     blur_variant: Option<Option<BlurVariant>>,
-    requested_face: String,
+    text_cross: Option<Option<bool>>,
 }
 
 impl Graphics {
@@ -40,16 +38,13 @@ impl Graphics {
             size,
             secondary: BTreeMap::new(),
             root: String::new(),
-            fonts: Fonts::windows(),
-            style: TextStyle::default(),
+            fonts: FontState::new(substitutes),
             cache: HashMap::new(),
             cache_bytes: 0,
             stubs: BTreeMap::new(),
-            resolved_faces: BTreeSet::new(),
-            substitutes,
             version: 0,
             blur_variant: None,
-            requested_face: String::new(),
+            text_cross: None,
         })
     }
 
@@ -59,6 +54,7 @@ impl Graphics {
 
     pub fn script_version(&mut self, version: u32) {
         self.version = version;
+        self.fonts.script_version(version);
         self.scene.byte_masks = version == 247;
         self.scene.stacking = if matches!(version, 247 | 290) {
             Stacking::NewestBelow
@@ -132,21 +128,7 @@ impl Graphics {
                 used = &[b"ID", b"NO", b"IDNO"];
             }
             b"CGACT" => return self.act(site, cmd, assets),
-            b"FONT" => {
-                self.font(cmd)?;
-                used = &[
-                    b"NAME",
-                    b"SIZE",
-                    b"SX",
-                    b"SY",
-                    b"COLOR",
-                    b"COLOR2",
-                    b"ANTIALIASING",
-                    b"BOLD",
-                    b"DRAWMODE",
-                    b"GRADATION",
-                ];
-            }
+            b"FONT" => used = self.fonts.command(cmd)?,
             b"WINDOW" => {
                 if int(cmd, b"NO").unwrap_or_default() != 0 {
                     self.stub(site, "WINDOW NO other than 0");
@@ -488,7 +470,13 @@ impl Graphics {
         let Some(op) = ops
             .iter()
             .copied()
-            .find(|op| int(cmd, op).is_some_and(|value| value != 0))
+            .find(|&op| {
+                if op == b"TEXT" {
+                    cmd.operand(op).is_some()
+                } else {
+                    int(cmd, op).is_some_and(|value| value != 0)
+                }
+            })
             .or_else(|| blur.map(|_| b"BLUR5".as_slice()))
         else {
             self.unused(
@@ -499,6 +487,9 @@ impl Graphics {
             return Ok(());
         };
         let mut used: Vec<&[u8]> = vec![op, b"ID", b"ID2", b"NO", b"NO2", b"IDNO", b"IDNO2"];
+        if op == b"TEXT" {
+            return self.draw_text(site, cmd, assets, src_id, src_number, used);
+        }
         let Some(source) = self.scene.get(src_id, src_number).cloned() else {
             self.stub(site, "CGACT absent source layer");
             return Ok(());
@@ -691,48 +682,6 @@ impl Graphics {
                 };
                 bitmap = bitmap.blur5(area, radius, kernel)?;
             }
-            b"TEXT" => {
-                used.extend([b"SETSTR".as_slice(), b"SET", b"X", b"Y"]);
-                let x = param(b"X");
-                let y = param(b"Y");
-                let text = raw(cmd, b"SETSTR")
-                    .map(decode_text)
-                    .transpose()?
-                    .unwrap_or_default();
-                if x < w && y < h && !text.is_empty() {
-                    if self.style.face.is_empty() {
-                        self.resolve_face()?;
-                    }
-                    let image = bitmap.pixels_mut()?;
-                    if param(b"SET") == 1 {
-                        for (dx, dy) in [
-                            (-1, -1),
-                            (0, -1),
-                            (1, -1),
-                            (-1, 0),
-                            (1, 0),
-                            (-1, 1),
-                            (0, 1),
-                            (1, 1),
-                        ] {
-                            self.fonts.draw(
-                                image,
-                                &text,
-                                (x.saturating_add(dx), y.saturating_add(dy)),
-                                &self.style,
-                            )?;
-                        }
-                    } else {
-                        if !matches!(param(b"SET"), 0 | 11) {
-                            self.stub(site, "CGACT TEXT SET");
-                        }
-                        self.fonts.draw(image, &text, (x, y), &self.style)?;
-                    }
-                } else {
-                    self.unused(site, cmd, &used);
-                    return Ok(());
-                }
-            }
             _ => (),
         }
         result.bitmap = Some(bitmap);
@@ -742,79 +691,53 @@ impl Graphics {
         Ok(())
     }
 
-    fn font(&mut self, cmd: &VisualCommand<'_>) -> io::Result<()> {
-        let name = raw(cmd, b"NAME").filter(|name| !name.is_empty());
-        if let Some(name) = name {
-            self.requested_face = decode_text(name)?.into_owned();
+    fn draw_text(
+        &mut self,
+        site: Site,
+        cmd: &VisualCommand<'_>,
+        assets: &Assets,
+        id: &str,
+        number: i64,
+        mut used: Vec<&[u8]>,
+    ) -> io::Result<()> {
+        used.extend([b"SETSTR".as_slice(), b"SET", b"X", b"Y"]);
+        if matches!(self.version, 481 | 500 | 555) {
+            used.push(b"BNO");
         }
-        let previous = (self.style.height, self.style.bold, self.style.antialias);
-        self.style.width = int(cmd, b"SX")
-            .or_else(|| int(cmd, b"SIZE"))
-            .unwrap_or(self.style.width);
-        self.style.height = int(cmd, b"SY")
-            .or_else(|| int(cmd, b"SIZE"))
-            .unwrap_or(self.style.height);
-        if let Some(color) = int(cmd, b"COLOR") {
-            self.style.color = rgb(color);
-        }
-        if let Some(color) = int(cmd, b"COLOR2") {
-            self.style.color2 = Some(rgb(color));
-        }
-        if let Some(value) = int(cmd, b"BOLD") {
-            self.style.bold = value != 0;
-        }
-        if let Some(value) = int(cmd, b"ANTIALIASING") {
-            self.style.antialias = value != 0;
-        }
-        if let Some(value) = int(cmd, b"DRAWMODE") {
-            self.style.compose = value != 0;
-        }
-        if let Some(value) = int(cmd, b"GRADATION") {
-            self.style.gradient = u8::from(value != 0);
-        }
-        if name.is_some()
-            || !self.requested_face.is_empty()
-                && previous != (self.style.height, self.style.bold, self.style.antialias)
+        self.unused(site, cmd, &used);
+        if raw(cmd, b"SETSTR")
+            .and_then(|text| text.first())
+            .is_none_or(|&byte| byte == 0)
         {
-            self.resolve_face()?;
+            return Ok(());
         }
-        Ok(())
-    }
-
-    pub fn resolve_face(&mut self) -> io::Result<()> {
-        let requested = if self.requested_face.is_empty() {
-            "MS Gothic"
-        } else {
-            &self.requested_face
+        let Some(layer) = self.scene.get_mut(id, number, false)? else {
+            self.stub(site, "CGACT absent source layer");
+            return Ok(());
         };
-        let (face, source) = if let Some(override_face) = self.substitutes.get(requested) {
-            self.fonts.require(override_face)?;
-            (override_face.clone(), "override")
-        } else {
-            let charset = if matches!(self.version, 247 | 290 | 500) {
-                FontCharset::ShiftJis
-            } else {
-                FontCharset::Default
+        let Some(bitmap) = &mut layer.bitmap else {
+            self.stub(site, "CGACT source has no pixels");
+            return Ok(());
+        };
+        let set = int(cmd, b"SET").unwrap_or(0) as i32;
+        let mut cross = false;
+        if self.version == 555 && set != 0 && set < 11 {
+            let profile = match self.text_cross {
+                Some(profile) => profile,
+                None => {
+                    let profile = product::text_cross(assets.root())?;
+                    self.text_cross = Some(profile);
+                    profile
+                }
             };
-            // The early glyph routines always open a 4x font. Later ones
-            // select that size only for antialiased glyphs.
-            let oversample = matches!(self.version, 247 | 290) || self.style.antialias;
-            let height = self
-                .style
-                .height
-                .saturating_mul(if oversample { 4 } else { 1 });
-            let (face, mapped) = self.fonts.resolve(
-                requested,
-                height,
-                self.version != 247 && self.style.bold,
-                charset,
-            )?;
-            (face, if mapped { "GDI" } else { "installed" })
-        };
-        self.resolved_faces
-            .insert((requested.to_owned(), face.clone(), source));
-        self.style.face = face;
-        Ok(())
+            let Some(profile) = profile else {
+                self.stub(site, "CGACT TEXT without an identified 555 outline worker");
+                return Ok(());
+            };
+            cross = profile;
+        }
+        self.fonts.draw(bitmap, cmd, cross)?;
+        self.budget()
     }
 
     pub fn layer_key<'a>(&self, name: &'a str, number: Option<i64>) -> (&'a str, Option<i64>) {
@@ -965,6 +888,21 @@ mod tests {
 
         fn layer(&mut self, name: &str) -> &mut yuris_host::Layer {
             self.graphics.scene.get_mut(name, 0, true).unwrap().unwrap()
+        }
+    }
+
+    #[test]
+    fn font_bank_and_rotation_are_consumed_by_modern_font() {
+        for version in [481, 555] {
+            let mut bench = Bench::new(version);
+            bench
+                .run(
+                    b"FONT",
+                    &[],
+                    &[("BNO", 3), ("SX", 17), ("SY", 9), ("ROTATION", 3)],
+                )
+                .unwrap();
+            assert!(bench.stubs().is_empty(), "{:?}", bench.stubs());
         }
     }
 

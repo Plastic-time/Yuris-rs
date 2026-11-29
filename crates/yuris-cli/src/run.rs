@@ -21,6 +21,7 @@ mod layer;
 mod play;
 mod product;
 pub(crate) mod render;
+mod text_font;
 use assets::Assets;
 
 #[cfg(windows)]
@@ -146,6 +147,7 @@ fn execute(
         product_code: None,
         game,
         assets: Assets::new(game)?,
+        fonts: text_font::FontState::new(BTreeMap::new()),
         layers: layer::Layers::default(),
         dimensions,
         display: match output {
@@ -223,6 +225,7 @@ struct TextHost<'a, O, E> {
     product_code: Option<Option<i64>>,
     game: &'a Path,
     assets: Assets,
+    fonts: text_font::FontState,
     layers: layer::Layers,
     dimensions: (i64, i64),
     display: Option<Display>,
@@ -348,7 +351,7 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
             Some(Display::Capture(capture)) => capture.script_version(version),
             #[cfg(windows)]
             Some(Display::Desktop(play)) => play.script_version(version),
-            None => (),
+            None => self.fonts.script_version(version),
         }
     }
 
@@ -390,7 +393,12 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
             Some(Display::Capture(capture)) => capture.visual(site, command, &mut self.assets),
             #[cfg(windows)]
             Some(Display::Desktop(play)) => play.visual(site, &command, &mut self.assets),
-            None => Ok(()),
+            None => {
+                if command.name == b"FONT" {
+                    self.fonts.command(&command)?;
+                }
+                Ok(())
+            }
         }
     }
 
@@ -399,6 +407,14 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
         _site: Site,
         _command: VisualCommand<'_>,
     ) -> io::Result<VisualResult> {
+        if _command.name == b"FONTINFO" {
+            return match &mut self.display {
+                Some(Display::Capture(capture)) => capture.graphics.fonts.query(&_command),
+                #[cfg(windows)]
+                Some(Display::Desktop(play)) => play.graphics.fonts.query(&_command),
+                None => self.fonts.query(&_command),
+            };
+        }
         match &mut self.display {
             #[cfg(windows)]
             Some(Display::Desktop(play)) => play.query(_site, &_command),
@@ -465,10 +481,10 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
             })
         };
         let effect = match command.name {
-            b"ERROR" | b"CG" | b"CGACT" | b"CGEND" | b"WINDOW" | b"WINDOWEND" | b"FONT"
-            | b"SOUND" | b"SOUNDEND" | b"MOVIE" | b"MOVIEEND" | b"YMV" | b"YMVEND" | b"SYSTEM"
-            | b"SAVE" | b"SAVEEND" | b"FILEACT" | b"FPS" | b"DEBUGLIST" | b"INPUT" | b"MOUSE"
-            | b"MENU" | b"MENUACT" | b"MENUEND" => Effect::Ignore,
+            b"ERROR" | b"CG" | b"CGACT" | b"CGEND" | b"WINDOW" | b"WINDOWEND" | b"SOUND"
+            | b"SOUNDEND" | b"MOVIE" | b"MOVIEEND" | b"YMV" | b"YMVEND" | b"SYSTEM" | b"SAVE"
+            | b"SAVEEND" | b"FILEACT" | b"FPS" | b"DEBUGLIST" | b"INPUT" | b"MOUSE" | b"MENU"
+            | b"MENUACT" | b"MENUEND" => Effect::Ignore,
             b"DIALOG" if uses(b"LET") => Effect::IntegerResult(1),
             b"DIALOG" if !uses(b"LETSTR") => Effect::Ignore,
             b"PRODUCT" if uses(b"COM") => {
@@ -493,8 +509,8 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
             b"CGINFO" if uses(b"LET") && (uses(b"ONMOUSE") || uses(b"ONMOUSE2")) => {
                 Effect::IntegerResult(-1)
             }
-            b"CGINFO" | b"FONTINFO" | b"SOUNDINFO" | b"MOVIEINFO" | b"YMVINFO" | b"FILEINFO"
-            | b"TEXTINFO" | b"SYSTEMINFO" | b"SAVEINFO" | b"LOAD" | b"MENUINFO"
+            b"CGINFO" | b"SOUNDINFO" | b"MOVIEINFO" | b"YMVINFO" | b"FILEINFO" | b"TEXTINFO"
+            | b"SYSTEMINFO" | b"SAVEINFO" | b"LOAD" | b"MENUINFO"
                 if uses(b"LET") =>
             {
                 if uses(b"MFILE") || uses(b"CAPTION") {

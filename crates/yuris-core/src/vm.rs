@@ -88,6 +88,7 @@ pub enum Effect {
 }
 
 pub enum VisualResult {
+    Unchanged,
     Integer(i64),
     Text(Vec<u8>),
 }
@@ -153,8 +154,11 @@ pub trait Host {
     fn visual_query(
         &mut self,
         _site: Site,
-        _command: VisualCommand<'_>,
+        command: VisualCommand<'_>,
     ) -> io::Result<VisualResult> {
+        if command.name == b"FONTINFO" {
+            return Ok(VisualResult::Unchanged);
+        }
         Err(io::Error::other("no desktop query host"))
     }
 
@@ -1145,35 +1149,49 @@ impl<'a> Program<'a> {
                         command,
                         args,
                     };
-                    if state.live.is_some()
-                        && (command.name == b"WINDOWINFO"
-                            || command.name == b"DIALOG"
-                            || command.name == b"CGINFO"
-                                && (input.argument(b"ONMOUSE").is_some()
-                                    || input.argument(b"ONMOUSE2").is_some()))
+                    let font_info = command.name == b"FONTINFO";
+                    if font_info
+                        || state.live.is_some()
+                            && (command.name == b"WINDOWINFO"
+                                || command.name == b"DIALOG"
+                                || command.name == b"CGINFO"
+                                    && (input.argument(b"ONMOUSE").is_some()
+                                        || input.argument(b"ONMOUSE2").is_some()))
                     {
                         let query = layer::visual(self, &state, &input).map_err(at)?;
                         let value = match host
                             .visual_query(site, query)
                             .map_err(|e| at(Fault::Host(e)))?
                         {
+                            VisualResult::Unchanged => continue,
                             VisualResult::Integer(value) => Value::Integer(value),
                             VisualResult::Text(bytes) => {
                                 Value::String(Bytes::owned(bytes).map_err(at)?)
                             }
                         };
-                        if input.argument(b"LET").is_some() {
+                        if let Some(output) = input.argument(b"LET") {
+                            if font_info
+                                && !match &value {
+                                    Value::Integer(_) => matches!(output.value_type, 1 | 2),
+                                    Value::String(_) => output.value_type == 3,
+                                    _ => false,
+                                }
+                            {
+                                return Err(at(Fault::Invalid("FONTINFO LET type")));
+                            }
                             input.let_value(self, &mut state, value).map_err(at)?;
                         }
                         continue;
                     }
                     let live_command = state.live.is_some()
                         && matches!(command.name, b"WINDOWEND" | b"SYSTEM" | b"INPUT" | b"MOUSE");
-                    if live_command
+                    let set_font = command.name == b"FONT";
+                    if set_font
+                        || live_command
                         || draws
                             && matches!(
                                 command.name,
-                                b"CG" | b"CGACT" | b"CGEND" | b"FONT" | b"TEXT" | b"WINDOW"
+                                b"CG" | b"CGACT" | b"CGEND" | b"TEXT" | b"WINDOW"
                             )
                         || matches!(command.name, b"WINDOW" | b"SYSTEM")
                             && [b"SX".as_slice(), b"SY"]
@@ -1182,7 +1200,9 @@ impl<'a> Program<'a> {
                     {
                         let visual = layer::visual(self, &state, &input).map_err(at)?;
                         host.visual(site, visual).map_err(|e| at(Fault::Host(e)))?;
-                        if state.live.is_some() && (live_command || command.name == b"WINDOW") {
+                        if set_font
+                            || state.live.is_some() && (live_command || command.name == b"WINDOW")
+                        {
                             continue;
                         }
                     }

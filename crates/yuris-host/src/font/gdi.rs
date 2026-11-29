@@ -8,6 +8,31 @@ use windows_sys::Win32::Graphics::Gdi::{
 
 use super::FontCharset;
 
+pub(super) fn ansi_face(face: &[u8]) -> io::Result<String> {
+    use windows_sys::Win32::Globalization::CP_ACP;
+    let (wide, length) = wide_chars(CP_ACP, face)?;
+    String::from_utf16(&wide[..length as usize]).map_err(io::Error::other)
+}
+
+fn wide_chars(code_page: u32, face: &[u8]) -> io::Result<([u16; 32], i32)> {
+    use windows_sys::Win32::Globalization::MultiByteToWideChar;
+    let mut wide = [0u16; 32];
+    let length = unsafe {
+        MultiByteToWideChar(
+            code_page,
+            0,
+            face.as_ptr(),
+            face.len() as i32,
+            wide.as_mut_ptr(),
+            wide.len() as i32,
+        )
+    };
+    if length == 0 {
+        return Err(failed("MultiByteToWideChar"));
+    }
+    Ok((wide, length))
+}
+
 fn logfont(requested: &str, height: i64, bold: bool, charset: FontCharset) -> io::Result<LOGFONTW> {
     let mut face = LOGFONTW {
         lfHeight: i32::try_from(height).map_err(|_| {
@@ -114,7 +139,7 @@ fn failed(api: &str) -> io::Error {
 
 use windows_sys::Win32::Graphics::Gdi::{
     BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateDIBSection, DIB_RGB_COLORS, GdiFlush, HBITMAP,
-    RGBQUAD, SetBkMode, SetTextColor, TRANSPARENT, TextOutA,
+    RGBQUAD, SetBkMode, SetTextColor, TRANSPARENT, TextOutW,
 };
 
 use super::glyph::MonoGlyph;
@@ -165,6 +190,9 @@ pub(super) fn raster(
         handle: ptr::null_mut(),
         old: ptr::null_mut(),
     };
+    // The script encodes its glyphs as CP932. Calling the ANSI API on
+    // a different system code page would reinterpret them before drawing.
+    let (wide, length) = wide_chars(932, text)?;
     let mut bits = ptr::null_mut();
     let mut copied = vec![255; side * stride];
     // The 1-bpp DIB owns side * stride bytes. Its bits remain valid until the
@@ -189,8 +217,8 @@ pub(super) fn raster(
         ptr::write_bytes(source, 255, copied.len());
         SetBkMode(mapping.dc, TRANSPARENT as i32);
         SetTextColor(mapping.dc, 0);
-        if TextOutA(mapping.dc, 0, 0, text.as_ptr(), text.len() as i32) == 0 {
-            return Err(failed("TextOutA"));
+        if TextOutW(mapping.dc, 0, 0, wide.as_ptr(), length) == 0 {
+            return Err(failed("TextOutW"));
         }
         GdiFlush();
         for (y, row) in copied.chunks_exact_mut(stride).enumerate() {
@@ -230,13 +258,12 @@ pub(super) fn font_catalog() -> io::Result<Vec<super::FontEntry>> {
         ..LOGFONTA::default()
     };
     let mut count = 0usize;
-    let mut filter = filter;
     // EnumFontFamiliesExA calls back synchronously. Both arguments point
     // to live stack values, and each callback returns before the next.
     unsafe {
         EnumFontFamiliesExA(
             screen.0,
-            &mut filter,
+            &filter,
             Some(count_face),
             &mut count as *mut usize as isize,
             0,
@@ -247,7 +274,7 @@ pub(super) fn font_catalog() -> io::Result<Vec<super::FontEntry>> {
     unsafe {
         EnumFontFamiliesExA(
             screen.0,
-            &mut filter,
+            &filter,
             Some(visit_face),
             &mut entries as *mut Vec<super::FontEntry> as isize,
             0,
@@ -287,8 +314,19 @@ unsafe extern "system" fn visit_face(
     let entries = unsafe { &mut *(data as *mut Vec<super::FontEntry>) };
     entries.push(super::FontEntry::ansi(
         &record.elfLogFont.lfFaceName.map(|byte| byte as u8),
-        &record.elfScript.map(|byte| byte as u8),
+        &record.elfScript,
         record.elfLogFont.lfPitchAndFamily,
     ));
     1
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn glyph_bytes_are_decoded_in_the_script_code_page() {
+        let (wide, length) = wide_chars(932, b"\x82\xa0").unwrap();
+        assert_eq!(&wide[..length as usize], &[0x3042]);
+    }
 }

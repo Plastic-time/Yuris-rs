@@ -19,4 +19,4 @@ image = { version = "0.25.10", default-features = false, features = ["bmp", "gif
 ttf-parser = { version = "0.25.1", default-features = false, features = ["std"] }
 
 [target.'cfg(windows)'.dependencies]
-windows-sys = { version = "0.61.2", features = ["Win32_Graphics_Gdi"] }
+windows-sys = { version = "0.61.2", features = ["Win32_Globalization", "Win32_Graphics_Gdi"] }

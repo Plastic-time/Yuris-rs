@@ -41,6 +41,24 @@ fn blur_variant(code: &[u8]) -> Option<BlurVariant> {
     hits.next().is_none().then_some(answer)
 }
 
+pub(super) fn text_cross(root: &Path) -> io::Result<Option<bool>> {
+    unique_in_engine(root, text_outline)
+}
+
+fn text_outline(code: &[u8]) -> Option<bool> {
+    // Both 555 outlines use the same worker ABI. In the first stamp the
+    // nine-point version adds radius to X and subtracts it from Y. The
+    // cross version leaves Y unchanged.
+    let nine = b"\x8b\xbc\x24\x80\x00\x00\x00\x8b\x44\x24\x7c\x8d\x3c\x38\x89\x7c\x24\x34\x8b\xbc\x24\x84\x00\x00\x00\x2b\xf8\x89\x7c\x24\x38\x0f\xbe\x44\x24\x64\x88\x44\x24\x0c";
+    let cross = b"\x0f\xbe\x44\x24\x60\x88\x44\x24\x0c\x0f\xbe\x44\x24\x64\x88\x44\x24\x10\x8b\x7c\x24\x68\x89\x7c\x24\x14\x8b\x7c\x24\x6c\x89\x7c\x24\x18\x8b\x44\x24\x70\x89\x44\x24\x1c\x8b\x44\x24\x7c\x8b\x7c\x24\x78\x8d\x3c\x07\x89\x7c\x24\x20\x8b\xbc\x24\x80\x00\x00\x00\x89\x7c\x24\x24";
+    let contains = |signature: &[u8]| code.windows(signature.len()).any(|p| p == signature);
+    match (contains(nine), contains(cross)) {
+        (true, false) => Some(false),
+        (false, true) => Some(true),
+        _ => None,
+    }
+}
+
 fn unique_in_engine<T: Copy + Eq>(
     root: &Path,
     detect: impl Fn(&[u8]) -> Option<T>,
@@ -151,7 +169,18 @@ fn u32_at(bytes: &[u8], start: usize) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::dispatch_literal;
+    use super::{dispatch_literal, text_outline};
+
+    #[test]
+    fn recognizes_both_555_outline_workers_and_rejects_conflicting_code() {
+        // Instruction bytes at Sacrifice 0x4292e6 and Neko-nin 0x428c64.
+        let nine = b"\x8b\xbc\x24\x80\x00\x00\x00\x8b\x44\x24\x7c\x8d\x3c\x38\x89\x7c\x24\x34\x8b\xbc\x24\x84\x00\x00\x00\x2b\xf8\x89\x7c\x24\x38\x0f\xbe\x44\x24\x64\x88\x44\x24\x0c";
+        let cross = b"\x0f\xbe\x44\x24\x60\x88\x44\x24\x0c\x0f\xbe\x44\x24\x64\x88\x44\x24\x10\x8b\x7c\x24\x68\x89\x7c\x24\x14\x8b\x7c\x24\x6c\x89\x7c\x24\x18\x8b\x44\x24\x70\x89\x44\x24\x1c\x8b\x44\x24\x7c\x8b\x7c\x24\x78\x8d\x3c\x07\x89\x7c\x24\x20\x8b\xbc\x24\x80\x00\x00\x00\x89\x7c\x24\x24";
+        assert_eq!(text_outline(nine), Some(false));
+        assert_eq!(text_outline(cross), Some(true));
+        assert_eq!(text_outline(&[nine.as_slice(), cross].concat()), None);
+        assert_eq!(text_outline(b""), None);
+    }
 
     #[test]
     fn reads_the_result_from_the_dispatch_branch() {

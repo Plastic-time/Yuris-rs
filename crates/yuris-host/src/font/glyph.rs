@@ -89,7 +89,11 @@ impl MonoGlyph {
 
     fn nibble(&self, row: usize, col: usize) -> u8 {
         let byte = self.byte(row, col / 2);
-        (if col % 2 == 0 { byte >> 4 } else { byte }) & 15
+        (if col.is_multiple_of(2) {
+            byte >> 4
+        } else {
+            byte
+        }) & 15
     }
 
     pub(super) fn measure(&self, size: (i64, i64), bytes: usize, pitch: i8) -> (i64, i64) {
@@ -127,6 +131,9 @@ pub struct GlyphPaint<'a> {
 impl GlyphPaint<'_> {
     pub(super) fn check_size(&self) -> io::Result<()> {
         let (w, h) = (self.style.width, self.style.height);
+        if self.version.modern() && (self.style.rotation > 3 || self.style.gradient > 8) {
+            return Err(invalid("unsupported font rotation or gradation"));
+        }
         if !(1..=256).contains(&w) || !(1..=256).contains(&h) {
             return Err(invalid("font size outside 1–256 pixels"));
         }

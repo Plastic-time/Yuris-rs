@@ -36,10 +36,11 @@ impl<'a> VisualOperand<'a> {
         Self {
             name,
             assignment: 0,
-            value: Some(match value {
-                VisualResult::Integer(value) => Value::Integer(value),
-                VisualResult::Text(bytes) => Value::String(Bytes::Owned(bytes.into())),
-            }),
+            value: match value {
+                VisualResult::Unchanged => None,
+                VisualResult::Integer(value) => Some(Value::Integer(value)),
+                VisualResult::Text(bytes) => Some(Value::String(Bytes::Owned(bytes.into()))),
+            },
         }
     }
 

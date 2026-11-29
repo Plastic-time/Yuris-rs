@@ -792,7 +792,7 @@ impl Play {
             self.frames,
             self.start.elapsed().as_millis()
         );
-        for (requested, resolved, source) in self.graphics.resolved_faces {
+        for (requested, resolved, source) in self.graphics.fonts.resolved_faces {
             eprintln!("font {requested:?} resolved to {resolved:?} ({source})");
         }
         for (name, (site, count)) in self.graphics.stubs {

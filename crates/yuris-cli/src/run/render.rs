@@ -100,7 +100,7 @@ pub(super) struct Capture {
     options: Options,
     reached_title: bool,
     words: usize,
-    graphics: Graphics,
+    pub(super) graphics: Graphics,
     start: Instant,
     title_waits: usize,
     title_layers: Option<Vec<LayerState>>,
@@ -259,7 +259,7 @@ impl Capture {
         let frame = self.graphics.draw()?;
         let draw = start.elapsed();
         save_png(&self.options.out, &frame)?;
-        for (requested, installed, source) in self.graphics.resolved_faces {
+        for (requested, installed, source) in self.graphics.fonts.resolved_faces {
             eprintln!("font resolved {requested:?} -> {installed:?} ({source})");
         }
         eprintln!(

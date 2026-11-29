@@ -61,6 +61,13 @@ pub struct FontEntry {
 }
 
 impl FontEntry {
+    pub fn display_name(&self) -> io::Result<String> {
+        #[cfg(windows)]
+        return gdi::ansi_face(&self.name);
+        #[cfg(not(windows))]
+        String::from_utf8(self.name.clone()).map_err(io::Error::other)
+    }
+
     #[cfg(any(windows, test))]
     fn ansi(face: &[u8], script: &[u8], pitch: u8) -> Self {
         fn without_nul(value: &[u8]) -> &[u8] {
