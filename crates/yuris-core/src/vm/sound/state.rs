@@ -25,6 +25,7 @@ struct Pending {
     operation: Operation,
 }
 
+#[derive(Clone, PartialEq)]
 struct Node {
     private_uid: bool,
     file: SoundFile,
@@ -143,6 +144,11 @@ impl Node {
 
     fn playing(&self) -> bool {
         (2..=4).contains(&self.state)
+    }
+
+    /// Whether the worker finds no buffer where it expects one.
+    fn released(&self) -> bool {
+        self.playing() && !self.paused && !self.buffer
     }
 
     fn cleanup(&mut self) {
@@ -286,35 +292,43 @@ impl Node {
         Ok(())
     }
 
-    /// Add the cursor's movement since the last call to the position.
+    /// Add the cursor's movement since the last call to the position, or take
+    /// the host's. Returns whether the host gave one.
     fn count_position(
         &mut self,
         id: &[u8],
         version: u32,
         host: &mut impl Host,
-    ) -> Result<(), Fault> {
+    ) -> Result<bool, Fault> {
         let moved = self.ring_position - self.counted_position;
         self.counted_position = self.ring_position;
         if !self.uses_private_wave(version)
             && let Some(position) = host.sound_position(id).map_err(Fault::Host)?
         {
             self.position = position.time_bytes;
-        } else if moved != 0 {
+            return Ok(true);
+        }
+        if moved != 0 {
             self.position = self
                 .position
                 .wrapping_add(moved.rem_euclid(self.ring_bytes(version)));
         }
-        Ok(())
+        Ok(false)
     }
 
-    fn natural_end(&mut self, id: &[u8], version: u32, host: &mut impl Host) -> Result<(), Fault> {
+    fn natural_end(
+        &mut self,
+        id: &[u8],
+        version: u32,
+        host: &mut impl Host,
+    ) -> Result<bool, Fault> {
         if !self.playing() || !self.buffer || self.paused {
-            return Ok(());
+            return Ok(false);
         }
-        self.count_position(id, version, host)?;
+        let positioned = self.count_position(id, version, host)?;
         let (end, restart) = self.seam.unwrap_or((self.end, self.restart));
         if self.time() < i64::from(end) {
-            return Ok(());
+            return Ok(positioned);
         }
         self.seam = None;
         let count = self.loop_count.wrapping_add(1);
@@ -331,7 +345,7 @@ impl Node {
             self.loop_count = count;
             self.position = i64::from(restart).wrapping_mul(self.byte_rate()) / 1000;
         }
-        Ok(())
+        Ok(positioned)
     }
 
     fn prefill(&mut self, version: u32) -> Result<(), Fault> {
@@ -547,10 +561,7 @@ impl Runtime {
     /// by an ancestor's pause.
     fn skipped(&self) -> Result<Vec<Vec<u8>>, Fault> {
         let mut skipped = Vec::new();
-        let released = |id: &&Vec<u8>| {
-            let node = &self.nodes[*id];
-            node.playing() && !node.paused && !node.buffer
-        };
+        let released = |id: &&Vec<u8>| self.nodes[*id].released();
         if !self.active.iter().any(|id| released(&id)) {
             return Ok(skipped);
         }
@@ -585,7 +596,11 @@ impl Runtime {
         if now < self.now {
             return Err(Fault::Invalid("sound clock moved backwards"));
         }
-        while self.next_worker <= now && (!self.queue.is_empty() || !self.active.is_empty()) {
+        // The clock saturates, so the last iteration can repeat its time.
+        while self.next_worker <= now
+            && (!self.queue.is_empty() || !self.active.is_empty())
+            && (self.next_worker > self.now || !self.queue.is_empty())
+        {
             self.now = self.next_worker;
             self.consume(host)?;
             self.update(host)?;
@@ -596,6 +611,7 @@ impl Runtime {
                     } else {
                         3
                     });
+            cycle::run(self, now, host)?;
         }
         self.now = now;
         if self.active.is_empty() && self.queue.is_empty() {
@@ -1113,6 +1129,9 @@ impl Runtime {
 fn descendant(id: &[u8], group: &[u8]) -> bool {
     names::is_group(group) && id.starts_with(group)
 }
+
+#[path = "cycle.rs"]
+mod cycle;
 
 #[cfg(test)]
 #[path = "state_tests.rs"]

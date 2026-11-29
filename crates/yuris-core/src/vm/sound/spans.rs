@@ -2,19 +2,20 @@ use std::collections::VecDeque;
 
 use super::super::Fault;
 
-#[derive(Clone, Copy)]
+#[derive(Clone, Copy, PartialEq)]
 struct Part {
     source: Option<i64>,
     length: i64,
 }
 
+#[derive(Clone, PartialEq)]
 struct Span {
     offset: i64,
     part: Part,
 }
 
 /// Source-byte intervals only. PCM remains owned by the host.
-#[derive(Default)]
+#[derive(Clone, Default, PartialEq)]
 pub(super) struct Window {
     pending: VecDeque<Part>,
     pending_bytes: i64,

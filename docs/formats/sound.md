@@ -459,7 +459,10 @@ pending. It does not advance `@1` or the rendering clock. The virtual
 worker consumes queued operations at fixed 3/20 ms update points and
 synchronous command barriers. Live operation uses host system time.
 Native OS scheduling and the first DirectSound cursor value are not
-deterministic. These virtual update points are a replay policy. The existing
+deterministic. These virtual update points are a replay policy. A wait of
+ten seconds or more runs each sound by itself and skips whole periods of its
+state, with the same result as running every update. Beyond 46 hours without
+such a period, only the time and the loop count stay exact. The existing
 instruction budget still applies to a busy loop without dialogue or choices;
 sound progress and the reserved ROOT leaf do not reset that limit.
 Synchronous virtual barriers fold the pre-555 zero-return retries into

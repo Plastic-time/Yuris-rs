@@ -198,3 +198,168 @@ fn an_own_pause_stops_refills() {
         }
     }
 }
+
+struct Silent;
+
+impl Host for Silent {
+    fn word(&mut self, _: crate::vm::Site, _: &[u8]) -> std::io::Result<()> {
+        Ok(())
+    }
+    fn effect(
+        &mut self,
+        _: &crate::ybn::Command<'_>,
+        _: &crate::ybn::Script,
+        _: &[crate::ybn::Argument],
+    ) -> crate::vm::Effect {
+        crate::vm::Effect::Ignore
+    }
+}
+
+/// Start `node` under `id` as if by PLAY.
+fn start(runtime: &mut Runtime, id: &[u8], mut node: Node) {
+    node.position_tick = runtime.now;
+    node.prefill(runtime.version).unwrap();
+    runtime.insert(id).unwrap();
+    runtime.nodes.insert(id.to_vec(), node);
+    runtime.mark_active(id).unwrap();
+}
+
+fn advance_both(long: &mut Runtime, short: &mut Runtime, until: i64) {
+    long.advance(until, &mut Silent).unwrap();
+    while short.now < until {
+        let next = (short.now + 20).min(until);
+        short.advance(next, &mut Silent).unwrap();
+    }
+    assert_eq!(long.now, short.now);
+    assert_eq!(long.next_worker, short.next_worker);
+    assert_eq!(long.last_update, short.last_update);
+    assert_eq!(long.active, short.active);
+    for (id, node) in &short.nodes {
+        assert!(long.nodes[id] == *node, "{:?}", String::from_utf8_lossy(id));
+    }
+}
+
+#[test]
+fn a_long_wait_ends_in_the_same_state_as_many_short_ones() {
+    for version in [247, 290, 481, 500, 555] {
+        for case in 0..8 {
+            let build = || {
+                let mut runtime = Runtime::new(version, true).unwrap();
+                runtime.advance(7, &mut Silent).unwrap();
+                let mut node = wave(137);
+                match case {
+                    // Only the private leaf.
+                    0 => return runtime,
+                    // Endless, finite and almost endless loops.
+                    1 => {}
+                    2 => (node.loops, node.decoder_loops) = (3000, 3000),
+                    3 => (node.loops, node.decoder_loops) = (i32::MAX, i32::MAX),
+                    // The count has passed the requested one, or wraps to it.
+                    4 => (node.loops, node.loop_count) = (2, 3),
+                    5 => node.loop_count = -2000,
+                    // A fade that never moves.
+                    6 => {
+                        node.volume = 0;
+                        node.set_fade(0, 0, 1, 5000, 2).unwrap();
+                    }
+                    // A fade frozen by the object's own pause.
+                    _ => {
+                        node.set_fade(0, 0, 256, 90_000, 2).unwrap();
+                        node.paused = true;
+                        node.pause_tick = 7;
+                        node.buffer = false;
+                    }
+                }
+                start(&mut runtime, b"x", node);
+                runtime
+            };
+            let (mut long, mut short) = (build(), build());
+            for until in [5_000, 400_013, 400_014] {
+                advance_both(&mut long, &mut short, until);
+            }
+        }
+    }
+}
+
+#[test]
+fn a_wait_of_any_length_ends() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut runtime = Runtime::new(version, true).unwrap();
+        start(&mut runtime, b"x", wave(300));
+        let mut finite = wave(1234);
+        (finite.loops, finite.decoder_loops) = (i32::MAX, i32::MAX);
+        start(&mut runtime, b"y", finite);
+        let mut paused = wave(777);
+        paused.set_fade(0, 0, 256, 90_000, 2).unwrap();
+        paused.paused = true;
+        paused.pause_tick = 0;
+        start(&mut runtime, b"z", paused);
+        runtime.advance(86_400_000, &mut Silent).unwrap();
+        assert_eq!(runtime.nodes[b"x".as_slice()].loop_count, 288_000);
+        assert!(runtime.nodes[b"y".as_slice()].loop_count > 69_000);
+        runtime
+            .advance(9_000_000_000_000_000_000, &mut Silent)
+            .unwrap();
+        assert_eq!(runtime.now, 9_000_000_000_000_000_000);
+        assert!(!runtime.nodes[b"y".as_slice()].playing());
+        runtime.advance(i64::MAX, &mut Silent).unwrap();
+    }
+}
+
+#[test]
+fn a_long_source_keeps_its_time_and_count_through_a_longer_wait() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut runtime = Runtime::new(version, true).unwrap();
+        let mut node = wave(5_444_411);
+        node.file.channels = 2;
+        node.file.sample_rate = 44100;
+        node.file.total_ms = 123_456;
+        node.end = 123_456;
+        start(&mut runtime, b"x", node);
+        // Each pass takes 6173 iterations and starts again at zero.
+        for days in [1, 100, 10_000] {
+            let now = days * 86_400_000 + 7;
+            runtime.advance(now, &mut Silent).unwrap();
+            let node = &runtime.nodes[b"x".as_slice()];
+            let (passes, rest) = (now / 20 / 6173, now / 20 % 6173);
+            assert_eq!(i64::from(node.loop_count), passes, "{version}/{days}");
+            assert_eq!(node.time(), rest * 20, "{version}/{days}");
+        }
+        // The count wraps onto the requested zero.
+        runtime.advance(i64::MAX, &mut Silent).unwrap();
+        assert!(!runtime.nodes[b"x".as_slice()].playing());
+    }
+}
+
+#[test]
+fn a_host_position_is_read_on_every_update() {
+    struct Positioned(usize);
+    impl Host for Positioned {
+        fn word(&mut self, _: crate::vm::Site, _: &[u8]) -> std::io::Result<()> {
+            Ok(())
+        }
+        fn effect(
+            &mut self,
+            _: &crate::ybn::Command<'_>,
+            _: &crate::ybn::Script,
+            _: &[crate::ybn::Argument],
+        ) -> crate::vm::Effect {
+            crate::vm::Effect::Ignore
+        }
+        fn sound_position(
+            &mut self,
+            _: &[u8],
+        ) -> std::io::Result<Option<super::super::SoundPosition>> {
+            self.0 += 1;
+            Ok(Some(super::super::SoundPosition {
+                time_bytes: 0,
+                sample: SoundSamplePosition::Silence,
+            }))
+        }
+    }
+    let mut runtime = Runtime::new(555, true).unwrap();
+    start(&mut runtime, b"x", wave(300));
+    let mut host = Positioned(0);
+    runtime.advance(1_000_000, &mut host).unwrap();
+    assert_eq!(host.0, 50_000);
+}
