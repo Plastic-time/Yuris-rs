@@ -227,6 +227,9 @@ fn paint_bgra(
                 target[i] = (dst[i] + step(delta, weight)) as u8;
             }
         }
+        Blend::Multiply if !row.source_alpha && opacity == 256 => {
+            *target = std::array::from_fn(|i| step(dst[i], src[i] + 1) as u8);
+        }
         Blend::Screen if !row.source_alpha && opacity == 256 && screen_low.is_some() => {
             let low = screen_low.expect("paired Screen row");
             let previous = low_channels(*low);
@@ -563,6 +566,23 @@ mod tests {
         assert_eq!(
             pixels(3, src, dst, 247, Blend::Add, 173, false),
             [[237, 136, 177, 207]; 3]
+        );
+    }
+
+    #[test]
+    fn unmarked_full_multiply_uses_the_packed_worker_in_bgra_builds() {
+        let src = [190, 255, 0, 173];
+        let dst = [173, 47, 199, 211];
+        for version in [290, 481, 500, 555] {
+            assert_eq!(
+                pixels(3, src, dst, version, Blend::Multiply, 256, false),
+                [[129, 47, 0, 143]; 3],
+                "{version}"
+            );
+        }
+        assert_eq!(
+            pixels(1, src, dst, 247, Blend::Multiply, 256, false),
+            [[128, 47, 0, 211]]
         );
     }
 

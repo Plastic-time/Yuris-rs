@@ -245,6 +245,12 @@ it (`0x4011b4` in all tested BGRA builds). Four-leaf's unmarked Add at
 `0x406e90` uses the latter order for the entire BGR row. These branches
 were checked with the executables' native CPU and table initialization.
 
+At full opacity the unmarked BGRA Multiply row writes
+`(dst * (src + 1)) >> 8` to all four bytes. The selected workers are
+`0x402700` in 290, `0x40267c` in both checked 500 builds, and
+`0x4029b4` in 481 and the three 555 builds. Four-leaf uses the BGR
+lookup at `0x407944` and divides the product by 255.
+
 **Open.** The first packed Normal pixel reads low bits left by an earlier
 instruction in MM3. Erewhon and the three 555 builds use the read at
 `0x402476`. Four-leaf's corresponding worker starts at `0x4018f4`.
