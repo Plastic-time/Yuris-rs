@@ -491,6 +491,14 @@ at full layer opacity retains the packed products between those row calls.
 Changing only the logical row order changes later low-byte products by one.
 The host follows this order for MERGE and keeps the display path separate.
 
+**Observed.** The 290 and both 500 AA glyph workers write pixel pairs for
+odd character widths. A second pixel past the right edge aliases the first
+pixel of the adjacent physical row, while remaining inside the allocation.
+This reaches the preceding logical row in 290's bottom-up DIB and the next
+logical row in 500's top-down BGRA buffer. euphoria advances each pair by
+eight bytes at `0x405d14` and `0x405f40`. The host preserves these in-buffer
+writes and discards addresses beyond the backing image.
+
 | Operation | Observed inputs and derived sampling |
 |---|---|
 | `SIZE` | Erewhon dispatches both ordinary and F operands to mode `0x0a` at `0x42ca34`. The wrapper divides each F operand by 100 toward zero. `0x418290` advances a 16.16 map over the inclusive span. Four-leaf `0x41cb58` and Eroge `0x424a20` traverse the rows from the bottom. |

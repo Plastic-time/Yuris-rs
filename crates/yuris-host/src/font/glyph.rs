@@ -263,8 +263,19 @@ impl GlyphPaint<'_> {
                     _ => (u, v),
                 };
                 let (x, y) = (left + x, top + y);
+                let (x, y) = if version != TextVersion::V247 && !(0..bounds.right).contains(&x) {
+                    let rows = x.div_euclid(bounds.right);
+                    let y = if version == TextVersion::V290 {
+                        y - rows
+                    } else {
+                        y + rows
+                    };
+                    (x.rem_euclid(bounds.right), y)
+                } else {
+                    (x, y)
+                };
                 // A paired write on an odd width, or a rotated rectangle,
-                // can reach outside the native unrotated bounds check.
+                // can cross a physical row inside the native backing buffer.
                 if (0..bounds.right).contains(&x) && (0..bounds.bottom).contains(&y) {
                     apply(
                         pixels.get_pixel_mut(x as u32, y as u32),
@@ -827,5 +838,35 @@ mod tests {
         assert_eq!(next_char(&[0xe0, 0x83, b'!']), Some(([0xe0, 0x83], 2)));
         assert_eq!(next_char(&[0xfc]), Some(([0xfc, 0], 2)));
         assert_eq!(next_char(&[]), None);
+    }
+
+    #[test]
+    fn paired_odd_width_text_writes_the_adjacent_physical_row() {
+        for (version, spill_y, untouched_y) in
+            [(TextVersion::V290, 0, 3), (TextVersion::V500, 3, 0)]
+        {
+            for compose in [false, true] {
+                let mut pixels = crate::surface(3, 4, [9, 11, 13, 0]).unwrap();
+                let style = TextStyle {
+                    width: 3,
+                    height: 2,
+                    color: [17, 33, 65],
+                    color2: None,
+                    compose,
+                    antialias: true,
+                    ..TextStyle::default()
+                };
+                GlyphPaint {
+                    style: &style,
+                    version,
+                    set: 0,
+                    pitch: 0,
+                }
+                .stamp(&mut pixels, &MonoGlyph::blank(), (0, 1));
+                assert_eq!(pixels.get_pixel(0, spill_y).0, [17, 33, 65, 0]);
+                assert_eq!(pixels.get_pixel(1, spill_y).0, [9, 11, 13, 0]);
+                assert_eq!(pixels.get_pixel(0, untouched_y).0, [9, 11, 13, 0]);
+            }
+        }
     }
 }
