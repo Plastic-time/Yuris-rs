@@ -23,6 +23,7 @@ mod position;
 mod random;
 mod realtime;
 mod saved_tasks;
+mod sound;
 mod storage;
 mod tasks;
 mod text;
@@ -1354,6 +1355,9 @@ impl<'a> Program<'a> {
                         command,
                         args,
                     };
+                    if matches!(command.name, b"SOUND" | b"SOUNDEND" | b"SOUNDINFO") {
+                        sound::validate(self, &state, &input, version).map_err(at)?;
+                    }
                     let font_info = command.name == b"FONTINFO";
                     let dialog_input =
                         command.name == b"DIALOG" && input.argument(b"INPUT").is_some();
