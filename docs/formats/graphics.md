@@ -478,6 +478,13 @@ RGB crop's X. The 481 and 555 BLUR6 worker starts its running average with
 the available pixels, including source-row taps outside a short crop. The
 host bounds its reads and writes to the backing images.
 
+**Observed and derived.** Four-leaf RECTPAINT uses mode 11 of `0x4190cd`.
+It allocates a cropped DIB and calls `0x41bc84` for RGB. If the source has
+an inverse-alpha plane, `0x41973e–0x41979c` repeats SET's high byte across
+that plane's three channels. Its visible alpha is therefore `255 - SET.A`.
+An unmarked source stays unmarked and opaque. The wrapper writes the crop's
+width and height to the bitmap at `0x4194ea–0x4194ed`.
+
 | Operation | Observed inputs and derived sampling |
 |---|---|
 | `SIZE` | Erewhon dispatches both ordinary and F operands to mode `0x0a` at `0x42ca34`. The wrapper divides each F operand by 100 toward zero. `0x418290` advances a 16.16 map over the inclusive span. Four-leaf `0x41cb58` and Eroge `0x424a20` traverse the rows from the bottom. |

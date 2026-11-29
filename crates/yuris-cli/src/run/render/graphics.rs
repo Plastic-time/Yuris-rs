@@ -846,15 +846,27 @@ impl Graphics {
                         .for_each(|channel| *channel = 255 - *channel);
                 }
             }
+            b"RECTPAINT" if self.version == 247 => {
+                used.extend([b"SET".as_slice(), b"X", b"Y", b"X2", b"Y2"]);
+                let set = param(b"SET");
+                let [r, g, b] = rgb(set);
+                let marked = bitmap.has_alpha();
+                let alpha = if marked { 255 - (set >> 24) as u8 } else { 255 };
+                bitmap = Bitmap::with_native_alpha(
+                    yuris_host::surface(
+                        area.right.saturating_sub(area.left).max(0),
+                        area.bottom.saturating_sub(area.top).max(0),
+                        [r, g, b, alpha],
+                    )?,
+                    marked,
+                );
+            }
             b"RECTPAINT" | b"RECTPAINT2" | b"RECTPAINT3" => {
                 used.extend([b"SET".as_slice(), b"X", b"Y", b"X2", b"Y2"]);
                 let set = param(b"SET");
                 let [r, g, b] = rgb(set);
                 let rgba = [r, g, b, (set >> 24) as u8];
                 let change = |old: &mut [u8; 4]| match op {
-                    b"RECTPAINT" if self.version == 247 => {
-                        old[..3].copy_from_slice(&rgba[..3]);
-                    }
                     b"RECTPAINT" => *old = [r, g, b, 255],
                     b"RECTPAINT2" => old[3] = set as u8,
                     _ => *old = rgba,
@@ -868,7 +880,6 @@ impl Graphics {
                 // Alpha 255 clears the flag only when it fills the bitmap.
                 let alpha = match op {
                     b"RECTPAINT" => bitmap.has_alpha(),
-                    _ if self.version == 247 => value != 255 || bitmap.has_alpha() && !whole,
                     _ => value != 255 || !whole,
                 };
                 let flat = match &bitmap {
@@ -1969,6 +1980,51 @@ mod tests {
     }
 
     #[test]
+    fn four_leaf_rectpaint_crops_and_fills_the_inverse_alpha_plane() {
+        for marked in [false, true] {
+            for named in [false, true] {
+                let mut bench = Bench::new(247);
+                bench.layer("src").bitmap = Some(Bitmap::with_native_alpha(
+                    yuris_host::surface(3, 2, [9, 8, 7, 40]).unwrap(),
+                    marked,
+                ));
+                let names = if named {
+                    vec![("ID", "src"), ("ID2", "dst")]
+                } else {
+                    vec![("ID", "src")]
+                };
+                bench
+                    .run(
+                        b"CGACT",
+                        &names,
+                        &[
+                            ("RECTPAINT", 1),
+                            ("SET", 0x8012_3456),
+                            ("X", 1),
+                            ("Y", 1),
+                            ("X2", 2),
+                            ("Y2", 1),
+                        ],
+                    )
+                    .unwrap();
+                let id = if named { "dst" } else { "src" };
+                let mut bitmap = bench.layer(id).bitmap.clone().unwrap();
+                assert_eq!(bitmap.size(), (2, 1));
+                assert_eq!(bitmap.has_alpha(), marked);
+                for x in 0..2 {
+                    assert_eq!(
+                        bitmap.pixels_mut().unwrap().get_pixel(x, 0).0,
+                        [0x12, 0x34, 0x56, if marked { 127 } else { 255 }],
+                    );
+                }
+                if named {
+                    assert_eq!(bench.layer("src").bitmap.as_ref().unwrap().size(), (3, 2));
+                }
+            }
+        }
+    }
+
+    #[test]
     fn rectpaint_stores_alpha_and_the_flag_by_version() {
         // A 2x1 layer. The area is the left pixel, or the whole layer.
         let paint = |version, op: &str, set, whole: bool, alpha: bool, solid: bool| {
@@ -2025,10 +2081,6 @@ mod tests {
                     (true, [half, half])
                 );
             }
-            assert_eq!(
-                paint(247, "RECTPAINT", 0x0012_3456, false, true, solid),
-                (true, [[0x12, 0x34, 0x56, 40], OLD])
-            );
         }
     }
 
