@@ -131,6 +131,11 @@ pub trait Host {
         false
     }
 
+    /// The renderer is following the engine's texture backend.
+    fn uses_texture_backend(&self) -> bool {
+        false
+    }
+
     /// Real-time input uses the scripts' own button checks and callbacks.
     fn real_time(&self) -> bool {
         false
@@ -302,6 +307,7 @@ struct State<'a> {
     folded_labels: HashMap<Vec<u8>, Option<&'a Label<'a>>>,
     declarations: Declarations<'a>,
     layout: RegisterLayout,
+    texture_backend: bool,
     text_files: file_text::TextFiles,
     word_buffer: text::WordBuffer,
     random: u64,
@@ -441,6 +447,8 @@ impl<'a> Program<'a> {
             folded_labels,
             declarations: Declarations::new(self.variables, self.script_index).map_err(entry)?,
             layout,
+            // euphoria 500 at 0x41b06a returns zero even with a device.
+            texture_backend: version != 500 && host.uses_texture_backend(),
             text_files: file_text::TextFiles::default(),
             word_buffer: text::WordBuffer::default(),
             random: 1,
@@ -1428,6 +1436,9 @@ impl<'a> Program<'a> {
             if state.layout.is_key(slot) {
                 return Ok(Value::Integer(state.key_count(slot)));
             }
+            if Some(slot) == state.layout.texture_backend {
+                return Ok(Value::Integer(i64::from(state.texture_backend)));
+            }
             // The engine fills this slot from GetDeviceCaps(BITSPIXEL).
             if Some(slot) == state.layout.color_depth {
                 return Ok(Value::Integer(32));
@@ -2330,6 +2341,77 @@ mod tests {
                 assert!(stop.unwrap_err().to_string().contains("FONTINFO LET type"));
             }
             assert_eq!((host.sets, host.queries), (1, 1));
+        }
+    }
+
+    #[test]
+    fn backend_register_is_read_from_the_host() {
+        struct BackendHost(bool, Vec<i64>);
+
+        impl Host for BackendHost {
+            fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
+                Ok(())
+            }
+
+            fn draws(&self) -> bool {
+                true
+            }
+
+            fn uses_texture_backend(&self) -> bool {
+                self.0
+            }
+
+            fn visual(&mut self, _: Site, command: VisualCommand<'_>) -> io::Result<()> {
+                let value = command.operand(b"A").unwrap().integer().unwrap();
+                self.1.push(value);
+                Ok(())
+            }
+        }
+
+        let labels = Labels {
+            buckets: [0; 256],
+            labels: vec![Label {
+                name: b"SYSTEM_START",
+                checksum: 0,
+                instruction: 0,
+                script_id: 1,
+                if_depth: 0,
+                loop_depth: 0,
+            }],
+        };
+        let variables = Variables {
+            variables: Vec::new(),
+        };
+        for (version, slot) in [(481u32, 113), (500, 61), (555, 113)] {
+            let mut table = b"YSCM".to_vec();
+            table.extend(version.to_le_bytes());
+            table.extend(b"\x02\0\0\0\0\0\0\0FONT\0\x01A\0\0\0END\0\0");
+            let commands = Commands::read(&table).unwrap();
+
+            let mut code = b"YSTB".to_vec();
+            for word in [version, 2, 8, 12, 6, 8, 0] {
+                code.extend(word.to_le_bytes());
+            }
+            code.extend([0, 1, 0, 0, 1, 0, 0, 0]);
+            code.extend([0, 0, 3, 0, 6, 0, 0, 0, 0, 0, 0, 0]);
+            code.extend([b'H', 3, 0, b'@', slot, 0]);
+            code.extend([0; 8]);
+            let scripts = HashMap::from([(1, Script::read(code, &commands, Some(0)).unwrap())]);
+            let program = Program {
+                scripts: &scripts,
+                commands: &commands,
+                labels: &labels,
+                variables: &variables,
+                script_index: None,
+            };
+            for enabled in [false, true] {
+                let mut host = BackendHost(enabled, Vec::new());
+                assert_eq!(
+                    program.run(&mut host, Limits::default()).unwrap(),
+                    Stop::End
+                );
+                assert_eq!(host.1, [i64::from(enabled && version != 500)], "{version}");
+            }
         }
     }
 

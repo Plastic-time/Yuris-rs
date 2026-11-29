@@ -32,6 +32,7 @@ pub(in crate::run) struct Graphics {
     blur_variant: Option<Option<BlurVariant>>,
     text_cross: Option<Option<bool>>,
     capture: Option<(String, i64)>,
+    texture_backend: bool,
 }
 
 impl Graphics {
@@ -50,7 +51,12 @@ impl Graphics {
             blur_variant: None,
             text_cross: None,
             capture: None,
+            texture_backend: false,
         })
+    }
+
+    pub fn uses_texture_backend(&self) -> bool {
+        self.texture_backend && self.version >= 481
     }
 
     pub fn draw(&self) -> io::Result<Pixels> {
@@ -356,6 +362,9 @@ impl Graphics {
         }
         let create =
             file.is_some() || name.ends_with('/') && clip.into_iter().any(|part| part.is_some());
+        let texture_backend = self.uses_texture_backend();
+        let upload =
+            texture_backend && matches!(self.version, 481 | 555) && int(cmd, b"TEX") == Some(1);
         let mut restack = false;
         let same_z_restacks = self.scene.stacking == Stacking::NewestAbove;
         if let Some(layer) = self.scene.get_mut(name, number, create)? {
@@ -382,10 +391,7 @@ impl Graphics {
             if self.version >= 481 {
                 layer.remalloc =
                     update(cmd, b"REMALLOC", i64::from(layer.remalloc))?.clamp(0, 1) == 1;
-                if matches!(self.version, 481 | 555)
-                    && int(cmd, b"TEX") == Some(1)
-                    && let Some(bitmap) = &layer.bitmap
-                {
+                if upload && let Some(bitmap) = &layer.bitmap {
                     let texture = Texture::upload(bitmap);
                     layer.transform.center = texture.initial_center();
                     layer.texture = Some(texture);
@@ -417,7 +423,7 @@ impl Graphics {
                 layer.clip.0 = clip[0].or(layer.clip.0);
                 layer.clip.1 = clip[1].or(layer.clip.1);
             }
-            match int(cmd, b"DXBUF") {
+            match int(cmd, b"DXBUF").filter(|_| self.version >= 481) {
                 Some(1) => self.capture = Some((name.to_owned(), number)),
                 Some(0) => self.capture = None,
                 _ => (),
@@ -437,10 +443,10 @@ impl Graphics {
         if restack {
             self.scene.restack(name, number);
         }
-        if self.version >= 481 && cmd.operand(b"DXDRAW").is_some() {
+        if texture_backend && cmd.operand(b"DXDRAW").is_some() {
             self.capture_frame(name, number)?;
         }
-        if file.is_some() || mask.is_some() || int(cmd, b"TEX") == Some(1) {
+        if file.is_some() || mask.is_some() || upload {
             self.budget()?;
         }
         Ok(())
@@ -630,6 +636,10 @@ impl Graphics {
         };
         let destination = self.scene.get(dst_id, dst_number).cloned();
         if matches!(op, b"TEXCOPY" | b"TEXSSCOPY") {
+            if !self.uses_texture_backend() {
+                self.unused(site, cmd, &used);
+                return Ok(());
+            }
             if let Some(mut dest) = destination {
                 if op == b"TEXCOPY" {
                     if dest.texture.is_some()
@@ -2233,8 +2243,64 @@ mod tests {
     }
 
     #[test]
+    fn software_backend_does_not_upload_a_texture() {
+        for version in [481, 555] {
+            let mut bench = Bench::new(version);
+            bench.put("src", 0, [21, 121, 61, 255]);
+            bench.cg(&[("ID", "src")], &[("TEX", 1)]).unwrap();
+            assert!(bench.layer("src").texture.is_none(), "{version}");
+            assert!(!bench.layer("src").transition.texture.enabled);
+            assert!(bench.stubs().is_empty());
+        }
+    }
+
+    #[test]
+    fn software_backend_does_not_copy_or_capture_existing_textures() {
+        let mut bench = Bench::new(555);
+        let old = [216, 13, 7, 255];
+        let other = [54, 19, 91, 255];
+        bench.layer("target").bitmap = Some(Bitmap::solid(64, 48, old).unwrap());
+        for (id, color) in [("src", other), ("dest", old)] {
+            bench.put(id, 0, color);
+            let layer = bench.layer(id);
+            layer.texture = Some(Texture::upload(layer.bitmap.as_ref().unwrap()));
+        }
+        bench.cg(&[("ID", "dest")], &[("E", 0)]).unwrap();
+        bench
+            .cg(&[("ID", "target")], &[("DXBUF", 1), ("E", 0)])
+            .unwrap();
+        assert_eq!(bench.graphics.capture, Some(("target".into(), 0)));
+        bench.cg(&[("ID", "src")], &[("DXDRAW", 0)]).unwrap();
+        assert_eq!(bench.row("target", 0).first(), Some(&old));
+
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", "src"), ("ID2", "dest")],
+                &[("TEXCOPY", 0)],
+            )
+            .unwrap();
+        assert_eq!(
+            texel(bench.layer("dest").texture.as_ref().unwrap().bitmap(), 0, 0),
+            old
+        );
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", "src"), ("ID2", "dest")],
+                &[("TEXSSCOPY", 0)],
+            )
+            .unwrap();
+        assert_eq!(bench.row("dest", 0), [old; 2]);
+
+        bench.cg(&[("ID", "src")], &[("DXBUF", 0)]).unwrap();
+        assert!(bench.graphics.capture.is_none());
+    }
+
+    #[test]
     fn c2_texcopy_refreshes_the_uploaded_pixels_without_touching_the_cpu_bitmap() {
         let mut bench = Bench::new(555);
+        bench.graphics.texture_backend = true;
         let old = [113, 47, 17, 255];
         let new = [19, 103, 79, 255];
         bench.put("a", 0, old);
@@ -2275,6 +2341,7 @@ mod tests {
     #[test]
     fn c2_texture_readbacks_use_the_bound_target_and_the_requested_source() {
         let mut bench = Bench::new(555);
+        bench.graphics.texture_backend = true;
         let color = [37, 109, 203, 255];
         bench.layer("capture").bitmap = Some(Bitmap::solid(64, 48, [0; 4]).unwrap());
         bench
@@ -2396,6 +2463,7 @@ mod tests {
     fn transition_operands_are_stored_with_their_layer_numbers() {
         for version in VERSIONS {
             let mut bench = Bench::new(version);
+            bench.graphics.texture_backend = true;
             bench.put("a", 0, [0; 4]);
             let set = |bench: &mut Bench, text: &[(&str, &str)], numbers: &[(&str, i64)]| {
                 let text = [&[("ID", "a")], text].concat();

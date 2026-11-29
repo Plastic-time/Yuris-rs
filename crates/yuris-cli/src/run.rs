@@ -359,6 +359,15 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
         self.display.is_some()
     }
 
+    fn uses_texture_backend(&self) -> bool {
+        match &self.display {
+            Some(Display::Capture(capture)) => capture.graphics.uses_texture_backend(),
+            #[cfg(windows)]
+            Some(Display::Desktop(play)) => play.graphics.uses_texture_backend(),
+            None => false,
+        }
+    }
+
     fn stop_at_click(&self) -> bool {
         matches!(&self.display, Some(Display::Capture(capture)) if capture.line_ready())
     }

@@ -340,6 +340,15 @@ and modulates the result alpha. The parameter writes are at
 these equations on the CPU for explicit textured layers with aligned
 bitmaps. It reports the software backend to scripts.
 
+**Observed (481, 500 and 555).** The 481 and 555 `TEX` upload and `DXDRAW`
+handlers test the device mode (Erewhon `0x42b2cc` and `0x42aee9`,
+Drapri `0x424f97` and `0x424b40`). `DXBUF` still binds the target at
+`0x42a8b9` and `0x4244ac`. The two texture-copy commands need a device.
+Drapri `TEXSSCOPY` has a null-device exit at `0x43a765`. Its
+`TEXCOPY` reaches the uploader at `0x43a6c4` and its scripts guard the
+call. The host leaves the CPU bitmaps and uploaded pixels alone for both
+copies in software mode.
+
 ## Bitmap effects and texture readback
 
 **Observed and derived.** In the ordinary `CGACT` rectangle, both endpoints
