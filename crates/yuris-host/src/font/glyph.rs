@@ -72,20 +72,28 @@ impl TextVersion {
 pub(super) struct MonoGlyph {
     pub(super) side: usize,
     pub(super) bits: Vec<u8>,
-    // The bottom edge is counted from one, the right edge from zero.
-    pub(super) extent: (usize, usize),
+    /// The last ink column, counted from zero.
+    right: usize,
+    /// The first ink row and the row after the last one.
+    rows: (usize, usize),
 }
 
 impl MonoGlyph {
     pub(super) fn from_bits(side: usize, bits: Vec<u8>) -> Self {
-        let mut extent = (0, 0);
+        let mut right = 0;
+        let mut rows = None;
         for (y, row) in bits.chunks_exact(side / 8).enumerate() {
             if let Some(x) = row.iter().rposition(|&byte| byte != 255) {
-                extent.0 = extent.0.max(8 * x + 7 - row[x].trailing_ones() as usize);
-                extent.1 = y + 1;
+                right = right.max(8 * x + 7 - row[x].trailing_ones() as usize);
+                rows.get_or_insert((y, 0)).1 = y + 1;
             }
         }
-        Self { side, bits, extent }
+        Self {
+            side,
+            bits,
+            right,
+            rows: rows.unwrap_or((side, 0)),
+        }
     }
 
     fn byte(&self, row: usize, col: usize) -> u8 {
@@ -106,13 +114,24 @@ impl MonoGlyph {
         }) & 15
     }
 
-    pub(super) fn measure(&self, size: (i64, i64), bytes: usize, pitch: i8) -> (i64, i64) {
+    pub(super) fn measure(
+        &self,
+        version: TextVersion,
+        size: (i64, i64),
+        bytes: usize,
+        pitch: i8,
+    ) -> (i64, i64) {
         let (w, h) = size;
+        let bottom = if version.early() {
+            self.rows.1
+        } else {
+            self.side - self.rows.0
+        };
         match pitch {
             0 => (w / (3 - bytes as i64), h),
             1 => (
-                w.min((self.extent.0 / 4 + 4) as i64),
-                h.min((self.extent.1 / 4 + 4) as i64),
+                w.min((self.right / 4 + 4) as i64),
+                h.min((bottom / 4 + 4) as i64),
             ),
             _ => (w.min(4), h.min(4)),
         }
@@ -621,10 +640,28 @@ mod tests {
     #[test]
     fn glyph_native_advance_uses_the_byte_width_and_catalog_pitch() {
         let mask = mono(&[(1, 7, 0xdf)]);
-        assert_eq!(mask.measure((19, 13), 1, 0), (9, 13));
-        assert_eq!(mask.measure((19, 13), 2, 0), (19, 13));
-        assert_eq!(mask.measure((19, 13), 2, 1), (6, 6));
-        assert_eq!(mask.measure((19, 13), 2, -1), (4, 4));
+        for version in [
+            TextVersion::V247,
+            TextVersion::V290,
+            TextVersion::V481,
+            TextVersion::V500,
+            TextVersion::V555Nine,
+            TextVersion::V555Cross,
+        ] {
+            let measure = |bytes, pitch| mask.measure(version, (19, 13), bytes, pitch);
+            assert_eq!(measure(1, 0), (9, 13));
+            assert_eq!(measure(2, 0), (19, 13));
+            assert_eq!(measure(2, -1), (4, 4));
+            // Bottom-up rasters measure down to the last ink row, top-down
+            // rasters measure from the first ink row to the raster's end.
+            let height = if version.early() { 6 } else { 10 };
+            assert_eq!(measure(2, 1), (6, height), "{version:?}");
+        }
+        let mask = mono(&[(0, 20, 0x7f), (0, 25, 0x7f)]);
+        assert_eq!(mask.measure(TextVersion::V290, (19, 13), 2, 1).1, 10);
+        assert_eq!(mask.measure(TextVersion::V500, (19, 13), 2, 1).1, 7);
+        let blank = mono(&[]);
+        assert_eq!(blank.measure(TextVersion::V500, (19, 13), 2, 1), (4, 4));
         let style = TextStyle {
             width: 19,
             height: 13,

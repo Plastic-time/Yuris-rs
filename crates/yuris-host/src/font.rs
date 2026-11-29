@@ -257,6 +257,7 @@ impl Fonts {
         }
         let glyph = self.glyph(&request, bytes)?;
         Ok(glyph.measure(
+            request.version,
             request.version.measure_size(request.style),
             bytes.len(),
             request.pitch,
@@ -290,6 +291,7 @@ impl Fonts {
             let within = request.stamp(pixels, &glyph, pen);
             if within || request.version != TextVersion::V247 {
                 let (advance, _) = glyph.measure(
+                    request.version,
                     request.version.measure_size(style),
                     bytes.len(),
                     request.pitch,
