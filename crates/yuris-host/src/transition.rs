@@ -183,7 +183,15 @@ pub(crate) fn draw_transition(
     .map(|weight| (weight * i32::from(opacity)) >> 8);
     let transparent = (!byte_masks || layer.dib_mask.enabled) && source.has_alpha();
     if version != 0 && !byte_masks {
-        draw_bgra_transition(layer, source, mask, out, origin, bounds, &weights);
+        draw_bgra_transition(
+            layer,
+            source,
+            mask,
+            out,
+            origin,
+            bounds,
+            (version, &weights),
+        );
         return Ok(());
     }
     for y in bounds.top..bounds.bottom {
@@ -232,7 +240,7 @@ fn draw_bgra_transition(
     out: &mut Pixels,
     origin: (i64, i64),
     bounds: Rect,
-    weights: &[i32; 256],
+    (version, weights): (u32, &[i32; 256]),
 ) {
     let marked = source.has_alpha();
     let t = i32::from(layer.transition.progress);
@@ -242,7 +250,12 @@ fn draw_bgra_transition(
     let bias = broadcast_words((ta >> 1) * t + t - (ta << 7));
     let pair_end = bounds.right - (bounds.right - bounds.left) % 2;
     let mut prior = [0; 4];
-    for y in bounds.top..bounds.bottom {
+    for index in 0..bounds.bottom - bounds.top {
+        let y = if version == 290 {
+            bounds.bottom - 1 - index
+        } else {
+            bounds.top + index
+        };
         for x in bounds.left..bounds.right {
             let point = (x - origin.0, y - origin.1);
             let src = source.pixel(point).unwrap();
@@ -1717,6 +1730,62 @@ mod tests {
         .unwrap();
         assert_eq!(out.get_pixel(0, 0).0, [161, 96, 236, 43]);
         assert_eq!(out.get_pixel(1, 0).0, [179, 78, 236, 43]);
+    }
+
+    #[test]
+    fn tid_tasks_carry_pairs_in_dib_order_only_in_290() {
+        for (version, expected) in [(290, 0x9660ea196bb2c22c_u64), (481, 0x6df718d0e32757ff)] {
+            let mut seed = 20_261_129_062_u64 as u32;
+            let mut hash = 0xcbf29ce484222325_u64;
+            for case in 0..3072 {
+                let width = [1, 2, 3, 4, 5, 6, 7, 8, 9, 33, 100][case % 11];
+                let height = 2 + (case % 5) as u32;
+                let align = (case % 4) as u32;
+                let t = [1, 64, 127, 128, 129, 192, 254, 255][case % 8];
+                let ta = [
+                    -32768, -257, -1, 0, 1, 2, 3, 127, 128, 129, 254, 255, 256, 257, 32767,
+                ][case % 15];
+                let mut image = || {
+                    Pixels::from_fn(width, height, |_, _| {
+                        Pixel(std::array::from_fn(|_| {
+                            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                            (seed >> 24) as u8
+                        }))
+                    })
+                };
+                let source = Bitmap::with_native_alpha(image(), false);
+                let target = image();
+                let mask = Bitmap::with_native_alpha(image(), false);
+                let mut output = Pixels::from_fn(width + align, height, |x, y| {
+                    if x < align {
+                        Pixel([0; 4])
+                    } else {
+                        *target.get_pixel(x - align, y)
+                    }
+                });
+                let mut layer = Layer::default();
+                layer.transition.progress = t;
+                layer.transition.precision = ta;
+                draw_transition(
+                    &layer,
+                    &source,
+                    &mask,
+                    (version, false, None),
+                    &mut output,
+                    (align.into(), 0),
+                    Rect::new(align.into(), 0, width.into(), height.into()),
+                )
+                .unwrap();
+                for y in 0..height {
+                    for x in align..width + align {
+                        for byte in output.get_pixel(x, y).0 {
+                            hash = (hash ^ u64::from(byte)).wrapping_mul(0x100000001b3);
+                        }
+                    }
+                }
+            }
+            assert_eq!(hash, expected, "{version}");
+        }
     }
 
     #[test]

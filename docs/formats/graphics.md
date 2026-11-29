@@ -429,6 +429,11 @@ Erewhon's lookup at `0x409128–0x409190` uses
 `clamp(((b * TA) >> 1) + (TA >> 1) * T - 128 * TA + T + 1, 0, 256)`.
 At `TA=256` the table is a hard cutoff at `b >= 256 - T`
 (`0x4092a9`). The table is multiplied by `A` and shifted right by 8.
+**Observed (290).** The complete TID task at `0x44161c` advances physical
+DIB rows (`0x441754–0x441768`), so packed MM1 history travels from the
+lowest visible row upward. It does not restart at each row. Erewhon's
+complete task at `0x425bb4` advances its top-down rows instead. Both task
+paths were compared with clipped horizontal origins and multirow images.
 The same table is built at `0x41a72f–0x41a7ab` in 290 and
 `0x42318f–0x4231b5` in 500, and at `0x406497` in 555.
 481 stores `TA` as a 16-bit integer without a range check
