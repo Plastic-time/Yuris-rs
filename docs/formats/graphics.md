@@ -485,6 +485,12 @@ that plane's three channels. Its visible alpha is therefore `255 - SET.A`.
 An unmarked source stays unmarked and opaque. The wrapper writes the crop's
 width and height to the bitmap at `0x4194ea–0x4194ed`.
 
+**Observed and derived.** Four-leaf MERGE into an unmarked DIB advances
+physical rows from the bottom upward (`0x41f94a–0x41f9d7`). A marked source
+at full layer opacity retains the packed products between those row calls.
+Changing only the logical row order changes later low-byte products by one.
+The host follows this order for MERGE and keeps the display path separate.
+
 | Operation | Observed inputs and derived sampling |
 |---|---|
 | `SIZE` | Erewhon dispatches both ordinary and F operands to mode `0x0a` at `0x42ca34`. The wrapper divides each F operand by 100 toward zero. `0x418290` advances a 16.16 map over the inclusive span. Four-leaf `0x41cb58` and Eroge `0x424a20` traverse the rows from the bottom. |

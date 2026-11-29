@@ -366,15 +366,27 @@ pub fn merge_native(
                 source_alpha,
                 target_alpha: false,
             };
-            draw_rows(
-                output,
-                (width, height),
-                position,
-                area,
-                row,
-                None,
-                |x, y| source.pixel((i64::from(x), i64::from(y))).unwrap(),
-            );
+            let row_bytes = 3 * (area.right - area.left);
+            let packed_end = row_bytes - row_bytes % 4;
+            let mut previous = [0; 2];
+            let mut current = [0; 2];
+            // MERGE advances the physical DIB rows, retaining packed products.
+            for y in (area.top..area.bottom).rev() {
+                for x in area.left..area.right {
+                    let src = source.pixel((x - position.0, y - position.1)).unwrap();
+                    let dst = &mut output.get_pixel_mut(x as u32, y as u32).0;
+                    paint_247(
+                        dst,
+                        (src, [255 - src[3]; 3]),
+                        row,
+                        3 * (x - area.left),
+                        packed_end,
+                        &mut previous,
+                        &mut current,
+                    );
+                    dst[3] = 255;
+                }
+            }
         }
         return Ok(());
     }
@@ -446,6 +458,45 @@ fn merge_pixel(dst: &mut [u8; 4], src: [u8; 4], sa: i32, da: Option<i32>, versio
 mod tests {
     use super::*;
     use crate::surface;
+
+    #[test]
+    fn four_leaf_merge_carries_packed_alpha_products_in_dib_row_order() {
+        for (width, expected) in [
+            (2, 0x0b57_0f64_ebc9_e92c),
+            (6, 0xc816_b87d_f1ab_e3de),
+            (9, 0x5e89_cec6_ccc1_ad29),
+            (33, 0x77f4_d071_8b6f_91cd),
+            (100, 0x6fa2_e1de_26ce_efb5),
+        ] {
+            let mut seed = 0x78b1_36c3u32;
+            let mut byte = || {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed as u8
+            };
+            let source = Pixels::from_fn(width, 5, |_, _| {
+                crate::Pixel(std::array::from_fn(|_| byte()))
+            });
+            let target = Pixels::from_fn(width, 5, |_, _| {
+                let mut rgba = std::array::from_fn(|_| byte());
+                rgba[3] = 255;
+                crate::Pixel(rgba)
+            });
+            let source = Bitmap::with_native_alpha(source, true);
+            let mut target = Bitmap::with_native_alpha(target, false);
+            merge_native(&mut target, &source, (0, 0), 256, None, 247, Blend::Normal).unwrap();
+            let hash = target
+                .pixels_mut()
+                .unwrap()
+                .as_raw()
+                .iter()
+                .fold(0xcbf2_9ce4_8422_2325u64, |hash, &byte| {
+                    (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+                });
+            assert_eq!(hash, expected, "width {width}");
+        }
+    }
 
     fn pixels(
         width: i64,
