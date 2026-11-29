@@ -2,6 +2,11 @@ const FRACTION_BITS: u32 = 13;
 const COLUMN_BITS: u32 = 2;
 
 pub(super) fn inverse_dct(block: &[i16; 64], quantization: &[u16; 64], packed: bool) -> [u8; 64] {
+    if block[1..].iter().all(|&coefficient| coefficient == 0) {
+        let dc = word(i64::from(block[0]) * i64::from(quantization[0]), packed);
+        let dc = word(dc << COLUMN_BITS, packed);
+        return [range_limit(descale_product(dc, COLUMN_BITS + 3), packed); 64];
+    }
     let mut intermediate = [[0; 8]; 8];
     // The packed worker tests the whole block before taking its DC shortcut.
     let packed_dc_only = packed && block[8..].iter().all(|&coefficient| coefficient == 0);
@@ -94,7 +99,7 @@ fn descale_product(value: i64, bits: u32) -> i64 {
     i64::from((value + (1 << (bits - 1))) as i32 >> bits)
 }
 
-fn descale(value: i64, bits: u32) -> i64 {
+fn descale(value: i32, bits: u32) -> i32 {
     (value + (1 << (bits - 1))) >> bits
 }
 
@@ -118,45 +123,46 @@ pub(super) struct Plane<'a> {
     pub(super) v: usize,
 }
 
-impl Plane<'_> {
-    fn at(&self, x: usize, y: usize) -> u16 {
-        let x = x.min(self.width - 1);
-        let y = y.min(self.height - 1);
-        u16::from(self.samples[y * self.stride + x])
-    }
-}
-
-pub(super) fn sample(plane: &Plane<'_>, max_h: usize, max_v: usize, x: usize, y: usize) -> u8 {
+/// Writes one full-resolution row of a plane.
+pub(super) fn expand_row(
+    plane: &Plane<'_>,
+    [max_h, max_v]: [usize; 2],
+    y: usize,
+    mut write: impl FnMut(usize, u8),
+    width: usize,
+) {
     let h_expand = max_h / plane.h;
     let v_expand = max_v / plane.v;
-    let column = x / h_expand;
-    let row = y / v_expand;
-    let center = plane.at(column, row);
+    let row = |y: usize| &plane.samples[y.min(plane.height - 1) * plane.stride..][..plane.width];
+    let near = row(y / v_expand);
     if h_expand != 2 || plane.width <= 2 || v_expand > 2 {
-        return center as u8;
+        for x in 0..width {
+            write(x, near[x / h_expand]);
+        }
+        return;
     }
-
-    let left = x.is_multiple_of(2);
-    let adjacent_column = if left {
-        column.saturating_sub(1)
+    let far = row(if y.is_multiple_of(2) {
+        (y / 2).saturating_sub(1)
     } else {
-        column + 1
-    };
-    let neighbor = plane.at(adjacent_column, row);
-    if v_expand == 1 {
-        let rounding = if left { 1 } else { 2 };
-        return ((3 * center + neighbor + rounding) >> 2) as u8;
+        y / 2 + 1
+    });
+    for x in 0..width {
+        let left = x.is_multiple_of(2);
+        let column = x / 2;
+        let other = if left {
+            column.saturating_sub(1)
+        } else {
+            (column + 1).min(plane.width - 1)
+        };
+        let value = if v_expand == 1 {
+            (3 * u16::from(near[column]) + u16::from(near[other]) + if left { 1 } else { 2 }) >> 2
+        } else {
+            let [center, side] =
+                [column, other].map(|x| 3 * u16::from(near[x]) + u16::from(far[x]));
+            (3 * center + side + if left { 8 } else { 7 }) >> 4
+        };
+        write(x, value as u8);
     }
-
-    let adjacent_row = if y.is_multiple_of(2) {
-        row.saturating_sub(1)
-    } else {
-        row + 1
-    };
-    let col_sum = 3 * center + plane.at(column, adjacent_row);
-    let adjacent_sum = 3 * neighbor + plane.at(adjacent_column, adjacent_row);
-    let rounding = if left { 8 } else { 7 };
-    ((3 * col_sum + adjacent_sum + rounding) >> 4) as u8
 }
 
 #[derive(Clone, Copy)]
@@ -191,9 +197,9 @@ pub(super) fn raw_cmyk([a, b, c, d]: [u8; 4], space: ColorSpace) -> [u8; 4] {
 }
 
 fn ycc_to_rgb(y: u8, cb: u8, cr: u8) -> [u8; 3] {
-    let y = i64::from(y);
-    let cb = i64::from(cb) - 128;
-    let cr = i64::from(cr) - 128;
+    let y = i32::from(y);
+    let cb = i32::from(cb) - 128;
+    let cr = i32::from(cr) - 128;
     let color = [
         y + descale(cr * 91_881, 16),
         y + descale(-cb * 22_554 - cr * 46_802, 16),

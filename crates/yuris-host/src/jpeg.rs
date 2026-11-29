@@ -7,7 +7,7 @@ mod tests;
 use std::io;
 
 use crate::{Pixels, dimensions};
-use pixels::{ColorSpace, Plane, inverse_dct, raw_cmyk, rgba, sample};
+use pixels::{ColorSpace, Plane, expand_row, inverse_dct, raw_cmyk, rgba};
 
 const ZIGZAG: [usize; 64] = [
     0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
@@ -114,6 +114,8 @@ impl Tables {
 }
 
 struct Huffman {
+    /// Code length and symbol for the codes of up to eight bits.
+    short: [(u8, u8); 256],
     symbols: [u8; 256],
     limits: [u32; 16],
     offsets: [i32; 16],
@@ -123,6 +125,7 @@ impl Huffman {
     fn new(counts: &[u8], symbols: &[u8]) -> io::Result<Self> {
         let (mut code, mut offset) = (0, 0);
         let mut table = Self {
+            short: [(0, 0); 256],
             symbols: [0; 256],
             limits: [0; 16],
             offsets: [0; 16],
@@ -134,6 +137,16 @@ impl Huffman {
             if end >= 2 << i {
                 return Err(invalid("has overfull Huffman codes"));
             }
+            if i < 8 {
+                let spread = 1 << (7 - i);
+                let first = code as usize * spread;
+                for (n, entries) in table.short[first..end as usize * spread]
+                    .chunks_exact_mut(spread)
+                    .enumerate()
+                {
+                    entries.fill((i as u8 + 1, symbols[offset as usize + n]));
+                }
+            }
             table.offsets[i] = offset - code as i32;
             table.limits[i] = if count == 0 { 0 } else { end };
             offset += i32::from(count);
@@ -143,6 +156,14 @@ impl Huffman {
     }
 
     fn symbol(&self, bits: &mut Entropy<'_>) -> io::Result<u8> {
+        bits.fill();
+        if bits.available >= 8 {
+            let (length, symbol) = self.short[(bits.buffer >> (bits.available - 8)) as u8 as usize];
+            if length != 0 {
+                bits.available -= length;
+                return Ok(symbol);
+            }
+        }
         let mut code = 0;
         for (&end, &offset) in self.limits.iter().zip(&self.offsets) {
             code = 2 * code + bits.bits(1)?;
@@ -160,29 +181,34 @@ impl Huffman {
 
 struct Entropy<'a> {
     data: &'a [u8],
-    current: u8,
+    buffer: u64,
     available: u8,
 }
 
 impl Entropy<'_> {
-    fn bits(&mut self, mut count: u8) -> io::Result<u32> {
-        let mut result = 0;
-        while count > 0 {
-            if self.available == 0 {
-                let byte = take(&mut self.data, 1)?[0];
-                if byte == 0xff && take(&mut self.data, 1)?[0] != 0 {
-                    return Err(invalid("entropy ends before all scan blocks"));
-                }
-                self.current = byte;
-                self.available = 8;
-            }
-            let consume = count.min(self.available);
-            self.available -= consume;
-            count -= consume;
-            let field = u32::from(self.current >> self.available) & ((1 << consume) - 1);
-            result = (result << consume) | field;
+    /// Reads ahead up to the next marker, which stays in `data`.
+    fn fill(&mut self) {
+        while self.available <= 56 {
+            let (byte, rest) = match self.data {
+                [0xff, 0, rest @ ..] => (0xff, rest),
+                [0xff, ..] | [] => return,
+                [byte, rest @ ..] => (*byte, rest),
+            };
+            self.buffer = (self.buffer << 8) | u64::from(byte);
+            self.available += 8;
+            self.data = rest;
         }
-        Ok(result)
+    }
+
+    fn bits(&mut self, count: u8) -> io::Result<u32> {
+        if self.available < count {
+            self.fill();
+        }
+        self.available = self
+            .available
+            .checked_sub(count)
+            .ok_or_else(|| invalid("entropy ends before all scan blocks"))?;
+        Ok((self.buffer >> self.available) as u32 & ((1 << count) - 1))
     }
 
     fn signed(&mut self, size: u8) -> io::Result<i32> {
@@ -377,7 +403,7 @@ impl Frame {
         };
         let mut bits = Entropy {
             data,
-            current: 0,
+            buffer: 0,
             available: 0,
         };
         let mut predictors = [0; 4];
@@ -490,27 +516,32 @@ impl Frame {
                 v: *v,
             })
             .collect();
-        let channels_at = |x, y| {
-            let mut channels = [0; 4];
-            for (value, plane) in channels.iter_mut().zip(&planes) {
-                *value = sample(plane, self.max_h, self.max_v, x, y);
-            }
-            channels
-        };
+        let mut channels = storage(self.width, [0; 4])?;
         let mut output = storage(self.width * self.height * 4, 0u8)?;
         for (y, row) in output.chunks_exact_mut(self.width * 4).enumerate() {
+            for (index, plane) in planes.iter().enumerate() {
+                expand_row(
+                    plane,
+                    [self.max_h, self.max_v],
+                    y,
+                    |x, value| {
+                        channels[x][index] = value;
+                    },
+                    self.width,
+                );
+            }
             let pixels = row.as_chunks_mut::<4>().0;
             if version.is_some() && planes.len() == 4 {
                 // The game takes one byte per pixel from a non-RGB scanline.
                 // A CMYK row therefore supplies its first width bytes.
                 for (x, group) in pixels.chunks_mut(4).enumerate() {
-                    for (pixel, luma) in group.iter_mut().zip(raw_cmyk(channels_at(x, y), color)) {
+                    for (pixel, luma) in group.iter_mut().zip(raw_cmyk(channels[x], color)) {
                         *pixel = [luma, luma, luma, 255];
                     }
                 }
             } else {
-                for (x, pixel) in pixels.iter_mut().enumerate() {
-                    *pixel = rgba(channels_at(x, y), color);
+                for (pixel, &sample) in pixels.iter_mut().zip(&channels) {
+                    *pixel = rgba(sample, color);
                 }
             }
         }
