@@ -3,6 +3,8 @@ use super::{
     value::{Selection, Value},
 };
 
+pub const INPUT_KEYS: usize = 1024;
+
 /// Milliseconds sampled by a real-time host.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Time {
@@ -14,6 +16,19 @@ pub struct Time {
     pub system_ms: i64,
 }
 
+#[derive(Default)]
+pub(super) struct CaptionClock {
+    paused_ms: i64,
+}
+
+impl CaptionClock {
+    pub(super) fn sample(&mut self, mut time: Time, caption_ms: u32) -> Time {
+        self.paused_ms = self.paused_ms.saturating_add(i64::from(caption_ms));
+        time.game_ms = time.game_ms.saturating_sub(self.paused_ms);
+        time
+    }
+}
+
 /// Device state at the start of one input round. Keys are indexed by Win32
 /// virtual-key code, including mouse buttons. Wheel directions use slots
 /// 0x05 and 0x06 in the engine's input table.
@@ -21,9 +36,9 @@ pub struct InputFrame {
     pub time: Time,
     /// The active desktop display's available width and height.
     pub display_size: (i64, i64),
-    /// Logical X, Y and whether the pointer is inside the canvas, by window.
+    /// Logical X, Y and whether client input is permitted, by window.
     pub cursors: [(i64, i64, bool); 4],
-    pub keys: [bool; 256],
+    pub keys: [bool; INPUT_KEYS],
     pub key_pressed: Option<u8>,
     pub mouse_pressed: Option<u8>,
     pub close_requested: bool,
@@ -37,8 +52,8 @@ pub(super) struct Live {
     pub(super) time: Time,
     pub(super) closed: bool,
     cursors: [(i64, i64, bool); 4],
-    keys: [i64; 256],
-    key_down: [bool; 256],
+    keys: [i64; INPUT_KEYS],
+    key_down: [bool; INPUT_KEYS],
     key_map: [u8; 256],
     fixed: (u16, u16),
     key_codes: (u16, u16),
@@ -80,8 +95,8 @@ impl Live {
             time: Time::default(),
             closed: false,
             cursors: [(0, 0, false); 4],
-            keys: [0; 256],
-            key_down: [false; 256],
+            keys: [0; INPUT_KEYS],
+            key_down: [false; INPUT_KEYS],
             key_map,
             fixed,
             key_codes,
@@ -244,8 +259,29 @@ impl Live {
 mod tests {
     use super::*;
 
+    #[test]
+    fn caption_pause_is_removed_once_from_game_time_and_not_from_deadlines() {
+        let mut clock = CaptionClock::default();
+        let time = |elapsed, game, system| Time {
+            elapsed_ms: elapsed,
+            game_ms: game,
+            system_ms: system,
+        };
+        let first = clock.sample(time(201, 151, 0xffff_fff0), 45);
+        assert_eq!(
+            (first.elapsed_ms, first.game_ms, first.system_ms),
+            (201, 106, 0xffff_fff0)
+        );
+        let second = clock.sample(time(223, 173, 6), 0);
+        assert_eq!(
+            (second.elapsed_ms, second.game_ms, second.system_ms),
+            (223, 128, 6)
+        );
+        assert_eq!(clock.sample(time(270, 220, 53), 13).game_ms, 162);
+    }
+
     fn input(held: &[usize], inside: bool) -> InputFrame {
-        let mut keys = [false; 256];
+        let mut keys = [false; INPUT_KEYS];
         for &key in held {
             keys[key] = true;
         }
@@ -265,6 +301,17 @@ mod tests {
             maximize_requested: None,
             minimize_requested: None,
         }
+    }
+
+    #[test]
+    fn c3_pad_indices_keep_the_same_script_writable_counters() {
+        let mut live = Live::new(555, &[0; 37 + 256]).unwrap();
+        for key in [0x180, 0x183, 0x1a3, 1023] {
+            let cell = Selection::Cell(vec![key]);
+            assert!(live.write(144, &cell, &Value::Integer(-17)).unwrap());
+            assert_eq!(live.read(144, &cell), Some(-17), "{key}");
+        }
+        assert_eq!(live.read(144, &Selection::Cell(vec![1024])), Some(0));
     }
 
     #[test]

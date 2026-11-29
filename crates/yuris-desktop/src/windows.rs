@@ -2,16 +2,18 @@ use std::cell::{Cell, RefCell};
 use std::ffi::c_void;
 use std::io;
 use std::ptr::{null, null_mut};
+use std::rc::Rc;
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
+use windows_sys::Win32::Media::Multimedia::{JOYINFOEX, joyGetNumDevs, joyGetPosEx};
 use windows_sys::Win32::Media::timeGetTime;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
 };
 use windows_sys::Win32::UI::Input::KeyboardAndMouse::{
-    GetCapture, GetKeyboardState, ReleaseCapture, SetCapture, SetFocus, VK_ESCAPE, VK_F4, VK_F10,
+    GetCapture, GetKeyboardState, ReleaseCapture, SetCapture, SetFocus, VK_F10, VK_MENU,
 };
 use windows_sys::Win32::UI::WindowsAndMessaging::*;
 use windows_sys::core::BOOL;
@@ -21,6 +23,8 @@ use super::Viewport;
 
 #[cfg(test)]
 use tests::tracked_fill_rect as FillRect;
+#[cfg(test)]
+use tests::tracked_flash_window_ex as FlashWindowEx;
 
 struct Image {
     size: (u32, u32),
@@ -32,6 +36,160 @@ struct ClientBuffer {
     bitmap: HBITMAP,
     previous: HGDIOBJ,
     size: (i32, i32),
+}
+
+struct InputDialog {
+    caption: Vec<u8>,
+    prompt: Vec<u8>,
+    default_text: Vec<u8>,
+    limit: i32,
+    text: Option<Vec<u8>>,
+}
+
+pub struct DragMask {
+    size: (u32, u32),
+    origin: (i32, i32),
+    pixels: Vec<bool>,
+}
+
+impl DragMask {
+    pub fn new(size: (u32, u32), origin: (i32, i32), rgba: &[u8]) -> io::Result<Self> {
+        if size.0 > i32::MAX as u32
+            || size.1 > i32::MAX as u32
+            || u64::from(size.0) * u64::from(size.1) * 4 != rgba.len() as u64
+        {
+            return Err(io::Error::other("invalid window drag bitmap"));
+        }
+        Ok(Self {
+            size,
+            origin,
+            pixels: rgba
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|pixel| pixel[..3] != [0, 0, 0])
+                .collect(),
+        })
+    }
+
+    fn contains(&self, (x, y): (i32, i32)) -> bool {
+        if x < 0 || y < 0 || x as u32 >= self.size.0 || y as u32 >= self.size.1 {
+            return false;
+        }
+        let (x, y) = (x.wrapping_sub(self.origin.0), y.wrapping_sub(self.origin.1));
+        if x < 0 || y < 0 || x as u32 >= self.size.0 || y as u32 >= self.size.1 {
+            return false;
+        }
+        self.pixels[y as usize * self.size.0 as usize + x as usize]
+    }
+}
+
+fn input_template(version: u32) -> Vec<u32> {
+    fn dwords(words: &mut Vec<u16>, values: &[u32]) {
+        for &value in values {
+            words.extend([value as u16, (value >> 16) as u16]);
+        }
+    }
+    let mut words = vec![1, 0xffff];
+    dwords(&mut words, &[0, 0, 0x80c8_08c0]);
+    let legacy = version == 290;
+    words.extend([
+        3,
+        0,
+        0,
+        if legacy { 162 } else { 155 },
+        84,
+        0,
+        0,
+        0,
+        10,
+        0,
+        0x0100,
+    ]);
+    words.extend("\u{ff2d}\u{ff33} \u{ff30}\u{30b4}\u{30b7}\u{30c3}\u{30af}".encode_utf16());
+    words.push(0);
+    // IDD_YSI: the default OK button, an ANSI single-line edit, and its prompt.
+    for (extended, style, rect, id, class, text) in [
+        (
+            0,
+            0x5001_0f01,
+            [if legacy { 56 } else { 51 }, 63, 50, 14],
+            1,
+            0x80,
+            "OK",
+        ),
+        (
+            0x0002_0000,
+            0x5001_0080,
+            [7, 41, if legacy { 148 } else { 141 }, 14],
+            1000,
+            0x81,
+            "",
+        ),
+        (
+            0,
+            0x5002_0201,
+            [7, 7, if legacy { 148 } else { 141 }, 24],
+            1001,
+            0x82,
+            "",
+        ),
+    ] {
+        if !words.len().is_multiple_of(2) {
+            words.push(0);
+        }
+        dwords(&mut words, &[0, extended, style]);
+        words.extend(rect);
+        dwords(&mut words, &[id]);
+        words.extend([0xffff, class]);
+        words.extend(text.encode_utf16());
+        words.extend([0, 0]);
+    }
+    if !words.len().is_multiple_of(2) {
+        words.push(0);
+    }
+    words
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&[lo, hi]| u32::from(lo) | u32::from(hi) << 16)
+        .collect()
+}
+
+unsafe extern "system" fn input_dialog_proc(
+    hwnd: HWND,
+    msg: u32,
+    wparam: WPARAM,
+    lparam: LPARAM,
+) -> isize {
+    unsafe {
+        if msg == WM_INITDIALOG {
+            SetWindowLongPtrW(hwnd, GWLP_USERDATA, lparam);
+            let state = &mut *(lparam as *mut InputDialog);
+            EnableMenuItem(GetSystemMenu(hwnd, 0), SC_CLOSE, MF_DISABLED | MF_GRAYED);
+            SetWindowTextA(hwnd, state.caption.as_ptr());
+            SetDlgItemTextA(hwnd, 1000, state.default_text.as_ptr());
+            SetDlgItemTextA(hwnd, 1001, state.prompt.as_ptr());
+            let edit = GetDlgItem(hwnd, 1000);
+            if state.limit > 0 {
+                SendMessageA(edit, 0xc5, state.limit as usize, 0);
+            }
+            SetFocus(edit);
+            #[cfg(any(test, feature = "testing"))]
+            testing::input_ready(hwnd, edit);
+        } else if msg == WM_COMMAND && wparam as u16 == 1 {
+            let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *mut InputDialog;
+            if let Some(state) = ptr.as_mut() {
+                let mut text = vec![0; 0x1000];
+                let length =
+                    GetWindowTextA(GetDlgItem(hwnd, 1000), text.as_mut_ptr(), text.len() as i32);
+                text.truncate(length as usize);
+                state.text = Some(text);
+                EndDialog(hwnd, 1);
+            }
+        }
+        0
+    }
 }
 
 impl ClientBuffer {
@@ -73,107 +231,9 @@ impl Drop for ClientBuffer {
     }
 }
 
-#[derive(Clone, Copy)]
-struct Drag {
-    part: u32,
-    origin: POINT,
-    last: POINT,
-    rect: RECT,
-    // Where this drag last left the window. A different rectangle means that
-    // something else has moved or resized it since.
-    placed: RECT,
-    // The drag began on a maximized window.
-    zoomed: bool,
-}
-
-fn same_rect(a: &RECT, b: &RECT) -> bool {
-    (a.left, a.top, a.right, a.bottom) == (b.left, b.top, b.right, b.bottom)
-}
-
-impl Drag {
-    fn rect(self, at: POINT, min_width: i32, min_height: i32) -> RECT {
-        let dx = at.x - self.origin.x;
-        let dy = at.y - self.origin.y;
-        let mut rect = self.rect;
-        if self.part == HTCAPTION {
-            rect.left += dx;
-            rect.right += dx;
-            rect.top += dy;
-            rect.bottom += dy;
-            return rect;
-        }
-        match self.part {
-            HTLEFT | HTTOPLEFT | HTBOTTOMLEFT => {
-                rect.left = (rect.left + dx).min(rect.right - min_width);
-            }
-            HTRIGHT | HTTOPRIGHT | HTBOTTOMRIGHT => {
-                rect.right = (rect.right + dx).max(rect.left + min_width);
-            }
-            _ => {}
-        }
-        match self.part {
-            HTTOP | HTTOPLEFT | HTTOPRIGHT => {
-                rect.top = (rect.top + dy).min(rect.bottom - min_height);
-            }
-            HTBOTTOM | HTBOTTOMLEFT | HTBOTTOMRIGHT => {
-                rect.bottom = (rect.bottom + dy).max(rect.top + min_height);
-            }
-            _ => {}
-        }
-        rect
-    }
-
-    // Takes the window out of its maximized state with the cursor at the same
-    // proportion of the caption, as the native move loop does.
-    unsafe fn restore(&mut self, hwnd: HWND) {
-        unsafe {
-            ShowWindow(hwnd, SW_RESTORE);
-            let mut normal = RECT::default();
-            if GetWindowRect(hwnd, &mut normal) == 0 {
-                return;
-            }
-            let (width, height) = (normal.right - normal.left, normal.bottom - normal.top);
-            let full = (self.rect.right - self.rect.left).max(1);
-            let left = self.last.x - (self.origin.x - self.rect.left) * width / full;
-            let top = self.last.y - (self.origin.y - self.rect.top);
-            self.origin = self.last;
-            self.rect = RECT {
-                left,
-                top,
-                right: left + width,
-                bottom: top + height,
-            };
-        }
-    }
-}
-
-unsafe fn place(hwnd: HWND, rect: &RECT) {
-    unsafe {
-        SetWindowPos(
-            hwnd,
-            null_mut(),
-            rect.left,
-            rect.top,
-            rect.right - rect.left,
-            rect.bottom - rect.top,
-            SWP_NOZORDER | SWP_NOACTIVATE,
-        );
-    }
-}
-
 /// Sent by the shell to open the system menu. The SDK does not name it.
+#[cfg(test)]
 const WM_POPUPSYSTEMMENU: u32 = 0x313;
-
-fn message_point(lparam: LPARAM) -> POINT {
-    POINT {
-        x: i32::from(lparam as i16),
-        y: i32::from((lparam >> 16) as i16),
-    }
-}
-
-fn point_message(at: POINT) -> LPARAM {
-    (u32::from(at.y as u16) << 16 | u32::from(at.x as u16)) as LPARAM
-}
 
 #[derive(Default)]
 struct Events {
@@ -183,15 +243,20 @@ struct Events {
     minimize_requested: Cell<Option<bool>>,
     maximize_requested: Cell<bool>,
     wheel: Cell<i16>,
+    moved: Cell<bool>,
     key_pressed: Cell<Option<u8>>,
     mouse_pressed: Cell<Option<u8>>,
     buttons: Cell<u8>,
-    drag: Cell<Option<Drag>>,
-    /// The caption button whose press this window is tracking.
-    pressed: Cell<Option<u32>>,
     /// The last screen position read or set.
     mouse: Cell<POINT>,
     cursor: Cell<HCURSOR>,
+    custom_cursor: Cell<HCURSOR>,
+    resize_canvas: Cell<Option<(u32, u32)>>,
+    drag_mask: RefCell<Option<Rc<DragMask>>>,
+    logical_cursor: Cell<(i32, i32)>,
+    client_drag: Cell<Option<LPARAM>>,
+    caption_started: Cell<Option<u32>>,
+    caption_pause: Cell<u32>,
     hide_cursor: Cell<bool>,
     block_screensaver: Cell<bool>,
     image: RefCell<Option<Image>>,
@@ -205,6 +270,8 @@ struct Events {
     erase_requests: Cell<u32>,
     #[cfg(test)]
     modal_defaults: Cell<Option<u32>>,
+    #[cfg(any(test, feature = "testing"))]
+    active_override: Cell<Option<bool>>,
 }
 
 /// Owns one HWND and its message data on the thread that created it.
@@ -332,6 +399,10 @@ impl Window {
     }
 
     pub fn active(&self) -> bool {
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(active) = self.events.active_override.get() {
+            return active;
+        }
         unsafe { GetForegroundWindow() == self.handle }
     }
 
@@ -392,6 +463,42 @@ impl Window {
         unsafe { ok(SetWindowTextW(self.handle, caption.as_ptr())) }
     }
 
+    pub fn set_alpha(&self, alpha: i32) -> io::Result<()> {
+        unsafe {
+            let style = GetWindowLongW(self.handle, GWL_EXSTYLE) as u32;
+            SetWindowLongW(self.handle, GWL_EXSTYLE, (style | WS_EX_LAYERED) as i32);
+            ok(SetLayeredWindowAttributes(
+                self.handle,
+                0,
+                alpha.min(255) as u8,
+                LWA_ALPHA,
+            ))
+        }
+    }
+
+    pub fn set_region_image(&self, size: (u32, u32), rgba: &[u8]) -> io::Result<()> {
+        let data = region_data(size, rgba)?;
+        unsafe {
+            let region = ExtCreateRegion(null(), (data.len() * 4) as u32, data.as_ptr().cast());
+            if region.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            if SetWindowRgn(self.handle, region, 1) == 0 {
+                let error = io::Error::last_os_error();
+                DeleteObject(region);
+                return Err(error);
+            }
+        }
+        Ok(())
+    }
+
+    pub fn clear_menu(&self) -> io::Result<()> {
+        unsafe {
+            ok(SetMenu(self.handle, null_mut()))?;
+            ok(DrawMenuBar(self.handle))
+        }
+    }
+
     pub fn move_to(&self, (x, y): (i32, i32)) -> io::Result<()> {
         if self.position()? == (x, y) {
             return Ok(());
@@ -432,6 +539,33 @@ impl Window {
 
     pub fn set_resizable(&mut self, enabled: bool) -> io::Result<()> {
         self.set_style_flag(WS_THICKFRAME, enabled)
+    }
+
+    pub fn set_resize_canvas(&self, canvas: Option<(u32, u32)>) {
+        self.events.resize_canvas.set(canvas);
+    }
+
+    pub fn set_drag_mask(&self, mask: Option<Rc<DragMask>>) {
+        *self.events.drag_mask.borrow_mut() = mask;
+    }
+
+    pub fn set_logical_cursor(&self, point: (i64, i64)) {
+        self.events
+            .logical_cursor
+            .set((point.0 as i32, point.1 as i32));
+    }
+
+    pub fn start_client_drag(&self) {
+        if let Some(at) = self.events.client_drag.get() {
+            unsafe {
+                SendMessageW(self.handle, WM_NCLBUTTONDOWN, HTCAPTION as usize, at);
+            }
+            self.events.client_drag.set(None);
+        }
+    }
+
+    pub fn take_caption_pause_ms(&self) -> u32 {
+        self.events.caption_pause.replace(0)
     }
 
     pub fn set_maximize_button(&mut self, enabled: bool) -> io::Result<()> {
@@ -566,6 +700,10 @@ impl Window {
         self.events.wheel.replace(0)
     }
 
+    pub fn take_move(&self) -> bool {
+        self.events.moved.replace(false)
+    }
+
     pub fn take_key(&self) -> Option<u8> {
         self.events.key_pressed.take()
     }
@@ -619,15 +757,90 @@ impl Window {
             IDC_APPSTARTING,
             IDC_HELP,
         ];
-        let shape = *SHAPES
-            .get(index)
-            .ok_or_else(|| io::Error::other("MOUSE CURSOR must be 0 through 13"))?;
+        let shape = *SHAPES.get(index).unwrap_or(&IDC_ARROW);
         let handle = unsafe { LoadCursorW(null_mut(), shape) };
         if handle.is_null() {
             return Err(io::Error::last_os_error());
         }
         self.events.cursor.set(handle);
         self.update_cursor();
+        Ok(())
+    }
+
+    pub fn set_cursor_image(
+        &self,
+        size: (u32, u32),
+        hotspot: (u16, u16),
+        rgba: &[u8],
+    ) -> io::Result<()> {
+        if size.0 == 0
+            || size.1 == 0
+            || size.0 > i32::MAX as u32
+            || size.1 > i32::MAX as u32
+            || u64::from(size.0) * u64::from(size.1) * 4 != rgba.len() as u64
+        {
+            return Err(io::Error::other("invalid custom cursor bitmap"));
+        }
+        unsafe {
+            let dc = GetDC(self.handle);
+            if dc.is_null() {
+                return Err(io::Error::last_os_error());
+            }
+            let info = BITMAPINFO {
+                bmiHeader: BITMAPINFOHEADER {
+                    biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                    biWidth: size.0 as i32,
+                    biHeight: -(size.1 as i32),
+                    biPlanes: 1,
+                    biBitCount: 32,
+                    biCompression: BI_RGB,
+                    ..BITMAPINFOHEADER::default()
+                },
+                ..BITMAPINFO::default()
+            };
+            let mut bits = null_mut();
+            let color = CreateDIBSection(dc, &info, DIB_RGB_COLORS, &mut bits, null_mut(), 0);
+            let mask = CreateBitmap(size.0 as i32, size.1 as i32, 1, 1, null());
+            let mut handle = null_mut();
+            if !color.is_null() && !bits.is_null() && !mask.is_null() {
+                let bytes = std::slice::from_raw_parts_mut(bits.cast::<u8>(), rgba.len());
+                for (out, &[r, g, b, a]) in bytes
+                    .as_chunks_mut::<4>()
+                    .0
+                    .iter_mut()
+                    .zip(rgba.as_chunks::<4>().0)
+                {
+                    *out = [b, g, r, a];
+                }
+                handle = CreateIconIndirect(&ICONINFO {
+                    fIcon: 0,
+                    xHotspot: u32::from(hotspot.0),
+                    yHotspot: u32::from(hotspot.1),
+                    hbmMask: mask,
+                    hbmColor: color,
+                });
+            }
+            let error = io::Error::last_os_error();
+            if !mask.is_null() {
+                DeleteObject(mask);
+            }
+            if !color.is_null() {
+                DeleteObject(color);
+            }
+            ReleaseDC(self.handle, dc);
+            if handle.is_null() {
+                return Err(error);
+            }
+            self.events.cursor.set(handle);
+            let old = self.events.custom_cursor.replace(handle);
+            if !old.is_null() {
+                if GetCursor() == old {
+                    SetCursor(handle);
+                }
+                DestroyCursor(old);
+            }
+            self.update_cursor();
+        }
         Ok(())
     }
 
@@ -660,7 +873,7 @@ impl Window {
         let info = FLASHWINFO {
             cbSize: std::mem::size_of::<FLASHWINFO>() as u32,
             hwnd: self.handle,
-            dwFlags: if count == 0 { FLASHW_STOP } else { FLASHW_ALL },
+            dwFlags: FLASHW_TRAY,
             uCount: count,
             dwTimeout: interval,
         };
@@ -670,10 +883,47 @@ impl Window {
     }
 
     pub fn dialog(&self, text: &str, caption: &str, buttons: u32) -> i32 {
+        #[cfg(any(test, feature = "testing"))]
+        assert!(
+            !testing::expects_input(),
+            "expected an input dialog, received a confirmation"
+        );
         let text = wide(text);
         let caption = wide(caption);
         // The API reads both NUL-terminated buffers for this synchronous call.
         unsafe { MessageBoxW(self.handle, text.as_ptr(), caption.as_ptr(), buttons) }
+    }
+
+    pub fn input_dialog(
+        &self,
+        version: u32,
+        prompt: &[u8],
+        caption: &[u8],
+        default: &[u8],
+        limit: i32,
+    ) -> io::Result<Option<Vec<u8>>> {
+        let terminated = |text: &[u8]| text.iter().copied().chain([0]).collect();
+        let mut state = InputDialog {
+            caption: terminated(caption),
+            prompt: terminated(prompt),
+            default_text: terminated(default),
+            limit,
+            text: None,
+        };
+        let template = input_template(version);
+        let result = unsafe {
+            DialogBoxIndirectParamA(
+                GetModuleHandleW(null()),
+                template.as_ptr().cast(),
+                self.handle,
+                Some(input_dialog_proc),
+                (&raw mut state) as isize,
+            )
+        };
+        if result == -1 {
+            return Err(io::Error::last_os_error());
+        }
+        Ok(state.text)
     }
 
     pub fn present(&self, size: (u32, u32), rgba: &[u8]) -> io::Result<()> {
@@ -721,6 +971,10 @@ impl Drop for Window {
         // Destruction completes before the Box storing GWLP_USERDATA is freed.
         unsafe {
             DestroyWindow(self.handle);
+            let custom = self.events.custom_cursor.get();
+            if !custom.is_null() {
+                DestroyCursor(custom);
+            }
         }
     }
 }
@@ -748,12 +1002,204 @@ pub fn keyboard() -> io::Result<[bool; 256]> {
     Ok(keys.map(|key| key & 0x80 != 0))
 }
 
+pub struct Gamepads {
+    states: Vec<JOYINFOEX>,
+}
+
+impl Default for Gamepads {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl Gamepads {
+    pub fn new() -> Self {
+        let count = unsafe { joyGetNumDevs() }.min(16);
+        Self {
+            states: (0..count)
+                .map(|_| JOYINFOEX {
+                    dwSize: std::mem::size_of::<JOYINFOEX>() as u32,
+                    dwFlags: 0x83,
+                    ..JOYINFOEX::default()
+                })
+                .collect(),
+        }
+    }
+
+    pub fn poll(&mut self) -> [bool; 16 * 36] {
+        self.poll_with(|id, state| unsafe { joyGetPosEx(id, state) })
+    }
+
+    fn poll_with(&mut self, mut read: impl FnMut(u32, &mut JOYINFOEX) -> u32) -> [bool; 16 * 36] {
+        let mut keys = [false; 16 * 36];
+        for (index, state) in self.states.iter_mut().enumerate() {
+            // The native reader still converts its cached state if WinMM fails.
+            read(index as u32, state);
+            let pad = &mut keys[index * 36..][..36];
+            pad[0] = state.dwYpos < 0x7fff;
+            pad[1] = state.dwYpos > 0x7fff;
+            pad[2] = state.dwXpos < 0x7fff;
+            pad[3] = state.dwXpos > 0x7fff;
+            for (button, down) in pad[4..].iter_mut().enumerate() {
+                *down = state.dwButtons & (1 << button) != 0;
+            }
+        }
+        keys
+    }
+}
+
 pub fn system_time() -> i64 {
     unsafe { i64::from(timeGetTime()) }
 }
 
 fn wide(text: &str) -> Vec<u16> {
     text.encode_utf16().chain([0]).collect()
+}
+
+fn region_data(size: (u32, u32), rgba: &[u8]) -> io::Result<Vec<u32>> {
+    if size.0 == 0
+        || size.1 == 0
+        || size.0 > i32::MAX as u32
+        || size.1 > i32::MAX as u32
+        || u64::from(size.0) * u64::from(size.1) * 4 != rgba.len() as u64
+    {
+        return Err(io::Error::other("invalid window region bitmap"));
+    }
+    let mut data = vec![32, 1, 0, 32, 0, 0, size.0, size.1];
+    // The native GetDIBits loop excludes the final bitmap row.
+    for y in 0..size.1.saturating_sub(1) {
+        let row = &rgba[y as usize * size.0 as usize * 4..][..size.0 as usize * 4];
+        let mut x = 0;
+        while x < size.0 {
+            let black = |x: u32| row[x as usize * 4..][..3] == [0, 0, 0];
+            if black(x) {
+                x += 1;
+                continue;
+            }
+            let left = x;
+            while x < size.0 && !black(x) {
+                x += 1;
+            }
+            data.extend_from_slice(&[left, y, x, y + 1]);
+            data[2] += 1;
+            if data[2] >= 2000 {
+                return Err(io::Error::other("window region rectangle limit"));
+            }
+        }
+    }
+    data[3] = (data.len() * 4) as u32;
+    Ok(data)
+}
+
+// The sizing helper keeps its ratio on the x87 stack. Preserve the 64-bit
+// significand across division, multiplication and adding 0.5 before FISTP.
+#[derive(Clone, Copy)]
+struct SizingRatio {
+    mantissa: u64,
+    exponent: i32,
+}
+
+fn rounded_quotient(numerator: u128, denominator: u64) -> u128 {
+    let denominator = u128::from(denominator);
+    let quotient = numerator / denominator;
+    let remainder = numerator % denominator;
+    quotient
+        + u128::from(
+            remainder * 2 > denominator || remainder * 2 == denominator && quotient & 1 != 0,
+        )
+}
+
+fn round_significand(mut mantissa: u128, mut exponent: i32) -> SizingRatio {
+    let shift = (128 - mantissa.leading_zeros()).saturating_sub(64);
+    if shift != 0 {
+        let remainder = mantissa & ((1u128 << shift) - 1);
+        mantissa >>= shift;
+        let half = 1u128 << (shift - 1);
+        mantissa += u128::from(remainder > half || remainder == half && mantissa & 1 != 0);
+        exponent += shift as i32;
+    }
+    if mantissa >= 1u128 << 64 {
+        mantissa >>= 1;
+        exponent += 1;
+    }
+    SizingRatio {
+        mantissa: mantissa as u64,
+        exponent,
+    }
+}
+
+impl SizingRatio {
+    fn new(width: u32, height: u32) -> Self {
+        let mut shift = 63 + width.leading_zeros() as i32 - height.leading_zeros() as i32;
+        if (u128::from(width) << shift) / u128::from(height) < 1u128 << 63 {
+            shift += 1;
+        }
+        let mantissa = rounded_quotient(u128::from(width) << shift, u64::from(height));
+        round_significand(mantissa, -shift)
+    }
+
+    fn rounded(self, value: i32, divide: bool) -> i32 {
+        if value == 0 {
+            return 0;
+        }
+        let magnitude = value.unsigned_abs();
+        let value80 = if divide {
+            let mut shift = 126 - (31 - magnitude.leading_zeros());
+            if (u128::from(magnitude) << shift) / u128::from(self.mantissa) < 1u128 << 63 {
+                shift += 1;
+            }
+            round_significand(
+                rounded_quotient(u128::from(magnitude) << shift, self.mantissa),
+                -(shift as i32) - self.exponent,
+            )
+        } else {
+            round_significand(
+                u128::from(magnitude) * u128::from(self.mantissa),
+                self.exponent,
+            )
+        };
+        let signed = if value < 0 {
+            -i128::from(value80.mantissa)
+        } else {
+            i128::from(value80.mantissa)
+        };
+        let sum = signed + (1i128 << (-1 - value80.exponent));
+        let rounded = round_significand(sum.unsigned_abs(), value80.exponent);
+        let integer = if rounded.exponent <= -64 {
+            0
+        } else {
+            rounded.mantissa >> -rounded.exponent
+        };
+        let integer = if sum < 0 {
+            -(integer as i64)
+        } else {
+            integer as i64
+        };
+        i32::try_from(integer).unwrap_or(i32::MIN)
+    }
+}
+
+fn constrain_sizing(part: usize, rect: &mut RECT, canvas: (u32, u32), decoration: (i32, i32)) {
+    let width = rect
+        .right
+        .wrapping_sub(rect.left)
+        .wrapping_sub(decoration.0);
+    let height = rect
+        .bottom
+        .wrapping_sub(rect.top)
+        .wrapping_sub(decoration.1);
+    let ratio = SizingRatio::new(canvas.0, canvas.1);
+    let dx = ratio.rounded(height, false).wrapping_sub(width);
+    let dy = ratio.rounded(width, true).wrapping_sub(height);
+    match part as u32 {
+        WMSZ_LEFT | WMSZ_RIGHT => rect.bottom = rect.bottom.wrapping_add(dy),
+        WMSZ_TOP | WMSZ_BOTTOM => rect.right = rect.right.wrapping_add(dx),
+        WMSZ_TOPLEFT | WMSZ_BOTTOMLEFT if dx > 0 => rect.left = rect.left.wrapping_sub(dx),
+        WMSZ_TOPRIGHT | WMSZ_BOTTOMRIGHT if dx > 0 => rect.right = rect.right.wrapping_add(dx),
+        WMSZ_TOPLEFT | WMSZ_TOPRIGHT => rect.top = rect.top.wrapping_sub(dy),
+        WMSZ_BOTTOMLEFT | WMSZ_BOTTOMRIGHT => rect.bottom = rect.bottom.wrapping_add(dy),
+        _ => {}
+    }
 }
 
 fn ok(result: BOOL) -> io::Result<()> {
@@ -791,6 +1237,11 @@ unsafe extern "system" fn window_proc(
         }
         let ptr = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Events;
         if let Some(events) = ptr.as_ref() {
+            if msg == WM_NCLBUTTONDOWN && wparam as u32 == HTCAPTION {
+                events.caption_started.set(Some(timeGetTime()));
+            } else if matches!(msg, WM_NCLBUTTONUP | WM_LBUTTONUP | WM_EXITSIZEMOVE) {
+                finish_caption(events, timeGetTime());
+            }
             match msg {
                 WM_CLOSE => {
                     events.close.set(true);
@@ -800,21 +1251,8 @@ unsafe extern "system" fn window_proc(
                     SetCursor(cursor(events));
                     return 1;
                 }
-                // The default answer leaves a caption press unactivated and
-                // counts on the native move loop to activate the window.
-                WM_MOUSEACTIVATE if lparam as u16 == HTCAPTION as u16 => {
-                    return MA_ACTIVATE as LRESULT;
-                }
-                // The game loop owns the message pump. Win32 system menus
-                // and native move/size loops would suspend its rounds.
-                WM_SYSCOMMAND
-                    if matches!(
-                        (wparam as u32) & 0xfff0,
-                        SC_KEYMENU | SC_MOUSEMENU | SC_MOVE | SC_SIZE
-                    ) =>
-                {
-                    return 0;
-                }
+                // Caption buttons and moving/sizing use the native modal loop.
+                // It supplies the system's pressed appearance and edge snapping.
                 WM_SYSCOMMAND => match (wparam as u32) & 0xfff0 {
                     SC_MAXIMIZE => {
                         events.maximize_requested.set(true);
@@ -829,142 +1267,27 @@ unsafe extern "system" fn window_proc(
                             return 0;
                         }
                     }
-                    SC_SCREENSAVE | SC_MONITORPOWER if events.block_screensaver.get() => return 0,
+                    SC_SCREENSAVE if events.block_screensaver.get() => return 0,
                     _ => {}
                 },
                 WM_MOUSEWHEEL => {
                     events.wheel.set((wparam >> 16) as i16);
                     return 0;
                 }
-                WM_KEYDOWN
-                    if wparam == usize::from(VK_ESCAPE)
-                        && let Some(drag) = events.drag.take() =>
-                {
-                    if GetCapture() == hwnd {
-                        ReleaseCapture();
-                    }
-                    if drag.zoomed {
-                        ShowWindow(hwnd, SW_MAXIMIZE);
-                    } else {
-                        place(hwnd, &drag.rect);
-                    }
+                WM_MOUSEMOVE => {
+                    events.moved.set(true);
                     return 0;
                 }
-                WM_KEYDOWN | WM_SYSKEYDOWN => {
+                WM_KEYDOWN => {
                     events.key_pressed.set(u8::try_from(wparam).ok());
-                    if msg == WM_SYSKEYDOWN {
-                        if wparam == usize::from(VK_F4) && lparam & (1 << 29) != 0 {
-                            events.close.set(true);
-                        }
-                        return 0;
-                    }
-                    if wparam == usize::from(VK_F10) {
-                        return 0;
-                    }
                 }
-                WM_SYSKEYUP | WM_SYSCHAR => return 0,
-                WM_KEYUP if wparam == usize::from(VK_F10) => return 0,
-                WM_NCRBUTTONDOWN | WM_NCRBUTTONUP | WM_NCRBUTTONDBLCLK | WM_CONTEXTMENU
-                | WM_POPUPSYSTEMMENU => return 0,
-                WM_NCLBUTTONDOWN if wparam as u32 == HTSYSMENU => return 0,
-                WM_NCLBUTTONDOWN | WM_NCLBUTTONDBLCLK
-                    if matches!(wparam as u32, HTCLOSE | HTMINBUTTON | HTMAXBUTTON) =>
+                WM_SYSKEYDOWN
+                    if wparam == usize::from(VK_F10) || wparam == usize::from(VK_MENU) =>
                 {
-                    let part = wparam as u32;
-                    if caption_command(hwnd, part).is_some() {
-                        events.drag.set(None);
-                        events.pressed.set(Some(part));
-                        SetCapture(hwnd);
-                    }
-                    return 0;
-                }
-                WM_LBUTTONUP if let Some(part) = events.pressed.take() => {
-                    if GetCapture() == hwnd {
-                        ReleaseCapture();
-                    }
-                    let mut at = message_point(lparam);
-                    if ClientToScreen(hwnd, &mut at) != 0
-                        && SendMessageW(hwnd, WM_NCHITTEST, 0, point_message(at)) == part as isize
-                        && let Some(command) = caption_command(hwnd, part)
-                    {
-                        PostMessageW(hwnd, WM_SYSCOMMAND, command as usize, point_message(at));
-                    }
-                    return 0;
-                }
-                WM_NCLBUTTONDOWN if matches!(wparam as u32, HTCAPTION | HTLEFT..=HTBOTTOMRIGHT) => {
-                    let mut rect = RECT::default();
-                    let zoomed = IsZoomed(hwnd) != 0;
-                    if (!zoomed || wparam as u32 == HTCAPTION)
-                        && IsIconic(hwnd) == 0
-                        && GetWindowRect(hwnd, &mut rect) != 0
-                    {
-                        let origin = message_point(lparam);
-                        events.drag.set(Some(Drag {
-                            part: wparam as u32,
-                            origin,
-                            last: origin,
-                            rect,
-                            placed: rect,
-                            zoomed,
-                        }));
-                        SetCapture(hwnd);
-                    }
-                    return 0;
-                }
-                WM_MOUSEMOVE if let Some(mut drag) = events.drag.get() => {
-                    let mut actual = RECT::default();
-                    if GetWindowRect(hwnd, &mut actual) == 0 || !same_rect(&actual, &drag.placed) {
-                        events.drag.set(None);
-                        if GetCapture() == hwnd {
-                            ReleaseCapture();
-                        }
-                        return 0;
-                    }
-                    let mut cursor = message_point(lparam);
-                    if ClientToScreen(hwnd, &mut cursor) != 0
-                        && (cursor.x, cursor.y) != (drag.last.x, drag.last.y)
-                    {
-                        drag.last = cursor;
-                        if drag.zoomed && IsZoomed(hwnd) != 0 {
-                            if (cursor.x - drag.origin.x).abs() <= GetSystemMetrics(SM_CXDRAG)
-                                && (cursor.y - drag.origin.y).abs() <= GetSystemMetrics(SM_CYDRAG)
-                            {
-                                return 0;
-                            }
-                            drag.restore(hwnd);
-                        }
-                        events.drag.set(Some(drag));
-                        let rect = drag.rect(
-                            cursor,
-                            GetSystemMetrics(SM_CXMINTRACK),
-                            GetSystemMetrics(SM_CYMINTRACK),
-                        );
-                        place(hwnd, &rect);
-                        // Read it back: the system may apply its own limits.
-                        if let Some(mut drag) = events.drag.get()
-                            && GetWindowRect(hwnd, &mut actual) != 0
-                        {
-                            drag.placed = actual;
-                            events.drag.set(Some(drag));
-                        }
-                    }
-                    return 0;
-                }
-                WM_RBUTTONDOWN | WM_RBUTTONUP | WM_RBUTTONDBLCLK | WM_MBUTTONDOWN
-                | WM_MBUTTONUP | WM_MBUTTONDBLCLK
-                    if events.drag.get().is_some() || events.pressed.get().is_some() =>
-                {
-                    return 0;
-                }
-                WM_LBUTTONUP if events.drag.take().is_some() => {
-                    if GetCapture() == hwnd {
-                        ReleaseCapture();
-                    }
                     return 0;
                 }
                 WM_KILLFOCUS | WM_CANCELMODE => {
-                    let tracked = events.drag.take().is_some() | events.pressed.take().is_some();
-                    if tracked && GetCapture() == hwnd {
+                    if events.buttons.get() != 0 && GetCapture() == hwnd {
                         ReleaseCapture();
                     }
                     events.buttons.set(0);
@@ -978,6 +1301,16 @@ unsafe extern "system" fn window_proc(
                     };
                     events.buttons.set(events.buttons.get() | button);
                     events.mouse_pressed.set(Some(button));
+                    if msg == WM_LBUTTONDOWN
+                        && events
+                            .drag_mask
+                            .borrow()
+                            .as_ref()
+                            .is_some_and(|mask| mask.contains(events.logical_cursor.get()))
+                    {
+                        events.client_drag.set(Some(lparam));
+                        return 0;
+                    }
                     SetCapture(hwnd);
                 }
                 WM_LBUTTONUP | WM_RBUTTONUP | WM_MBUTTONUP => {
@@ -993,9 +1326,29 @@ unsafe extern "system" fn window_proc(
                 }
                 // Capturing the mouse again reports this window as the new owner.
                 WM_CAPTURECHANGED if lparam as HWND != hwnd => {
-                    events.drag.set(None);
-                    events.pressed.set(None);
                     events.buttons.set(0);
+                }
+                WM_SIZING if let Some(canvas) = events.resize_canvas.get() => {
+                    if let Some(rect) = (lparam as *mut RECT).as_mut() {
+                        let mut frame = RECT {
+                            right: 320,
+                            bottom: 240,
+                            ..RECT::default()
+                        };
+                        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+                        let extended = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+                        if AdjustWindowRectEx(&mut frame, style, 0, extended) != 0 {
+                            constrain_sizing(
+                                wparam,
+                                rect,
+                                canvas,
+                                (
+                                    frame.right - frame.left - 320,
+                                    frame.bottom - frame.top - 240,
+                                ),
+                            );
+                        }
+                    }
                 }
                 WM_SIZE => {
                     InvalidateRect(hwnd, null(), 0);
@@ -1036,6 +1389,7 @@ unsafe extern "system" fn window_proc(
                             wparam as u32 & 0xfff0,
                             SC_KEYMENU
                                 | SC_MOUSEMENU
+                                | SC_MONITORPOWER
                                 | SC_MOVE
                                 | SC_SIZE
                                 | SC_MINIMIZE
@@ -1050,18 +1404,14 @@ unsafe extern "system" fn window_proc(
     }
 }
 
-// The command behind a caption button, if the window has it enabled.
-fn caption_command(hwnd: HWND, part: u32) -> Option<u32> {
-    let style = unsafe { GetWindowLongW(hwnd, GWL_STYLE) } as WINDOW_STYLE;
-    match part {
-        HTCLOSE => Some(SC_CLOSE),
-        HTMINBUTTON if style & WS_MINIMIZEBOX != 0 => Some(SC_MINIMIZE),
-        HTMAXBUTTON if style & WS_MAXIMIZEBOX != 0 => Some(if unsafe { IsZoomed(hwnd) } != 0 {
-            SC_RESTORE
-        } else {
-            SC_MAXIMIZE
-        }),
-        _ => None,
+fn finish_caption(events: &Events, now: u32) {
+    if let Some(start) = events.caption_started.take() {
+        events.caption_pause.set(
+            events
+                .caption_pause
+                .get()
+                .wrapping_add(now.wrapping_sub(start)),
+        );
     }
 }
 
@@ -1170,6 +1520,137 @@ unsafe fn paint_client(hwnd: HWND, dc: HDC, events: &Events) {
 pub mod testing {
     use super::*;
 
+    thread_local! {
+        static INPUT_ANSWER: RefCell<Option<Option<Vec<u8>>>> = const { RefCell::new(None) };
+    }
+
+    pub fn answer_next_input(text: Option<&[u8]>) {
+        INPUT_ANSWER.with(|answer| *answer.borrow_mut() = Some(text.map(<[u8]>::to_vec)));
+    }
+
+    pub(super) fn expects_input() -> bool {
+        INPUT_ANSWER.with(|answer| answer.borrow().is_some())
+    }
+
+    pub(super) unsafe fn input_ready(dialog: HWND, edit: HWND) {
+        if let Some(answer) = INPUT_ANSWER.with(|answer| answer.borrow_mut().take()) {
+            unsafe {
+                if let Some(text) = answer {
+                    SendMessageA(edit, 0xb1, 0, -1);
+                    SendMessageA(edit, WM_CLEAR, 0, 0);
+                    for byte in text {
+                        SendMessageA(edit, WM_CHAR, usize::from(byte), 0);
+                    }
+                }
+                PostMessageW(dialog, WM_COMMAND, 1, 0);
+            }
+        }
+    }
+
+    #[derive(Debug, PartialEq)]
+    pub struct CursorSnapshot {
+        pub size: (u32, u32),
+        pub hotspot: (u32, u32),
+        pub rgba: Vec<u8>,
+    }
+
+    pub fn cursor_image(window: &Window) -> io::Result<CursorSnapshot> {
+        unsafe {
+            let mut info = ICONINFO::default();
+            ok(GetIconInfo(window.events.cursor.get(), &mut info))?;
+            let read = || {
+                let mut bitmap = BITMAP::default();
+                if GetObjectW(
+                    info.hbmColor,
+                    std::mem::size_of::<BITMAP>() as i32,
+                    (&raw mut bitmap).cast(),
+                ) == 0
+                {
+                    return Err(io::Error::last_os_error());
+                }
+                let mut pixels = vec![0; bitmap.bmWidth as usize * bitmap.bmHeight as usize * 4];
+                let mut header = BITMAPINFO {
+                    bmiHeader: BITMAPINFOHEADER {
+                        biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+                        biWidth: bitmap.bmWidth,
+                        biHeight: -bitmap.bmHeight,
+                        biPlanes: 1,
+                        biBitCount: 32,
+                        ..BITMAPINFOHEADER::default()
+                    },
+                    ..BITMAPINFO::default()
+                };
+                let dc = GetDC(window.handle);
+                let result = GetDIBits(
+                    dc,
+                    info.hbmColor,
+                    0,
+                    bitmap.bmHeight as u32,
+                    pixels.as_mut_ptr().cast(),
+                    &mut header,
+                    DIB_RGB_COLORS,
+                );
+                ReleaseDC(window.handle, dc);
+                if result == 0 {
+                    return Err(io::Error::last_os_error());
+                }
+                for pixel in pixels.as_chunks_mut::<4>().0 {
+                    pixel.swap(0, 2);
+                }
+                Ok(CursorSnapshot {
+                    size: (bitmap.bmWidth as u32, bitmap.bmHeight as u32),
+                    hotspot: (info.xHotspot, info.yHotspot),
+                    rgba: pixels,
+                })
+            };
+            let result = read();
+            DeleteObject(info.hbmColor);
+            DeleteObject(info.hbmMask);
+            result
+        }
+    }
+
+    pub fn maximize_button(window: &Window) -> bool {
+        unsafe { GetWindowLongW(window.handle, GWL_STYLE) as u32 & WS_MAXIMIZEBOX != 0 }
+    }
+
+    pub fn cursor_handle(window: &Window) -> usize {
+        window.events.cursor.get() as usize
+    }
+
+    pub fn has_focus(window: &Window) -> bool {
+        unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus() == window.handle }
+    }
+
+    pub fn set_active(window: &Window, active: bool) {
+        window.events.active_override.set(Some(active));
+    }
+
+    pub fn send_mouse_move(window: &Window) {
+        unsafe {
+            SendMessageW(window.handle, WM_MOUSEMOVE, 0, 0);
+        }
+    }
+
+    pub fn region_contains(window: &Window, point: (i32, i32)) -> Option<bool> {
+        unsafe {
+            let region = CreateRectRgn(0, 0, 0, 0);
+            let result = (GetWindowRgn(window.handle, region) != 0)
+                .then(|| PtInRegion(region, point.0, point.1) != 0);
+            DeleteObject(region);
+            result
+        }
+    }
+
+    pub fn drag_hit(window: &Window, point: (i32, i32)) -> bool {
+        window
+            .events
+            .drag_mask
+            .borrow()
+            .as_ref()
+            .is_some_and(|mask| mask.contains(point))
+    }
+
     #[link(name = "user32")]
     unsafe extern "system" {
         fn CreateDesktopW(
@@ -1223,9 +1704,25 @@ pub mod testing {
 mod tests {
     use super::testing::use_hidden_desktop;
     use super::*;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::VK_F4;
 
     thread_local! {
         static WINDOW_FILLS: Cell<(HWND, u32)> = const { Cell::new((null_mut(), 0)) };
+        static FLASH_CALLS: RefCell<Vec<(HWND, u32, u32, u32)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) unsafe fn tracked_flash_window_ex(info: *const FLASHWINFO) -> BOOL {
+        unsafe {
+            FLASH_CALLS.with(|calls| {
+                calls.borrow_mut().push((
+                    (*info).hwnd,
+                    (*info).dwFlags,
+                    (*info).uCount,
+                    (*info).dwTimeout,
+                ))
+            });
+            windows_sys::Win32::UI::WindowsAndMessaging::FlashWindowEx(info)
+        }
     }
 
     // Observe the DC that receives each fill at the GDI call boundary. A
@@ -1240,28 +1737,522 @@ mod tests {
         unsafe { windows_sys::Win32::Graphics::Gdi::FillRect(dc, rect, brush) }
     }
 
+    fn same_rect(a: &RECT, b: &RECT) -> bool {
+        (a.left, a.top, a.right, a.bottom) == (b.left, b.top, b.right, b.bottom)
+    }
+
     fn packed(x: i32, y: i32) -> LPARAM {
         ((y as u16 as u32) << 16 | x as u16 as u32) as isize
     }
 
-    fn press_caption(window: &Window) {
-        let (x, y) = window.position().unwrap();
+    #[test]
+    fn c3_caption_buttons_and_drag_use_the_native_modal_handler() {
+        let window = Window::open("YU-RIS native caption", (320, 200)).unwrap();
+        window.events.modal_defaults.set(Some(0));
+        for part in [
+            HTCAPTION,
+            HTLEFT,
+            HTBOTTOMRIGHT,
+            HTCLOSE,
+            HTMINBUTTON,
+            HTMAXBUTTON,
+        ] {
+            let before = window.events.modal_defaults.get().unwrap();
+            unsafe { SendMessageW(window.handle, WM_NCLBUTTONDOWN, part as usize, 0) };
+            assert_eq!(
+                window.events.modal_defaults.get(),
+                Some(before + 1),
+                "{part}"
+            );
+        }
+        for command in [SC_MOVE, SC_SIZE] {
+            let before = window.events.modal_defaults.get().unwrap();
+            unsafe { SendMessageW(window.handle, WM_SYSCOMMAND, command as usize, 0) };
+            assert_eq!(
+                window.events.modal_defaults.get(),
+                Some(before + 1),
+                "{command}"
+            );
+        }
+    }
+
+    #[test]
+    fn c3_native_system_keys_and_caption_menu_use_default_handling() {
+        let window = Window::open("YU-RIS system keys", (320, 200)).unwrap();
+        window.events.modal_defaults.set(Some(0));
+        window.allow_screensaver(false);
+        for (message, key) in [
+            (WM_NCLBUTTONDOWN, HTSYSMENU as usize),
+            (WM_NCRBUTTONDOWN, HTCAPTION as usize),
+            (WM_NCRBUTTONUP, HTCAPTION as usize),
+            (WM_NCRBUTTONDBLCLK, HTCAPTION as usize),
+            (WM_CONTEXTMENU, 0),
+            (WM_POPUPSYSTEMMENU, 0),
+            (WM_SYSCOMMAND, SC_KEYMENU as usize),
+            (WM_SYSCOMMAND, SC_MOUSEMENU as usize),
+            (WM_SYSCOMMAND, SC_MONITORPOWER as usize),
+            (WM_SYSKEYDOWN, 0x20),
+            (WM_SYSKEYDOWN, usize::from(VK_F4)),
+            (WM_SYSKEYUP, usize::from(VK_F10)),
+            (WM_SYSCHAR, 0x20),
+            (WM_KEYDOWN, usize::from(VK_F10)),
+            (WM_KEYUP, usize::from(VK_F10)),
+        ] {
+            let before = window.events.modal_defaults.get().unwrap();
+            unsafe { SendMessageW(window.handle, message, key, 1 << 29) };
+            assert_eq!(
+                window.events.modal_defaults.get(),
+                Some(before + 1),
+                "{message:x}/{key:x}"
+            );
+        }
+        assert!(!window.take_close());
+        window.take_key();
+        unsafe { SendMessageW(window.handle, WM_KEYDOWN, 0x41, 0) };
+        for key in [usize::from(VK_F4), usize::from(VK_F10), 0x12] {
+            let before = window.events.modal_defaults.get().unwrap();
+            unsafe { SendMessageW(window.handle, WM_SYSKEYDOWN, key, 0) };
+            let expected = before + u32::from(key == usize::from(VK_F4));
+            assert_eq!(window.events.modal_defaults.get(), Some(expected));
+        }
+        assert_eq!(window.take_key(), Some(0x41));
+    }
+
+    #[test]
+    fn caption_timer_only_tracks_caption_presses_and_finishes_once() {
+        let window = Window::open("YU-RIS caption timer", (320, 200)).unwrap();
+        window.events.modal_defaults.set(Some(0));
+        for end in [WM_NCLBUTTONUP, WM_LBUTTONUP, WM_EXITSIZEMOVE] {
+            unsafe {
+                SendMessageW(window.handle, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+            }
+            assert!(window.events.caption_started.get().is_some());
+            unsafe {
+                SendMessageW(window.handle, end, 0, 0);
+            }
+            assert!(window.events.caption_started.get().is_none());
+            window.take_caption_pause_ms();
+        }
+        for part in [HTLEFT, HTBOTTOMRIGHT, HTCLOSE] {
+            unsafe {
+                SendMessageW(window.handle, WM_NCLBUTTONDOWN, part as usize, 0);
+            }
+            assert!(window.events.caption_started.get().is_none());
+        }
+        window.events.caption_started.set(Some(0xffff_fff0));
+        finish_caption(&window.events, 0x10);
+        finish_caption(&window.events, 0x20);
+        assert_eq!(window.take_caption_pause_ms(), 32);
+        assert_eq!(window.take_caption_pause_ms(), 0);
+    }
+
+    #[test]
+    fn sizing_uses_the_native_aspect_rounding_and_edge_table() {
+        let round =
+            |width, height, value, divide| SizingRatio::new(width, height).rounded(value, divide);
+        assert_eq!(round(1, 10, 5, false), 1);
+        assert_eq!(round(1, 10, -15, false), -1);
+        assert_eq!(round(7, 10, 5, false), 4);
+        assert_eq!(round(800, 600, 600, false), 800);
+        assert_eq!(round(800, 600, 800, true), 600);
+        assert_eq!(round(1, 10, 3, true), 30);
+        assert_eq!(round(i32::MAX as u32, 1, 2, false), i32::MIN);
+        assert_eq!(round(800, 600, 0, false), 0);
+        for (height, corners) in [
+            (
+                80,
+                [
+                    [-7, 0, 100, 80],
+                    [0, 0, 107, 80],
+                    [-7, 0, 100, 80],
+                    [0, 0, 107, 80],
+                ],
+            ),
+            (
+                60,
+                [
+                    [0, -15, 100, 60],
+                    [0, -15, 100, 60],
+                    [0, 0, 100, 75],
+                    [0, 0, 100, 75],
+                ],
+            ),
+        ] {
+            for (part, expected) in [
+                WMSZ_TOPLEFT,
+                WMSZ_TOPRIGHT,
+                WMSZ_BOTTOMLEFT,
+                WMSZ_BOTTOMRIGHT,
+            ]
+            .into_iter()
+            .zip(corners)
+            {
+                let mut rect = RECT {
+                    left: 0,
+                    top: 0,
+                    right: 100,
+                    bottom: height,
+                };
+                constrain_sizing(part as usize, &mut rect, (4, 3), (0, 0));
+                assert_eq!(
+                    [rect.left, rect.top, rect.right, rect.bottom],
+                    expected,
+                    "{part} {height}"
+                );
+            }
+        }
+        for (part, expected) in [
+            (WMSZ_LEFT, [0, 0, 104, 85]),
+            (WMSZ_RIGHT, [0, 0, 104, 85]),
+            (WMSZ_TOP, [0, 0, 111, 90]),
+            (WMSZ_BOTTOM, [0, 0, 111, 90]),
+            (99, [0, 0, 104, 90]),
+        ] {
+            let mut rect = RECT {
+                left: 0,
+                top: 0,
+                right: 104,
+                bottom: 90,
+            };
+            constrain_sizing(part as usize, &mut rect, (4, 3), (4, 10));
+            assert_eq!(
+                [rect.left, rect.top, rect.right, rect.bottom],
+                expected,
+                "{part}"
+            );
+        }
+    }
+
+    #[test]
+    fn only_a_configured_main_window_constrains_native_sizing() {
+        let window = Window::open("YU-RIS native sizing", (320, 200)).unwrap();
+        let original = RECT {
+            left: 100,
+            top: 100,
+            right: 500,
+            bottom: 400,
+        };
+        let mut rect = original;
         unsafe {
             SendMessageW(
                 window.handle,
-                WM_NCLBUTTONDOWN,
-                HTCAPTION as usize,
-                packed(x + 100, y + 16),
+                WM_SIZING,
+                WMSZ_RIGHT as usize,
+                (&raw mut rect) as isize,
+            )
+        };
+        assert!(same_rect(&rect, &original));
+        window.set_resize_canvas(Some((800, 600)));
+        unsafe {
+            SendMessageW(
+                window.handle,
+                WM_SIZING,
+                WMSZ_RIGHT as usize,
+                (&raw mut rect) as isize,
             );
+            let mut frame = RECT {
+                right: 320,
+                bottom: 240,
+                ..RECT::default()
+            };
+            assert_ne!(
+                AdjustWindowRectEx(
+                    &mut frame,
+                    GetWindowLongW(window.handle, GWL_STYLE) as u32,
+                    0,
+                    0
+                ),
+                0
+            );
+            let mut expected = original;
+            constrain_sizing(
+                WMSZ_RIGHT as usize,
+                &mut expected,
+                (800, 600),
+                (
+                    frame.right - frame.left - 320,
+                    frame.bottom - frame.top - 240,
+                ),
+            );
+            assert!(same_rect(&rect, &expected));
         }
-        assert!(window.events.drag.get().is_some());
-        assert_eq!(unsafe { GetCapture() }, window.handle);
+        assert!(!same_rect(&rect, &original));
     }
 
-    fn drag_to(window: &Window, x: i32, y: i32) {
-        unsafe {
-            SendMessageW(window.handle, WM_MOUSEMOVE, 1, packed(x, y));
+    #[test]
+    fn custom_cursor_preserves_bitmap_channels_alpha_and_hotspot() {
+        let window = Window::open("YU-RIS custom cursor", (320, 200)).unwrap();
+        let rgba = [17, 51, 209, 127, 31, 101, 229, 255];
+        window.set_cursor_image((2, 1), (1, 0), &rgba).unwrap();
+        let snapshot = testing::cursor_image(&window).unwrap();
+        assert_eq!(snapshot.size, (2, 1));
+        assert_eq!(snapshot.hotspot, (1, 0));
+        assert_eq!(snapshot.rgba, rgba);
+        for (size, bytes) in [
+            ((0, 1), &rgba[..0]),
+            ((1, 1), &rgba[..3]),
+            ((i32::MAX as u32 + 1, 1), &rgba[..]),
+        ] {
+            assert!(window.set_cursor_image(size, (0, 0), bytes).is_err());
+            assert_eq!(testing::cursor_image(&window).unwrap(), snapshot);
         }
+        window
+            .set_cursor_image((1, 1), (0, 0), &[41, 71, 139, 0])
+            .unwrap();
+        assert_eq!(
+            testing::cursor_image(&window).unwrap().rgba,
+            [41, 71, 139, 0]
+        );
+        for index in [0, 13, 14, usize::MAX] {
+            window.set_cursor_shape(index).unwrap();
+            let expected = if index == 13 { IDC_HELP } else { IDC_ARROW };
+            assert_eq!(window.events.cursor.get(), unsafe {
+                LoadCursorW(null_mut(), expected)
+            });
+        }
+    }
+
+    #[test]
+    fn input_dialog_uses_the_native_edit_limit_default_and_result_capacity() {
+        use_hidden_desktop();
+        let window = Window::open("YU-RIS input dialog", (320, 200)).unwrap();
+        testing::answer_next_input(Some(b"abcde"));
+        assert_eq!(
+            window
+                .input_dialog(555, b"Prompt", b"Caption", b"old", 3)
+                .unwrap(),
+            Some(b"abc".to_vec())
+        );
+        testing::answer_next_input(None);
+        assert_eq!(
+            window
+                .input_dialog(555, b"Prompt", b"Caption", b"default", 3)
+                .unwrap(),
+            Some(b"default".to_vec())
+        );
+        for limit in [0, -1] {
+            testing::answer_next_input(None);
+            assert_eq!(
+                window
+                    .input_dialog(555, b"Prompt", b"Caption", &vec![b'x'; 4096], limit)
+                    .unwrap(),
+                Some(vec![b'x'; 4095])
+            );
+        }
+        let bytes = |version| {
+            input_template(version)
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .collect::<Vec<_>>()
+        };
+        let modern = bytes(555);
+        let legacy = bytes(290);
+        assert_eq!(modern.len(), 156);
+        assert_eq!(legacy.len(), 156);
+        let differences: Vec<_> = modern
+            .iter()
+            .zip(&legacy)
+            .enumerate()
+            .filter_map(|(offset, (&left, &right))| {
+                (left != right).then_some((offset, left, right))
+            })
+            .collect();
+        assert_eq!(
+            differences,
+            [
+                (22, 155, 162),
+                (68, 51, 56),
+                (108, 141, 148),
+                (140, 141, 148)
+            ]
+        );
+        testing::answer_next_input(None);
+        assert_eq!(
+            window
+                .input_dialog(290, b"Prompt", b"Caption", b"legacy", 0)
+                .unwrap(),
+            Some(b"legacy".to_vec())
+        );
+    }
+
+    #[test]
+    fn window_alpha_clamps_only_the_upper_bound_before_byte_truncation() {
+        let window = Window::open("YU-RIS alpha", (320, 200)).unwrap();
+        for (operand, alpha) in [(113, 113), (300, 255), (-2, 254), (-256, 0)] {
+            window.set_alpha(operand).unwrap();
+            let mut actual = 0;
+            unsafe {
+                assert_ne!(
+                    GetLayeredWindowAttributes(window.handle, null_mut(), &mut actual, null_mut()),
+                    0
+                );
+            }
+            assert_eq!(actual, alpha, "{operand}");
+        }
+    }
+
+    #[test]
+    fn flash_always_uses_the_taskbar_flag_and_keeps_both_unsigned_operands() {
+        use_hidden_desktop();
+        let window = Window::open("YU-RIS flash", (320, 200)).unwrap();
+        FLASH_CALLS.with(|calls| calls.borrow_mut().clear());
+        window.flash(0, 0);
+        window.flash(u32::MAX, 0x8000_0000);
+        FLASH_CALLS.with(|calls| {
+            assert_eq!(
+                *calls.borrow(),
+                [
+                    (window.handle, FLASHW_TRAY, 0, 0),
+                    (window.handle, FLASHW_TRAY, u32::MAX, 0x8000_0000)
+                ]
+            )
+        });
+    }
+
+    #[test]
+    fn region_uses_rgb_runs_ignores_alpha_and_excludes_the_last_row() {
+        let window = Window::open("YU-RIS region", (320, 200)).unwrap();
+        let mut rgba = [0; 3 * 3 * 4];
+        for pixel in [0, 2, 4, 6, 7, 8] {
+            rgba[pixel * 4] = 17;
+        }
+        window.set_region_image((3, 3), &rgba).unwrap();
+        unsafe {
+            let region = CreateRectRgn(0, 0, 0, 0);
+            assert!(!region.is_null());
+            assert_ne!(GetWindowRgn(window.handle, region), 0);
+            let inside: Vec<_> = (0..3)
+                .flat_map(|y| (0..3).map(move |x| PtInRegion(region, x, y) != 0))
+                .collect();
+            assert_eq!(
+                inside,
+                [true, false, true, false, true, false, false, false, false]
+            );
+            DeleteObject(region);
+        }
+        assert_eq!(
+            region_data((3, 1), &rgba[..12]).unwrap(),
+            [32, 1, 0, 32, 0, 0, 3, 1]
+        );
+        let mut rgba = [0, 0, 0, 0, 17, 0, 0, 0].repeat(2000);
+        rgba.resize(rgba.len() * 2, 0);
+        assert!(region_data((4000, 2), &rgba).is_err());
+        assert!(region_data((3, 3), &rgba[..3]).is_err());
+    }
+
+    #[test]
+    fn an_empty_menu_association_detaches_the_window_menu() {
+        use_hidden_desktop();
+        let window = Window::open("YU-RIS menu association", (320, 200)).unwrap();
+        unsafe {
+            let menu = CreateMenu();
+            assert!(!menu.is_null());
+            assert_ne!(SetMenu(window.handle, menu), 0);
+            window.clear_menu().unwrap();
+            assert!(GetMenu(window.handle).is_null());
+            DestroyMenu(menu);
+        }
+    }
+
+    #[test]
+    fn client_buttons_remain_held_until_each_button_is_released() {
+        let window = Window::open("YU-RIS client buttons", (320, 200)).unwrap();
+        let send = |msg| unsafe { SendMessageW(window.handle, msg, 0, packed(20, 20)) };
+        send(WM_LBUTTONDOWN);
+        send(WM_RBUTTONDOWN);
+        assert_eq!(window.buttons(), 3);
+        assert_eq!(window.take_button(), Some(2));
+        send(WM_RBUTTONUP);
+        assert_eq!(window.buttons(), 1);
+        send(WM_LBUTTONUP);
+        assert_eq!(window.buttons(), 0);
+        send(WM_MOUSEMOVE);
+        send(WM_MOUSEMOVE);
+        assert!(window.take_move());
+        assert!(!window.take_move());
+    }
+
+    #[test]
+    fn client_drag_uses_rgb_and_the_cached_logical_point_before_native_caption_handling() {
+        let window = Window::open("YU-RIS client drag", (320, 200)).unwrap();
+        window.events.modal_defaults.set(Some(0));
+        let rgba = [17, 0, 0, 0, 0, 0, 0, 255, 0, 19, 0, 0, 0, 0, 23, 0];
+        let mask = Rc::new(DragMask::new((2, 2), (0, 0), &rgba).unwrap());
+        assert!(mask.contains((0, 0)));
+        assert!(!mask.contains((1, 0)));
+        assert!(!mask.contains((-1, 0)));
+        window.set_drag_mask(Some(mask));
+        for (point, count) in [((0, 0), 1), ((1, 0), 1), ((1, 1), 2)] {
+            window.set_logical_cursor(point);
+            unsafe {
+                SendMessageW(window.handle, WM_LBUTTONDOWN, 0, packed(250, 150));
+            }
+            window.start_client_drag();
+            assert_eq!(window.events.modal_defaults.get(), Some(count));
+            window.start_client_drag();
+            assert_eq!(window.events.modal_defaults.get(), Some(count));
+            unsafe {
+                SendMessageW(window.handle, WM_LBUTTONUP, 0, 0);
+            }
+        }
+        let mask = DragMask::new((2, 2), (1, 0), &rgba).unwrap();
+        assert!(!mask.contains((0, 0)));
+        assert!(mask.contains((1, 0)));
+        assert!(!mask.contains((2, 0)));
+        assert!(DragMask::new((2, 2), (0, 0), &rgba[..3]).is_err());
+    }
+
+    #[test]
+    fn pad_poll_preserves_native_thresholds_order_and_cached_failure_state() {
+        let state = |x, y, buttons| JOYINFOEX {
+            dwSize: 52,
+            dwFlags: 0x83,
+            dwXpos: x,
+            dwYpos: y,
+            dwButtons: buttons,
+            ..JOYINFOEX::default()
+        };
+        let mut pads = Gamepads {
+            states: vec![state(0x7fff, 0x7fff, 0), state(0x7fff, 0x7fff, 0x8000_0001)],
+        };
+        let mut seen = Vec::new();
+        let keys = pads.poll_with(|id, info| {
+            seen.push((id, info.dwSize, info.dwFlags));
+            if id == 0 {
+                info.dwXpos = 0x7ffe;
+                info.dwYpos = 0x8000;
+                info.dwButtons = 2;
+                0
+            } else {
+                167
+            }
+        });
+        assert_eq!(seen, [(0, 52, 0x83), (1, 52, 0x83)]);
+        let held: Vec<_> = keys
+            .iter()
+            .enumerate()
+            .filter_map(|(key, &down)| down.then_some(key))
+            .collect();
+        assert_eq!(held, [1, 2, 5, 40, 71]);
+        let keys = pads.poll_with(|_, info| {
+            info.dwXpos = 0x8000;
+            info.dwYpos = 0x7ffe;
+            info.dwButtons = 0;
+            0
+        });
+        let held: Vec<_> = keys
+            .iter()
+            .enumerate()
+            .filter_map(|(key, &down)| down.then_some(key))
+            .collect();
+        assert_eq!(held, [0, 3, 36, 39]);
+        let mut pads = Gamepads { states: Vec::new() };
+        assert!(
+            !pads
+                .poll_with(|_, _| panic!("no WinMM devices"))
+                .into_iter()
+                .any(|key| key)
+        );
     }
 
     // The lock screen and the UAC prompt deny the cursor in the same way.
@@ -1279,148 +2270,6 @@ mod tests {
         // It stays where it was on the screen, not in the window.
         window.move_to((x + 10, y + 5)).unwrap();
         assert_eq!(window.mouse_position().unwrap(), (60, 35));
-    }
-
-    #[test]
-    fn caption_press_activates_the_window() {
-        let window = Window::open("YU-RIS caption activation test", (320, 200)).unwrap();
-        // The default answer for the caption is MA_NOACTIVATE: it counts on
-        // the native move loop, which this window does not enter.
-        for hit in [HTCAPTION, HTCLIENT, HTRIGHT] {
-            let answer = unsafe {
-                SendMessageW(
-                    window.handle,
-                    WM_MOUSEACTIVATE,
-                    window.handle as usize,
-                    packed(hit as i32, WM_LBUTTONDOWN as i32),
-                )
-            };
-            assert_eq!(answer, MA_ACTIVATE as isize, "hit test {hit}");
-        }
-    }
-
-    #[test]
-    fn caption_drag_stops_when_the_script_changes_the_window() {
-        use_hidden_desktop();
-        let open = || {
-            let window = Window::open("YU-RIS drag ownership test", (320, 200)).unwrap();
-            window.show(true);
-            window
-        };
-
-        // Without a change from outside, the drag keeps moving the window.
-        let window = open();
-        let (x, y) = window.position().unwrap();
-        press_caption(&window);
-        for step in 1..=2 {
-            let mut at = POINT {
-                x: x + 100 + step * 10,
-                y: y + 16 + step * 5,
-            };
-            assert_ne!(unsafe { ScreenToClient(window.handle, &mut at) }, 0);
-            drag_to(&window, at.x, at.y);
-            assert_eq!(window.position().unwrap(), (x + step * 10, y + step * 5));
-        }
-        assert_eq!(window.client_size().unwrap(), (320, 200));
-
-        let mut window = open();
-        press_caption(&window);
-        window.set_fullscreen(true).unwrap();
-        let full = (window.position().unwrap(), window.client_size().unwrap());
-        drag_to(&window, 50, 50);
-        assert_eq!(
-            (window.position().unwrap(), window.client_size().unwrap()),
-            full
-        );
-        assert!(window.events.drag.get().is_none());
-
-        let window = open();
-        press_caption(&window);
-        unsafe { ShowWindow(window.handle, SW_MAXIMIZE) };
-        assert!(window.maximized());
-        let full = window.client_size().unwrap();
-        drag_to(&window, 50, 50);
-        assert_eq!(window.client_size().unwrap(), full);
-
-        for size in [(640, 200), (320, 400)] {
-            let window = open();
-            press_caption(&window);
-            window.resize_client(size).unwrap();
-            let before = (window.position().unwrap(), window.client_size().unwrap());
-            drag_to(&window, 50, 50);
-            assert_eq!(
-                (window.position().unwrap(), window.client_size().unwrap()),
-                before
-            );
-            assert!(window.events.drag.get().is_none());
-        }
-    }
-
-    #[test]
-    fn a_second_button_neither_ends_a_drag_nor_releases_the_first() {
-        use_hidden_desktop();
-        let window = Window::open("YU-RIS second button test", (320, 200)).unwrap();
-        window.show(true);
-        let send = |msg| unsafe {
-            SendMessageW(window.handle, msg, 0, packed(20, 20));
-        };
-        send(WM_LBUTTONDOWN);
-        assert_eq!(window.take_button(), Some(1));
-        send(WM_RBUTTONDOWN);
-        assert_eq!(window.buttons(), 3);
-        assert_eq!(window.take_button(), Some(2));
-        send(WM_RBUTTONUP);
-        assert_eq!(window.buttons(), 1);
-        send(WM_LBUTTONUP);
-        assert_eq!(window.buttons(), 0);
-
-        press_caption(&window);
-        for msg in [WM_RBUTTONDOWN, WM_RBUTTONUP, WM_MBUTTONDOWN, WM_MBUTTONUP] {
-            send(msg);
-            assert!(window.events.drag.get().is_some(), "{msg:#x}");
-            assert_eq!((window.buttons(), window.take_button()), (0, None));
-        }
-        send(WM_LBUTTONUP);
-        assert!(window.events.drag.get().is_none());
-
-        assert!(unsafe { GetCapture() }.is_null());
-
-        // A button held since before the drag does not keep it alive.
-        send(WM_RBUTTONDOWN);
-        press_caption(&window);
-        send(WM_LBUTTONUP);
-        assert!(window.events.drag.get().is_none());
-        assert_eq!(window.take_button(), Some(2));
-        window.events.buttons.set(0);
-
-        // Losing the capture to another window still ends both.
-        let other = Window::open("YU-RIS other window", (320, 200)).unwrap();
-        press_caption(&window);
-        unsafe { SetCapture(other.handle) };
-        assert!(window.events.drag.get().is_none());
-        unsafe { ReleaseCapture() };
-
-        // So do the focus leaving and a cancelled mode, for drag and press.
-        for cancel in [WM_KILLFOCUS, WM_CANCELMODE] {
-            for part in [HTCAPTION, HTCLOSE] {
-                unsafe {
-                    let at = frame_point(&window, part);
-                    SendMessageW(window.handle, WM_NCLBUTTONDOWN, part as usize, at);
-                    assert_eq!(GetCapture(), window.handle);
-                }
-                send(cancel);
-                assert!(window.events.drag.get().is_none());
-                assert!(window.events.pressed.get().is_none());
-                assert!(unsafe { GetCapture() }.is_null());
-            }
-        }
-
-        // A minimized window has no caption to drag it by.
-        unsafe {
-            ShowWindow(window.handle, SW_SHOWMINNOACTIVE);
-            SendMessageW(window.handle, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
-        }
-        assert!(window.events.drag.get().is_none());
     }
 
     #[test]
@@ -1473,300 +2322,6 @@ mod tests {
             let client = window.client_size().unwrap();
             assert_eq!(buffer.as_ref().unwrap().size, client);
         }
-    }
-
-    // A screen point the window reports as `part` of its frame.
-    fn frame_point(window: &Window, part: u32) -> LPARAM {
-        let rect = window.rect(false).unwrap();
-        for y in rect.top..rect.bottom {
-            for x in (rect.left..rect.right).rev() {
-                let at = packed(x, y);
-                if unsafe { SendMessageW(window.handle, WM_NCHITTEST, 0, at) } == part as isize {
-                    return at;
-                }
-            }
-        }
-        panic!("no frame part {part}");
-    }
-
-    #[test]
-    fn no_frame_message_enters_a_native_modal_loop() {
-        let window = Window::open("YU-RIS frame loop test", (320, 200)).unwrap();
-        window.events.modal_defaults.set(Some(0));
-        let (x, y) = window.position().unwrap();
-        let caption = packed(x + 100, y + 16);
-        let buttons = [HTCLOSE, HTMINBUTTON, HTMAXBUTTON];
-        let mut sent = vec![
-            (WM_POPUPSYSTEMMENU, 0),
-            (WM_CONTEXTMENU, window.handle as usize),
-        ];
-        for part in [HTCAPTION, HTSYSMENU].into_iter().chain(buttons) {
-            for msg in [WM_NCRBUTTONDOWN, WM_NCRBUTTONUP, WM_NCRBUTTONDBLCLK] {
-                sent.push((msg, part as usize));
-            }
-        }
-        sent.push((WM_NCLBUTTONDOWN, HTSYSMENU as usize));
-        for part in buttons {
-            sent.push((WM_NCLBUTTONDOWN, part as usize));
-            sent.push((WM_NCLBUTTONDBLCLK, part as usize));
-        }
-        // The low four bits of a system command belong to the system.
-        for command in [SC_KEYMENU, SC_MOUSEMENU, SC_MOVE, SC_SIZE] {
-            sent.extend([0, 1, 2, 8].map(|low| (WM_SYSCOMMAND, (command | low) as usize)));
-        }
-        sent.push((WM_SYSCHAR, 0x20));
-        for (msg, wparam) in sent {
-            unsafe {
-                SendMessageW(window.handle, msg, wparam, caption);
-                SendMessageW(window.handle, WM_LBUTTONUP, 0, packed(-5000, -5000));
-            }
-            let count = window.events.modal_defaults.replace(Some(0));
-            assert_eq!(count, Some(0), "message {msg:#x}, part {wparam}");
-        }
-        assert!(messages());
-        assert!(!window.take_close());
-        assert!(!window.take_maximize());
-        assert_eq!(window.take_minimize(), None);
-    }
-
-    #[test]
-    fn caption_buttons_act_when_they_are_released_over_themselves() {
-        use_hidden_desktop();
-        let mut window = Window::open("YU-RIS caption button test", (420, 200)).unwrap();
-        window.show(true);
-        // Keep the window as it is and only latch the request.
-        window.set_minimize_mode(false);
-        window.set_maximize_mode(false);
-        let click = |window: &Window, part, release: u32| {
-            let press = frame_point(window, part);
-            let mut up = message_point(frame_point(window, release));
-            unsafe {
-                SendMessageW(window.handle, WM_NCLBUTTONDOWN, part as usize, press);
-                assert_eq!(GetCapture(), window.handle);
-                SendMessageW(window.handle, WM_RBUTTONDOWN, 0, 0);
-                SendMessageW(window.handle, WM_RBUTTONUP, 0, 0);
-                assert_eq!(window.events.pressed.get(), Some(part));
-                assert_ne!(ScreenToClient(window.handle, &mut up), 0);
-                SendMessageW(window.handle, WM_LBUTTONUP, 0, packed(up.x, up.y));
-            }
-            assert!(messages());
-            assert!(unsafe { GetCapture() }.is_null());
-            assert_eq!(window.take_button(), None);
-            (
-                window.take_close(),
-                window.take_minimize().is_some(),
-                window.take_maximize(),
-            )
-        };
-        assert_eq!(click(&window, HTCLOSE, HTCLOSE), (true, false, false));
-        assert_eq!(
-            click(&window, HTMINBUTTON, HTMINBUTTON),
-            (false, true, false)
-        );
-        assert_eq!(
-            click(&window, HTMAXBUTTON, HTMAXBUTTON),
-            (false, false, true)
-        );
-        for part in [HTCLOSE, HTMINBUTTON, HTMAXBUTTON] {
-            assert_eq!(click(&window, part, HTCAPTION), (false, false, false));
-        }
-        assert_eq!(click(&window, HTCLOSE, HTMINBUTTON), (false, false, false));
-
-        // Another window taking the capture cancels the press.
-        let other = Window::open("YU-RIS other window", (320, 200)).unwrap();
-        let press = frame_point(&window, HTCLOSE);
-        let mut up = message_point(press);
-        unsafe {
-            SendMessageW(window.handle, WM_NCLBUTTONDOWN, HTCLOSE as usize, press);
-            SetCapture(other.handle);
-            // System commands are dropped while a window holds the capture.
-            ReleaseCapture();
-            ScreenToClient(window.handle, &mut up);
-            SendMessageW(window.handle, WM_LBUTTONUP, 0, packed(up.x, up.y));
-        }
-        assert!(messages());
-        assert!(!window.take_close());
-
-        // The maximize button of a maximized window restores it.
-        window.set_maximize_mode(true);
-        for maximized in [true, false] {
-            let requested = click(&window, HTMAXBUTTON, HTMAXBUTTON).2;
-            assert_eq!((requested, window.maximized()), (maximized, maximized));
-        }
-
-        window.set_maximize_button(false).unwrap();
-        unsafe {
-            let at = packed(0, 0);
-            SendMessageW(window.handle, WM_NCLBUTTONDOWN, HTMAXBUTTON as usize, at);
-        }
-        assert!(window.events.pressed.get().is_none());
-    }
-
-    #[test]
-    fn dragging_the_caption_of_a_maximized_window_restores_it_under_the_cursor() {
-        use_hidden_desktop();
-        let window = Window::open("YU-RIS maximized drag test", (420, 300)).unwrap();
-        window.show(true);
-        let size = |rect: RECT| (rect.right - rect.left, rect.bottom - rect.top);
-        let normal = size(window.rect(false).unwrap());
-        unsafe { ShowWindow(window.handle, SW_MAXIMIZE) };
-        let full = window.rect(false).unwrap();
-        let start = POINT {
-            x: full.left + size(full).0 * 3 / 4,
-            y: full.top + 16,
-        };
-        let move_to = |dx, dy| unsafe {
-            let mut at = POINT {
-                x: start.x + dx,
-                y: start.y + dy,
-            };
-            assert_ne!(ScreenToClient(window.handle, &mut at), 0);
-            drag_to(&window, at.x, at.y);
-        };
-        let press = || unsafe {
-            let at = packed(start.x, start.y);
-            SendMessageW(window.handle, WM_NCLBUTTONDOWN, HTCAPTION as usize, at);
-        };
-
-        // A press that stays in place is a click, not a drag.
-        press();
-        move_to(1, 0);
-        assert!(window.maximized());
-        unsafe { SendMessageW(window.handle, WM_LBUTTONUP, 0, 0) };
-        assert!(window.maximized());
-
-        press();
-        move_to(60, 40);
-        assert!(!window.maximized());
-        let rect = window.rect(false).unwrap();
-        assert_eq!(size(rect), normal);
-        // The cursor keeps its place along the caption.
-        let left = start.x + 60 - normal.0 * 3 / 4;
-        assert!((rect.left - left).abs() <= 1, "{} {left}", rect.left);
-        assert_eq!(rect.top, start.y + 40 - 16);
-        move_to(70, 45);
-        let next = window.rect(false).unwrap();
-        assert_eq!((next.left, next.top), (rect.left + 10, rect.top + 5));
-        assert_eq!(size(next), normal);
-
-        // Escape gives up the drag and maximizes again.
-        let key = |msg| unsafe {
-            SendMessageW(window.handle, msg, usize::from(VK_ESCAPE), 0);
-        };
-        key(WM_KEYDOWN);
-        assert!(unsafe { GetCapture() }.is_null());
-        assert!(window.maximized());
-        assert!(same_rect(&window.rect(false).unwrap(), &full));
-        assert!(window.events.drag.get().is_none());
-        assert_eq!(window.take_key(), None);
-        // Outside a drag the script sees the key.
-        key(WM_KEYDOWN);
-        assert_eq!(window.take_key(), Some(VK_ESCAPE as u8));
-
-        // A maximized window has no borders to drag.
-        for part in [HTLEFT, HTTOP, HTBOTTOMRIGHT] {
-            let at = packed(start.x, start.y);
-            unsafe { SendMessageW(window.handle, WM_NCLBUTTONDOWN, part as usize, at) };
-            assert!(window.events.drag.get().is_none());
-        }
-    }
-
-    #[test]
-    fn escape_returns_a_dragged_window_to_where_it_was() {
-        let window = Window::open("YU-RIS escape drag test", (320, 200)).unwrap();
-        let before = window.rect(false).unwrap();
-        for part in [HTCAPTION, HTBOTTOMRIGHT] {
-            let at = packed(before.left + 60, before.top + 16);
-            unsafe { SendMessageW(window.handle, WM_NCLBUTTONDOWN, part as usize, at) };
-            drag_to(&window, 120, 90);
-            assert!(!same_rect(&window.rect(false).unwrap(), &before));
-            unsafe { SendMessageW(window.handle, WM_KEYDOWN, VK_ESCAPE as usize, 0) };
-            assert!(same_rect(&window.rect(false).unwrap(), &before));
-            drag_to(&window, 160, 120);
-            assert!(same_rect(&window.rect(false).unwrap(), &before));
-        }
-
-        // Left of and above the client the coordinates are negative.
-        let mut at = POINT {
-            x: before.left + 30,
-            y: before.top + 6,
-        };
-        unsafe {
-            let start = packed(at.x + 40, at.y + 12);
-            SendMessageW(window.handle, WM_NCLBUTTONDOWN, HTCAPTION as usize, start);
-            assert_ne!(ScreenToClient(window.handle, &mut at), 0);
-        }
-        assert!(at.y < 0);
-        drag_to(&window, at.x - 60, at.y);
-        let after = window.position().unwrap();
-        assert_eq!(after, (before.left - 100, before.top - 12));
-    }
-
-    #[test]
-    fn every_border_moves_only_its_own_edges() {
-        // Left, top, right and bottom movement for a drag by (dx, dy).
-        for (part, [left, top, right, bottom]) in [
-            (HTLEFT, [1, 0, 0, 0]),
-            (HTRIGHT, [0, 0, 1, 0]),
-            (HTTOP, [0, 1, 0, 0]),
-            (HTTOPLEFT, [1, 1, 0, 0]),
-            (HTTOPRIGHT, [0, 1, 1, 0]),
-            (HTBOTTOM, [0, 0, 0, 1]),
-            (HTBOTTOMLEFT, [1, 0, 0, 1]),
-            (HTBOTTOMRIGHT, [0, 0, 1, 1]),
-        ] {
-            for (dx, dy) in [(-14, -9), (17, 23)] {
-                let window = Window::open("YU-RIS border drag test", (420, 300)).unwrap();
-                let before = window.rect(false).unwrap();
-                let start = POINT {
-                    x: before.left + 50,
-                    y: before.top + 50,
-                };
-                let mut at = POINT {
-                    x: start.x + dx,
-                    y: start.y + dy,
-                };
-                unsafe {
-                    SendMessageW(
-                        window.handle,
-                        WM_NCLBUTTONDOWN,
-                        part as usize,
-                        packed(start.x, start.y),
-                    );
-                    assert_ne!(ScreenToClient(window.handle, &mut at), 0);
-                }
-                drag_to(&window, at.x, at.y);
-                let after = window.rect(false).unwrap();
-                let expected = RECT {
-                    left: before.left + left * dx,
-                    top: before.top + top * dy,
-                    right: before.right + right * dx,
-                    bottom: before.bottom + bottom * dy,
-                };
-                assert!(same_rect(&after, &expected), "part {part}, ({dx}, {dy})");
-            }
-        }
-        // The opposite edge stays put when the minimum size is reached.
-        let drag = |part, dx, dy| {
-            let rect = RECT {
-                left: 100,
-                top: 100,
-                right: 500,
-                bottom: 400,
-            };
-            let drag = Drag {
-                part,
-                origin: POINT { x: 0, y: 0 },
-                last: POINT { x: 0, y: 0 },
-                rect,
-                placed: rect,
-                zoomed: false,
-            };
-            let rect = drag.rect(POINT { x: dx, y: dy }, 150, 60);
-            [rect.left, rect.top, rect.right, rect.bottom]
-        };
-        assert_eq!(drag(HTTOPLEFT, 900, 900), [350, 340, 500, 400]);
-        assert_eq!(drag(HTBOTTOMRIGHT, -900, -900), [100, 100, 250, 160]);
     }
 
     #[test]
@@ -1918,72 +2473,6 @@ mod tests {
         assert_eq!(window.take_minimize(), Some(false));
         assert!(window.take_maximize());
         assert_eq!(window.events.modal_defaults.get(), Some(2));
-    }
-
-    #[test]
-    fn system_keys_and_caption_drag_return_to_the_message_pump() {
-        let window = Window::open("YU-RIS nonmodal window test", (320, 200)).unwrap();
-        window.events.modal_defaults.set(Some(0));
-        let send = |msg, wparam, lparam| unsafe {
-            SendMessageW(window.handle, msg, wparam, lparam);
-        };
-        send(WM_SYSKEYDOWN, 0x12, 0); // Alt stays visible to the VM.
-        assert_eq!(window.take_key(), Some(0x12));
-        send(WM_SYSKEYUP, 0x12, 0);
-        send(WM_KEYDOWN, usize::from(VK_F10), 0); // F10 also arrives as an ordinary key.
-        assert_eq!(window.take_key(), Some(0x79));
-        send(WM_KEYUP, usize::from(VK_F10), 0);
-        send(WM_SYSCOMMAND, SC_KEYMENU as usize, 0);
-        send(WM_SYSCOMMAND, SC_MOVE as usize, 0);
-        send(WM_SYSCOMMAND, SC_SIZE as usize, 0);
-
-        let (x, y) = window.position().unwrap();
-        let start = POINT {
-            x: x + 100,
-            y: y + 16,
-        };
-        send(
-            WM_NCLBUTTONDOWN,
-            HTCAPTION as usize,
-            packed(start.x, start.y),
-        );
-        assert_eq!(window.events.modal_defaults.get(), Some(0));
-
-        let mut next = POINT {
-            x: start.x + 30,
-            y: start.y + 21,
-        };
-        assert_ne!(unsafe { ScreenToClient(window.handle, &mut next) }, 0);
-        send(WM_MOUSEMOVE, 1, packed(next.x, next.y));
-        assert_eq!(window.position().unwrap(), (x + 30, y + 21));
-        send(WM_LBUTTONUP, 0, packed(next.x, next.y));
-        send(WM_MOUSEMOVE, 0, packed(next.x + 10, next.y + 5));
-        assert_eq!(window.position().unwrap(), (x + 30, y + 21));
-        assert_eq!(window.take_button(), None);
-
-        let (x, y) = window.position().unwrap();
-        let (w, h) = window.client_size().unwrap();
-        let edge = window.rect(false).unwrap();
-        send(
-            WM_NCLBUTTONDOWN,
-            HTBOTTOMRIGHT as usize,
-            packed(edge.right - 1, edge.bottom - 1),
-        );
-        let mut next = POINT {
-            x: edge.right + 29,
-            y: edge.bottom + 19,
-        };
-        assert_ne!(unsafe { ScreenToClient(window.handle, &mut next) }, 0);
-        send(WM_MOUSEMOVE, 1, packed(next.x, next.y));
-        send(WM_LBUTTONUP, 0, packed(next.x, next.y));
-        assert_eq!(window.client_size().unwrap(), (w + 30, h + 20));
-        assert_eq!(window.position().unwrap(), (x, y));
-
-        // Without the Alt bit the window that has the focus is another one.
-        send(WM_SYSKEYDOWN, usize::from(VK_F4), 0);
-        assert!(!window.take_close());
-        send(WM_SYSKEYDOWN, usize::from(VK_F4), 1 << 29);
-        assert!(window.take_close());
     }
 
     #[test]

@@ -16,6 +16,11 @@ pub(super) struct Task {
     pub(super) enabled: bool,
     pub(super) active: bool,
     pub(super) priority: i64,
+    pub(super) text_line: u32,
+    pub(super) next_voice: u32,
+    pub(super) source_line: u32,
+    pub(super) position_state: [u8; 2],
+    pub(super) text_wait: bool,
 }
 
 pub(super) struct Context<'a> {
@@ -69,12 +74,34 @@ impl<'a> Scheduler<'a> {
             .any(|c| c.task.enabled && c.task.active)
     }
 
+    pub(super) fn has_text_wait(&self) -> bool {
+        self.contexts
+            .iter()
+            .any(|c| c.task.enabled && c.task.active && c.task.text_wait)
+    }
+
+    pub(super) fn text_wait_due(&self, now: Wake) -> bool {
+        self.contexts.iter().any(|c| {
+            c.task.enabled
+                && c.task.active
+                && c.task.text_wait
+                && c.wake.frame <= now.frame
+                && c.wake.millis <= now.millis
+        })
+    }
+
+    pub(super) fn release_text(&mut self) {
+        for context in &mut self.contexts {
+            context.task.text_wait = false;
+        }
+    }
+
     pub(super) fn next(&mut self, round: Option<Wake>) -> Option<Context<'a>> {
         let (index, _) = self
             .contexts
             .iter()
             .enumerate()
-            .filter(|(_, c)| c.task.enabled && c.task.active)
+            .filter(|(_, c)| c.task.enabled && c.task.active && !c.task.text_wait)
             .filter(|(_, c)| {
                 round.is_none_or(|now| c.wake.frame <= now.frame && c.wake.millis <= now.millis)
             })
@@ -124,6 +151,11 @@ mod tests {
                         enabled,
                         active: true,
                         priority,
+                        text_line: 0,
+                        next_voice: 0,
+                        source_line: 0,
+                        position_state: [0; 2],
+                        text_wait: false,
                     },
                     pc,
                     Parameters::default(),
@@ -157,6 +189,11 @@ mod tests {
                         enabled: true,
                         active: true,
                         priority,
+                        text_line: 0,
+                        next_voice: 0,
+                        source_line: 0,
+                        position_state: [0; 2],
+                        text_wait: false,
                     },
                     Pc {
                         script: 0,

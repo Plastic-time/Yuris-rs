@@ -11,6 +11,7 @@ use yuris_host::{Transition, save_png};
 use super::{Assets, Output, execute, parse_choices};
 use crate::Result;
 pub(super) mod graphics;
+mod text_window;
 use graphics::Graphics;
 
 enum Target {

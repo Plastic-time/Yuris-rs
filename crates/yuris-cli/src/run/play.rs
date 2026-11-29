@@ -2,10 +2,13 @@ use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
 use std::path::Path;
+use std::rc::Rc;
 use std::time::{Duration, Instant};
 
-use yuris_core::vm::{InputFrame, Limits, Site, Time, VisualCommand, VisualResult};
-use yuris_desktop::{FrameClock, Viewport, Window, keyboard, messages, system_time};
+use yuris_core::vm::{INPUT_KEYS, InputFrame, Limits, Site, Time, VisualCommand, VisualResult};
+use yuris_desktop::{
+    DragMask, FrameClock, Gamepads, Viewport, Window, keyboard, messages, system_time,
+};
 use yuris_host::dimensions;
 
 use super::render::add_font_substitute;
@@ -45,7 +48,8 @@ struct View {
     secondary_size: Option<(u32, u32)>,
     root: String,
     caption: Vec<u8>,
-    enabled: bool,
+    enabled: i8,
+    alpha: i32,
     z: i64,
     close_mode: i64,
     max_mode: i64,
@@ -55,15 +59,18 @@ struct View {
 impl View {
     fn open(caption: &[u8], size: (u32, u32), secondary: Option<usize>) -> io::Result<Self> {
         let native = Window::open(&decode_text(caption)?, size)?;
+        native.set_resize_canvas(secondary.is_none().then_some(size));
+        native.set_maximize_mode(secondary.is_none());
         Ok(Self {
             native,
             secondary_size: secondary.map(|_| size),
             root: secondary.map_or_else(String::new, |index| format!(":/w{index}/")),
             caption: caption.to_vec(),
-            enabled: true,
+            enabled: 1,
+            alpha: 256,
             z: 0,
             close_mode: 1,
-            max_mode: 1,
+            max_mode: i64::from(secondary.is_none()),
             min_mode: 1,
         })
     }
@@ -74,7 +81,19 @@ impl View {
     }
 
     fn viewport(&self, logical: (u32, u32)) -> io::Result<Option<Viewport>> {
-        Ok(Viewport::fit(logical, self.native.client_size()?))
+        let (width, height) = self.native.client_size()?;
+        if width <= 0 || height <= 0 {
+            return Ok(None);
+        }
+        if !self.native.fullscreen() && !self.native.maximized() {
+            return Ok(Some(Viewport {
+                x: 0,
+                y: 0,
+                width,
+                height,
+            }));
+        }
+        Ok(Viewport::fit(logical, (width, height)))
     }
 
     fn resize_client(&self, command: &VisualCommand<'_>, logical: (u32, u32)) -> io::Result<()> {
@@ -100,11 +119,12 @@ impl View {
 
 struct Pointer {
     mode: i64,
-    timeout_ms: i64,
+    timeout_ms: u32,
     respond_to_move: bool,
     respond_to_click: bool,
     respond_to_wheel: bool,
-    last_keyboard: Option<i64>,
+    idle_since: Option<u32>,
+    hidden: bool,
 }
 
 impl Default for Pointer {
@@ -115,34 +135,46 @@ impl Default for Pointer {
             respond_to_move: true,
             respond_to_click: true,
             respond_to_wheel: true,
-            last_keyboard: None,
+            idle_since: None,
+            hidden: false,
         }
     }
 }
 
 impl Pointer {
-    fn hidden(
-        &mut self,
-        now: i64,
-        moved: bool,
-        clicked: bool,
-        wheel: bool,
-        keyboard: bool,
-    ) -> bool {
-        if keyboard {
-            self.last_keyboard = Some(now);
+    fn set_mode(&mut self, mode: i64) {
+        match mode {
+            0 | 2 => {
+                self.idle_since = None;
+                self.hidden = mode == 0;
+            }
+            1 => {
+                if self.idle_since.is_none() {
+                    self.hidden = false;
+                }
+            }
+            _ => return,
+        }
+        self.mode = mode;
+    }
+
+    fn hidden(&mut self, now: i64, moved: bool, clicked: bool, wheel: bool) -> bool {
+        if self.mode != 1 {
+            return self.hidden;
+        }
+        let now = now as u32;
+        let start = *self.idle_since.get_or_insert(now);
+        if start.wrapping_add(self.timeout_ms) < now {
+            self.hidden = true;
         }
         if (self.respond_to_move && moved)
             || (self.respond_to_click && clicked)
             || (self.respond_to_wheel && wheel)
         {
-            self.last_keyboard = None;
+            self.idle_since = None;
+            self.hidden = false;
         }
-        self.mode == 0
-            || self.mode == 1
-                && self
-                    .last_keyboard
-                    .is_some_and(|key_time| now.saturating_sub(key_time) >= self.timeout_ms)
+        self.hidden
     }
 }
 
@@ -160,6 +192,10 @@ pub(super) struct Play {
     run_in_background: bool,
     accept_keyboard: bool,
     accept_mouse: bool,
+    mouse_input: u8,
+    accept_pad: bool,
+    gamepads: Gamepads,
+    drag_id: Option<(String, i64)>,
     pointer: Pointer,
 }
 
@@ -192,12 +228,34 @@ impl Play {
             run_in_background: true,
             accept_keyboard: true,
             accept_mouse: true,
+            mouse_input: 1,
+            accept_pad: false,
+            gamepads: Gamepads::new(),
+            drag_id: None,
             pointer: Pointer::default(),
         })
     }
 
     pub(super) fn script_version(&mut self, version: u32) {
         self.graphics.script_version(version);
+    }
+
+    pub(super) fn native_text_frame(
+        &mut self,
+        clock_ms: i64,
+        clicked: bool,
+        skip: bool,
+    ) -> io::Result<u8> {
+        let pending = self.graphics.text_window.pending();
+        let result = self.graphics.native_text_frame(clock_ms, clicked, skip)?;
+        self.dirty |= pending;
+        Ok(result)
+    }
+
+    pub(super) fn take_caption_pause_ms(&self) -> u32 {
+        self.views.iter().flatten().fold(0u32, |elapsed, view| {
+            elapsed.wrapping_add(view.native.take_caption_pause_ms())
+        })
     }
 
     pub(super) fn poll(&mut self) -> io::Result<Option<Time>> {
@@ -209,7 +267,7 @@ impl Play {
                 self.pump()?;
             }
             self.paused += paused_at.elapsed();
-            self.clock = FrameClock::new(Instant::now());
+            self.clock.rebase(Instant::now());
         }
         let elapsed = self.start.elapsed();
         Ok((!self.closed).then(|| Time {
@@ -252,12 +310,18 @@ impl Play {
     }
 
     pub(super) fn next_frame(&mut self) -> io::Result<Option<InputFrame>> {
-        if self.dirty {
-            for view in self
+        if self.dirty && self.drag_id.is_some() {
+            self.refresh_drag_mask()?;
+        }
+        let redraw = self.dirty && !self.clock.skips_frame();
+        let mut frames = Vec::new();
+        if redraw {
+            for (index, view) in self
                 .views
                 .iter()
-                .flatten()
-                .filter(|view| view.native.visible())
+                .enumerate()
+                .filter_map(|(index, view)| Some((index, view.as_ref()?)))
+                .filter(|(_, view)| view.native.visible())
             {
                 let logical = view.logical(self.graphics.size);
                 let frame = self.graphics.scene.frame(
@@ -265,21 +329,34 @@ impl Play {
                     (i64::from(logical.0), i64::from(logical.1)),
                     [0, 0, 0, 255],
                 )?;
-                view.native.present(logical, frame.as_raw())?;
+                frames.push((index, logical, frame));
             }
-            self.dirty = false;
         }
         let now = Instant::now();
         std::thread::sleep(self.clock.next(now).saturating_duration_since(now));
+        for (index, logical, frame) in frames {
+            if let Some(view) = &self.views[index] {
+                view.native.present(logical, frame.as_raw())?;
+            }
+        }
+        if redraw {
+            self.dirty = false;
+        }
         let Some(time) = self.poll()? else {
             return Ok(None);
         };
-        let mut keys = [false; 256];
+        let mut keys = [false; INPUT_KEYS];
         let mut key_pressed = None;
         let mut mouse_pressed = None;
         let mut maximize_requested = None;
         let mut minimize_requested = None;
         let mut moved = false;
+        let mut input_cursors = [(0, 0, false); 4];
+        let main_port = self.views[0]
+            .as_ref()
+            .map(|view| view.viewport(view.logical(self.graphics.size)))
+            .transpose()?
+            .flatten();
         for (index, slot) in self.views.iter().enumerate() {
             let Some(view) = slot.as_ref() else {
                 self.cursors[index] = (0, 0, false);
@@ -287,16 +364,31 @@ impl Play {
             };
             let point = view.native.mouse_position()?;
             let logical = view.logical(self.graphics.size);
-            let ((x, y), inside) = view
-                .viewport(logical)?
-                .map_or(((0, 0), false), |viewport| viewport.point(point, logical));
+            let ((x, y), inside) = if index == 0 {
+                main_port.map_or(((0, 0), false), |viewport| viewport.point(point, logical))
+            } else {
+                (
+                    (i64::from(point.0), i64::from(point.1)),
+                    (0..logical.0 as i32).contains(&point.0)
+                        && (0..logical.1 as i32).contains(&point.1),
+                )
+            };
             let cursor = (
                 x,
                 y,
                 inside && view.native.visible() && !view.native.minimized(),
             );
-            let previous = std::mem::replace(&mut self.cursors[index], cursor);
+            view.native.set_logical_cursor((x, y));
+            self.cursors[index] = cursor;
+            let client_inside =
+                main_port.is_some_and(|viewport| viewport.contains_client((x, y), logical));
+            input_cursors[index] = (
+                x,
+                y,
+                client_inside && view.native.visible() && !view.native.minimized(),
+            );
             let wheel = view.native.take_wheel();
+            let native_move = view.native.take_move();
             let last_key = view.native.take_key();
             let last_button = view.native.take_button();
             let window = index as u8 + 1;
@@ -313,28 +405,41 @@ impl Play {
             if view.native.active() {
                 let state = keyboard()?;
                 if self.accept_keyboard {
-                    keys[8..].copy_from_slice(&state[8..]);
+                    keys[8..256].copy_from_slice(&state[8..]);
                     key_pressed = last_key;
                 }
                 if self.accept_mouse {
-                    moved = cursor.2 && cursor != previous;
+                    moved = native_move;
                     let held = view.native.buttons();
                     for button in [1usize, 2, 4] {
-                        keys[button] = (inside && state[button]) || (held & button as u8) != 0;
+                        keys[button] =
+                            (client_inside && state[button]) || (held & button as u8) != 0;
                     }
                     keys[5] = wheel > 0;
                     keys[6] = wheel < 0;
+                    keys[7] = native_move;
                     mouse_pressed = last_button.filter(|_| inside);
                 }
             }
         }
-        let hide = self.pointer.hidden(
-            time.elapsed_ms,
+        if self.accept_pad {
+            let pad = self.gamepads.poll();
+            keys[0x180..0x180 + pad.len()].copy_from_slice(&pad);
+        }
+        for view in self.views.iter().flatten() {
+            view.native.start_client_drag();
+        }
+        let mut hide = self.pointer.hidden(
+            time.system_ms,
             moved,
-            mouse_pressed.is_some(),
+            keys[1] || keys[2] || keys[4],
             keys[5] || keys[6],
-            key_pressed.is_some(),
         );
+        if self.pointer.mode == 1 && !input_cursors[0].2 {
+            self.pointer.idle_since = None;
+            self.pointer.hidden = false;
+            hide = false;
+        }
         for view in self.views.iter().flatten() {
             view.native.hide_cursor(hide);
         }
@@ -347,7 +452,7 @@ impl Play {
         Ok(Some(InputFrame {
             time,
             display_size: (i64::from(work.0), i64::from(work.1)),
-            cursors: self.cursors,
+            cursors: input_cursors,
             keys,
             key_pressed,
             mouse_pressed,
@@ -375,17 +480,33 @@ impl Play {
                 Ok(())
             }
             b"INPUT" => {
-                self.accept_keyboard = flag(command, b"KEY").unwrap_or(self.accept_keyboard);
-                self.accept_mouse = flag(command, b"MOUSE").unwrap_or(self.accept_mouse);
-                let used: &[&[u8]] = if flag(command, b"PAD").unwrap_or(false) {
-                    &[b"KEY", b"MOUSE"]
-                } else {
-                    &[b"KEY", b"MOUSE", b"PAD"]
-                };
-                self.graphics.unused(site, command, used);
+                self.accept_keyboard = byte_flag(command, b"KEY").unwrap_or(self.accept_keyboard);
+                if let Some(value) = int(command, b"MOUSE") {
+                    if self.mouse_input == 1 && value == 0 {
+                        self.pointer.hidden = true;
+                    }
+                    if self.mouse_input == 0 && value == 1 {
+                        self.pointer.hidden = false;
+                    }
+                    self.mouse_input = value as u8;
+                    self.accept_mouse = self.mouse_input != 0;
+                }
+                self.accept_pad = byte_flag(command, b"PAD").unwrap_or(self.accept_pad);
+                self.graphics
+                    .unused(site, command, &[b"KEY", b"MOUSE", b"PAD"]);
                 Ok(())
             }
             b"MOUSE" => self.mouse(site, command),
+            b"FPS" => {
+                if let Some(rate) = int(command, b"SET") {
+                    self.clock.set_rate(rate as i32)?;
+                }
+                if let Some(skip) = int(command, b"SKIP") {
+                    self.clock.set_skip(skip as u32);
+                }
+                self.graphics.unused(site, command, &[b"SET", b"SKIP"]);
+                Ok(())
+            }
             b"SYSTEM" => {
                 self.set_canvas(0, int(command, b"SX"), int(command, b"SY"))?;
                 if self.views[0]
@@ -403,7 +524,15 @@ impl Play {
                 self.graphics.unused(
                     site,
                     command,
-                    &[b"SX", b"SY", b"BACKGROUNDEXEC", b"SCREENSAVER"],
+                    &[
+                        b"SX",
+                        b"SY",
+                        b"BACKGROUNDEXEC",
+                        b"SCREENSAVER",
+                        b"TIMECOUNT2",
+                        b"TIMECOUNT3",
+                        b"TIMECOUNT4",
+                    ],
                 );
                 Ok(())
             }
@@ -416,51 +545,81 @@ impl Play {
 
     fn mouse(&mut self, site: Site, command: &VisualCommand<'_>) -> io::Result<()> {
         if let Some(mode) = int(command, b"MODE") {
-            if !(0..=2).contains(&mode) {
-                return Err(io::Error::other("MOUSE MODE must be 0 through 2"));
-            }
-            self.pointer.mode = mode;
+            self.pointer.set_mode(mode);
         }
         if let Some(timeout) = int(command, b"TIME") {
-            self.pointer.timeout_ms = timeout.max(0);
+            self.pointer.timeout_ms = timeout as u32;
         }
-        if let Some(enabled) = flag(command, b"MOVE") {
+        if let Some(enabled) = byte_flag(command, b"MOVE") {
             self.pointer.respond_to_move = enabled;
         }
-        if let Some(enabled) = flag(command, b"CLICK") {
+        if let Some(enabled) = byte_flag(command, b"CLICK") {
             self.pointer.respond_to_click = enabled;
         }
-        if let Some(enabled) = flag(command, b"WHEEL") {
+        if let Some(enabled) = byte_flag(command, b"WHEEL") {
             self.pointer.respond_to_wheel = enabled;
         }
-        if let Some(shape) = int(command, b"CURSOR") {
-            let shape = usize::try_from(shape).map_err(io::Error::other)?;
-            for view in self.views.iter().flatten() {
-                view.native.set_cursor_shape(shape)?;
-            }
+        if let Some(shape) = int(command, b"CURSOR")
+            && let Some(view) = &self.views[0]
+        {
+            view.native.set_cursor_shape(shape as u32 as usize)?;
         }
         if int(command, b"X").is_some() || int(command, b"Y").is_some() {
             let view = self.views[0]
                 .as_ref()
                 .ok_or_else(|| io::Error::other("MOUSE requires a main window"))?;
             let logical = view.logical(self.graphics.size);
-            if view.native.active()
-                && let Some(port) = view.viewport(logical)?
-            {
-                let (x, y, _) = self.cursors[0];
-                let at = (
-                    int(command, b"X").unwrap_or(x),
-                    int(command, b"Y").unwrap_or(y),
+            if let Some(port) = view.viewport(logical)? {
+                let current = view.native.mouse_position()?;
+                let target = port.client_point(
+                    (
+                        int(command, b"X").unwrap_or(0),
+                        int(command, b"Y").unwrap_or(0),
+                    ),
+                    logical,
+                    self.graphics.version,
                 );
-                view.native
-                    .set_mouse_position(port.client_point(at, logical))?;
+                view.native.set_mouse_position((
+                    if int(command, b"X").is_some() {
+                        target.0
+                    } else {
+                        current.0
+                    },
+                    if int(command, b"Y").is_some() {
+                        target.1
+                    } else {
+                        current.1
+                    },
+                ))?;
+            }
+        }
+        if let Some(name) = raw(command, b"ID") {
+            let name = id(name)?;
+            let (name, number) = self.graphics.layer_key(&name, None);
+            if let Some(bitmap) = self
+                .graphics
+                .scene
+                .get(name, number.unwrap_or_default())
+                .and_then(|layer| layer.bitmap.as_ref())
+            {
+                let mut bitmap = bitmap.clone();
+                let pixels = bitmap.pixels_mut()?;
+                let hotspot = (
+                    int(command, b"HX").unwrap_or(0) as u16,
+                    int(command, b"HY").unwrap_or(0) as u16,
+                );
+                if let Some(view) = &self.views[0] {
+                    view.native
+                        .set_cursor_image(pixels.dimensions(), hotspot, pixels.as_raw())?;
+                }
             }
         }
         self.graphics.unused(
             site,
             command,
             &[
-                b"MODE", b"TIME", b"CLICK", b"WHEEL", b"MOVE", b"CURSOR", b"X", b"Y",
+                b"MODE", b"TIME", b"CLICK", b"WHEEL", b"MOVE", b"CURSOR", b"X", b"Y", b"HX", b"HY",
+                b"ID",
             ],
         );
         Ok(())
@@ -484,14 +643,51 @@ impl Play {
         self.dirty |= old != logical;
         if index == 0 {
             self.graphics.size = next;
+            view.native.set_resize_canvas(Some(logical));
         } else {
             view.secondary_size = Some(logical);
         }
         Ok(())
     }
 
+    fn refresh_drag_mask(&self) -> io::Result<()> {
+        let mask = self
+            .drag_id
+            .as_ref()
+            .and_then(|(name, number)| {
+                self.graphics.scene.get(name, *number).and_then(|layer| {
+                    layer
+                        .bitmap
+                        .clone()
+                        .map(|bitmap| (name, layer.position, bitmap))
+                })
+            })
+            .map(|(name, position, mut bitmap)| {
+                let mut origin = (position.0 as i32, position.1 as i32);
+                for (index, byte) in name.bytes().enumerate() {
+                    if byte == b'/'
+                        && index + 1 < name.len()
+                        && let Some(parent) = self.graphics.scene.get(&name[..=index], 0)
+                    {
+                        origin.0 = origin.0.wrapping_add(parent.position.0 as i32);
+                        origin.1 = origin.1.wrapping_add(parent.position.1 as i32);
+                    }
+                }
+                let pixels = bitmap.pixels_mut()?;
+                DragMask::new(pixels.dimensions(), origin, pixels.as_raw()).map(Rc::new)
+            })
+            .transpose()?;
+        for view in self.views.iter().flatten() {
+            view.native.set_drag_mask(mask.clone());
+        }
+        Ok(())
+    }
+
     fn window(&mut self, site: Site, command: &VisualCommand<'_>) -> io::Result<()> {
         let index = window_index(command)?;
+        let main_fullscreen = self.views[0]
+            .as_ref()
+            .is_some_and(|view| view.native.fullscreen());
         let caption = raw(command, b"CAPTION");
         if self.views[index].is_none() {
             let caption = caption
@@ -513,10 +709,17 @@ impl Play {
             .and_then(Option::as_ref)
             .map(|view| &view.native);
         let was_visible = view.native.visible();
+        let empty_menu =
+            raw(command, b"MENUID").is_none_or(|menu| menu.first().copied().unwrap_or(0) == 0);
 
         if let Some(caption) = caption.filter(|&caption| caption != view.caption) {
             view.native.set_caption(&decode_text(caption)?)?;
             view.caption = caption.to_vec();
+        }
+        if let Some(alpha) = int(command, b"A") {
+            let alpha = alpha as i32;
+            view.native.set_alpha(alpha)?;
+            view.alpha = alpha;
         }
         if let Some(root) = raw(command, b"CGID") {
             let mut root = id(root)?;
@@ -534,7 +737,7 @@ impl Play {
         if int(command, b"X").is_some() || int(command, b"Y").is_some() {
             let (x, y) = view.native.position()?;
             view.native
-                .move_to((coordinate(command, b"X", x)?, coordinate(command, b"Y", y)?))?;
+                .move_to((coordinate(command, b"X", x), coordinate(command, b"Y", y)))?;
         }
         if let Some(order) = int(command, b"Z").filter(|&order| order != view.z) {
             view.native.set_order(order, main)?;
@@ -557,16 +760,47 @@ impl Play {
         if let Some(enabled) = flag(command, b"RESIZE") {
             view.native.set_resizable(enabled)?;
         }
-        if let Some(enabled) = flag(command, b"FULLSCREENBUTTON") {
-            view.native.set_maximize_button(enabled)?;
+        if let Some(name) = raw(command, b"REGIONID") {
+            let name = id(name)?;
+            let (name, number) = self.graphics.layer_key(&name, None);
+            let mut bitmap = self
+                .graphics
+                .scene
+                .get(name, number.unwrap_or_default())
+                .and_then(|layer| layer.bitmap.clone())
+                .ok_or_else(|| io::Error::other("WINDOW REGIONID requires a CG bitmap"))?;
+            let pixels = bitmap.pixels_mut()?;
+            let target = if index == 0 {
+                &view.native
+            } else {
+                main.ok_or_else(|| io::Error::other("missing main window"))?
+            };
+            target.set_region_image(pixels.dimensions(), pixels.as_raw())?;
+        }
+        if raw(command, b"MENUID").is_some() && empty_menu {
+            view.native.clear_menu()?;
+        }
+        if let Some(name) = raw(command, b"DRAGID") {
+            let name = id(name)?;
+            let (name, number) = self.graphics.layer_key(&name, None);
+            if self
+                .graphics
+                .scene
+                .get(name, number.unwrap_or_default())
+                .is_none()
+            {
+                return Err(io::Error::other("WINDOW DRAGID requires a CG"));
+            }
+            self.drag_id = Some((name.to_owned(), number.unwrap_or_default()));
+        }
+        if let Some(enabled) = int(command, b"FULLSCREENBUTTON").filter(|_| !main_fullscreen) {
+            view.native.set_maximize_button(enabled == 1)?;
         }
         if let Some(count) = int(command, b"FLASH") {
-            let count = u32::try_from(count).map_err(io::Error::other)?;
-            let interval =
-                u32::try_from(int(command, b"FLASHTIME").unwrap_or(0)).map_err(io::Error::other)?;
-            view.native.flash(count, interval);
+            view.native
+                .flash(count as u32, int(command, b"FLASHTIME").unwrap_or(0) as u32);
         }
-        if let Some(enabled) = int(command, b"FULLSCREEN") {
+        if let Some(enabled) = int(command, b"FULLSCREEN").filter(|_| index == 0) {
             if !(0..=1).contains(&enabled) {
                 return Err(io::Error::other("WINDOW FULLSCREEN must be 0 or 1"));
             }
@@ -584,44 +818,58 @@ impl Play {
                 _ => view.native.minimize(true, false),
             }
         }
-        if let Some(enabled) = flag(command, b"E") {
-            view.enabled = enabled;
-            view.native.show(enabled);
-        } else if caption.is_some() && view.enabled && !view.native.visible() {
+        if let Some(enabled) = int(command, b"E") {
+            view.enabled = enabled as i8;
+            view.native.show(view.enabled > 0);
+        } else if caption.is_some() && view.enabled > 0 && !view.native.visible() {
             view.native.show(true);
         }
-        if flag(command, b"ACTIVE") == Some(true) {
+        if int(command, b"ACTIVE") == Some(1) {
             view.native.activate();
         }
         self.dirty |= !was_visible && view.native.visible();
+        let used: &[&[u8]] = &[
+            b"NO",
+            b"CAPTION",
+            b"A",
+            b"E",
+            b"X",
+            b"Y",
+            b"Z",
+            b"SX",
+            b"SY",
+            b"WSX",
+            b"WSY",
+            b"CGID",
+            b"REGIONID",
+            b"DRAGID",
+            b"ACTIVE",
+            b"RESIZE",
+            b"FULLSCREEN",
+            b"MINIMIZE",
+            b"MAXIMIZE",
+            b"MAXMODE",
+            b"MINMODE",
+            b"CLOSEMODE",
+            b"FULLSCREENBUTTON",
+            b"FLASH",
+            b"FLASHTIME",
+            b"MENUID",
+        ];
+        // Native menu definitions belong to M5. No menu object exists yet for
+        // a nonempty association; native lookup failure leaves this HWND alone.
         self.graphics.unused(
             site,
             command,
-            &[
-                b"NO",
-                b"CAPTION",
-                b"E",
-                b"X",
-                b"Y",
-                b"Z",
-                b"SX",
-                b"SY",
-                b"WSX",
-                b"WSY",
-                b"CGID",
-                b"ACTIVE",
-                b"RESIZE",
-                b"FULLSCREEN",
-                b"MINIMIZE",
-                b"MAXIMIZE",
-                b"MAXMODE",
-                b"MINMODE",
-                b"CLOSEMODE",
-                b"FULLSCREENBUTTON",
-                b"FLASH",
-                b"FLASHTIME",
-            ],
+            if empty_menu {
+                used
+            } else {
+                &used[..used.len() - 1]
+            },
         );
+        if raw(command, b"DRAGID").is_some() {
+            self.refresh_drag_mask()?;
+        }
         Ok(())
     }
 
@@ -656,12 +904,16 @@ impl Play {
                     &[
                         b"STR",
                         b"CAPTION",
+                        b"OK",
                         b"YESNOCANCEL",
                         b"YESNO",
                         b"OKCANCEL",
                         b"INPUT",
                         b"LETSTR",
+                        b"DEFSTR",
+                        b"INPUTLIMIT",
                         b"DEFBUTTON",
+                        b"ICON",
                         b"LET",
                     ],
                 );
@@ -673,17 +925,29 @@ impl Play {
 
     fn window_info(&self, command: &VisualCommand<'_>) -> io::Result<VisualResult> {
         let view = self.views[window_index(command)?].as_ref();
-        let fields: Vec<_> = command
-            .operands
-            .iter()
-            .filter(|operand| !matches!(operand.name, b"NO" | b"LET"))
-            .collect();
-        let [field] = fields.as_slice() else {
-            return Err(io::Error::other(
-                "WINDOWINFO requires exactly one query field",
-            ));
+        let field = [
+            b"EXIST".as_slice(),
+            b"A",
+            b"E",
+            b"ACTIVE",
+            b"CAPTION",
+            b"X",
+            b"Y",
+            b"SX",
+            b"SY",
+            b"WSX",
+            b"WSY",
+            b"FULLSCREEN",
+            b"FULLSCREEN2",
+            b"DISPLAYNO",
+            b"MINIMIZE",
+        ]
+        .into_iter()
+        .find(|field| command.operand(field).is_some());
+        let Some(field) = field else {
+            return Ok(VisualResult::Unchanged);
         };
-        if field.name == b"CAPTION" {
+        if field == b"CAPTION" {
             return Ok(VisualResult::Text(
                 view.map_or_else(Vec::new, |view| view.caption.clone()),
             ));
@@ -691,30 +955,34 @@ impl Play {
         let Some(view) = view else {
             return Ok(VisualResult::Integer(0));
         };
-        let number = match field.name {
+        let number = match field {
             b"EXIST" => 1,
+            b"A" => i64::from(view.alpha),
             b"E" => i64::from(view.enabled),
             b"ACTIVE" => i64::from(view.native.active()),
             b"X" => i64::from(view.native.position()?.0),
             b"Y" => i64::from(view.native.position()?.1),
-            b"Z" => view.z,
             b"SX" => i64::from(view.logical(self.graphics.size).0),
             b"SY" => i64::from(view.logical(self.graphics.size).1),
             b"WSX" => i64::from(view.native.client_size()?.0),
             b"WSY" => i64::from(view.native.client_size()?.1),
-            b"DISPLAYNO" => view.native.display_number()?,
-            b"FULLSCREEN" => i64::from(view.native.fullscreen()),
-            b"FULLSCREEN2" => i64::from(view.native.maximized()),
+            b"DISPLAYNO" => self.views[0]
+                .as_ref()
+                .ok_or_else(|| io::Error::other("missing main window"))?
+                .native
+                .display_number()?,
+            b"FULLSCREEN" => i64::from(
+                self.views[0]
+                    .as_ref()
+                    .is_some_and(|view| view.native.fullscreen()),
+            ),
+            b"FULLSCREEN2" => i64::from(
+                self.views[0]
+                    .as_ref()
+                    .is_some_and(|view| view.native.maximized()),
+            ),
             b"MINIMIZE" => i64::from(view.native.minimized()),
-            b"MAXMODE" => view.max_mode,
-            b"MINMODE" => view.min_mode,
-            b"CLOSEMODE" => view.close_mode,
-            _ => {
-                return Err(io::Error::other(format!(
-                    "unsupported WINDOWINFO {}",
-                    field.name.escape_ascii()
-                )));
-            }
+            _ => unreachable!(),
         };
         Ok(VisualResult::Integer(number))
     }
@@ -752,30 +1020,55 @@ impl Play {
         Ok(VisualResult::Integer(value))
     }
 
-    fn dialog(&self, command: &VisualCommand<'_>) -> io::Result<VisualResult> {
+    fn dialog(&mut self, command: &VisualCommand<'_>) -> io::Result<VisualResult> {
+        self.pointer.idle_since = None;
+        self.pointer.hidden = false;
+        for view in self.views.iter().flatten() {
+            view.native.hide_cursor(false);
+        }
         let view = self.views[0]
             .as_ref()
             .ok_or_else(|| io::Error::other("DIALOG requires a main window"))?;
+        if command.operand(b"INPUT").is_some() {
+            let answer = view.native.input_dialog(
+                self.graphics.version,
+                raw(command, b"STR").unwrap_or_default(),
+                raw(command, b"CAPTION").unwrap_or_default(),
+                raw(command, b"DEFSTR").unwrap_or_default(),
+                int(command, b"INPUTLIMIT").unwrap_or(0) as i32,
+            )?;
+            return match answer {
+                Some(text) => Ok(VisualResult::DialogInput { result: 1, text }),
+                None if command.operand(b"LETSTR").is_none() => Ok(VisualResult::Integer(1)),
+                None => Err(io::Error::other(
+                    "native DIALOG INPUT cancellation text is not established",
+                )),
+            };
+        }
         let text = decode_text(raw(command, b"STR").unwrap_or_default())?;
-        let caption = decode_text(raw(command, b"CAPTION").unwrap_or(&view.caption))?;
+        let caption = decode_text(raw(command, b"CAPTION").unwrap_or_default())?;
         let buttons = [
             (b"YESNOCANCEL".as_slice(), 3),
             (b"YESNO", 4),
             (b"OKCANCEL", 1),
         ]
         .into_iter()
-        .find(|(name, _)| flag(command, name) == Some(true))
+        .find(|(name, _)| command.operand(name).is_some())
         .map_or(0, |(_, buttons)| buttons);
-        if flag(command, b"INPUT") == Some(true) || command.operand(b"LETSTR").is_some() {
-            return Err(io::Error::other("DIALOG text entry is unsupported"));
-        }
         let default = int(command, b"DEFBUTTON").unwrap_or(1);
-        let last = match buttons {
-            3 => 3,
-            1 | 4 => 2,
-            _ => 1,
+        let default = match default {
+            2 => 0x100,
+            3 => 0x200,
+            _ => 0,
         };
-        let flags = buttons | ((default.clamp(1, last) as u32 - 1) << 8);
+        let icon = match int(command, b"ICON") {
+            Some(1) => 0x40,
+            Some(2) => 0x20,
+            Some(3) => 0x30,
+            Some(4) => 0x10,
+            _ => 0,
+        };
+        let flags = buttons | default | icon;
         let result = match view.native.dialog(&text, &caption, flags) {
             1 | 6 => 1,
             7 => 2,
@@ -813,8 +1106,12 @@ fn flag(command: &VisualCommand<'_>, name: &[u8]) -> Option<bool> {
     int(command, name).map(|value| value != 0)
 }
 
-fn coordinate(command: &VisualCommand<'_>, name: &[u8], current: i32) -> io::Result<i32> {
-    i32::try_from(int(command, name).unwrap_or(i64::from(current))).map_err(io::Error::other)
+fn byte_flag(command: &VisualCommand<'_>, name: &[u8]) -> Option<bool> {
+    int(command, name).map(|value| value as u8 != 0)
+}
+
+fn coordinate(command: &VisualCommand<'_>, name: &[u8], current: i32) -> i32 {
+    int(command, name).unwrap_or(i64::from(current)) as i32
 }
 
 fn milliseconds(duration: Duration) -> i64 {
@@ -1009,21 +1306,540 @@ mod tests {
     }
 
     #[test]
-    fn cursor_timeout_uses_keyboard_and_only_enabled_mouse_activity() {
+    fn cursor_timeout_uses_mouse_idle_time_and_only_enabled_activity() {
         let mut pointer = Pointer {
             mode: 1,
             timeout_ms: 25,
             respond_to_click: false,
             ..Pointer::default()
         };
-        assert!(!pointer.hidden(100, false, false, false, false));
-        assert!(!pointer.hidden(200, false, false, false, true));
-        assert!(!pointer.hidden(224, false, false, false, false));
-        assert!(pointer.hidden(225, false, true, false, false));
-        assert!(!pointer.hidden(226, false, false, true, false));
-        pointer.mode = 0;
-        assert!(pointer.hidden(227, true, false, false, false));
-        pointer.mode = 2;
-        assert!(!pointer.hidden(228, false, false, false, true));
+        assert!(!pointer.hidden(100, false, false, false));
+        assert!(!pointer.hidden(125, false, false, false));
+        assert!(pointer.hidden(126, false, true, false));
+        assert!(!pointer.hidden(127, false, false, true));
+        assert!(!pointer.hidden(200, false, false, false));
+        assert!(pointer.hidden(226, false, false, false));
+        pointer.timeout_ms = 1000;
+        assert!(pointer.hidden(227, false, false, false));
+        assert!(!pointer.hidden(228, true, false, false));
+        pointer.set_mode(0);
+        assert!(pointer.hidden(229, true, false, false));
+        pointer.set_mode(2);
+        assert!(!pointer.hidden(230, false, false, false));
+        pointer.set_mode(3);
+        assert_eq!(pointer.mode, 2);
+        pointer.set_mode(1);
+        pointer.timeout_ms = u32::MAX;
+        assert!(pointer.hidden(231, false, false, false));
+    }
+
+    fn window_query(play: &mut Play, fields: &[&str]) -> VisualResult {
+        play.query(
+            Site {
+                script: 0,
+                offset: 0,
+                line: 0,
+                opcode: 0,
+            },
+            &VisualCommand {
+                name: b"WINDOWINFO",
+                operands: fields
+                    .iter()
+                    .map(|field| VisualOperand::new(field.as_bytes(), VisualResult::Integer(0)))
+                    .collect(),
+            },
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn c3_windowinfo_preserves_fields_the_native_handler_does_not_write() {
+        let mut play = Play::new(Options::default(), (320, 200), b"Info fields", false).unwrap();
+        for field in ["Z", "MAXMODE", "MINMODE", "CLOSEMODE"] {
+            assert!(
+                matches!(window_query(&mut play, &[field]), VisualResult::Unchanged),
+                "{field}"
+            );
+        }
+        assert!(matches!(
+            window_query(&mut play, &[]),
+            VisualResult::Unchanged
+        ));
+    }
+
+    #[test]
+    fn c3_windowinfo_uses_native_field_priority() {
+        let mut play = Play::new(Options::default(), (320, 200), b"Info priority", false).unwrap();
+        run(&mut play, b"WINDOW", &[("E", 0)]).unwrap();
+        assert!(matches!(
+            window_query(&mut play, &["SX", "E"]),
+            VisualResult::Integer(0)
+        ));
+        assert!(matches!(
+            window_query(&mut play, &["CAPTION", "EXIST"]),
+            VisualResult::Integer(1)
+        ));
+    }
+
+    #[test]
+    fn c3_window_alpha_keeps_the_signed_operand_for_query() {
+        let mut play = Play::new(Options::default(), (320, 200), b"Window alpha", false).unwrap();
+        assert!(matches!(
+            window_query(&mut play, &["A"]),
+            VisualResult::Integer(256)
+        ));
+        for (operand, stored) in [(113, 113), (300, 300), (-1, -1), (0x1_0000_0001, 1)] {
+            run(&mut play, b"WINDOW", &[("A", operand)]).unwrap();
+            assert!(
+                matches!(window_query(&mut play, &["A"]), VisualResult::Integer(value) if value == stored)
+            );
+        }
+    }
+
+    #[test]
+    fn c3_window_visibility_uses_a_signed_byte() {
+        let mut play = play_on_hidden_desktop(555, "YU-RIS signed visibility");
+        for (operand, stored, visible) in [(255, -1, false), (256, 0, false), (257, 1, true)] {
+            run(&mut play, b"WINDOW", &[("E", operand)]).unwrap();
+            assert_eq!(
+                play.views[0].as_ref().unwrap().native.visible(),
+                visible,
+                "{operand}"
+            );
+            assert!(
+                matches!(window_query(&mut play, &["E"]), VisualResult::Integer(value) if value == stored)
+            );
+        }
+    }
+
+    #[test]
+    fn c3_mouse_unknown_system_cursor_falls_back_to_arrow() {
+        let mut play =
+            Play::new(Options::default(), (320, 200), b"Cursor fallback", false).unwrap();
+        for shape in [-1, 14, i64::MAX] {
+            run(&mut play, b"MOUSE", &[("CURSOR", shape)]).unwrap();
+        }
+    }
+
+    #[test]
+    fn c3_mouse_and_input_keep_the_native_integer_widths() {
+        let mut play = Play::new(Options::default(), (320, 200), b"Input widths", false).unwrap();
+        run(
+            &mut play,
+            b"INPUT",
+            &[("KEY", 256), ("MOUSE", 256), ("PAD", 256)],
+        )
+        .unwrap();
+        assert!(!play.accept_keyboard);
+        assert!(!play.accept_mouse);
+        assert!(!play.accept_pad);
+        run(
+            &mut play,
+            b"INPUT",
+            &[("KEY", 257), ("MOUSE", -1), ("PAD", -1)],
+        )
+        .unwrap();
+        assert!(play.accept_keyboard);
+        assert!(play.accept_mouse);
+        assert!(play.accept_pad);
+        assert!(play.graphics.stubs.is_empty());
+        run(
+            &mut play,
+            b"MOUSE",
+            &[
+                ("MODE", 3),
+                ("MOVE", 256),
+                ("CLICK", -1),
+                ("WHEEL", 257),
+                ("TIME", 0x1_0000_0019),
+                ("CURSOR", 1),
+            ],
+        )
+        .unwrap();
+        assert_eq!(play.pointer.mode, 2);
+        assert!(!play.pointer.respond_to_move);
+        assert!(play.pointer.respond_to_click);
+        assert!(play.pointer.respond_to_wheel);
+        assert_eq!(play.pointer.timeout_ms, 25);
+        let expected =
+            yuris_desktop::testing::cursor_handle(&play.views[0].as_ref().unwrap().native);
+        run(&mut play, b"MOUSE", &[("CURSOR", 0)]).unwrap();
+        assert_ne!(
+            yuris_desktop::testing::cursor_handle(&play.views[0].as_ref().unwrap().native),
+            expected
+        );
+        run(&mut play, b"MOUSE", &[("CURSOR", 0x1_0000_0001)]).unwrap();
+        assert_eq!(
+            yuris_desktop::testing::cursor_handle(&play.views[0].as_ref().unwrap().native),
+            expected
+        );
+    }
+
+    #[test]
+    fn c3_mouse_warp_uses_native_units_and_preserves_the_other_client_axis() {
+        yuris_desktop::testing::use_hidden_desktop();
+        for version in [247, 290, 481, 500, 555] {
+            let mut play = Play::new(Options::default(), (800, 600), b"Warp", false).unwrap();
+            play.script_version(version);
+            play.views[0]
+                .as_ref()
+                .unwrap()
+                .native
+                .resize_client((1000, 750))
+                .unwrap();
+            play.views[0]
+                .as_ref()
+                .unwrap()
+                .native
+                .set_mouse_position((250, 360))
+                .unwrap();
+            play.cursors[0] = (-900, -900, false);
+            run(&mut play, b"MOUSE", &[("X", 0x1_0000_0007)]).unwrap();
+            let expected = if version == 555 { 8 } else { 7 };
+            assert_eq!(
+                play.views[0]
+                    .as_ref()
+                    .unwrap()
+                    .native
+                    .mouse_position()
+                    .unwrap(),
+                (expected, 360),
+                "{version}"
+            );
+            run(&mut play, b"MOUSE", &[("Y", -1)]).unwrap();
+            assert_eq!(
+                play.views[0]
+                    .as_ref()
+                    .unwrap()
+                    .native
+                    .mouse_position()
+                    .unwrap(),
+                (expected, -1),
+                "{version}"
+            );
+        }
+    }
+
+    #[test]
+    fn c3_mouse_move_is_key_seven_and_input_controls_cursor_visibility() {
+        yuris_desktop::testing::use_hidden_desktop();
+        let mut play = Play::new(Options::default(), (320, 200), b"Move input", false).unwrap();
+        yuris_desktop::testing::set_active(&play.views[0].as_ref().unwrap().native, true);
+        yuris_desktop::testing::send_mouse_move(&play.views[0].as_ref().unwrap().native);
+        assert!(play.next_frame().unwrap().unwrap().keys[7]);
+        assert!(!play.next_frame().unwrap().unwrap().keys[7]);
+        run(&mut play, b"INPUT", &[("MOUSE", 0)]).unwrap();
+        assert!(play.pointer.hidden(0, false, false, false));
+        yuris_desktop::testing::send_mouse_move(&play.views[0].as_ref().unwrap().native);
+        assert!(!play.next_frame().unwrap().unwrap().keys[7]);
+        run(&mut play, b"INPUT", &[("MOUSE", 1)]).unwrap();
+        assert!(!play.pointer.hidden(0, false, false, false));
+        run(&mut play, b"INPUT", &[("MOUSE", 256)]).unwrap();
+        assert!(!play.pointer.hidden(0, false, false, false));
+        run(&mut play, b"INPUT", &[("MOUSE", 1)]).unwrap();
+        run(&mut play, b"INPUT", &[("MOUSE", -1)]).unwrap();
+        run(&mut play, b"INPUT", &[("MOUSE", 0)]).unwrap();
+        assert!(!play.pointer.hidden(0, false, false, false));
+    }
+
+    #[test]
+    fn c3_fps_set_changes_the_next_frame_period() {
+        let mut play = Play::new(Options::default(), (320, 200), b"FPS", false).unwrap();
+        run(&mut play, b"FPS", &[("SET", 40)]).unwrap();
+        let now = play.start;
+        assert_eq!(
+            play.clock.next(now).duration_since(now),
+            std::time::Duration::from_millis(25)
+        );
+    }
+
+    #[test]
+    fn c3_fps_skip_defers_presentation_and_retains_the_dirty_frame() {
+        let mut play = Play::new(Options::default(), (320, 200), b"FPS skip", false).unwrap();
+        run(&mut play, b"FPS", &[("SET", 40), ("SKIP", 1)]).unwrap();
+        play.clock
+            .next(play.start + std::time::Duration::from_millis(100));
+        assert!(play.clock.skips_frame());
+        play.next_frame().unwrap().unwrap();
+        assert!(play.dirty);
+        play.next_frame().unwrap().unwrap();
+        assert!(!play.dirty);
+        assert!(play.graphics.stubs.is_empty());
+    }
+
+    #[test]
+    fn c3_dialog_input_is_selected_by_presence_and_returns_both_destinations() {
+        yuris_desktop::testing::use_hidden_desktop();
+        let mut play = Play::new(Options::default(), (320, 200), b"Input", false).unwrap();
+        play.pointer.set_mode(0);
+        yuris_desktop::testing::answer_next_input(Some(b"abcd"));
+        let result = play
+            .query(
+                Site {
+                    script: 0,
+                    offset: 0,
+                    line: 0,
+                    opcode: 0,
+                },
+                &VisualCommand {
+                    name: b"DIALOG",
+                    operands: vec![
+                        VisualOperand::new(b"INPUT", VisualResult::Integer(0)),
+                        VisualOperand::new(b"INPUTLIMIT", VisualResult::Integer(2)),
+                        VisualOperand::new(b"LET", VisualResult::Integer(0)),
+                        VisualOperand::new(b"LETSTR", VisualResult::Text(Vec::new())),
+                        VisualOperand::new(b"DEFSTR", VisualResult::Text(b"old".to_vec())),
+                    ],
+                },
+            )
+            .unwrap();
+        assert!(matches!(result, VisualResult::DialogInput { result: 1, text } if text == b"ab"));
+        assert!(!play.pointer.hidden(0, false, false, false));
+        assert!(play.graphics.stubs.is_empty());
+    }
+
+    #[test]
+    fn c3_mouse_custom_cursor_uses_cpu_pixels_and_unsigned_hotspots() {
+        let mut play = Play::new(Options::default(), (320, 200), b"Custom cursor", false).unwrap();
+        play.views[1] = Some(View::open(b"Custom cursor 2", (90, 70), Some(1)).unwrap());
+        let secondary_cursor =
+            yuris_desktop::testing::cursor_handle(&play.views[1].as_ref().unwrap().native);
+        let layer = play
+            .graphics
+            .scene
+            .get_mut("cursor", 0, true)
+            .unwrap()
+            .unwrap();
+        layer.bitmap = Some(yuris_host::Bitmap::solid(3, 2, [17, 51, 209, 127]).unwrap());
+        layer.texture = Some(yuris_host::Texture::upload(
+            &yuris_host::Bitmap::solid(1, 1, [255; 4]).unwrap(),
+        ));
+        layer.visible = false;
+        layer.opacity = 0;
+        layer.position = (100, 200);
+        let set = |play: &mut Play, name: &[u8], numbers: &[(&str, i64)]| {
+            let operands =
+                std::iter::once(VisualOperand::new(b"ID", VisualResult::Text(name.to_vec())))
+                    .chain(numbers.iter().map(|(key, value)| {
+                        VisualOperand::new(key.as_bytes(), VisualResult::Integer(*value))
+                    }))
+                    .collect();
+            play.visual(
+                Site {
+                    script: 0,
+                    offset: 0,
+                    line: 0,
+                    opcode: 0,
+                },
+                &VisualCommand {
+                    name: b"MOUSE",
+                    operands,
+                },
+                &mut Assets::new(&std::env::temp_dir()).unwrap(),
+            )
+            .unwrap();
+        };
+        set(
+            &mut play,
+            b"CURSOR",
+            &[("CURSOR", 3), ("HX", 65_537), ("HY", 65_536)],
+        );
+        let native = &play.views[0].as_ref().unwrap().native;
+        let snapshot = yuris_desktop::testing::cursor_image(native).unwrap();
+        assert_eq!(snapshot.size, (3, 2));
+        assert_eq!(snapshot.hotspot, (1, 0));
+        assert_eq!(snapshot.rgba, [17, 51, 209, 127].repeat(6));
+        assert_eq!(
+            yuris_desktop::testing::cursor_handle(&play.views[1].as_ref().unwrap().native),
+            secondary_cursor
+        );
+        // The cursor retains its own copy when the CG bitmap changes.
+        play.graphics
+            .scene
+            .get_mut("cursor", 0, false)
+            .unwrap()
+            .unwrap()
+            .bitmap = None;
+        set(&mut play, b"cursor", &[]);
+        set(&mut play, b"missing", &[]);
+        run(&mut play, b"MOUSE", &[("HX", 7), ("HY", 9)]).unwrap();
+        assert_eq!(
+            yuris_desktop::testing::cursor_image(&play.views[0].as_ref().unwrap().native).unwrap(),
+            snapshot
+        );
+        assert!(play.graphics.stubs.is_empty());
+    }
+
+    #[test]
+    fn c3_window_activation_and_fullscreen_button_require_one() {
+        let mut play = play_on_hidden_desktop(555, "YU-RIS flags");
+        play.views[1].as_ref().unwrap().native.activate();
+        for value in [0, 2, -1, 0x1_0000_0001] {
+            run(
+                &mut play,
+                b"WINDOW",
+                &[("ACTIVE", value), ("FULLSCREENBUTTON", value)],
+            )
+            .unwrap();
+            assert!(
+                yuris_desktop::testing::has_focus(&play.views[1].as_ref().unwrap().native),
+                "{value}"
+            );
+            assert!(
+                !yuris_desktop::testing::maximize_button(&play.views[0].as_ref().unwrap().native),
+                "{value}"
+            );
+        }
+        run(
+            &mut play,
+            b"WINDOW",
+            &[("ACTIVE", 1), ("FULLSCREENBUTTON", 1)],
+        )
+        .unwrap();
+        assert!(yuris_desktop::testing::has_focus(
+            &play.views[0].as_ref().unwrap().native
+        ));
+        assert!(yuris_desktop::testing::maximize_button(
+            &play.views[0].as_ref().unwrap().native
+        ));
+    }
+
+    #[test]
+    fn c3_window_fullscreen_is_main_window_state() {
+        let mut play = play_on_hidden_desktop(555, "YU-RIS global fullscreen");
+        run(&mut play, b"WINDOW", &[("NO", 1), ("FULLSCREEN", 1)]).unwrap();
+        assert!(!play.views[1].as_ref().unwrap().native.fullscreen());
+        run(&mut play, b"WINDOW", &[("FULLSCREEN", 1)]).unwrap();
+        let query = VisualCommand {
+            name: b"WINDOWINFO",
+            operands: vec![
+                VisualOperand::new(b"NO", VisualResult::Integer(1)),
+                VisualOperand::new(b"FULLSCREEN", VisualResult::Integer(1)),
+            ],
+        };
+        assert!(matches!(
+            play.window_info(&query).unwrap(),
+            VisualResult::Integer(1)
+        ));
+        run(&mut play, b"WINDOW", &[("FULLSCREENBUTTON", 0)]).unwrap();
+        run(&mut play, b"WINDOW", &[("FULLSCREEN", 0)]).unwrap();
+        assert!(yuris_desktop::testing::maximize_button(
+            &play.views[0].as_ref().unwrap().native
+        ));
+    }
+
+    #[test]
+    fn c3_window_region_uses_the_cpu_mask_on_the_main_window() {
+        let mut play = Play::new(Options::default(), (320, 200), b"Region", false).unwrap();
+        play.views[1] = Some(View::open(b"Region 2", (90, 70), Some(1)).unwrap());
+        let layer = play
+            .graphics
+            .scene
+            .get_mut("mask", 0, true)
+            .unwrap()
+            .unwrap();
+        layer.bitmap = Some(yuris_host::Bitmap::solid(2, 2, [17, 0, 0, 0]).unwrap());
+        layer.visible = false;
+        layer.position = (100, 200);
+        let command = VisualCommand {
+            name: b"WINDOW",
+            operands: vec![
+                VisualOperand::new(b"NO", VisualResult::Integer(1)),
+                VisualOperand::new(b"REGIONID", VisualResult::Text(b"MASK".to_vec())),
+            ],
+        };
+        let mut assets = Assets::new(&std::env::temp_dir()).unwrap();
+        play.visual(
+            Site {
+                script: 0,
+                offset: 0,
+                line: 0,
+                opcode: 0,
+            },
+            &command,
+            &mut assets,
+        )
+        .unwrap();
+        let main = &play.views[0].as_ref().unwrap().native;
+        assert_eq!(
+            yuris_desktop::testing::region_contains(main, (0, 0)),
+            Some(true)
+        );
+        assert_eq!(
+            yuris_desktop::testing::region_contains(main, (0, 1)),
+            Some(false)
+        );
+        assert_eq!(
+            yuris_desktop::testing::region_contains(
+                &play.views[1].as_ref().unwrap().native,
+                (0, 0)
+            ),
+            None
+        );
+        assert!(play.graphics.stubs.is_empty());
+    }
+
+    #[test]
+    fn c3_window_drag_reads_live_cpu_rgb_and_group_positions() {
+        let mut play = Play::new(Options::default(), (320, 200), b"Drag", false).unwrap();
+        let group = play
+            .graphics
+            .scene
+            .get_mut("group/", 0, true)
+            .unwrap()
+            .unwrap();
+        group.position = (1, 0);
+        let mask = play
+            .graphics
+            .scene
+            .get_mut("group/mask", 0, true)
+            .unwrap()
+            .unwrap();
+        mask.position = (1, 0);
+        mask.visible = false;
+        mask.bitmap = Some(yuris_host::Bitmap::solid(3, 2, [17, 0, 0, 0]).unwrap());
+        let command = VisualCommand {
+            name: b"WINDOW",
+            operands: vec![VisualOperand::new(
+                b"DRAGID",
+                VisualResult::Text(b"GROUP/MASK".to_vec()),
+            )],
+        };
+        play.visual(
+            Site {
+                script: 0,
+                offset: 0,
+                line: 0,
+                opcode: 0,
+            },
+            &command,
+            &mut Assets::new(&std::env::temp_dir()).unwrap(),
+        )
+        .unwrap();
+        assert!(yuris_desktop::testing::drag_hit(
+            &play.views[0].as_ref().unwrap().native,
+            (2, 0)
+        ));
+        assert!(!yuris_desktop::testing::drag_hit(
+            &play.views[0].as_ref().unwrap().native,
+            (1, 0)
+        ));
+        assert!(!yuris_desktop::testing::drag_hit(
+            &play.views[0].as_ref().unwrap().native,
+            (3, 0)
+        ));
+        play.graphics
+            .scene
+            .get_mut("group/mask", 0, false)
+            .unwrap()
+            .unwrap()
+            .bitmap = Some(yuris_host::Bitmap::solid(3, 2, [0, 0, 0, 255]).unwrap());
+        play.dirty = true;
+        play.next_frame().unwrap().unwrap();
+        assert!(!yuris_desktop::testing::drag_hit(
+            &play.views[0].as_ref().unwrap().native,
+            (2, 0)
+        ));
+        assert!(play.graphics.stubs.is_empty());
     }
 }

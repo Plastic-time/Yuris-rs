@@ -1,0 +1,482 @@
+use super::{Command, Temp, bundle, file, script_with_arguments, success, write_archive};
+use std::fs;
+
+#[derive(Default)]
+struct Fixture {
+    commands: Vec<(&'static str, Vec<&'static str>)>,
+    code: Vec<[u8; 4]>,
+    args: Vec<(u16, u8, u32, u32)>,
+    data: Vec<u8>,
+    labels: Vec<(&'static str, u32)>,
+}
+
+impl Fixture {
+    fn branch(&mut self, name: &'static str, end: u32) {
+        self.emit(name, &[("", integer(2))]);
+        if name == "IF" {
+            self.args.push((0, 0, 0, 0));
+            self.code.last_mut().unwrap()[1] += 1;
+        }
+        self.args.push((0, 0, end, 0));
+        self.code.last_mut().unwrap()[1] += 1;
+    }
+    fn return_code(&mut self, line: u16, next_voice: u32) {
+        self.emit("RETURNCODE", &[]);
+        self.code.last_mut().unwrap()[1] = 1;
+        self.args.push((line, 0, next_voice, 0));
+    }
+
+    fn emit(&mut self, name: &'static str, fields: &[(&'static str, Vec<u8>)]) {
+        let opcode = self
+            .commands
+            .iter()
+            .position(|c| c.0 == name)
+            .unwrap_or_else(|| {
+                self.commands.push((name, Vec::new()));
+                self.commands.len() - 1
+            });
+        self.code.push([opcode as u8, fields.len() as u8, 0, 0]);
+        for (field, bytes) in fields {
+            let names = &mut self.commands[opcode].1;
+            let id = names.iter().position(|n| n == field).unwrap_or_else(|| {
+                names.push(field);
+                names.len() - 1
+            });
+            let value_type = if bytes.first() == Some(&b'M') || bytes.get(3) == Some(&b'$') {
+                3
+            } else {
+                1
+            };
+            self.args.push((
+                id as u16,
+                value_type,
+                bytes.len() as u32,
+                self.data.len() as u32,
+            ));
+            self.data.extend(bytes);
+        }
+    }
+
+    fn run(self, render: bool) -> (String, Option<yuris_host::Pixels>) {
+        self.run_version(481, render)
+    }
+
+    fn run_version(self, version: u32, render: bool) -> (String, Option<yuris_host::Pixels>) {
+        let (output, pixels) = self.execute_version(version, render);
+        (success(output), pixels)
+    }
+
+    fn execute_version(
+        mut self,
+        version: u32,
+        render: bool,
+    ) -> (std::process::Output, Option<yuris_host::Pixels>) {
+        self.emit("END", &[]);
+        let mut table = Vec::new();
+        for (name, args) in &self.commands {
+            table.extend(name.as_bytes());
+            table.extend([0, args.len() as u8]);
+            for arg in args {
+                table.extend(arg.as_bytes());
+                table.extend([0, 0, 0]);
+            }
+        }
+        let mut script = script_with_arguments(&self.code, self.args.into_iter(), &self.data);
+        script[4..8].copy_from_slice(&version.to_le_bytes());
+        self.labels.insert(0, ("SYSTEM_START", 0));
+        let mut members = bundle(
+            version,
+            self.commands.len() as u32,
+            &table,
+            &self.labels,
+            &[1, 0, 1, 0, 0, 0, 0xe8, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            script,
+        );
+        let mut config = file(b"YSCF");
+        config[4..8].copy_from_slice(&version.to_le_bytes());
+        config.resize(78, 0);
+        config[16..20].copy_from_slice(&17u32.to_le_bytes());
+        config[20..24].copy_from_slice(&11u32.to_le_bytes());
+        members.push(("yscfg.ybn", config));
+        let mut index = file(b"YSTL");
+        index[4..8].copy_from_slice(&version.to_le_bytes());
+        index.extend(1u32.to_le_bytes());
+        index.extend(1u32.to_le_bytes());
+        index.extend(14u32.to_le_bytes());
+        index.extend(b"source/main.ks");
+        index.extend([0; 20]);
+        members.push(("yst_list.ybn", index));
+        let folder = Temp::new();
+        fs::create_dir(folder.0.join("pac")).unwrap();
+        write_archive(&folder.0.join("pac/bn.ypf"), &members);
+        let mut command = Command::new(env!("CARGO_BIN_EXE_yuris"));
+        command
+            .arg(if render { "render" } else { "run" })
+            .arg(&folder.0);
+        let png = folder.0.join("frame.png");
+        if render {
+            command.args(["--at", "frame:1", "--out"]).arg(&png);
+        }
+        let output = command.output().unwrap();
+        let pixels = render.then(|| yuris_host::decode(&fs::read(png).unwrap()).unwrap());
+        (output, pixels)
+    }
+}
+
+fn integer(value: i64) -> Vec<u8> {
+    [b"L\x08\0".as_slice(), &value.to_le_bytes()].concat()
+}
+
+fn string(value: &str) -> Vec<u8> {
+    string_bytes(value.as_bytes())
+}
+
+fn string_bytes(value: &[u8]) -> Vec<u8> {
+    [
+        vec![b'M'],
+        ((value.len() + 2) as u16).to_le_bytes().to_vec(),
+        vec![b'"'],
+        value.to_vec(),
+        vec![b'"'],
+    ]
+    .concat()
+}
+
+#[test]
+fn extended_timers_warn_once_instead_of_silently_reusing_the_game_clock() {
+    let mut vm = Fixture::default();
+    vm.emit(
+        "SYSTEM",
+        &[("TIMECOUNT2", integer(0)), ("TIMECOUNT3", integer(1))],
+    );
+    for index in [2, 3, 4] {
+        vm.emit("_", &[("", cell(b'@', 1, index))]);
+    }
+    let (output, _) = vm.execute_version(555, false);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert_eq!(
+        stderr
+            .matches("warning: extended timers are not implemented")
+            .count(),
+        1,
+        "{stderr}"
+    );
+    assert_eq!(success(output), "0\n0\n0\n");
+}
+
+#[test]
+fn task_position_obeys_query_priority_and_requires_a_string_destination() {
+    let mut vm = Fixture::default();
+    vm.emit(
+        "TASKINFO",
+        &[
+            ("EXIST", integer(1)),
+            ("SCRIPTPOS", integer(1)),
+            ("LET", output()),
+        ],
+    );
+    vm.emit("_", &[("", output())]);
+    vm.emit("LET", &[("SET", output()), ("SET", integer(19))]);
+    vm.emit("TASKINFO", &[("SCRIPTPOS", integer(1)), ("LET", output())]);
+    vm.emit("_", &[("", output())]);
+    assert_eq!(vm.run(false).0, "1\n19\n");
+}
+
+#[test]
+fn saved_task_capture_keeps_the_next_pc_and_original_source_path() {
+    let mut vm = Fixture::default();
+    vm.emit(
+        "STR",
+        &[("SET", reference(b'$', 1001)), ("SET", string(""))],
+    );
+    vm.emit(
+        "TASKINFO",
+        &[("SCRIPTPOS", integer(1)), ("LET", reference(b'$', 1001))],
+    );
+    vm.emit("_", &[("", reference(b'$', 1001))]);
+    let expected = [
+        b"\x01\x02\x03\x04\x05\x06\x07\x08".as_slice(),
+        b"aa",
+        b"aa",
+        b"aa",
+        b"aaaaaaaa",
+        b"aaaaaaac",
+        b"aaaaaaaosource/main.ks\n",
+    ]
+    .concat();
+    assert_eq!(vm.run_version(555, false).0.as_bytes(), expected);
+}
+
+#[test]
+fn saved_task_restores_nested_control_stacks_across_a_call() {
+    // Hand-encoded native records: two IFs, one call (IF/LOOP depth 1),
+    // two LOOPs at iteration 1/2, then TEXTLINE 42, PC 11 and source path.
+    let saved = [
+        b"\x01\x02\x03\x04\x05\x06\x07\x08".as_slice(),
+        b"ac",
+        b"abaaaaaaacaaaaaaag",
+        b"acaaaaaaakaaaaaaam",
+        b"ab",
+        b"ababaaaaaaaeaaaaaaab",
+        b"ac",
+        b"aaaaaaaaacaaaaaaahaaaaaaabaaaaaaac",
+        b"abaaaaaaakaaaaaaanaaaaaaabaaaaaaac",
+        b"aaaaaackaaaaaaalaaaaaaaosource/main.ks",
+    ]
+    .concat();
+    let mut vm = Fixture::default();
+    vm.labels.push(("inner", 9));
+    vm.emit("TASK", &[("SCRIPTPOS", string_bytes(&saved))]); // 0
+    vm.branch("LOOP", 7); // 1
+    vm.branch("IF", 6); // 2
+    vm.emit("GOSUB", &[("#", string("inner"))]); // 3
+    vm.emit("_", &[("", string("caller"))]); // 4
+    vm.emit("WAIT", &[]); // 5
+    vm.emit("IFEND", &[]); // 6
+    vm.emit("LOOPEND", &[]); // 7
+    vm.emit("END", &[]); // 8
+    vm.branch("LOOP", 13); // 9
+    vm.branch("IF", 12); // 10
+    vm.emit("_", &[("", string("inner"))]); // 11
+    vm.emit("IFEND", &[]); // 12
+    vm.emit("LOOPEND", &[]); // 13
+    vm.emit("RETURN", &[]); // 14
+    assert_eq!(
+        vm.run(false).0,
+        "inner\ninner\ncaller\ninner\ninner\ncaller\n"
+    );
+}
+
+fn output() -> Vec<u8> {
+    b"H\x03\0@\xe8\x03".to_vec()
+}
+
+fn cell(prefix: u8, slot: u16, index: i64) -> Vec<u8> {
+    [
+        vec![b'V', 3, 0, prefix],
+        slot.to_le_bytes().to_vec(),
+        integer(index),
+        b")\x01\0\0".to_vec(),
+    ]
+    .concat()
+}
+
+fn array(prefix: u8, slot: u16) -> Vec<u8> {
+    [vec![b'v', 3, 0, prefix], slot.to_le_bytes().to_vec()].concat()
+}
+
+fn reference(prefix: u8, slot: u16) -> Vec<u8> {
+    [vec![b'H', 3, 0, prefix], slot.to_le_bytes().to_vec()].concat()
+}
+
+#[test]
+fn headless_dialog_input_writes_both_results_and_accepts_the_default_text() {
+    let mut vm = Fixture::default();
+    vm.emit(
+        "STR",
+        &[("SET", reference(b'$', 1001)), ("SET", string("old"))],
+    );
+    vm.emit(
+        "DIALOG",
+        &[
+            ("INPUT", integer(1)),
+            ("DEFSTR", string("alpha beta")),
+            ("INPUTLIMIT", integer(3)),
+            ("LET", output()),
+            ("LETSTR", reference(b'$', 1001)),
+        ],
+    );
+    vm.emit("_", &[("", output())]);
+    vm.emit("_", &[("", reference(b'$', 1001))]);
+    assert_eq!(vm.run(false).0, "1\nalpha beta\n");
+}
+
+#[test]
+fn task_text_queries_read_returncode_metadata_per_task() {
+    // Erewhon 0x44d873 and 0x44d87b copy the descriptor's first two
+    // DWORDs. NEXTVOICE is metadata, not a scan for following SOUND calls.
+    let mut vm = Fixture::default();
+    for (line, voice) in [(391, 29), (513, 0xffff_fffb)] {
+        vm.return_code(line, voice);
+        for field in ["TEXTLINE", "NEXTVOICE"] {
+            vm.emit("TASKINFO", &[(field, integer(1)), ("LET", output())]);
+            vm.emit("_", &[("", output())]);
+        }
+    }
+    vm.emit(
+        "TASKINFO",
+        &[
+            ("ID", string("missing")),
+            ("TEXTLINE", integer(1)),
+            ("LET", output()),
+        ],
+    );
+    vm.emit("_", &[("", output())]);
+    assert_eq!(vm.run(false).0, "391\n29\n513\n-5\n0\n");
+}
+
+#[test]
+fn strfirst_selects_the_first_bytewise_minimum_in_its_inclusive_range() {
+    // Drapri 0x45592d..0x455a2e compares unsigned bytes up to NUL.
+    // Equal strings keep the earlier index; a reversed range keeps NO.
+    let mut vm = Fixture::default();
+    vm.emit("STR", &[("SET", cell(b'$', 1001, 6)), ("SET", string(""))]);
+    for (index, value) in ["z", "b", "aa", "aa", "q", "a"].into_iter().enumerate() {
+        vm.emit(
+            "LET",
+            &[
+                ("SET", cell(b'$', 1001, index as i64)),
+                ("SET", string(value)),
+            ],
+        );
+    }
+    for (low, high) in [(1, 4), (3, 5), (4, 2), (0, 5)] {
+        vm.emit(
+            "VARINFO",
+            &[
+                ("STRFIRST", integer(1)),
+                ("SET", array(b'$', 1001)),
+                ("NO", integer(low)),
+                ("NO2", integer(high)),
+                ("LET", output()),
+            ],
+        );
+        vm.emit("_", &[("", output())]);
+    }
+    assert_eq!(vm.run_version(555, false).0, "2\n5\n4\n5\n");
+}
+
+#[test]
+fn rnd_uses_the_native_32_bit_mt_stream_and_defaults_set2_to_zero() {
+    // Seed 1: MT words begin 1791095845, 4282876139, 3093770124.
+    // Native MATH uses one unsigned word, then a signed 64-bit remainder.
+    let mut vm = Fixture::default();
+    for fields in [
+        vec![("SET", integer(0)), ("SET2", integer(0xffff_ffff))],
+        vec![("SET", integer(-11)), ("SET2", integer(23))],
+        vec![("SET", integer(7))],
+    ] {
+        let mut fields = fields;
+        fields.extend([("RND", integer(1)), ("LET", output())]);
+        vm.emit("MATH", &fields);
+        vm.emit("_", &[("", output())]);
+    }
+    // 4282876139 % 35 = 24; 3093770124 % 8 = 4.
+    assert_eq!(vm.run(false).0, "1791095845\n13\n4\n");
+}
+
+#[test]
+fn cginfo_color_reads_local_rgb_even_when_the_source_is_hidden_and_transparent() {
+    // Erewhon 0x43d992 reads B,G,R at SET/SET2 without layer transforms,
+    // clipping, visibility or alpha. The result is an ordinary 0xRRGGBB integer.
+    let mut vm = Fixture::default();
+    for name in ["source", "result"] {
+        vm.emit(
+            "CG",
+            &[
+                ("ID", string(name)),
+                ("FILE", string("")),
+                ("SX", integer(3)),
+                ("SY", integer(5)),
+            ],
+        );
+    }
+    vm.emit(
+        "CGACT",
+        &[
+            ("ID", string("source")),
+            ("RECTPAINT3", integer(1)),
+            ("SET", integer(0x00315fbd)),
+        ],
+    );
+    vm.emit(
+        "CG",
+        &[
+            ("ID", string("source")),
+            ("E", integer(0)),
+            ("X", integer(77)),
+            ("Y", integer(-31)),
+        ],
+    );
+    vm.emit(
+        "CGINFO",
+        &[
+            ("ID", string("source")),
+            ("COLOR", integer(1)),
+            ("SET", integer(1)),
+            ("SET2", integer(3)),
+            ("LET", output()),
+        ],
+    );
+    vm.emit(
+        "CGACT",
+        &[
+            ("ID", string("result")),
+            ("RECTPAINT", integer(1)),
+            ("SET", output()),
+        ],
+    );
+    // A render fixture needs a logical canvas even without YSCF.
+    vm.emit("SYSTEM", &[("SX", integer(17)), ("SY", integer(11))]);
+    let (_, pixels) = vm.run(true);
+    assert_eq!(pixels.unwrap().get_pixel(1, 3).0, [0x31, 0x5f, 0xbd, 255]);
+}
+
+#[test]
+fn system_textnum_reads_the_selected_script_index_record() {
+    // Erewhon 0x451ef5 reads the text-count table loaded from YSTL at
+    // 0x45f7dd. NO is a one-based table position, not a script ID.
+    for version in [481u32, 555] {
+        let mut code = Vec::new();
+        let mut args = Vec::new();
+        let mut data = Vec::new();
+        let output = b"H\x03\0@\xe8\x03";
+        for no in [-1i64, 0, 1, 2, 3] {
+            code.push([0, 3, 0, 0]);
+            for (id, bytes) in [
+                (1, b"B\x01\0\x01".to_vec()),
+                (2, [b"L\x08\0".as_slice(), &no.to_le_bytes()].concat()),
+                (3, output.to_vec()),
+            ] {
+                args.push((id, 1, bytes.len() as u32, data.len() as u32));
+                data.extend(bytes);
+            }
+            code.push([1, 1, 0, 0]);
+            args.push((0, 1, output.len() as u32, data.len() as u32));
+            data.extend(output);
+        }
+        code.push([2, 0, 0, 0]);
+        let mut script = script_with_arguments(&code, args.into_iter(), &data);
+        script[4..8].copy_from_slice(&version.to_le_bytes());
+        let mut members = bundle(
+            version,
+            3,
+            b"SYSTEMINFO\0\x04SCRIPTNUM\0\0\0TEXTNUM\0\0\0NO\0\0\0LET\0\0\0_\0\x01\0\0\0END\0\0",
+            &[("SYSTEM_START", 0)],
+            &[1, 0, 1, 0, 0, 0, 0xe8, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            script,
+        );
+        let mut index = file(b"YSTL");
+        index[4..8].copy_from_slice(&version.to_le_bytes());
+        index.extend(2u32.to_le_bytes());
+        for (id, text_count) in [(7u32, 37u32), (11, 83)] {
+            index.extend(id.to_le_bytes());
+            index.extend(5u32.to_le_bytes());
+            index.extend(b"scene");
+            index.extend([0; 16]);
+            index.extend(text_count.to_le_bytes());
+        }
+        members.push(("yst_list.ybn", index));
+        let folder = Temp::new();
+        fs::create_dir(folder.0.join("pac")).unwrap();
+        write_archive(&folder.0.join("pac/bn.ypf"), &members);
+        let actual = success(
+            Command::new(env!("CARGO_BIN_EXE_yuris"))
+                .arg("run")
+                .arg(&folder.0)
+                .output()
+                .unwrap(),
+        );
+        assert_eq!(actual, "0\n0\n37\n83\n0\n", "YSTB {version}");
+    }
+}

@@ -208,6 +208,47 @@ impl<'a> Variable<'a> {
             .map_or(-1, |i| i as i64))
     }
 
+    pub(super) fn string_first(&self, start: i64, end: i64) -> Result<Option<i64>, Fault> {
+        if !matches!(self.default, Value::String(_)) {
+            return Ok(None);
+        }
+        if start > end {
+            return Ok(Some(start));
+        }
+        let len = self.flat_len();
+        let bound = |index| {
+            usize::try_from(index)
+                .ok()
+                .filter(|&index| index < len)
+                .ok_or(Fault::Invalid("VARINFO STRFIRST index"))
+        };
+        let (low, high) = (bound(start)?, bound(end)?);
+        let default = (low..=high)
+            .find(|index| !self.cells.contains_key(index))
+            .map(|index| (index, &self.default));
+        let mut best = None;
+        for (index, value) in self
+            .cells
+            .iter()
+            .filter(|(index, _)| (low..=high).contains(*index))
+            .map(|(&index, value)| (index, value))
+            .chain(default)
+        {
+            let Value::String(value) = value else {
+                return Err(Fault::Invalid("VARINFO STRFIRST string storage"));
+            };
+            let text = value
+                .get()
+                .split(|&byte| byte == 0)
+                .next()
+                .unwrap_or_default();
+            if best.is_none_or(|(old_index, old_text)| (text, index) < (old_text, old_index)) {
+                best = Some((index, text));
+            }
+        }
+        Ok(best.map(|(index, _)| index as i64))
+    }
+
     pub(super) fn new(dims: &[u32], default: Value<'a>) -> Result<Self, Fault> {
         if dims.len() > MAX_RANK {
             return Err(Fault::Invalid("array has more than eight dimensions"));
@@ -329,6 +370,40 @@ pub(super) fn character(place: &Place) -> Result<Value<'static>, Fault> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn string_minimum_uses_sparse_defaults_nul_termination_and_unsigned_bytes() {
+        let mut array = Variable::new(&[7], Value::String(Bytes::Borrowed(b"z"))).unwrap();
+        let place = |index| Place {
+            slot: 7,
+            prefix: b'$',
+            selection: Selection::Cell(vec![index]),
+        };
+        for (index, text) in [
+            (1, b"b\0suffix".as_slice()),
+            (3, b"b"),
+            (5, b"\x80"),
+            (6, b"a"),
+        ] {
+            array
+                .write(&place(index), Value::String(Bytes::Borrowed(text)))
+                .unwrap();
+        }
+        assert_eq!(array.string_first(0, 5).unwrap(), Some(1));
+        assert_eq!(array.string_first(2, 5).unwrap(), Some(3));
+        assert_eq!(array.string_first(4, 6).unwrap(), Some(6));
+        assert_eq!(array.string_first(0, 0).unwrap(), Some(0));
+        assert_eq!(array.string_first(8, -3).unwrap(), Some(8));
+        assert!(array.string_first(-1, 4).is_err());
+        assert!(array.string_first(0, 7).is_err());
+        assert_eq!(
+            Variable::new(&[7], ZERO)
+                .unwrap()
+                .string_first(0, 6)
+                .unwrap(),
+            None
+        );
+    }
 
     #[test]
     fn written_array_cells_stay_independent_and_are_bounds_checked() {

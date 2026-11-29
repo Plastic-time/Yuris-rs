@@ -13,6 +13,7 @@ pub(super) struct WordBuffer {
     text: Vec<u8>,
     flags: Vec<u8>,
     producer: Option<Bytes<'static>>,
+    clear_armed: bool,
 }
 
 impl WordBuffer {
@@ -31,9 +32,24 @@ impl WordBuffer {
         self.text.extend_from_slice(text);
         let mut bytes = text.iter();
         while let Some(&byte) = bytes.next() {
-            let double = native::lead(byte) && bytes.next().is_some();
+            let double = native::lead(byte);
+            if double {
+                bytes.next();
+            }
             self.flags.push(if double { b'2' } else { b'1' });
         }
+        Ok(())
+    }
+
+    pub(super) fn control(&mut self, flag: u8) -> Result<(), Fault> {
+        if !matches!(flag, b'R' | b'P' | b'r' | b'p' | b'C') {
+            return Err(Fault::Invalid("WORD control flag"));
+        }
+        if self.flags.len() >= WORD_LIMIT {
+            return Err(Fault::Invalid("WORD flags limit"));
+        }
+        self.flags.try_reserve(1).map_err(Fault::Allocation)?;
+        self.flags.push(flag);
         Ok(())
     }
 
@@ -70,7 +86,52 @@ impl WordBuffer {
         self.producer = None;
         self.text.clear();
         self.flags.clear();
+        self.clear_armed = false;
     }
+
+    pub(super) fn arm_clear(&mut self) {
+        self.clear_armed = true;
+    }
+
+    pub(super) fn clear_if_armed(&mut self) -> bool {
+        if self.clear_armed {
+            self.clear();
+            true
+        } else {
+            false
+        }
+    }
+}
+
+/// Expression output keeps CP932 pairs, but substitutes a space for every
+/// other byte outside printable ASCII. Compiled WORD records stay raw.
+pub fn normalize_expression(bytes: &[u8]) -> Result<Cow<'_, [u8]>, Fault> {
+    let mut copy: Option<Vec<u8>> = None;
+    let mut index = 0;
+    while let Some(&byte) = bytes.get(index) {
+        if native::lead(byte) {
+            index += 2;
+            continue;
+        }
+        if !(0x20..0x7f).contains(&byte) {
+            let out = match &mut copy {
+                Some(out) => out,
+                None => {
+                    let mut out = Vec::new();
+                    out.try_reserve_exact(bytes.len())
+                        .map_err(Fault::Allocation)?;
+                    out.extend_from_slice(bytes);
+                    copy.insert(out)
+                }
+            };
+            out[index] = b' ';
+        }
+        index += 1;
+    }
+    Ok(match copy {
+        Some(copy) => Cow::Owned(copy),
+        None => Cow::Borrowed(bytes),
+    })
 }
 
 /// The bytecode can construct display controls through the byte-character table.
@@ -111,6 +172,75 @@ pub(super) fn printable(bytes: &[u8]) -> Result<Cow<'_, [u8]>, Fault> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn flags_use_the_native_lead_table_even_without_a_trailing_byte() {
+        let mut buffer = WordBuffer::default();
+        buffer.append(b"A\x82\xa0\x82").unwrap();
+        assert_eq!(buffer.read(false).unwrap().get(), b"A\x82\xa0\x82");
+        assert_eq!(buffer.read(true).unwrap().get(), b"122");
+    }
+
+    #[test]
+    fn controls_occupy_flags_without_inserting_text_bytes() {
+        let mut buffer = WordBuffer::default();
+        buffer.append(b"A").unwrap();
+        buffer.control(b'R').unwrap();
+        buffer.append(b"B").unwrap();
+        buffer.finish(Bytes::Borrowed(b"story")).unwrap();
+        assert_eq!(buffer.read(false).unwrap().get(), b"AB");
+        assert_eq!(buffer.read(true).unwrap().get(), b"1R1E");
+        buffer.resume(b"STORY");
+        assert!(buffer.read(false).unwrap().get().is_empty());
+        assert!(buffer.read(true).unwrap().get().is_empty());
+    }
+
+    #[test]
+    fn controls_reserve_the_native_end_flag_and_reject_unknown_codes() {
+        let mut buffer = WordBuffer::default();
+        assert!(buffer.control(b'X').is_err());
+        buffer.append(&vec![b'A'; WORD_LIMIT - 1]).unwrap();
+        buffer.control(b'P').unwrap();
+        assert!(buffer.control(b'C').is_err());
+        buffer.finish(Bytes::Borrowed(b"story")).unwrap();
+        assert_eq!(buffer.read(true).unwrap().get().len(), WORD_LIMIT + 1);
+        assert_eq!(&buffer.read(true).unwrap().get()[WORD_LIMIT - 1..], b"PE");
+    }
+
+    #[test]
+    fn legacy_clear_helper_only_clears_an_armed_stream() {
+        let mut buffer = WordBuffer::default();
+        buffer.append(b"A").unwrap();
+        assert!(!buffer.clear_if_armed());
+        assert_eq!(buffer.read(false).unwrap().get(), b"A");
+        buffer.arm_clear();
+        assert!(buffer.clear_if_armed());
+        assert!(buffer.read(false).unwrap().get().is_empty());
+        buffer.append(b"B").unwrap();
+        assert!(!buffer.clear_if_armed());
+        assert_eq!(buffer.read(false).unwrap().get(), b"B");
+    }
+
+    #[test]
+    fn expression_output_replaces_single_byte_controls_without_touching_cp932_pairs() {
+        assert_eq!(
+            normalize_expression(b"A\t\x82\xa0\x7f\xa6\xef\xf0\xfc")
+                .unwrap()
+                .as_ref(),
+            b"A \x82\xa0  \xef\xf0\xfc"
+        );
+        assert_eq!(
+            normalize_expression(b"\x82\x00\x80").unwrap().as_ref(),
+            b"\x82\x00 "
+        );
+        assert!(matches!(
+            normalize_expression(b" ~\xef\xf2\xef\xf3").unwrap(),
+            Cow::Borrowed(_)
+        ));
+        let mut compiled = WordBuffer::default();
+        compiled.append(b"\t\x7f\xa6").unwrap();
+        assert_eq!(compiled.read(false).unwrap().get(), b"\t\x7f\xa6");
+    }
 
     #[test]
     fn preserves_printable_bytes_around_compiled_controls() {

@@ -1,0 +1,872 @@
+use std::io;
+
+use yuris_core::vm::{NativeTextState, VisualCommand};
+use yuris_host::{Bitmap, Scene};
+
+use crate::run::text_font::{BuiltinGlyphStyle, FontState};
+
+use super::graphics::{id, int, raw};
+
+const LIMIT: usize = 0x1ffe;
+const CLOSING: [[u8; 2]; 23] = [
+    [0x81, 0x6a],
+    [0x81, 0x78],
+    [0x81, 0x76],
+    [0x81, 0x41],
+    [0x81, 0x42],
+    [0x83, 0x62],
+    [0x83, 0x87],
+    [0x83, 0x85],
+    [0x83, 0x83],
+    [0x83, 0x48],
+    [0x83, 0x46],
+    [0x83, 0x44],
+    [0x83, 0x42],
+    [0x83, 0x40],
+    [0x82, 0xc1],
+    [0x82, 0xe5],
+    [0x82, 0xe3],
+    [0x82, 0xe1],
+    [0x82, 0xa7],
+    [0x82, 0xa5],
+    [0x82, 0xa3],
+    [0x82, 0xa1],
+    [0x82, 0x9f],
+];
+
+#[derive(Debug, Eq, PartialEq)]
+enum Placement {
+    Draw,
+    Pair,
+    Skip,
+}
+
+#[derive(Clone, Copy)]
+struct Entry {
+    flag: u8,
+    style: BuiltinGlyphStyle,
+    wait: u16,
+}
+
+pub(in crate::run) struct TextWindow {
+    state: Option<NativeTextState>,
+    version: u32,
+    target: Option<(String, i64)>,
+    text: Vec<u8>,
+    entries: Vec<Entry>,
+    byte: usize,
+    flag: usize,
+    pen: (i32, i32),
+    wait: i32,
+    clock: Option<i64>,
+    pending: bool,
+    waiting: bool,
+    fast: bool,
+    clear_armed: bool,
+}
+
+impl TextWindow {
+    pub(in crate::run) fn new() -> Self {
+        Self {
+            state: None,
+            version: 0,
+            target: None,
+            text: Vec::new(),
+            entries: Vec::new(),
+            byte: 0,
+            flag: 0,
+            pen: (0, 0),
+            wait: 0,
+            clock: None,
+            pending: false,
+            waiting: false,
+            fast: false,
+            clear_armed: false,
+        }
+    }
+
+    pub(in crate::run) fn script_version(&mut self, version: u32, state: NativeTextState) {
+        *self = Self::new();
+        self.version = version;
+        self.state = Some(state);
+    }
+
+    pub(in crate::run) fn pending(&self) -> bool {
+        self.pending
+            && self.version != 555
+            && self
+                .state
+                .as_ref()
+                .is_some_and(|state| state.output_mode() == 1)
+    }
+
+    pub(in crate::run) fn waiting(&self) -> bool {
+        self.pending()
+            && self.waiting
+            && self
+                .entries
+                .get(self.flag)
+                .is_some_and(|entry| entry.flag == b'C')
+    }
+
+    pub(in crate::run) fn word(&mut self, text: &[u8], fonts: &FontState) -> io::Result<()> {
+        if self.version == 555 {
+            return Ok(());
+        }
+        if text.len() > LIMIT.saturating_sub(self.text.len())
+            || text.len() > LIMIT.saturating_sub(self.entries.len())
+        {
+            return Err(invalid("native text stream exceeds 0x1ffe bytes"));
+        }
+        self.text
+            .try_reserve(text.len())
+            .map_err(io::Error::other)?;
+        self.entries
+            .try_reserve(text.len())
+            .map_err(io::Error::other)?;
+        let style = fonts.builtin_style();
+        self.text.extend_from_slice(text);
+        let mut byte = 0;
+        while byte < text.len() {
+            let double = lead(text[byte]);
+            self.entries.push(Entry {
+                flag: if double { b'2' } else { b'1' },
+                style,
+                wait: (if double { self.wait } else { self.wait / 2 }) as u16,
+            });
+            byte += if double { 2 } else { 1 };
+        }
+        Ok(())
+    }
+
+    pub(in crate::run) fn command(
+        &mut self,
+        command: &VisualCommand<'_>,
+        scene: &Scene,
+        fonts: &FontState,
+    ) -> io::Result<Vec<&'static [u8]>> {
+        if command.name == b"RETURNCODE" {
+            self.finish(fonts)?;
+            return Ok(Vec::new());
+        }
+        if let Some(bytes) = raw(command, b"ID") {
+            let name = id(bytes)?;
+            let mut key = (name.clone(), 0);
+            if matches!(self.version, 247 | 290)
+                && scene.get(&name, 0).is_none()
+                && let Some((base, suffix)) = name.rsplit_once('.')
+                && let Ok(number) = suffix.parse()
+                && scene.get(base, number).is_some()
+            {
+                key = (base.to_owned(), number);
+            }
+            if scene.get(&key.0, key.1).is_none() {
+                return Err(invalid("TEXT ID refers to an absent CG layer"));
+            }
+            self.target = Some(key);
+        }
+        if let Some(wait) = int(command, b"WAIT") {
+            self.wait = wait as i32;
+        }
+        let state = self
+            .state
+            .as_mut()
+            .ok_or_else(|| invalid("native text state has no script version"))?;
+        let actions = if self.version == 247 {
+            state.apply_247(command)
+        } else {
+            state.apply(command)
+        };
+        for &flag in actions.controls() {
+            self.push(flag, fonts.builtin_style())?;
+        }
+        if actions.clear {
+            if self.version != 247 {
+                self.clear_armed = true;
+            }
+            self.clear_if_armed();
+        }
+        if actions.suspend {
+            self.pending = true;
+        }
+        Ok(vec![
+            b"ID",
+            b"OUTPUTMODE",
+            b"WAIT",
+            b"CLICKBUTTON",
+            b"CLICKBUTTON2",
+            b"CLICKBUTTON3",
+            b"CLICKBUTTON4",
+            b"SKIPBUTTON",
+            b"SKIPBUTTON2",
+            b"SKIPBUTTON3",
+            b"SKIPBUTTON4",
+            b"RETURN",
+            b"PAGE",
+            b"CLICKRETURN",
+            b"CLICKPAGE",
+            b"CLICK",
+            b"CLEAR",
+            b"AUTORETURN",
+            b"AUTOPAGE",
+            b"AUTOCLICK",
+        ])
+    }
+
+    fn push(&mut self, flag: u8, style: BuiltinGlyphStyle) -> io::Result<()> {
+        if self.entries.len() > LIMIT {
+            return Err(invalid("native text flag stream exceeds 0x1fff bytes"));
+        }
+        self.entries.try_reserve(1).map_err(io::Error::other)?;
+        self.entries.push(Entry {
+            flag,
+            style,
+            wait: 0,
+        });
+        Ok(())
+    }
+
+    fn finish(&mut self, fonts: &FontState) -> io::Result<()> {
+        if self.version == 555 {
+            return Ok(());
+        }
+        let state = self
+            .state
+            .as_ref()
+            .ok_or_else(|| invalid("native text state has no script version"))?;
+        let mode = state.output_mode();
+        let actions = state.returncode();
+        let saved = fonts.builtin_style();
+        let mut empty = saved;
+        empty.size = (0, 0);
+        for &flag in actions.controls() {
+            self.push(flag, if flag == b'R' { saved } else { empty })?;
+        }
+        self.push(b'E', empty)?;
+        self.clear_armed |= mode == 0;
+        self.pending = true;
+        Ok(())
+    }
+
+    fn clear_if_armed(&mut self) {
+        if self.clear_armed {
+            self.text.clear();
+            self.entries.clear();
+            self.byte = 0;
+            self.flag = 0;
+            self.clock = None;
+            self.pending = false;
+            self.clear_armed = false;
+        }
+    }
+
+    /// 0 is ready, 1 waits a frame, and 2 waits for a click.
+    pub(in crate::run) fn step(
+        &mut self,
+        scene: &mut Scene,
+        fonts: &mut FontState,
+        clock_ms: i64,
+        clicked: bool,
+        skip: bool,
+    ) -> io::Result<u8> {
+        if !self.pending {
+            return Ok(0);
+        }
+        if self
+            .state
+            .as_ref()
+            .is_none_or(|state| state.output_mode() != 1)
+        {
+            self.clear_if_armed();
+            self.pending = false;
+            return Ok(0);
+        }
+        let Some((name, number)) = &self.target else {
+            return Ok(1);
+        };
+        let Some(layer) = scene.get_mut(name, *number, false)? else {
+            return Ok(1);
+        };
+        let Some(bitmap) = &mut layer.bitmap else {
+            return Ok(1);
+        };
+        if self.version == 247 {
+            bitmap.open_alpha()?;
+        }
+        if skip {
+            if self.waiting {
+                self.waiting = false;
+                self.flag += 1;
+                self.clock = None;
+            } else {
+                self.fast = true;
+            }
+        }
+        let mut clock = *self.clock.get_or_insert(clock_ms);
+        while let Some(entry) = self.entries.get(self.flag).copied() {
+            match entry.flag {
+                b'1' | b'2' => {
+                    if self.byte != 0 && !self.fast && !skip {
+                        let delay = entry.wait as i16 as i32 as u32;
+                        if (clock_ms as u32).wrapping_sub(clock as u32) < delay {
+                            break;
+                        }
+                        clock = i64::from((clock as u32).wrapping_add(delay));
+                        self.clock = Some(clock);
+                    }
+                    self.glyph(bitmap, fonts, entry)?;
+                }
+                b'R' | b'r' => {
+                    self.pen.0 = 0;
+                    self.pen.1 = self.pen.1.wrapping_add(i32::from(entry.style.size.1));
+                }
+                b'P' | b'p' => {
+                    let alpha = bitmap.has_alpha();
+                    for pixel in bitmap.pixels_mut()?.pixels_mut() {
+                        pixel.0 = [0, 0, 0, 0];
+                    }
+                    bitmap.set_alpha(alpha);
+                    self.pen = (0, 0);
+                }
+                b'C' => {
+                    self.waiting = true;
+                    self.fast = false;
+                    break;
+                }
+                b'E' => (),
+                _ => return Err(invalid("invalid native text flag")),
+            }
+            self.flag += 1;
+        }
+        if (clicked || skip) && self.flag < self.entries.len() {
+            if self.waiting {
+                self.waiting = false;
+                self.flag += 1;
+                self.clock = None;
+            } else {
+                self.fast = true;
+            }
+        }
+        if self.flag < self.entries.len() {
+            return Ok(if self.waiting() { 2 } else { 1 });
+        }
+        self.fast = false;
+        self.clear_armed = true;
+        self.clear_if_armed();
+        Ok(0)
+    }
+
+    fn glyph(
+        &mut self,
+        bitmap: &mut Bitmap,
+        fonts: &mut FontState,
+        entry: Entry,
+    ) -> io::Result<()> {
+        match self.placement(bitmap.size(), entry) {
+            Placement::Skip => Ok(()),
+            Placement::Draw => self.paint(bitmap, fonts, entry),
+            Placement::Pair => {
+                self.paint(bitmap, fonts, entry)?;
+                self.paint(bitmap, fonts, entry)
+            }
+        }
+    }
+
+    fn placement(&mut self, dimensions: (i64, i64), entry: Entry) -> Placement {
+        let (width, height) = dimensions;
+        let next_height = self
+            .entries
+            .get(self.flag + 1)
+            .map_or(0, |next| i32::from(next.style.size.1));
+        let size = i32::from(if self.version == 247 {
+            entry.style.size.1
+        } else {
+            entry.style.size.0
+        });
+        if i64::from(self.pen.1.wrapping_add(next_height).wrapping_add(2)) >= height {
+            self.byte = self.text.len();
+            return Placement::Skip;
+        }
+        if i64::from(self.pen.0.wrapping_add(size).wrapping_add(2)) >= width {
+            return self.newline(i32::from(entry.style.size.1), next_height, height);
+        }
+        if matches!(self.version, 247 | 290 | 481 | 500) {
+            let code = self.code(self.byte);
+            if i64::from(
+                self.pen
+                    .0
+                    .wrapping_add(size.wrapping_mul(2))
+                    .wrapping_add(2),
+            ) >= width
+            {
+                if entry.flag == b'2' && CLOSING.contains(&code) {
+                    return Placement::Draw;
+                }
+                return self.newline(i32::from(entry.style.size.1), next_height, height);
+            }
+            let band = if self.version == 247 { 3 } else { 4 };
+            if i64::from(
+                self.pen
+                    .0
+                    .wrapping_add(size.wrapping_mul(band))
+                    .wrapping_add(2),
+            ) >= width
+                && entry.flag == b'2'
+            {
+                if code == [0x81, 0x49]
+                    && self
+                        .entries
+                        .get(self.flag + 2)
+                        .is_some_and(|next| next.flag == b'2')
+                    && self.code(self.byte + 2) == [0x81, 0x48]
+                {
+                    return Placement::Pair;
+                }
+                if [[0x81, 0x69], [0x81, 0x77], [0x81, 0x75]].contains(&code) {
+                    // This branch indexes the height array by the body-byte
+                    // cursor, rather than by the parallel flag cursor.
+                    let current = self
+                        .entries
+                        .get(self.byte)
+                        .map_or(0, |e| i32::from(e.style.size.1));
+                    let next = self
+                        .entries
+                        .get(self.byte + 1)
+                        .map_or(0, |e| i32::from(e.style.size.1));
+                    return self.newline(current, next, height);
+                }
+            }
+        }
+        Placement::Draw
+    }
+
+    fn newline(&mut self, current: i32, next: i32, height: i64) -> Placement {
+        self.pen.0 = 0;
+        self.pen.1 = self.pen.1.wrapping_add(current);
+        if i64::from(self.pen.1.wrapping_add(next).wrapping_add(2)) >= height {
+            self.byte = self.text.len();
+            Placement::Skip
+        } else {
+            Placement::Draw
+        }
+    }
+
+    fn code(&self, byte: usize) -> [u8; 2] {
+        [
+            self.text.get(byte).copied().unwrap_or(0),
+            self.text.get(byte + 1).copied().unwrap_or(0),
+        ]
+    }
+
+    fn paint(
+        &mut self,
+        bitmap: &mut Bitmap,
+        fonts: &mut FontState,
+        entry: Entry,
+    ) -> io::Result<()> {
+        let count = if entry.flag == b'2' { 2 } else { 1 };
+        let mut bytes = [0; 2];
+        for (index, byte) in bytes.iter_mut().enumerate().take(count) {
+            *byte = self.text.get(self.byte + index).copied().unwrap_or(0);
+        }
+        let advance = fonts.builtin_glyph(
+            bitmap,
+            &bytes[..count],
+            (i64::from(self.pen.0), i64::from(self.pen.1)),
+            entry.style,
+        )?;
+        self.pen.0 = self.pen.0.wrapping_add(advance as i32);
+        self.byte = self.byte.saturating_add(count);
+        Ok(())
+    }
+}
+
+fn lead(byte: u8) -> bool {
+    matches!(byte, 0x81..=0x9f | 0xe0..=0xfc)
+}
+
+fn invalid(message: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::collections::BTreeMap;
+
+    use super::*;
+    use yuris_core::vm::{VisualOperand, VisualResult};
+
+    fn command(name: &'static [u8], fields: &[(&'static [u8], i64)]) -> VisualCommand<'static> {
+        VisualCommand {
+            name,
+            operands: fields
+                .iter()
+                .map(|&(key, value)| VisualOperand::new(key, VisualResult::Integer(value)))
+                .collect(),
+        }
+    }
+
+    fn setup(version: u32) -> (TextWindow, FontState, Scene) {
+        let mut fonts = FontState::new(BTreeMap::new());
+        fonts.script_version(version);
+        let mut window = TextWindow::new();
+        window.script_version(version, NativeTextState::new(1, 0, 0, 0));
+        let mut scene = Scene::default();
+        let layer = scene.get_mut("letters", 0, true).unwrap().unwrap();
+        layer.bitmap = Some(Bitmap::solid(83, 79, [19, 47, 73, 255]).unwrap());
+        window.target = Some(("letters".to_owned(), 0));
+        (window, fonts, scene)
+    }
+
+    fn text(
+        window: &mut TextWindow,
+        fonts: &FontState,
+        scene: &Scene,
+        fields: &[(&'static [u8], i64)],
+    ) {
+        window
+            .command(&command(b"TEXT", fields), scene, fonts)
+            .unwrap();
+    }
+
+    #[test]
+    fn native_return_uses_saved_height_and_page_erases_the_bound_bitmap() {
+        for version in [247, 290, 481, 500] {
+            let (mut window, mut fonts, mut scene) = setup(version);
+            window.pen = (13, 7);
+            text(&mut window, &fonts, &scene, &[(b"RETURN", 1)]);
+            window.finish(&fonts).unwrap();
+            assert_eq!(
+                window
+                    .step(&mut scene, &mut fonts, 0, false, false)
+                    .unwrap(),
+                0
+            );
+            assert_eq!(window.pen, (0, 27));
+            // CLEAR resets the stream, while PAGE changes visible pixels.
+            text(&mut window, &fonts, &scene, &[(b"CLEAR", 1)]);
+            assert_eq!(window.pen, (0, 27));
+            let bitmap = scene.get("letters", 0).unwrap().bitmap.as_ref().unwrap();
+            assert_eq!(bitmap.has_alpha(), version == 247);
+            text(&mut window, &fonts, &scene, &[(b"CLICKPAGE", 1)]);
+            window.finish(&fonts).unwrap();
+            assert_eq!(
+                window
+                    .step(&mut scene, &mut fonts, 1, false, false)
+                    .unwrap(),
+                0
+            );
+            assert_eq!(window.pen, (0, 0));
+            let bitmap = scene.get("letters", 0).unwrap().bitmap.as_ref().unwrap();
+            assert_eq!(bitmap.has_alpha(), version == 247);
+        }
+    }
+
+    #[test]
+    fn click_suspends_once_and_consumes_the_existing_flag_after_input() {
+        let (mut window, mut fonts, mut scene) = setup(481);
+        text(&mut window, &fonts, &scene, &[(b"CLICK", 1)]);
+        assert_eq!(
+            window
+                .step(&mut scene, &mut fonts, 11, false, false)
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            window
+                .step(&mut scene, &mut fonts, 17, false, false)
+                .unwrap(),
+            2
+        );
+        assert_eq!(window.flag, 0);
+        assert_eq!(
+            window
+                .step(&mut scene, &mut fonts, 23, true, false)
+                .unwrap(),
+            0
+        );
+        assert!(window.entries.is_empty());
+        assert!(!window.waiting);
+    }
+
+    #[test]
+    fn clear_during_a_click_does_not_block_the_replacement_stream() {
+        let (mut window, mut fonts, mut scene) = setup(481);
+        text(&mut window, &fonts, &scene, &[(b"CLICK", 1)]);
+        assert_eq!(
+            window
+                .step(&mut scene, &mut fonts, 0, false, false)
+                .unwrap(),
+            2
+        );
+        text(&mut window, &fonts, &scene, &[(b"CLEAR", 1)]);
+        text(&mut window, &fonts, &scene, &[(b"RETURN", 1)]);
+        window.finish(&fonts).unwrap();
+        assert!(!window.waiting());
+        assert_eq!(
+            window
+                .step(&mut scene, &mut fonts, 1, false, false)
+                .unwrap(),
+            0
+        );
+        assert_eq!(window.pen, (0, 20));
+    }
+
+    #[test]
+    fn output_mode_uses_a_byte_but_only_one_selects_the_builtin_consumer() {
+        for mode in [0, 1, 2, 255, 256, 257, -1] {
+            let (mut window, mut fonts, mut scene) = setup(481);
+            window.pen = (13, 7);
+            text(
+                &mut window,
+                &fonts,
+                &scene,
+                &[(b"OUTPUTMODE", mode), (b"RETURN", 1)],
+            );
+            window.finish(&fonts).unwrap();
+            assert_eq!(
+                window
+                    .step(&mut scene, &mut fonts, 0, false, false)
+                    .unwrap(),
+                0
+            );
+            assert_eq!(window.pen, if mode as i8 == 1 { (0, 27) } else { (13, 7) });
+        }
+    }
+
+    #[test]
+    fn default_mode_needs_an_explicitly_bound_layer_and_never_creates_one() {
+        let mut window = TextWindow::new();
+        window.script_version(247, NativeTextState::new(1, 1, 1, 1));
+        let mut fonts = FontState::new(BTreeMap::new());
+        fonts.script_version(247);
+        let mut scene = Scene::default();
+        assert_eq!(
+            window
+                .step(&mut scene, &mut fonts, 0, false, false)
+                .unwrap(),
+            0
+        );
+        window.word(b"A", &fonts).unwrap();
+        window.finish(&fonts).unwrap();
+        assert_eq!(
+            window
+                .step(&mut scene, &mut fonts, 1, false, false)
+                .unwrap(),
+            1
+        );
+        assert_eq!(scene.layers().count(), 0);
+    }
+
+    #[test]
+    fn a_stream_with_an_end_flag_rejects_more_text_without_underflow() {
+        let (mut window, fonts, _) = setup(481);
+        window.word(&vec![b'A'; LIMIT], &fonts).unwrap();
+        window.finish(&fonts).unwrap();
+        assert!(window.word(b"B", &fonts).is_err());
+    }
+
+    fn entry(fonts: &FontState, size: i16, flag: u8) -> Entry {
+        let mut style = fonts.builtin_style();
+        style.size = (size, size);
+        Entry {
+            flag,
+            style,
+            wait: 0,
+        }
+    }
+
+    #[test]
+    fn legacy_layout_distinguishes_the_cell_edge_and_closing_punctuation_band() {
+        let (mut window, fonts, _) = setup(247);
+        let glyph = entry(&fonts, 17, b'2');
+        window.entries = vec![glyph, entry(&fonts, 19, b'E')];
+        window.text = b"\x81\x6a".to_vec();
+        window.pen = (51, 7);
+        // 51+17+2 < 83, but 51+2*17+2 >= 83: a closing
+        // parenthesis is allowed in this final band.
+        assert_eq!(window.placement((83, 79), glyph), Placement::Draw);
+        assert_eq!(window.pen, (51, 7));
+        window.text = b"\x82\xa0".to_vec();
+        assert_eq!(window.placement((83, 79), glyph), Placement::Draw);
+        assert_eq!(window.pen, (0, 24));
+        window.pen = (64, 7);
+        window.text = b"\x81\x6a".to_vec();
+        // Equality at 64+17+2 == 83 wraps even punctuation.
+        assert_eq!(window.placement((83, 79), glyph), Placement::Draw);
+        assert_eq!(window.pen, (0, 24));
+        window.pen = (13, 58);
+        assert_eq!(window.placement((83, 79), glyph), Placement::Skip);
+        assert_eq!(window.byte, 2);
+    }
+
+    #[test]
+    fn legacy_opening_wrap_uses_the_native_body_byte_index_in_the_height_array() {
+        let (mut window, fonts, _) = setup(247);
+        let glyph = entry(&fonts, 17, b'2');
+        window.entries = vec![
+            entry(&fonts, 11, b'2'),
+            glyph,
+            entry(&fonts, 23, b'2'),
+            entry(&fonts, 19, b'E'),
+        ];
+        window.text = b"\x82\xa0\x81\x69".to_vec();
+        window.flag = 1;
+        window.byte = 2;
+        window.pen = (41, 7);
+        assert_eq!(window.placement((83, 79), glyph), Placement::Draw);
+        assert_eq!(window.pen, (0, 30));
+    }
+
+    #[test]
+    fn legacy_question_exclamation_pair_checks_the_flag_two_positions_ahead() {
+        let (mut window, fonts, _) = setup(247);
+        let glyph = entry(&fonts, 17, b'2');
+        window.entries = vec![glyph, glyph, glyph];
+        window.text = b"\x81\x49\x81\x48\x82\xa0".to_vec();
+        window.pen = (41, 7);
+        assert_eq!(window.placement((83, 79), glyph), Placement::Pair);
+        window.entries[2].flag = b'E';
+        assert_eq!(window.placement((83, 79), glyph), Placement::Draw);
+    }
+
+    #[test]
+    fn modern_opening_punctuation_starts_its_band_four_cells_before_the_edge() {
+        for (version, pen) in [
+            (247, (33, 7)),
+            (290, (0, 24)),
+            (481, (0, 24)),
+            (500, (0, 24)),
+        ] {
+            let (mut window, fonts, _) = setup(version);
+            let glyph = entry(&fonts, 17, b'2');
+            window.entries = vec![glyph, entry(&fonts, 19, b'E')];
+            window.text = b"\x81\x69".to_vec();
+            window.pen = (33, 7);
+            assert_eq!(window.placement((101, 89), glyph), Placement::Draw);
+            assert_eq!(window.pen, pen);
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn builtin_text_is_visible_and_wait_uses_per_character_half_intervals() {
+        for version in [247, 290, 481, 500] {
+            let (mut window, mut fonts, mut scene) = setup(version);
+            let size = if version == 247 {
+                b"SIZE".as_slice()
+            } else {
+                b"SX"
+            };
+            fonts
+                .command(&command(b"FONT", &[(size, 17), (b"ANTIALIASING", 0)]))
+                .unwrap();
+            text(&mut window, &fonts, &scene, &[(b"WAIT", 13)]);
+            window.word(b"MM", &fonts).unwrap();
+            window.finish(&fonts).unwrap();
+            assert_eq!(
+                window
+                    .step(&mut scene, &mut fonts, 0, false, false)
+                    .unwrap(),
+                1
+            );
+            assert_eq!(window.pen.0, 8);
+            assert_eq!(
+                window
+                    .step(&mut scene, &mut fonts, 5, false, false)
+                    .unwrap(),
+                1
+            );
+            assert_eq!(window.pen.0, 8);
+            assert_eq!(
+                window
+                    .step(&mut scene, &mut fonts, 6, false, false)
+                    .unwrap(),
+                0
+            );
+            assert_eq!(window.pen.0, 16);
+            let bitmap = scene
+                .get_mut("letters", 0, false)
+                .unwrap()
+                .unwrap()
+                .bitmap
+                .as_mut()
+                .unwrap();
+            assert!(
+                bitmap
+                    .pixels_mut()
+                    .unwrap()
+                    .pixels()
+                    .any(|p| p[3] != 0 && p.0[..3] != [19, 47, 73])
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn click_enables_fast_output_after_the_parser_but_skip_enables_it_before() {
+        for skip in [false, true] {
+            let (mut window, mut fonts, mut scene) = setup(481);
+            window.state = Some(NativeTextState::new(1, 0, 0, 1));
+            fonts
+                .command(&command(b"FONT", &[(b"SX", 17), (b"ANTIALIASING", 0)]))
+                .unwrap();
+            text(&mut window, &fonts, &scene, &[(b"WAIT", 13)]);
+            window.word(b"MMM", &fonts).unwrap();
+            window.finish(&fonts).unwrap();
+            assert_eq!(
+                window.step(&mut scene, &mut fonts, 0, !skip, skip).unwrap(),
+                1
+            );
+            assert_eq!(window.pen.0, if skip { 24 } else { 8 });
+            assert_eq!(
+                window
+                    .step(&mut scene, &mut fonts, 1, false, false)
+                    .unwrap(),
+                if skip { 0 } else { 2 }
+            );
+            assert_eq!(window.pen.0, 24);
+            if !skip {
+                // This click consumes C after parsing it. E is consumed in
+                // the following frame, matching the native two-stage loop.
+                assert_eq!(
+                    window.step(&mut scene, &mut fonts, 2, true, false).unwrap(),
+                    1
+                );
+                assert_eq!(
+                    window
+                        .step(&mut scene, &mut fonts, 3, false, false)
+                        .unwrap(),
+                    0
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn wait_sign_extends_the_saved_word_and_compares_elapsed_uptime_as_unsigned() {
+        let (mut window, mut fonts, mut scene) = setup(481);
+        let mut glyph = entry(&fonts, 17, b'1');
+        glyph.wait = 0xffff;
+        window.entries = vec![glyph];
+        window.text = b"A".to_vec();
+        window.byte = 1;
+        window.pending = true;
+        window.clock = Some(0);
+        assert_eq!(
+            window
+                .step(&mut scene, &mut fonts, 65535, false, false)
+                .unwrap(),
+            1
+        );
+        glyph.wait = 13;
+        window.entries[0] = glyph;
+        window.clock = Some(0xffff_fffa);
+        assert_eq!(
+            window
+                .step(&mut scene, &mut fonts, 5, false, false)
+                .unwrap(),
+            1
+        );
+    }
+}

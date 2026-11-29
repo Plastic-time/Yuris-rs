@@ -79,11 +79,38 @@ pub(super) fn variables<'a>(
         .find(|arg| {
             matches!(
                 arg.name,
-                b"TYPE" | b"STRTYPE" | b"LENGTH" | b"DIMNUM" | b"SEARCH" | b"SJISCODE"
+                b"TYPE"
+                    | b"STRTYPE"
+                    | b"LENGTH"
+                    | b"DIMNUM"
+                    | b"SEARCH"
+                    | b"STRFIRST"
+                    | b"SJISCODE"
             ) || arg.name.starts_with(b"DIMSIZE")
         });
     if input.command.name == b"VARINFO" {
         let keyword = selector.ok_or(Fault::Unsupported("VARINFO query"))?.name;
+        if keyword == b"STRFIRST" {
+            let place = input.place(program, state, b"SET")?;
+            if place.selection != Selection::Array {
+                return Err(Fault::Invalid("VARINFO STRFIRST array"));
+            }
+            let start = input.int(program, state, b"NO", 0)?;
+            let end = program
+                .variable_mut(state, input.id, place.slot)?
+                .sizes()
+                .first()
+                .copied()
+                .map_or(0, i64::from);
+            let end = input.int(program, state, b"NO2", end)?;
+            let result = program
+                .variable_mut(state, input.id, place.slot)?
+                .string_first(start, end)?;
+            return match result {
+                Some(index) => input.let_value(program, state, Value::Integer(index)),
+                None => Ok(()),
+            };
+        }
         let value =
             if keyword.starts_with(b"DIMSIZE") || keyword == b"DIMNUM" || keyword == b"SEARCH" {
                 let place = input.place(program, state, b"SET")?;
@@ -273,13 +300,14 @@ pub(super) fn math<'a>(
     let has = |name: &[u8]| input.argument(name).is_some();
     if has(b"RND") {
         let lhs = lhs.int()?;
-        let rhs = input.int(program, state, b"SET2", lhs)?;
-        let (low, high) = (i128::from(lhs.min(rhs)), i128::from(lhs.max(rhs)));
-        state.random ^= state.random << 13;
-        state.random ^= state.random >> 7;
-        state.random ^= state.random << 17;
-        let chosen = low + i128::from(state.random) % (high - low + 1);
-        return input.let_value(program, state, Value::Integer(chosen as i64));
+        let rhs = input.int(program, state, b"SET2", 0)?;
+        let (low, high) = (lhs.min(rhs), lhs.max(rhs));
+        let span = high.wrapping_sub(low).wrapping_add(1);
+        if span == 0 {
+            return Err(Fault::Invalid("MATH RND zero divisor"));
+        }
+        let chosen = low.wrapping_add(i64::from(state.random.next()) % span);
+        return input.let_value(program, state, Value::Integer(chosen));
     }
     let lhs = lhs.float()?;
     let rhs = || input.value(program, state, b"SET2")?.float();

@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "ybn/c3.rs"]
+mod c3;
 mod common;
 #[path = "ybn/math3d.rs"]
 mod math3d;
@@ -1086,7 +1088,7 @@ fn word_buffers_are_visible_to_the_renderer_before_the_producer_resumes() {
     operand(
         0,
         1,
-        b"H\x03\0$\x3a\0M\x05\0\"12E\"=\0\0H\x03\0$\x39\0M\x05\0\"a\x82\xa0\"=\0\0&\0\0",
+        b"H\x03\0$\x3a\0M\x08\0\"12CRPE\"=\0\0H\x03\0$\x39\0M\x05\0\"a\x82\xa0\"=\0\0&\0\0",
     );
     operand(0, 0, b"");
     operand(0, 0, b"");
@@ -1113,7 +1115,7 @@ fn word_buffers_are_visible_to_the_renderer_before_the_producer_resumes() {
 }
 
 /// Prints `a`, runs `TEXT CLEAR=1` (with a `LET` result when `result`
-/// is set), then prints `cleared` if `$57` reads empty.
+/// is set), then prints `cleared` only if `$57` reads empty.
 fn text_clear(result: bool) -> std::process::Output {
     let folder = Temp::new();
     let table = b"WORD\0\x01\0\x03\0TEXT\0\x02CLEAR\0\0\0LET\0\0\0IF\0\0IFEND\0\0END\0\0";
@@ -1196,8 +1198,9 @@ fn reports_a_32_bit_display_in_the_colour_depth_slot() {
 }
 
 #[test]
-fn text_clear_empties_the_word_buffer() {
-    assert_eq!(success(text_clear(false)), "a\ncleared\n");
+fn a_247_text_clear_keeps_an_unarmed_word_stream() {
+    // Four-leaf 0x430998 checks text-object +0x2f before clearing.
+    assert_eq!(success(text_clear(false)), "a\n");
 }
 
 #[test]

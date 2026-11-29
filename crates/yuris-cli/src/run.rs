@@ -246,6 +246,14 @@ impl<O, E> TextHost<'_, O, E> {
 }
 
 impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
+    fn random_seed(&mut self) -> u32 {
+        #[cfg(windows)]
+        if matches!(self.display, Some(Display::Desktop(_))) {
+            return yuris_desktop::system_time() as u32;
+        }
+        1
+    }
+
     fn word(&mut self, _site: Site, text: &[u8]) -> io::Result<()> {
         if let Some(display) = &mut self.display {
             match display {
@@ -263,6 +271,38 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
         writeln!(self.stdout, "{text}")?;
         self.words += 1;
         Ok(())
+    }
+
+    fn text_stream(&mut self, _site: Site, text: &[u8]) -> io::Result<()> {
+        let graphics = match &mut self.display {
+            Some(Display::Capture(capture)) => &mut capture.graphics,
+            #[cfg(windows)]
+            Some(Display::Desktop(play)) => &mut play.graphics,
+            None => return Ok(()),
+        };
+        graphics.text_window.word(text, &graphics.fonts)
+    }
+
+    fn native_text_frame(&mut self, clock_ms: i64, clicked: bool, skip: bool) -> io::Result<u8> {
+        match &mut self.display {
+            Some(Display::Capture(capture)) => {
+                let advance = !capture.line_ready() && capture.graphics.text_window.waiting();
+                capture
+                    .graphics
+                    .native_text_frame(clock_ms, advance || clicked, false)
+            }
+            #[cfg(windows)]
+            Some(Display::Desktop(play)) => play.native_text_frame(clock_ms, clicked, skip),
+            None => Ok(0),
+        }
+    }
+
+    fn caption_pause_ms(&mut self) -> u32 {
+        match &self.display {
+            #[cfg(windows)]
+            Some(Display::Desktop(play)) => play.take_caption_pause_ms(),
+            _ => 0,
+        }
     }
 
     fn instruction(&mut self, site: Site, command: &Command<'_>) -> io::Result<()> {
@@ -397,6 +437,18 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
     }
 
     fn visual(&mut self, site: Site, command: VisualCommand<'_>) -> io::Result<()> {
+        if command.name == b"ERROR" {
+            return match &mut self.display {
+                Some(Display::Capture(capture)) => {
+                    capture.graphics.command(site, &command, &mut self.assets)
+                }
+                #[cfg(windows)]
+                Some(Display::Desktop(play)) => {
+                    play.graphics.command(site, &command, &mut self.assets)
+                }
+                None => Ok(()),
+            };
+        }
         self.dimensions = render::graphics::main_canvas(&command, self.dimensions)?;
         match &mut self.display {
             Some(Display::Capture(capture)) => capture.visual(site, command, &mut self.assets),
@@ -423,6 +475,28 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
                 Some(Display::Desktop(play)) => play.graphics.fonts.query(&_command),
                 None => self.fonts.query(&_command),
             };
+        }
+        if _command.name == b"CGINFO" && _command.operand(b"COLOR").is_some() {
+            let graphics = match &self.display {
+                Some(Display::Capture(capture)) => &capture.graphics,
+                #[cfg(windows)]
+                Some(Display::Desktop(play)) => &play.graphics,
+                None => return Err(io::Error::other("CGINFO COLOR requires image state")),
+            };
+            return graphics.color_query(&_command).map(VisualResult::Integer);
+        }
+        if _command.name == b"DIALOG" && _command.operand(b"INPUT").is_some() {
+            #[cfg(windows)]
+            if let Some(Display::Desktop(play)) = &mut self.display {
+                return play.query(_site, &_command);
+            }
+            // A replay accepts the initial edit text without opening a window.
+            let text = _command
+                .operand(b"DEFSTR")
+                .and_then(|operand| operand.text())
+                .unwrap_or_default()
+                .to_vec();
+            return Ok(VisualResult::DialogInput { result: 1, text });
         }
         match &mut self.display {
             #[cfg(windows)]
@@ -495,7 +569,7 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
             | b"SAVEEND" | b"FILEACT" | b"FPS" | b"DEBUGLIST" | b"INPUT" | b"MOUSE" | b"MENU"
             | b"MENUACT" | b"MENUEND" => Effect::Ignore,
             b"DIALOG" if uses(b"LET") => Effect::IntegerResult(1),
-            b"DIALOG" if !uses(b"LETSTR") => Effect::Ignore,
+            b"DIALOG" => Effect::Ignore,
             b"PRODUCT" if uses(b"COM") => {
                 let result = args.iter().find(|arg| {
                     command

@@ -9,6 +9,7 @@ use yuris_host::{
 };
 
 use super::Assets;
+use super::text_window::TextWindow;
 use crate::run::product::{self, BlurVariant};
 use crate::run::text_font::FontState;
 
@@ -25,6 +26,7 @@ pub(in crate::run) struct Graphics {
     pub secondary: BTreeMap<String, (i64, i64)>,
     root: String,
     pub fonts: FontState,
+    pub text_window: TextWindow,
     pub stubs: BTreeMap<String, (Site, usize)>,
     cache: HashMap<Vec<u8>, Bitmap>,
     cache_bytes: usize,
@@ -33,6 +35,7 @@ pub(in crate::run) struct Graphics {
     text_cross: Option<Option<bool>>,
     capture: Option<(String, i64)>,
     texture_backend: bool,
+    error_flags: HashMap<Vec<u8>, u8>,
 }
 
 impl Graphics {
@@ -44,6 +47,7 @@ impl Graphics {
             secondary: BTreeMap::new(),
             root: String::new(),
             fonts: FontState::new(substitutes),
+            text_window: TextWindow::new(),
             cache: HashMap::new(),
             cache_bytes: 0,
             stubs: BTreeMap::new(),
@@ -52,6 +56,7 @@ impl Graphics {
             text_cross: None,
             capture: None,
             texture_backend: false,
+            error_flags: HashMap::new(),
         })
     }
 
@@ -63,9 +68,28 @@ impl Graphics {
         self.scene.frame(&self.root, self.size, [0, 0, 0, 255])
     }
 
+    pub fn native_text_frame(
+        &mut self,
+        clock_ms: i64,
+        clicked: bool,
+        skip: bool,
+    ) -> io::Result<u8> {
+        let paints = self.text_window.pending();
+        let step =
+            self.text_window
+                .step(&mut self.scene, &mut self.fonts, clock_ms, clicked, skip)?;
+        if paints {
+            self.budget()?;
+        }
+        Ok(step)
+    }
+
     pub fn script_version(&mut self, version: u32) {
         self.version = version;
         self.fonts.script_version(version);
+        if let Some(state) = yuris_core::vm::NativeTextState::for_version(version) {
+            self.text_window.script_version(version, state);
+        }
         self.scene.version = version;
         self.scene.byte_masks = version == 247;
         self.scene.stacking = if matches!(version, 247 | 290) {
@@ -112,6 +136,31 @@ impl Graphics {
         })
     }
 
+    pub fn color_query(&self, cmd: &VisualCommand<'_>) -> io::Result<i64> {
+        let id = command_id(cmd)?;
+        let (name, number) = self.layer_key(&id, number(cmd));
+        let Some(bitmap) = self
+            .scene
+            .get(name, number.unwrap_or_default())
+            .and_then(|layer| layer.bitmap.as_ref())
+        else {
+            return Ok(0);
+        };
+        let (Some(x), Some(y)) = (int(cmd, b"SET"), int(cmd, b"SET2")) else {
+            return Err(io::Error::other("CGINFO COLOR requires SET and SET2"));
+        };
+        let (x, y) = (i64::from(x as i32), i64::from(y as i32));
+        let (w, h) = bitmap.size();
+        if !(0..w).contains(&x) || !(0..h).contains(&y) {
+            return Ok(-1);
+        }
+        let [r, g, b, _] = match bitmap {
+            Bitmap::Solid { color, .. } => *color,
+            Bitmap::Image { pixels, .. } => pixels.get_pixel(x as u32, y as u32).0,
+        };
+        Ok(i64::from(u32::from_be_bytes([0, r, g, b])))
+    }
+
     pub fn stub(&mut self, site: Site, name: impl Into<String>) {
         let (_, count) = self.stubs.entry(name.into()).or_insert((site, 0));
         *count += 1;
@@ -125,6 +174,27 @@ impl Graphics {
     ) -> io::Result<()> {
         let mut used: &[&[u8]] = &[];
         match cmd.name {
+            b"ERROR" => {
+                let mut used = vec![b"NO".as_slice(), b"SET"];
+                for operand in &cmd.operands {
+                    if let Some(command) = operand.name.strip_prefix(b"COM_") {
+                        if command != b"ALIAS" {
+                            let value = operand
+                                .integer()
+                                .ok_or_else(|| invalid("ERROR command flag requires an integer"))?;
+                            self.error_flags.insert(command.to_vec(), value as u8);
+                        }
+                        used.push(operand.name);
+                    }
+                }
+                self.unused(site, cmd, &used);
+                return Ok(());
+            }
+            b"TEXT" | b"RETURNCODE" => {
+                let used = self.text_window.command(cmd, &self.scene, &self.fonts)?;
+                self.unused(site, cmd, &used);
+                return Ok(());
+            }
             b"CG" => {
                 self.change(site, cmd, assets)?;
                 let common: &[&[u8]] = &[
@@ -203,7 +273,6 @@ impl Graphics {
             }
             // The built-in text window is not drawn. Scripts draw dialogue
             // with CGACT TEXT, so every TEXT operand is listed.
-            b"TEXT" => {}
             _ => (),
         }
         self.unused(site, cmd, used);
@@ -300,6 +369,18 @@ impl Graphics {
         } else {
             None
         };
+        // IDNO forces the image selector. Without an existing node or an
+        // allocation operand, the native handler consults COM_CG.
+        if cmd.operand(b"IDNO").is_some()
+            && file.is_none()
+            && cmd.operand(b"RID").is_none()
+            && self.scene.get(name, number).is_none()
+            && self.error_flags.get(b"CG".as_slice()).copied().unwrap_or(1) != 0
+        {
+            return Err(invalid(
+                "CG IDNO refers to an absent layer without FILE or RID",
+            ));
+        }
         let clip = [b"SX".as_slice(), b"SY"].map(|key| int(cmd, key));
         let file_size = if file.is_some() && !name.ends_with('/') {
             match clip.map(|length| length.filter(|&length| length != -1)) {
@@ -1264,6 +1345,76 @@ mod tests {
         line: 0,
         opcode: 0,
     };
+
+    #[test]
+    fn c3_color_queries_use_the_cpu_bitmap_alias_and_signed_local_coordinates() {
+        let mut graphics = Graphics::new((17, 11), BTreeMap::new()).unwrap();
+        graphics.script_version(555);
+        let mut image = yuris_host::surface(3, 5, [17, 31, 79, 0]).unwrap();
+        image.get_pixel_mut(1, 3).0 = [53, 97, 193, 0];
+        let layer = graphics.scene.get_mut("sample", 7, true).unwrap().unwrap();
+        layer.bitmap = Some(image.into());
+        layer.texture = Some(Texture::upload(
+            &Bitmap::solid(3, 5, [223, 3, 5, 255]).unwrap(),
+        ));
+        layer.visible = false;
+        layer.position = (83, -37);
+        layer.opacity = 0;
+        layer.clip = (Some(0), Some(0));
+        let query = |name: &str, x: i64, y: i64| VisualCommand {
+            name: b"CGINFO",
+            operands: vec![
+                VisualOperand::new(b"ID", VisualResult::Text(name.as_bytes().to_vec())),
+                VisualOperand::new(b"NO", VisualResult::Integer(7)),
+                VisualOperand::new(b"SET", VisualResult::Integer(x)),
+                VisualOperand::new(b"SET2", VisualResult::Integer(y)),
+            ],
+        };
+        assert_eq!(
+            graphics.color_query(&query("sample", 1, 3)).unwrap(),
+            0x3561c1
+        );
+        assert_eq!(
+            graphics
+                .color_query(&query("sample", 0x1_0000_0001, 3))
+                .unwrap(),
+            0x3561c1
+        );
+        for (x, y) in [(-1, 0), (3, 0), (0, 5), (0x8000_0000, 0)] {
+            assert_eq!(graphics.color_query(&query("sample", x, y)).unwrap(), -1);
+        }
+        assert_eq!(graphics.color_query(&query("absent", 1, 3)).unwrap(), 0);
+        let mut alias = query("sample.7", 1, 3);
+        alias.operands.retain(|operand| operand.name != b"NO");
+        graphics.version = 290;
+        assert_eq!(graphics.color_query(&alias).unwrap(), 0x3561c1);
+    }
+
+    #[test]
+    fn c3_error_configures_the_native_command_byte_without_affecting_other_commands() {
+        // Drapri 0x42397e forces the image selector when IDNO is present.
+        // A missing node without FILE/RID then checks COM_CG at 0x425026.
+        for version in [481, 555] {
+            let mut bench = Bench::new(version);
+            let cg = |bench: &mut Bench| bench.run(b"CG", &[("ID", "absent")], &[("IDNO", 1)]);
+            assert!(cg(&mut bench).is_err());
+            bench.run(b"ERROR", &[], &[("COM_CG", 256)]).unwrap();
+            cg(&mut bench).unwrap();
+            assert!(bench.graphics.scene.get("absent", 1).is_none());
+            bench
+                .run(b"ERROR", &[], &[("COM_FPS", 1), ("NO", 3), ("SET", 1)])
+                .unwrap();
+            cg(&mut bench).unwrap();
+            bench.run(b"ERROR", &[], &[("COM_CG", 257)]).unwrap();
+            assert!(cg(&mut bench).is_err());
+            bench.run(b"ERROR", &[], &[("COM_CG", -256)]).unwrap();
+            if version == 555 {
+                bench.run(b"ERROR", &[], &[("COM_ALIAS", 1)]).unwrap();
+            }
+            cg(&mut bench).unwrap();
+            assert!(bench.stubs().is_empty());
+        }
+    }
 
     fn texel(bitmap: &Bitmap, x: u32, y: u32) -> [u8; 4] {
         bitmap.clone().pixels_mut().unwrap().get_pixel(x, y).0

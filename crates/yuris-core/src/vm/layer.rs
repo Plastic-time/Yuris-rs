@@ -40,6 +40,7 @@ impl<'a> VisualOperand<'a> {
                 VisualResult::Unchanged => None,
                 VisualResult::Integer(value) => Some(Value::Integer(value)),
                 VisualResult::Text(bytes) => Some(Value::String(Bytes::Owned(bytes.into()))),
+                VisualResult::DialogInput { .. } => None,
             },
         }
     }
@@ -79,7 +80,7 @@ pub(super) fn visual<'a>(
             .map_or(b"".as_slice(), |definition| definition.name);
         // LET is written by the VM. An operand with no expression can still
         // be reported by the renderer, together with its keyword and site.
-        let value = if name == b"LET" {
+        let value = if matches!(name, b"LET" | b"LETSTR") {
             None
         } else if let Ok(bytes) = destination_bytes(input.script, arg) {
             Some(program.evaluate(state, input.id, bytes)?)

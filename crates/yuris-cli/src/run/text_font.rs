@@ -61,6 +61,18 @@ pub(super) struct FontState {
     pub resolved_faces: BTreeSet<(String, String, &'static str)>,
 }
 
+/// The WORD stream keeps these fields beside each character.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) struct BuiltinGlyphStyle {
+    pub size: (i16, i16),
+    pub color: i32,
+    pub color2: i32,
+    pub grade: i8,
+    pub rotation: i8,
+    pub bold: i8,
+    pub draw_mode: i8,
+}
+
 #[derive(Clone)]
 struct Bank {
     index: Option<usize>,
@@ -133,6 +145,87 @@ impl FontState {
         self.version = version;
         self.base_color2 = -1;
         self.banks = std::array::from_fn(|_| Bank::new(version));
+    }
+
+    pub(super) fn builtin_style(&self) -> BuiltinGlyphStyle {
+        let bank = &self.banks[0];
+        BuiltinGlyphStyle {
+            size: (bank.size.0 as i16, bank.size.1 as i16),
+            color: bank.color,
+            color2: self.base_color2,
+            grade: bank.grade,
+            rotation: bank.rotation,
+            bold: bank.bold as i8,
+            draw_mode: bank.draw_mode,
+        }
+    }
+
+    /// Native text uses the selected face and current AA/draw mode, but
+    /// restores the character's saved size and colours before drawing it.
+    pub(super) fn builtin_glyph(
+        &mut self,
+        bitmap: &mut Bitmap,
+        text: &[u8],
+        position: (i64, i64),
+        saved: BuiltinGlyphStyle,
+    ) -> io::Result<i64> {
+        let previous = self.banks[0].clone();
+        let bank = &mut self.banks[0];
+        bank.size = (i32::from(saved.size.0), i32::from(saved.size.1));
+        bank.color = saved.color;
+        bank.color2 = saved.color2;
+        bank.grade = saved.grade;
+        bank.rotation = saved.rotation;
+        if matches!(self.version, 481 | 555) {
+            bank.bold = i32::from(saved.bold);
+        }
+        if matches!(self.version, 290 | 500) {
+            bank.draw_mode = saved.draw_mode;
+        }
+        bank.resolved = None;
+        let result = self.paint_builtin(bitmap, text, position);
+        self.banks[0] = previous;
+        result
+    }
+
+    fn paint_builtin(
+        &mut self,
+        bitmap: &mut Bitmap,
+        text: &[u8],
+        position: (i64, i64),
+    ) -> io::Result<i64> {
+        let version = self.raster_version(false);
+        let (face, pitch) = self.face(version, 0)?;
+        let style = self.banks[0].style(face);
+        #[cfg(windows)]
+        {
+            let paint = || yuris_host::GlyphPaint {
+                style: &style,
+                version,
+                set: 0,
+                pitch,
+            };
+            let (width, _) = self.fonts.measure_first(text, paint())?;
+            let canvas = bitmap.size();
+            let within = position.0 >= 0
+                && position.1 >= 0
+                && position.0 <= canvas.0 - style.width
+                && position.1 <= canvas.1 - style.height;
+            self.fonts.draw_glyphs(bitmap, text, position, paint())?;
+            Ok(if self.version == 247 && !within {
+                0
+            } else {
+                width
+            })
+        }
+        #[cfg(not(windows))]
+        {
+            let _ = (bitmap, text, position, pitch, style);
+            Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "native text-window glyph metrics require Windows GDI",
+            ))
+        }
     }
 
     fn properties(&self) -> &'static [&'static [u8]] {
@@ -586,6 +679,56 @@ mod tests {
             assert_eq!(size(Some(b""), 0), size(Some(b"A"), 0));
             assert_eq!(size(Some(b""), 1), (4, 4));
             assert_eq!(size(None, 0), (0, 0));
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn builtin_glyph_restores_saved_character_size_without_changing_the_font_bank() {
+        for version in [247, 290, 481, 500] {
+            let mut fonts = FontState::new(BTreeMap::new());
+            fonts.script_version(version);
+            fonts.banks[0].request = Some(b"MS Gothic".to_vec());
+            fonts.banks[0].aa = 0;
+            fonts.banks[0].size = (31, 29);
+            fonts.banks[0].color = 0x13579b;
+            let current = fonts.builtin_style();
+            let saved = BuiltinGlyphStyle {
+                size: (17, 23),
+                color: 0xe18b35,
+                color2: -1,
+                grade: 1,
+                rotation: 0,
+                bold: 0,
+                draw_mode: 0,
+            };
+            let mut bitmap = Bitmap::solid(61, 47, [0, 0, 0, 255]).unwrap();
+            // Fixed-pitch ASCII advances by trunc(17/2), even though the
+            // current FONT width is 31. The glyph must also be visible.
+            assert_eq!(
+                fonts
+                    .builtin_glyph(&mut bitmap, b"M", (7, 5), saved)
+                    .unwrap(),
+                8,
+                "{version}"
+            );
+            let mut clipped = Bitmap::solid(13, 47, [0, 0, 0, 255]).unwrap();
+            assert_eq!(
+                fonts
+                    .builtin_glyph(&mut clipped, b"M", (7, 5), saved)
+                    .unwrap(),
+                if version == 247 { 0 } else { 8 },
+                "{version}"
+            );
+            assert_eq!(fonts.builtin_style(), current);
+            assert!(
+                bitmap
+                    .pixels_mut()
+                    .unwrap()
+                    .pixels()
+                    .any(|pixel| pixel.0[..3] == [0xe1, 0x8b, 0x35]),
+                "{version}"
+            );
         }
     }
 
