@@ -475,3 +475,9 @@ loader rejects non-PCM WAV; the other four inspected versions can use ACM.
 decodes wider PCM and IEEE-float WAV. The CLI has not matched the native
 version-specific load and CODEC rules for these supplemental formats.
 Its native WAV compatibility claim is limited to the sampled PCM formats.
+
+**Observed (247 `0x40e964`, 555 `0x41d758`).** The WAV reader takes the
+first format and data chunks inside the RIFF length and stops there. It
+does not compare that length with the file or read the byte rate.
+**Host policy.** Chunks before that point must fit in the file, the block
+alignment must match, and data ending inside a frame loses that frame.

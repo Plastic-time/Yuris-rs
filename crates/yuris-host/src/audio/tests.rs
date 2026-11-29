@@ -61,8 +61,52 @@ fn pcm_wav_unsigned_eight_bit_and_signed_twenty_four_bit() {
 }
 
 #[test]
-fn wav_rejects_partial_frames_truncated_chunks_and_zero_channels() {
-    assert!(decode_audio(&wav(1, 2, 16, &[1, 2, 3])).is_err());
+fn wav_reading_stops_once_the_format_and_data_are_found() {
+    let samples = |bytes: &[u8]| {
+        let pcm = decode_audio(bytes).unwrap().streams.remove(0);
+        assert_eq!(probe_audio(bytes).unwrap()[0].frames, pcm.frames());
+        pcm.samples
+    };
+    let original = wav(1, 1, 16, &[0x35, 0x12]);
+    let mut size = original.clone();
+    size[4..8].copy_from_slice(&u32::MAX.to_le_bytes());
+    let mut rate = original.clone();
+    rate[28..32].fill(0);
+    let mut lists = vec![size, rate];
+    let second = wav(1, 1, 16, &[0x77, 0x77]);
+    for tail in [
+        &b"LI"[..],
+        b"LIST\xff\xff\xff\xffx",
+        &second[12..36],
+        &second[36..],
+    ] {
+        let mut bytes = original.clone();
+        bytes.extend_from_slice(tail);
+        let size = bytes.len() as u32 - 8;
+        bytes[4..8].copy_from_slice(&size.to_le_bytes());
+        lists.push(bytes);
+    }
+    for bytes in &lists {
+        assert_eq!(samples(bytes), [0x1235]);
+    }
+    // Only the first format and data chunks count, in either order, and data
+    // ending inside a frame plays its whole frames.
+    let mut swapped = original[..12].to_vec();
+    swapped.extend_from_slice(&original[36..]);
+    swapped.extend_from_slice(&second[36..]);
+    swapped.extend_from_slice(&original[12..36]);
+    let size = swapped.len() as u32 - 8;
+    swapped[4..8].copy_from_slice(&size.to_le_bytes());
+    assert_eq!(samples(&swapped), [0x1235]);
+    assert_eq!(samples(&wav(1, 2, 16, &[1, 0, 2, 0, 3])), [1, 2]);
+    // Chunks past the RIFF length are not part of the file.
+    let mut outside = original.clone();
+    outside[4..8].copy_from_slice(&28u32.to_le_bytes());
+    assert!(decode_audio(&outside).is_err());
+}
+
+#[test]
+fn wav_rejects_truncated_chunks_and_zero_channels() {
     let mut bytes = wav(1, 1, 16, &[0x35, 0x12]);
     bytes.pop();
     assert!(decode_audio(&bytes).is_err());
@@ -78,19 +122,18 @@ fn wav_metadata_chunks_and_padding_are_validated() {
         bytes[offset] = value;
         assert!(decode_audio(&bytes).is_err(), "offset {offset}");
     }
-    for offset in [24, 28] {
-        let mut bytes = original.clone();
-        bytes[offset..offset + 4].fill(0);
-        assert!(decode_audio(&bytes).is_err(), "offset {offset}");
-    }
     let mut invalid_size = original.clone();
     invalid_size[4..8].copy_from_slice(&3u32.to_le_bytes());
     assert!(decode_audio(&invalid_size).is_err());
+    // An odd data chunk at the end of the file may lack its padding.
     let mut padded = wav(1, 1, 8, &[131]);
     padded.pop();
     let size = padded.len() as u32 - 8;
     padded[4..8].copy_from_slice(&size.to_le_bytes());
-    assert!(decode_audio(&padded).is_err());
+    assert_eq!(
+        decode_audio(&padded).unwrap().streams[0].samples,
+        [(131 - 128) << 8]
+    );
 }
 
 #[test]

@@ -12,35 +12,29 @@ fn parse(bytes: &[u8]) -> Result<Wave<'_>, String> {
     if bytes.get(..4) != Some(b"RIFF") || bytes.get(8..12) != Some(b"WAVE") {
         return Err("invalid RIFF WAVE header".into());
     }
+    // As in 555 `0x41d758`: look for the first format and data chunks inside
+    // the RIFF length and stop there. The byte rate is not read.
     let end = usize::try_from(u32le(bytes, 4)?)
         .map_err(|_| "WAV size overflow")?
-        .checked_add(8)
-        .ok_or("WAV size overflow")?;
-    if end < 12 || end > bytes.len() {
-        return Err("truncated RIFF WAVE file".into());
-    }
+        .saturating_add(8)
+        .min(bytes.len());
     let mut position = 12usize;
     let mut format = None;
     let mut data = None;
-    while position < end {
+    while position < end && (format.is_none() || data.is_none()) {
         let header = bytes
             .get(position..position.saturating_add(8))
             .ok_or("truncated WAV chunk")?;
         let size = usize::try_from(u32le(header, 4)?).map_err(|_| "WAV chunk overflow")?;
         let start = position + 8;
         let next = start.checked_add(size).ok_or("WAV chunk overflow")?;
-        if next > end {
-            return Err("WAV chunk exceeds RIFF data".into());
-        }
+        let body = bytes.get(start..next).ok_or("WAV chunk exceeds the file")?;
         match &header[..4] {
-            b"fmt " if format.is_none() => format = Some(&bytes[start..next]),
-            b"data" if data.is_none() => data = Some(&bytes[start..next]),
+            b"fmt " if format.is_none() => format = Some(body),
+            b"data" if data.is_none() => data = Some(body),
             _ => {}
         }
         position = next.checked_add(size & 1).ok_or("WAV padding overflow")?;
-        if position > end {
-            return Err("missing WAV chunk padding".into());
-        }
     }
     let fmt = format.ok_or("WAV has no format chunk")?;
     if fmt.len() < 16 {
@@ -73,15 +67,11 @@ fn parse(bytes: &[u8]) -> Result<Wave<'_>, String> {
         ));
     }
     let expected = u32::from(channels) * u32::from(bits / 8);
-    if u32::from(block) != expected
-        || u32le(fmt, 8)? != rate.checked_mul(expected).ok_or("WAV byte rate overflow")?
-    {
-        return Err("inconsistent WAV block alignment or byte rate".into());
+    if u32::from(block) != expected {
+        return Err("inconsistent WAV block alignment".into());
     }
     let data = data.ok_or("WAV has no data chunk")?;
-    if data.len() % usize::from(block) != 0 {
-        return Err("WAV data ends inside a sample frame".into());
-    }
+    let data = &data[..data.len() - data.len() % usize::from(block)];
     Ok(Wave {
         format: encoding,
         channels,
