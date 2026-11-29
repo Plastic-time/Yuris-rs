@@ -260,7 +260,8 @@ pub enum SoundAsset {
     Missing,
     Loaded(SoundFile),
     /// Type 0 is an unsupported resource kind and always fails. Types 1/2
-    /// identify failures in a known codec, which 555 can recover from.
+    /// indicate a known codec's metadata load failed. In 555, execution
+    /// continues with an occupied source until the node is removed.
     Invalid {
         name: Vec<u8>,
         file_type: i8,

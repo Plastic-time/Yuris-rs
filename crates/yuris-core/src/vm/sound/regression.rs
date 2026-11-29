@@ -465,6 +465,7 @@ struct Recording {
     disabled: bool,
     assets: usize,
     instructions: usize,
+    prepare_results: VecDeque<bool>,
 }
 
 impl Host for Recording {
@@ -527,6 +528,9 @@ impl Host for Recording {
     }
     fn sound_prepare(&mut self, name: &[u8]) -> io::Result<bool> {
         self.prepared += 1;
+        if let Some(prepared) = self.prepare_results.pop_front() {
+            return Ok(prepared);
+        }
         Ok(!matches!(
             name,
             b"audio/late-bad.wav" | b"audio/broken.ogg" | b"audio/broken.wav"
@@ -1168,6 +1172,139 @@ fn unsupported_sound_resource_kinds_are_fatal_even_when_codec_errors_are_recover
             assert_eq!((host.assets, host.prepared), (1, 0));
         }
     }
+}
+
+#[test]
+fn failed_sound_source_blocks_file_and_play_until_node_removal() {
+    fn inspect(fixture: &mut Fixture) {
+        for field in [
+            b"FILE".as_slice(),
+            b"FILETYPE",
+            b"EXIST",
+            b"PLAY",
+            b"TOTALTIME",
+            b"END",
+            b"TIME",
+            b"CHANNEL",
+            b"BIT",
+            b"SAMPLING",
+            b"CODEC",
+        ] {
+            fixture.query(b"voice", field);
+        }
+    }
+    fn failed(expected: &mut Vec<Vec<u8>>, filename: &[u8], kind: i64) {
+        expected.push(filename.to_vec());
+        expected.extend(lines(&[kind, 1, 0, 0, 0, 0, 0, 0, 0, 0]));
+    }
+    for (bad, filename, kind) in [
+        (b"broken".as_slice(), b"audio/broken.ogg".as_slice(), 1),
+        (b"broken-wav".as_slice(), b"audio/broken.wav".as_slice(), 2),
+    ] {
+        let mut fixture = Fixture::new(555);
+        let mut expected = Vec::<Vec<u8>>::new();
+        fixture.file(b"voice", bad);
+        inspect(&mut fixture);
+        failed(&mut expected, filename, kind);
+
+        fixture.file(b"voice", b"missing");
+        inspect(&mut fixture);
+        failed(&mut expected, filename, kind);
+
+        // A found replacement updates its filename/type, but the old source
+        // allocation makes the native loader return -1010 before metadata.
+        fixture.file(b"voice", b"tone44k");
+        inspect(&mut fixture);
+        failed(&mut expected, b"audio/tone44k.wav", 2);
+        fixture.sound(b"voice", &[(b"PLAY", 1)]);
+        inspect(&mut fixture);
+        failed(&mut expected, b"audio/tone44k.wav", 2);
+        fixture.file(b"voice", b"broken");
+        inspect(&mut fixture);
+        failed(&mut expected, b"audio/broken.ogg", 1);
+
+        fixture.command(1, &[(b"ID", string(b"voice"), 3)]);
+        fixture.file(b"voice", b"tone44k");
+        fixture.sound(b"voice", &[(b"PLAY", 1)]);
+        inspect(&mut fixture);
+        expected.push(b"audio/tone44k.wav".to_vec());
+        expected.extend(lines(&[2, 1, 1, 1000, 1000, 0, 2, 16, 44100, 0]));
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        assert_eq!(host.lines, expected, "{kind}");
+        assert_eq!((host.assets, host.prepared), (5, 1));
+
+        let mut fixture = Fixture::new(555);
+        fixture.file(b"voice", bad);
+        fixture.file(b"voice", b"unsupported");
+        let mut host = Recording::default();
+        assert!(matches!(
+            fixture.run(&mut host).unwrap_err().fault,
+            crate::vm::Fault::Invalid(_)
+        ));
+        assert_eq!((host.assets, host.prepared), (2, 0));
+    }
+}
+
+#[test]
+fn failed_sound_source_does_not_include_ready_buffer_prepare_errors() {
+    let mut fixture = Fixture::new(555);
+    fixture.file(b"voice", b"late-bad");
+    for _ in 0..2 {
+        fixture.sound(b"voice", &[(b"PLAY", 1)]);
+        fixture.query(b"voice", b"PLAY");
+        fixture.query(b"voice", b"END");
+    }
+    fixture.file(b"voice", b"tone44k");
+    fixture.sound(b"voice", &[(b"PLAY", 1)]);
+    fixture.query(b"voice", b"PLAY");
+    fixture.query(b"voice", b"TOTALTIME");
+    let mut host = Recording::default();
+    assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+    assert_eq!(host.lines, lines(&[0, 500, 0, 500, 1, 1000]));
+    assert_eq!((host.assets, host.prepared), (2, 3));
+}
+
+#[test]
+fn failed_sound_source_includes_late_prepare_error_only_after_state_zero_reload() {
+    let mut fixture = Fixture::new(555);
+    fixture.file(b"voice", b"tone");
+    fixture.sound(
+        b"voice",
+        &[(b"START", 17), (b"END", 341), (b"LOOP", 1), (b"PLAY", 1)],
+    );
+    fixture.wait(20);
+    fixture.sound(b"voice", &[(b"PLAY", 0)]);
+    fixture.wait(40);
+    fixture.sound(b"voice", &[(b"PLAY", 1)]);
+    for field in [b"PLAY".as_slice(), b"END", b"TOTALTIME"] {
+        fixture.query(b"voice", field);
+    }
+    fixture.file(b"voice", b"tone44k");
+    for field in [b"END".as_slice(), b"TOTALTIME", b"SAMPLING"] {
+        fixture.query(b"voice", field);
+    }
+    fixture.sound(b"voice", &[(b"PLAY", 1)]);
+    fixture.query(b"voice", b"PLAY");
+    fixture.query(b"voice", b"END");
+    fixture.command(1, &[(b"ID", string(b"voice"), 3)]);
+    fixture.file(b"voice", b"tone44k");
+    fixture.sound(b"voice", &[(b"PLAY", 1)]);
+    for field in [b"PLAY".as_slice(), b"END", b"TOTALTIME", b"SAMPLING"] {
+        fixture.query(b"voice", field);
+    }
+    let mut host = Recording {
+        prepare_results: [true, false, true].into(),
+        ..Recording::default()
+    };
+    assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+    // The state-0 reload installs valid 500 ms metadata before its late error.
+    // A later FILE clears END but the occupied source blocks new metadata.
+    assert_eq!(
+        host.lines,
+        lines(&[0, 500, 500, 0, 500, 1000, 0, 0, 1, 1000, 1000, 44100])
+    );
+    assert_eq!((host.assets, host.prepared), (3, 3));
 }
 
 #[test]

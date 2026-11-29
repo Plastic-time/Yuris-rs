@@ -273,6 +273,20 @@ An existing resource whose archive kind is neither WAV nor Vorbis is a
 command error in every version, including 555. It does not enter 555's
 codec-failure recovery path.
 
+**Observed (555).** A failed metadata load leaves its source allocation in
+state 0. Another FILE can change the name/type and reset the control fields,
+but the occupied-source guard rejects the load before replacing the old
+duration or format. PLAY also stops at that guard. SOUNDEND and a new node
+allow a fresh load. The VM records this state without retaining invalid PCM
+or reproducing the native allocation leak.
+
+A late buffer-prepare failure after a successful FILE leaves state 1 ready.
+PLAY can retry; a later FILE can release that source and replace it. A late
+failure during a state-0 reload instead leaves state 0 with an occupied
+source. Its metadata may already have been refreshed, including END.
+Subsequent FILE requests reset END to zero but cannot replace the metadata.
+Host I/O errors remain separate VM faults.
+
 **Observed.** Ordinary LET rejects writes to `@4`, as it does to the
 versioned sound-directory string. The audited numeric/string getter and
 ordinary numeric writer tables expose no additional sound master-volume

@@ -50,6 +50,8 @@ struct Node {
     pause_tick: u32,
     buffer: bool,
     prepared: bool,
+    // A failed state-0 load retains the native source allocation.
+    source_failed: bool,
     position: i64,
     frame_fraction: i64,
     position_tick: i64,
@@ -97,6 +99,7 @@ impl Node {
             pause_tick: 0,
             buffer: false,
             prepared: false,
+            source_failed: false,
             position: 0,
             frame_fraction: 0,
             position_tick: 0,
@@ -137,6 +140,7 @@ impl Node {
     fn cleanup(&mut self) {
         self.buffer = false;
         self.prepared = false;
+        self.source_failed = false;
         self.start = 0;
         self.restart = 0;
         self.pcm.clear();
@@ -608,6 +612,9 @@ impl Runtime {
                         if node.file.name.is_empty() {
                             return Ok(());
                         }
+                        if node.source_failed {
+                            return Ok(());
+                        }
                         if node.state == 0 {
                             node.start = 0;
                             node.position = 0;
@@ -617,6 +624,7 @@ impl Runtime {
                             && !host.sound_prepare(&node.file.name).map_err(Fault::Host)?
                         {
                             if self.version == 555 {
+                                node.source_failed = node.state == 0;
                                 return Ok(());
                             }
                             return Err(Fault::Invalid("sound decoding"));
@@ -766,6 +774,13 @@ impl Runtime {
             node.pan = 256;
             node.pitch = 256;
             node.internal = false;
+            let asset = match asset {
+                SoundAsset::Loaded(file) if node.source_failed => SoundAsset::Invalid {
+                    name: file.name,
+                    file_type: file.file_type,
+                },
+                asset => asset,
+            };
             match asset {
                 SoundAsset::Loaded(file) => {
                     node.end = file.total_ms as i32;
@@ -776,6 +791,9 @@ impl Runtime {
                     node.file.name = name;
                     node.file.file_type = file_type;
                     node.state = 0;
+                    if file_type != 0 {
+                        node.source_failed = true;
+                    }
                     if file_type == 0 || self.version != 555 {
                         return Err(Fault::Invalid("sound decoding"));
                     }
