@@ -469,7 +469,7 @@ pub(super) struct Recording {
     assets: usize,
     samples: usize,
     instructions: usize,
-    prepare_results: VecDeque<bool>,
+    pub(super) prepare_results: VecDeque<bool>,
 }
 
 impl Host for Recording {

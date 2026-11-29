@@ -556,6 +556,13 @@ impl Runtime {
         Ok(())
     }
 
+    /// The place of an object in its group's list. 290 adds a new object in
+    /// front of its siblings.
+    fn rank(&self, id: &[u8]) -> Option<i64> {
+        let rank = self.order.iter().position(|other| other == id)? as i64;
+        Some(if self.version == 290 { -rank } else { rank })
+    }
+
     /// The active objects that the recursive worker does not reach. It returns
     /// from a group at a playing sound whose buffer was released, for example
     /// by an ancestor's pause.
@@ -565,24 +572,14 @@ impl Runtime {
         if !self.active.iter().any(|id| released(&id)) {
             return Ok(skipped);
         }
-        let rank = |id: &[u8]| {
-            let rank = self.order.iter().position(|other| other == id);
-            // 290 adds a new object in front of its siblings.
-            rank.map(|rank| {
-                if self.version == 290 {
-                    -(rank as i64)
-                } else {
-                    rank as i64
-                }
-            })
-        };
         for id in &self.active {
             let unreached = self.active.iter().filter(released).any(|stop| {
                 let parent = names::parents(stop).last().unwrap_or_default();
                 let sibling = names::parents(id)
                     .chain([id.as_slice()])
                     .find(|name| name.len() > parent.len());
-                id.starts_with(parent) && sibling.is_some_and(|sibling| rank(sibling) > rank(stop))
+                id.starts_with(parent)
+                    && sibling.is_some_and(|sibling| self.rank(sibling) > self.rank(stop))
             });
             if unreached {
                 skipped.try_reserve(1).map_err(Fault::Allocation)?;
@@ -795,6 +792,13 @@ impl Runtime {
                 targets.push(names::bytes(key)?);
             }
         }
+        // A failure ends the recursive visit. 555 ignores it otherwise.
+        targets.sort_by_cached_key(|key| {
+            names::parents(key)
+                .chain([key.as_slice()])
+                .map(|name| self.rank(name))
+                .collect::<Vec<_>>()
+        });
         for key in targets {
             let (enabled, paused) = self.effective_switches(&key);
             let Some(node) = self.nodes.get_mut(&key) else {
@@ -823,7 +827,7 @@ impl Runtime {
                     node.counted_position = 0;
                     node.silence_bytes = 0;
                     node.refill_half = 1;
-                    continue;
+                    return Ok(());
                 }
                 if matches!(self.version, 290 | 500) {
                     node.end = node.file.total_ms as i32;
@@ -835,7 +839,7 @@ impl Runtime {
                     && !host.sound_prepare(&node.file.name).map_err(Fault::Host)?
                 {
                     if self.version == 555 {
-                        continue;
+                        return Ok(());
                     }
                     return Err(Fault::Invalid("sound decoding"));
                 }

@@ -506,3 +506,36 @@ fn a_source_loaded_during_a_pause_blocks_the_resume_in_555() {
         &[0, 0, 1, 0, 0, 220],
     );
 }
+
+#[test]
+fn a_failed_resume_leaves_the_rest_of_the_group_paused_in_555() {
+    for late in [false, true] {
+        let mut fixture = Fixture::new(555);
+        fixture.sound(b"g/", &[]);
+        fixture.file(b"g/x", b"tone44k");
+        fixture.sound(b"g/h/", &[]);
+        fixture.file(b"g/y", b"tone44k");
+        // The tree visits z before y.
+        fixture.file(b"g/h/z", b"tone44k");
+        for id in [b"g/x".as_slice(), b"g/y", b"g/h/z"] {
+            fixture.sound(id, &[(b"PLAY", 1)]);
+        }
+        fixture.wait(100);
+        fixture.sound(b"g/", &[(b"PAUSE", 1)]);
+        let mut host = Recording::default();
+        if late {
+            // The second of the three sources fails to load again.
+            host.prepare_results = [true, true, true, true, false].into();
+        } else {
+            fixture.file(b"g/h/z", b"tone44k");
+            fixture.sound(b"g/h/z", &[(b"PLAY", 1)]);
+        }
+        fixture.sound(b"g/", &[(b"PAUSE", 0)]);
+        fixture.wait(40);
+        fixture.query(b"g/x", b"TIME");
+        fixture.query(b"g/y", b"PLAY");
+        fixture.query(b"g/y", b"TIME");
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        assert_eq!(host.lines, lines(&[140, 1, 100]), "{late}");
+    }
+}
