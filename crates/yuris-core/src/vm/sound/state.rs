@@ -792,7 +792,7 @@ impl Runtime {
                     node.file.name = name;
                     node.file.file_type = file_type;
                     node.state = 0;
-                    if self.version != 555 {
+                    if file_type == 0 || self.version != 555 {
                         return Err(Fault::Invalid("sound decoding"));
                     }
                 }

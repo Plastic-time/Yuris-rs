@@ -694,6 +694,17 @@ mod tests {
             modern.asset(&mut assets, b"missing").unwrap(),
             SoundAsset::Missing
         );
+        let packed = Scratch::new();
+        packed.pack_kind("voice.ypf", &[(b"tone.wav", &pcm)], 3);
+        let mut assets = Assets::new(&packed.0).unwrap();
+        let mut modern = host(555, [1, 2, 0, 0], true);
+        assert_eq!(
+            modern.asset(&mut assets, b"tone.wav").unwrap(),
+            SoundAsset::Invalid {
+                name: b"tone.wav".to_vec(),
+                file_type: 0,
+            }
+        );
     }
 
     #[test]

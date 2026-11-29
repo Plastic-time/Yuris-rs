@@ -254,12 +254,17 @@ pub struct SoundFile {
     pub total_ms: i64,
 }
 
-/// A found but undecodable file differs from a missing filename.
+/// A found resource that cannot be used differs from a missing filename.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SoundAsset {
     Missing,
     Loaded(SoundFile),
-    Invalid { name: Vec<u8>, file_type: i8 },
+    /// Type 0 is an unsupported resource kind and always fails. Types 1/2
+    /// identify failures in a known codec, which 555 can recover from.
+    Invalid {
+        name: Vec<u8>,
+        file_type: i8,
+    },
 }
 
 /// The logical counter and physical source can differ across a loop or padding.

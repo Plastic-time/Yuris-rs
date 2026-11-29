@@ -513,12 +513,23 @@ impl Host for Recording {
                 name: b"audio/broken.ogg".to_vec(),
                 file_type: 1,
             },
+            b"broken-wav" => SoundAsset::Invalid {
+                name: b"audio/broken.wav".to_vec(),
+                file_type: 2,
+            },
+            b"unsupported" => SoundAsset::Invalid {
+                name: b"audio/unsupported.bin".to_vec(),
+                file_type: 0,
+            },
             _ => SoundAsset::Missing,
         })
     }
     fn sound_prepare(&mut self, name: &[u8]) -> io::Result<bool> {
         self.prepared += 1;
-        Ok(!matches!(name, b"audio/late-bad.wav" | b"audio/broken.ogg"))
+        Ok(!matches!(
+            name,
+            b"audio/late-bad.wav" | b"audio/broken.ogg" | b"audio/broken.wav"
+        ))
     }
     fn sound_sample(&mut self, name: &[u8], frame: u64, channel: u16) -> io::Result<Option<i16>> {
         Ok((frame < 500).then(|| {
@@ -1118,6 +1129,37 @@ fn missing_and_invalid_files_follow_different_paths_and_late_failure_keeps_ready
                 late.run(&mut host).unwrap_err().fault,
                 crate::vm::Fault::Invalid("sound decoding")
             ));
+        }
+    }
+}
+
+#[test]
+fn unsupported_sound_resource_kinds_are_fatal_even_when_codec_errors_are_recoverable() {
+    for version in [247, 290, 481, 500, 555] {
+        for (file, kind) in [
+            (b"unsupported".as_slice(), 0),
+            (b"broken", 1),
+            (b"broken-wav", 2),
+        ] {
+            let mut fixture = Fixture::new(version);
+            fixture.file(b"voice", file);
+            for field in [b"FILETYPE".as_slice(), b"EXIST", b"PLAY"] {
+                fixture.query(b"voice", field);
+            }
+            let mut host = Recording::default();
+            if version == 555 && kind != 0 {
+                assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+                assert_eq!(host.lines, lines(&[kind, 1, 0]));
+            } else {
+                assert!(
+                    matches!(
+                        fixture.run(&mut host).unwrap_err().fault,
+                        crate::vm::Fault::Invalid(_)
+                    ),
+                    "{version}/{kind}"
+                );
+            }
+            assert_eq!((host.assets, host.prepared), (1, 0));
         }
     }
 }

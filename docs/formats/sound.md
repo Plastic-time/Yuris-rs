@@ -264,6 +264,9 @@ an earlier exact name; duplicate names in ordinary packs still fail.
 A failed lookup is distinct from a failed decoder. Legacy worker decode
 failures display a diagnostic and request termination. 555 ignores the
 queued load failure and can retain FILETYPE with playback state zero.
+An existing resource whose archive kind is neither WAV nor Vorbis is a
+command error in every version, including 555. It does not enter 555's
+codec-failure recovery path.
 
 **Observed.** Ordinary LET rejects writes to `@4`, as it does to the
 versioned sound-directory string. The audited numeric/string getter and
