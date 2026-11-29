@@ -3,6 +3,7 @@
 mod bitmap;
 mod blur;
 mod composite;
+mod effects;
 mod fixed_resize;
 mod font;
 mod scene;
@@ -14,6 +15,7 @@ pub use bitmap::{
 };
 pub use blur::Blur5;
 pub use composite::{Blend, Rect, blit};
+pub use effects::PixelEffect;
 pub use fixed_resize::{ResizeAxes, ResizePass};
 pub use font::{FontCharset, FontEntry, Fonts, GlyphPaint, TextStyle, TextVersion};
 pub use scene::{Bitmap, Layer, Scene, Stacking};
