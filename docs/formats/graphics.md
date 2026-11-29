@@ -404,6 +404,9 @@ use placement offsets. `TEXT` reads its pen position again before drawing.
 source returns success in Four-leaf (`0x417c3a–0x417c49`), Erewhon
 (`0x42bddf–0x42bdf1`) and Drapri (`0x42619b–0x4261ad`). Erewhon's
 `RESIZE` at `0x43c399` rejects a zero or negative output extent.
+Its padding is RGBA `[128, 128, 128, 0]`. Eroge
+(`0x4283de–0x4283f6`) and euphoria (`0x430406–0x430422`) use the
+same padding and copy the source's alpha flag to the destination.
 Adjacent reversed endpoints give a zero extent for COPY2 and REVERSE.
 A single negative extent can send REVERSE to the fatal allocation branch
 (`0x42d728`, `0x430e06–0x430e6f`). Two negative extents can end up with

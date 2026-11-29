@@ -825,8 +825,12 @@ impl Graphics {
                     self.stub(site, "CGACT empty resize area");
                     return Ok(());
                 }
-                bitmap = if matches!(self.version, 481 | 555) {
-                    bitmap.on_canvas(area, [128, 128, 128, 0])?
+                bitmap = if matches!(self.version, 290 | 481 | 500 | 555) {
+                    let mut resized = bitmap.on_canvas(area, [128, 128, 128, 0])?;
+                    if matches!(self.version, 290 | 500) {
+                        resized.set_alpha(bitmap.has_alpha());
+                    }
+                    resized
                 } else {
                     bitmap.cropped(area)?
                 };
@@ -2355,44 +2359,47 @@ mod tests {
 
     #[test]
     fn c2_resize_margins_keep_signed_edges_and_native_padding() {
-        for (version, padding) in [
-            (290, [0; 4]),
-            (481, [128, 128, 128, 0]),
-            (500, [0; 4]),
-            (555, [128, 128, 128, 0]),
-        ] {
-            let mut bench = Bench::new(version);
-            let image = Pixels::from_fn(5, 3, |x, y| {
-                yuris_host::Pixel([(17 + 11 * x + 7 * y) as u8, 61, 91, 231])
-            });
-            bench.layer("src").bitmap = Some(image.into());
-            let [left, top, right, bottom] = if matches!(version, 290 | 500) {
+        let padding = [128, 128, 128, 0];
+        for version in [290, 481, 500, 555] {
+            let keeps_alpha = matches!(version, 290 | 500);
+            let [left, top, right, bottom] = if keeps_alpha {
                 ["LEFT", "TOP", "RIGHT", "BOTTOM"]
             } else {
                 ["X", "Y", "X2", "Y2"]
             };
-            bench
-                .run(
-                    b"CGACT",
-                    &[("ID", "src")],
-                    &[
-                        ("RESIZE", 0),
-                        (left, -2),
-                        (top, 1),
-                        (right, 1),
-                        (bottom, -1),
-                    ],
-                )
-                .unwrap();
-            let bitmap = bench.layer("src").bitmap.as_mut().unwrap();
-            assert!(bitmap.has_alpha());
-            let pixels = bitmap.pixels_mut().unwrap();
-            assert_eq!(pixels.dimensions(), (4, 3), "{version}");
-            assert_eq!(pixels.get_pixel(0, 0).0, padding, "{version}");
-            assert_eq!(pixels.get_pixel(0, 1).0, [39, 61, 91, 231], "{version}");
-            assert_eq!(pixels.get_pixel(2, 2).0, [68, 61, 91, 231], "{version}");
-            assert_eq!(pixels.get_pixel(3, 2).0, padding, "{version}");
-            assert!(bench.stubs().is_empty());
+            for source_alpha in [false, true] {
+                let mut bench = Bench::new(version);
+                let image = Pixels::from_fn(5, 3, |x, y| {
+                    yuris_host::Pixel([(17 + 11 * x + 7 * y) as u8, 61, 91, 231])
+                });
+                bench.layer("src").bitmap = Some(Bitmap::with_native_alpha(image, source_alpha));
+                bench
+                    .run(
+                        b"CGACT",
+                        &[("ID", "src"), ("ID2", "dst")],
+                        &[
+                            ("RESIZE", 0),
+                            (left, -2),
+                            (top, 1),
+                            (right, 1),
+                            (bottom, -1),
+                        ],
+                    )
+                    .unwrap();
+                let bitmap = bench.layer("dst").bitmap.as_mut().unwrap();
+                let alpha = bitmap.has_alpha();
+                let pixels = bitmap.pixels_mut().unwrap();
+                assert_eq!(pixels.dimensions(), (4, 3), "{version}");
+                assert_eq!(
+                    (alpha, pixels.get_pixel(0, 0).0),
+                    (source_alpha || !keeps_alpha, padding),
+                    "{version} {source_alpha}"
+                );
+                assert_eq!(pixels.get_pixel(0, 1).0, [39, 61, 91, 231], "{version}");
+                assert_eq!(pixels.get_pixel(2, 2).0, [68, 61, 91, 231], "{version}");
+                assert_eq!(pixels.get_pixel(3, 2).0, padding, "{version}");
+                assert!(bench.stubs().is_empty());
+            }
         }
     }
 
