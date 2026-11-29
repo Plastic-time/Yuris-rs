@@ -312,6 +312,76 @@ mod tests {
         assert_eq!(target.get_pixel(1, 1).0, [19, 63, 211, 255]);
     }
 
+    #[test]
+    fn reversed_nearest_rows_clear_only_the_invalid_part() {
+        let source = Bitmap::from(crate::Pixels::from_fn(3, 1, |x, _| {
+            Pixel([(x + 1) as u8, 7, 19, 255])
+        }));
+        let axes = ResizeAxes {
+            x: [200, 0, 300],
+            y: [0, 0, 100],
+        };
+        for (version, blank) in [(247, [0, 0, 0, 255]), (290, [0; 4])] {
+            let output = source.resized_nearest(axes, version).unwrap();
+            // The second 16.16 coordinate is a wrapped unsigned value.
+            assert_eq!(output.pixel((0, 0)), Some([3, 7, 19, 255]));
+            assert_eq!(output.pixel((1, 0)), Some(blank));
+            assert_eq!(output.pixel((2, 0)), Some(blank));
+        }
+        // The raw coordinates are -65535, 0 and -1. The last negative
+        // sample advances the clipping start beyond the pixel at index 0.
+        assert!(nearest_samples([-65_535, -65_539, 3], 3).is_empty());
+    }
+
+    #[test]
+    fn four_leaf_size2_keeps_dib_padding_and_the_absent_alpha_plane() {
+        let source = Bitmap::with_native_alpha(
+            crate::Pixels::from_fn(2, 2, |x, y| {
+                Pixel(if (x, y) == (1, 1) {
+                    [90, 130, 170, 18]
+                } else {
+                    [29, 37, 11, 27]
+                })
+            }),
+            false,
+        );
+        let output = source
+            .resized_legacy(
+                ResizeAxes {
+                    x: [100, 300, 300],
+                    y: [100, 100, 100],
+                },
+                247,
+                ResizePass::Scalar,
+            )
+            .unwrap();
+        // Native RGB is BGR with pitch 8. The weight 170 combines the
+        // bottom row's second pixel with two pad bytes and the next row's B.
+        assert_eq!(output.pixel((1, 0)), Some([37, 43, 57, 255]));
+        assert_eq!(output.pixel((2, 0)), Some([0, 0, 0, 255]));
+        assert!(!output.has_alpha());
+    }
+
+    #[test]
+    fn linear_filters_preserve_a_disabled_alpha_flag_with_raw_alpha_bytes() {
+        let source = Bitmap::with_native_alpha(
+            crate::Pixels::from_pixel(2, 2, Pixel([19, 63, 211, 40])),
+            false,
+        );
+        let axes = ResizeAxes {
+            x: [0, 0, 100],
+            y: [0, 0, 100],
+        };
+        let legacy = source
+            .resized_legacy(axes, 290, ResizePass::Scalar)
+            .unwrap();
+        let modern = source.resized_fixed(axes, ResizePass::Scalar).unwrap();
+        for output in [legacy, modern] {
+            assert_eq!(output.pixel((0, 0)), Some([19, 63, 211, 40]));
+            assert!(!output.has_alpha());
+        }
+    }
+
     fn samples(axis: [i32; 3], source: i64, sharpen: bool) -> Vec<(u32, usize, u32)> {
         super::samples(axis, source, sharpen, false)
     }

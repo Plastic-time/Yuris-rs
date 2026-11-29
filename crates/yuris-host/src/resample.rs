@@ -50,7 +50,9 @@ impl Bitmap {
         };
         let mut pixels = retained_surface((width, height), blank, bitmap.bottom_up, retained)?;
         match filter {
-            ResizeFilter::Size3 if version == 247 => box_reduce(&bitmap, &mut pixels, axes, false)?,
+            ResizeFilter::Size3 if version == 247 => {
+                box_reduce(&bitmap, &mut pixels, axes, false, true)?
+            }
             ResizeFilter::Size3 => reconstruct(&bitmap, &mut pixels, axes, 1, 256, cubic_weights),
             ResizeFilter::Size3Alt if version == 247 => {
                 dib_corner_average(&bitmap, &mut pixels, axes)
@@ -133,8 +135,17 @@ impl Bitmap {
             bitmap: self,
             bottom_up: version < 300,
         };
-        let backing = if angle == 0 { Some(self) } else { retained };
-        let mut pixels = retained_surface((width, height), blank, bitmap.bottom_up, backing)?;
+        let dib = version == 247;
+        let backing = match angle {
+            0 => Some(self),
+            180 => None,
+            _ => retained,
+        };
+        let mut pixels = if dib && let Some(backing) = backing {
+            remap_dib(backing, None, (width, height), blank)?
+        } else {
+            retained_surface((width, height), blank, bitmap.bottom_up, backing)?
+        };
         match angle {
             180 => {
                 for y in 0..height {
@@ -144,7 +155,7 @@ impl Bitmap {
                     }
                 }
             }
-            1..=359 => rotate_rows(&bitmap, &mut pixels, angle, rotation, blank),
+            1..=359 => rotate_rows(&bitmap, &mut pixels, angle, rotation, blank, dib),
             _ => {}
         }
         if version == 247 && !alpha {
@@ -153,12 +164,12 @@ impl Bitmap {
             }
         }
         if output_size != (width, height) {
-            pixels = retained_surface(
-                output_size,
-                blank,
-                bitmap.bottom_up,
-                Some(&Self::from(pixels)),
-            )?;
+            let working = Self::with_native_alpha(pixels, alpha);
+            pixels = if dib {
+                remap_dib(&working, retained, output_size, blank)?
+            } else {
+                retained_surface(output_size, blank, bitmap.bottom_up, Some(&working))?
+            };
         }
         Ok(Self::Image {
             pixels: Arc::new(pixels),
@@ -186,6 +197,54 @@ fn retained_surface(
                 let row = source.destination_y(&output, (index / width) as u32);
                 output.put_pixel((index % width) as u32, row, Pixel(color));
             }
+        }
+    }
+    Ok(output)
+}
+
+fn dib_pitch(width: i64) -> i64 {
+    (3 * width + 3) & !3
+}
+
+fn remap_dib(
+    source: &Bitmap,
+    retained: Option<&Bitmap>,
+    (width, height): (i64, i64),
+    blank: [u8; 4],
+) -> io::Result<Pixels> {
+    let source_alpha = source.has_alpha();
+    let retained_alpha = retained.is_some_and(Bitmap::has_alpha);
+    let source = NativeRows {
+        bitmap: source,
+        bottom_up: true,
+    };
+    let retained = retained.map(|bitmap| NativeRows {
+        bitmap,
+        bottom_up: true,
+    });
+    let pitch = dib_pitch(width);
+    let mut output = surface(width, height, blank)?;
+    for (x, y, pixel) in output.enumerate_pixels_mut() {
+        let offset = (height - 1 - i64::from(y)) * pitch + i64::from(x) * 3;
+        for c in 0..4 {
+            if c == 3 && blank[3] == 255 {
+                continue;
+            }
+            let byte = offset + [2, 1, 0, 2][c];
+            let alpha = c == 3;
+            let current = if !alpha || source_alpha {
+                source.dib_byte(byte, alpha)
+            } else {
+                None
+            };
+            pixel[c] = current
+                .or_else(|| {
+                    retained
+                        .as_ref()
+                        .filter(|_| !alpha || retained_alpha)?
+                        .dib_byte(byte, alpha)
+                })
+                .unwrap_or(blank[c]);
         }
     }
     Ok(output)
@@ -228,6 +287,21 @@ impl NativeRows<'_> {
             let pixel = self.linear_pixel(byte.div_euclid(4)).unwrap_or_default();
             pixel[[2, 1, 0, 3][byte.rem_euclid(4) as usize]]
         })
+    }
+
+    fn dib_byte(&self, offset: i64, alpha: bool) -> Option<u8> {
+        let pitch = dib_pitch(self.bitmap.size().0);
+        if pitch == 0 {
+            return None;
+        }
+        let row = offset.div_euclid(pitch);
+        let col = offset.rem_euclid(pitch);
+        let pixel = self.bitmap.pixel((col / 3, self.source_y(row)))?;
+        Some(pixel[if alpha { 3 } else { 2 - (col % 3) as usize }])
+    }
+
+    fn dib_color(&self, offset: i64) -> [u8; 4] {
+        std::array::from_fn(|c| self.dib_byte(offset + [2, 1, 0, 2][c], c == 3).unwrap_or(0))
     }
 
     fn integer_axes(&self, axes: ResizeAxes) -> ([i64; 3], [i64; 3]) {
@@ -311,26 +385,10 @@ fn clear_size5_margins(bitmap: &NativeRows<'_>, output: &mut Pixels, axes: Resiz
 }
 
 fn dib_corner_average(bitmap: &NativeRows<'_>, output: &mut Pixels, axes: ResizeAxes) {
-    let (width, height) = bitmap.bitmap.size();
+    let (width, _) = bitmap.bitmap.size();
     let (x, y) = bitmap.integer_axes(axes);
     let step = width / i64::from(output.width());
-    let pitch = (3 * width + 3) & !3;
-    let read = |offset: i64, channel: usize| {
-        let row = offset.div_euclid(pitch);
-        let col = offset.rem_euclid(pitch);
-        if col >= 3 * width || !(0..height).contains(&row) {
-            return 0;
-        }
-        let pixel = bitmap
-            .bitmap
-            .pixel((col / 3, bitmap.source_y(row)))
-            .unwrap();
-        pixel[if channel == 3 {
-            3
-        } else {
-            2 - (col % 3) as usize
-        }]
-    };
+    let pitch = dib_pitch(width);
     for dy in 0..output.height() {
         let row = y[0] + i64::from(dy) * step;
         let dest_y = bitmap.destination_y(output, dy);
@@ -338,10 +396,9 @@ fn dib_corner_average(bitmap: &NativeRows<'_>, output: &mut Pixels, axes: Resize
             let column = x[0] + i64::from(dx) * step;
             let offset = row * pitch + column * 3;
             let other = offset + pitch + (step - 1) * 3;
+            let [a, b] = [offset, other].map(|offset| bitmap.dib_color(offset));
             let color = std::array::from_fn(|channel| {
-                let byte = if channel == 3 { 2 } else { 2 - channel as i64 };
-                ((u16::from(read(offset + byte, channel)) + u16::from(read(other + byte, channel)))
-                    >> 1) as u8
+                ((u16::from(a[channel]) + u16::from(b[channel])) >> 1) as u8
             });
             output.put_pixel(dx, dest_y, Pixel(color));
         }
@@ -385,6 +442,7 @@ fn box_reduce(
     output: &mut Pixels,
     axes: ResizeAxes,
     sse_half: bool,
+    dib: bool,
 ) -> io::Result<()> {
     let width = bitmap.bitmap.size().0;
     let (x, y) = bitmap.integer_axes(axes);
@@ -395,15 +453,27 @@ fn box_reduce(
             "CGACT box filter cannot enlarge",
         ));
     }
+    let (stride, pixel_size) = if dib {
+        (dib_pitch(width), 3)
+    } else {
+        (width, 1)
+    };
+    let read = |offset| {
+        if dib {
+            bitmap.dib_color(offset)
+        } else {
+            bitmap.linear_pixel(offset).unwrap_or_default()
+        }
+    };
     for dy in 0..output.height() {
         let row = y[0] + i64::from(dy) * step;
         let dy = bitmap.destination_y(output, dy);
         for dx in 0..output.width() {
             let column = x[0] + i64::from(dx) * step;
-            let offset = row * width + column;
+            let offset = row * stride + column * pixel_size;
             if step == 2 && sse_half {
-                let [tl, tr, bl, br] = [offset, offset + 1, offset + width, offset + width + 1]
-                    .map(|index| bitmap.linear_pixel(index).unwrap_or_default());
+                let [tl, tr, bl, br] =
+                    [offset, offset + 1, offset + stride, offset + stride + 1].map(read);
                 let color = std::array::from_fn(|c| {
                     round_avg(round_avg(tl[c], bl[c]), round_avg(tr[c], br[c]))
                 });
@@ -412,9 +482,8 @@ fn box_reduce(
             }
             let mut sums = [0i16; 4];
             for sy in row..row + step {
-                let start = sy * width + column;
-                for index in start..start + step {
-                    let pixel = bitmap.linear_pixel(index).unwrap_or_default();
+                for sx in column..column + step {
+                    let pixel = read(sy * stride + sx * pixel_size);
                     for (sum, c) in sums.iter_mut().zip(pixel) {
                         *sum = sum.wrapping_add(i16::from(c));
                     }
@@ -440,6 +509,7 @@ fn size4(
             output,
             axes,
             ResizePass::for_host() == ResizePass::Worker,
+            false,
         ),
         (290 | 500, 1..=3) => {
             legacy_size4(bitmap, output, axes, mode);
@@ -579,12 +649,28 @@ fn legacy_size4(bitmap: &NativeRows<'_>, output: &mut Pixels, axes: ResizeAxes, 
     };
     let columns = visible_span(x[2], width, |i| coordinate(x, i * taps) >> 8);
     let rows = visible_span(y[2], height, |i| coordinate(y, i * taps) >> 8);
+    let blank = Pixel([0; 4]);
+    if columns.is_empty() || rows.is_empty() {
+        for pixel in output.pixels_mut() {
+            *pixel = blank;
+        }
+        return;
+    }
+    for dy in (0..rows.start).chain(rows.end..y[2]) {
+        let dy = bitmap.destination_y(output, dy as u32);
+        for dx in 0..output.width() {
+            output.put_pixel(dx, dy, blank);
+        }
+    }
     let tail = rows.end - 1;
     let end_x = columns.end - i64::from(mode == 1);
     let end_y = rows.end - if mode == 1 { 2 } else { 0 };
     let sse = ResizePass::for_host() == ResizePass::Worker;
     for dy in rows.start..end_y {
         let dest_y = bitmap.destination_y(output, dy as u32);
+        for dx in (0..columns.start).chain(columns.end..x[2]) {
+            output.put_pixel(dx as u32, dest_y, blank);
+        }
         for dx in columns.start..end_x {
             let get = |sx, sy| bitmap.linear_pixel(sy * width + sx).unwrap_or_default();
             let color = if dy == tail {
@@ -706,6 +792,7 @@ fn rotate_rows(
     angle: i64,
     rotation: Rotation,
     blank: [u8; 4],
+    dib: bool,
 ) {
     let (width, height) = bitmap.bitmap.size();
     let (cx, cy) = (width / 2, height / 2);
@@ -721,6 +808,17 @@ fn rotate_rows(
     };
     let quarter_turn = angle % 90 == 0;
     let second = rotation == Rotation::LinearIndex;
+    let direct = |x, y| {
+        if dib {
+            let pitch = dib_pitch(width);
+            let offset = y * pitch + x * 3;
+            (0..pitch * height)
+                .contains(&offset)
+                .then(|| bitmap.dib_color(offset))
+        } else {
+            bitmap.linear_pixel(y * width + x)
+        }
+    };
     let corners = if angle % 180 < 90 {
         [corner(0, 0), corner(width - 1, height - 1)]
     } else {
@@ -756,11 +854,9 @@ fn rotate_rows(
             let sy = (cy << 16) + (x - cx) * s + (y - cy) * c;
             let read = |x, y| bitmap.bitmap.pixel((x, bitmap.source_y(y)));
             let pixel = match rotation {
-                Rotation::LinearIndex if quarter_turn => {
-                    bitmap.linear_pixel((sy >> 16) * width + (sx >> 16))
-                }
+                Rotation::LinearIndex if quarter_turn => direct(sx >> 16, sy >> 16),
                 // The second routine truncates and addresses the linear buffer directly.
-                Rotation::LinearIndex => bitmap.linear_pixel((sy / 65536) * width + sx / 65536),
+                Rotation::LinearIndex => direct(sx / 65536, sy / 65536),
                 Rotation::Bilinear if !quarter_turn => {
                     rotate_bilinear(sx, sy, c.abs(), s.abs(), read)
                 }
@@ -879,7 +975,7 @@ mod tests {
         };
         let early = source.resampled(axes, ResizeFilter::Size3, 247).unwrap();
         let mut output = Pixels::new(1, 1);
-        box_reduce(&rows, &mut output, axes, true).unwrap();
+        box_reduce(&rows, &mut output, axes, true, false).unwrap();
         // Vertical PAVGB is [1,4] followed by a horizontal PAVGB of 3.
         // The integer box returns 2 and the bottom-up cubic would return 1.
         assert_eq!(output.get_pixel(0, 0).0, [3, 3, 20, 255]);
@@ -1138,6 +1234,20 @@ mod tests {
     }
 
     #[test]
+    fn four_leaf_box_filter_samples_the_dib_padding() {
+        let source = image(3, &[130, 60, 90, 130, 60, 90, 130, 60, 90]);
+        let axes = ResizeAxes {
+            x: [100, 200, 100],
+            y: [0, 200, 100],
+        };
+        // Each 12-byte row contains three BGR pixels and three pad bytes.
+        // The native three-wide box starts at X=1, so each row contributes
+        // red 60, 90 and 0.
+        let output = source.resampled(axes, ResizeFilter::Size3, 247).unwrap();
+        assert_eq!(output.pixel((0, 0)), Some([50, 2, 13, 255]));
+    }
+
+    #[test]
     fn eroge_size5_clears_only_margins_on_reused_pixels() {
         let source = image(4, &[2; 16]);
         let retained = image(
@@ -1185,6 +1295,25 @@ mod tests {
     }
 
     #[test]
+    fn four_leaf_rotation_uses_padded_source_and_retained_target_strides() {
+        let source = image(4, &(1..=12).collect::<Vec<_>>());
+        let target = Bitmap::solid(3, 4, [73, 19, 200, 255]).unwrap();
+        let output = source
+            .rotated_with_backing(2, 0, 247, Some(&target))
+            .unwrap();
+        // Both row pitches are 12 bytes. The worker copies three source
+        // rows, so the top row of the four-row bottom-up target is untouched.
+        assert_eq!(output.size(), (3, 4));
+        assert_eq!(output.pixel((0, 0)), Some([73, 19, 200, 255]));
+        assert_eq!(output.pixel((0, 1)), Some([1, 3, 20, 255]));
+        assert_eq!(output.pixel((2, 3)), Some([11, 3, 20, 255]));
+        let source = image(3, &(1..=12).collect::<Vec<_>>());
+        let output = source.rotated(2, 90, 247).unwrap();
+        // Native X=3, Y=1 starts in the three-byte padding of row 1.
+        assert_eq!(output.pixel((0, 3)), Some([0, 0, 0, 255]));
+    }
+
+    #[test]
     fn drapri_rotation_two_uses_independent_trig_steps_for_bilinear_neighbours() {
         let source = Bitmap::from(Pixels::from_fn(7, 6, |x, y| {
             Pixel([
@@ -1213,5 +1342,245 @@ mod tests {
         // PAVGB rounds the columns to 12 and 15, then rounds 27/2 to 14.
         let output = source.resampled(axes, ResizeFilter::Size4(1), 481).unwrap();
         assert_eq!(output.pixel((0, 0)), Some([14, 3, 20, 255]));
+    }
+
+    #[test]
+    fn cubic_resize_uses_290_bottom_up_rows_and_keeps_the_alpha_flag() {
+        let source = Bitmap::with_native_alpha(
+            Pixels::from_fn(4, 4, |_, y| Pixel([(17 * y) as u8, 23, 101, 80])),
+            false,
+        );
+        let axes = ResizeAxes {
+            x: [0, 300, 100],
+            y: [0, 300, 100],
+        };
+        let early = source.resampled(axes, ResizeFilter::Size3, 290).unwrap();
+        let later = source.resampled(axes, ResizeFilter::Size3, 481).unwrap();
+        // Integer origin in the native row order is the only nonzero tap.
+        assert_eq!(early.pixel((0, 0)), Some([51, 23, 101, 80]));
+        assert_eq!(later.pixel((0, 0)), Some([0, 23, 101, 80]));
+        assert!(!early.has_alpha());
+    }
+
+    #[test]
+    fn cubic_keeps_a_negative_nonzero_weight_sum() {
+        let source = image(4, &[0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 5, 0, 0, 0, 0]);
+        let result = source
+            .resampled(
+                ResizeAxes {
+                    x: [300, 1500, 1600],
+                    y: [300, 900, 1600],
+                },
+                ResizeFilter::Size3,
+                481,
+            )
+            .unwrap();
+        // In-bound taps at (1,1) have weights -7,-32,4,-4,38. The only
+        // nonzero red sample is 5 at weight -7, so (-35)/(-1) gives 35.
+        assert_eq!(result.pixel((1, 1)).unwrap()[0], 35);
+    }
+
+    #[test]
+    fn integer_filter_clips_from_the_last_negative_to_the_first_high_index() {
+        assert_eq!(visible_span(5, 3, |i| 2 - i), 5..5);
+        assert_eq!(visible_span(5, 3, |i| 4 - i), 0..0);
+        let source = image(2, &[1, 2, 3, 4]);
+        let error = source
+            .resampled(
+                ResizeAxes {
+                    x: [0, 100, 300],
+                    y: [0, 100, 300],
+                },
+                ResizeFilter::Size4(4),
+                290,
+            )
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+    }
+
+    #[test]
+    fn drapri_size4_drops_the_start_fraction_and_uses_a_one_pixel_divisor() {
+        let cropped = FixedGrid::new([325, 725, 500], false);
+        let single = FixedGrid::new([0, 150, 100], false);
+        assert_eq!((cropped.base, cropped.q(0, 2, 500)), (3, 0));
+        assert_eq!(single.q(1, 2, 100), 192);
+    }
+
+    #[test]
+    fn old_size4_early_return_preserves_a_named_buffer_for_either_enlarged_axis() {
+        let source = image(4, &(1..=16).collect::<Vec<_>>());
+        let crop_and_enlarge = [0, 100, 300];
+        let reduce = [0, 300, 200];
+        for axes in [
+            ResizeAxes {
+                x: crop_and_enlarge,
+                y: reduce,
+            },
+            ResizeAxes {
+                x: reduce,
+                y: crop_and_enlarge,
+            },
+        ] {
+            let retained = Bitmap::solid(
+                (axes.x[2] / 100).into(),
+                (axes.y[2] / 100).into(),
+                [173, 99, 61, 46],
+            )
+            .unwrap();
+            let output = source
+                .resampled_with_backing(axes, ResizeFilter::Size4(3), 500, Some(&retained))
+                .unwrap();
+            assert_eq!(pixels(&output), pixels(&retained));
+        }
+    }
+
+    #[test]
+    fn euphoria_size4_clears_margins_and_keeps_unwritten_interior_pixels() {
+        let source = image(6, &(1..=36).collect::<Vec<_>>());
+        let axes = ResizeAxes {
+            x: [-100, 400, 300],
+            y: [0, 500, 300],
+        };
+        let sentinel = [137, 19, 211, 59];
+        let retained = Bitmap::solid(3, 3, sentinel).unwrap();
+        let mode1 = source
+            .resampled_with_backing(axes, ResizeFilter::Size4(1), 500, Some(&retained))
+            .unwrap();
+        // Native X span is 1..3. Only row zero runs the mode-1 main loop.
+        assert_eq!(mode1.pixel((0, 0)), Some([0; 4]));
+        assert_eq!(mode1.pixel((2, 0)), Some(sentinel));
+        assert_eq!(mode1.pixel((0, 1)), Some(sentinel));
+        let mode3 = source
+            .resampled_with_backing(axes, ResizeFilter::Size4(3), 500, Some(&retained))
+            .unwrap();
+        assert_eq!(mode3.pixel((0, 2)), Some([0; 4]));
+    }
+
+    #[test]
+    fn euphoria_size4_uses_four_rows_and_a_relative_byte_offset_for_the_tail() {
+        let four_rows = Bitmap::from(Pixels::from_fn(4, 8, |_, y| {
+            Pixel([[2, 9, 50, 201, 25, 70, 78, 142][y as usize], 3, 20, 255])
+        }));
+        let output = four_rows
+            .resampled(
+                ResizeAxes {
+                    x: [0, 300, 200],
+                    y: [0, 700, 200],
+                },
+                ResizeFilter::Size4(2),
+                500,
+            )
+            .unwrap();
+        // Two samples in each of four rows. In each row the red values agree.
+        assert_eq!(output.pixel((0, 0)), Some([65, 3, 20, 255]));
+        let source = Bitmap::from(Pixels::from_fn(4, 5, |x, y| {
+            Pixel([
+                if y == 1 {
+                    [50, 80, 111, 142][x as usize]
+                } else {
+                    100
+                },
+                3,
+                20,
+                255,
+            ])
+        }));
+        let output = source
+            .resampled(
+                ResizeAxes {
+                    x: [0, 300, 200],
+                    y: [100, 400, 200],
+                },
+                ResizeFilter::Size4(3),
+                500,
+            )
+            .unwrap();
+        // The last output row reads two bytes into source row 1's samples.
+        assert_eq!(output.pixel((0, 1)), Some([20, 255, 65, 3]));
+    }
+
+    #[test]
+    fn lanczos_single_source_pixel_and_first_pass_alpha_snap() {
+        let one = Bitmap::solid(1, 1, [101, 7, 177, 255]).unwrap();
+        let enlarged = one
+            .resampled(
+                ResizeAxes {
+                    x: [0, 0, 300],
+                    y: [0, 0, 300],
+                },
+                ResizeFilter::Size5,
+                481,
+            )
+            .unwrap();
+        // Each pass uses weight 3*65536 and normalizes by one more.
+        assert_eq!(enlarged.pixel((0, 0)).unwrap()[0], 99);
+        let source = Bitmap::solid(2, 2, [101, 7, 177, 254]).unwrap();
+        let drapri = source
+            .resampled(
+                ResizeAxes {
+                    x: [0, 100, 200],
+                    y: [0, 100, 200],
+                },
+                ResizeFilter::Size5,
+                555,
+            )
+            .unwrap();
+        // The first pass takes A=254 to 253, which snaps back to 255.
+        assert_eq!(drapri.pixel((0, 0)).unwrap()[3], 255);
+        assert_eq!(weighted(&[(0, -1)], |_| [91; 4], false), [0; 4]);
+    }
+
+    #[test]
+    fn rotation_uses_signed_degrees_and_only_marks_alpha_on_non_half_turns() {
+        let source = image(7, &(1..=42).collect::<Vec<_>>());
+        let wrapped = source.rotated(1, (1i64 << 32) + 90, 481).unwrap();
+        assert_eq!(
+            pixels(&wrapped),
+            pixels(&source.rotated(1, 90, 481).unwrap())
+        );
+        let quarter = source.rotated(1, 90, 247).unwrap();
+        assert_eq!(quarter.pixel((6, 0)), Some([0, 0, 0, 255]));
+        assert!(!quarter.has_alpha());
+        assert!(!source.rotated(1, 180, 481).unwrap().has_alpha());
+        assert!(source.rotated(1, 90, 481).unwrap().has_alpha());
+        assert_eq!(
+            source.rotated(3, 37, 481).err().unwrap().kind(),
+            io::ErrorKind::Unsupported
+        );
+        let kept = Bitmap::solid(7, 6, [7, 90, 53, 41]).unwrap();
+        let negative = source
+            .rotated_with_backing(1, -37, 481, Some(&kept))
+            .unwrap();
+        assert_eq!(pixels(&negative), pixels(&kept));
+    }
+
+    #[test]
+    fn rotation_changes_corner_pairs_and_truncates_mode_two_linear_coordinates() {
+        let source = image(7, &(1..=42).collect::<Vec<_>>());
+        // Both samples lie inside native span X=3..5 at Y=1. The inverse
+        // coordinates are (4,4) at 143 degrees and (1,4) at 217 degrees.
+        assert_eq!(
+            source.rotated(1, 143, 481).unwrap().pixel((3, 1)).unwrap()[0],
+            33
+        );
+        assert_eq!(
+            source.rotated(1, 217, 481).unwrap().pixel((3, 1)).unwrap()[0],
+            30
+        );
+        let landscape = image(6, &(1..=18).collect::<Vec<_>>());
+        // The 270-degree span is [2,4). Its exclusive right endpoint would
+        // read source (2,0).
+        assert_eq!(
+            landscape.rotated(1, 270, 481).unwrap().pixel((4, 0)),
+            Some([0; 4])
+        );
+        let portrait = image(3, &(1..=15).collect::<Vec<_>>());
+        // 73 degrees gives X=-59808 and Y=169392 in 16.16. The worker reads
+        // the first column at row 2. A floor would read the preceding row.
+        assert_eq!(
+            portrait.rotated(2, 73, 481).unwrap().pixel((1, 4)).unwrap()[0],
+            7
+        );
     }
 }

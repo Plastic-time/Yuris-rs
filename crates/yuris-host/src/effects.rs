@@ -101,8 +101,8 @@ fn adjust_rgb(
     let area = Rect::new(
         area.left,
         area.top,
-        (area.right - area.left).max(0),
-        (area.bottom - area.top).max(0),
+        area.right.saturating_sub(area.left).max(0),
+        area.bottom.saturating_sub(area.top).max(0),
     );
     let mut bitmap = source.cropped(area)?;
     for (x, y, pixel) in bitmap.pixels_mut()?.enumerate_pixels_mut() {
@@ -171,8 +171,8 @@ fn gradation_weight(x: i64, start: i64, end: i64) -> u16 {
 }
 
 fn named_gradation(source: &Bitmap, area: Rect, start: i64, end: i64) -> io::Result<Bitmap> {
-    let width = (area.right - area.left).max(0);
-    let height = (area.bottom - area.top).max(0);
+    let width = area.right.saturating_sub(area.left).max(0);
+    let height = area.bottom.saturating_sub(area.top).max(0);
     let mut output = surface(width, height, [0; 4])?;
     let (source_width, _) = source.size();
     // The worker copies and edits rows in source order. The caller attaches
@@ -235,8 +235,8 @@ fn mosaic(pixels: &mut Pixels, size: u32, bottom_up: bool) {
 
 fn native_blur6(source: &Bitmap, area: Rect, radius: i64, alpha: bool) -> io::Result<Bitmap> {
     let (width, height) = source.size();
-    let crop_width = (area.right - area.left).max(0);
-    let crop_height = (area.bottom - area.top).max(0);
+    let crop_width = area.right.saturating_sub(area.left).max(0);
+    let crop_height = area.bottom.saturating_sub(area.top).max(0);
     let mut output = surface(crop_width, crop_height, [0; 4])?;
     if crop_width == 0 || crop_height == 0 {
         return Ok(Bitmap::with_native_alpha(output, alpha));
