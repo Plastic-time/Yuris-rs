@@ -325,7 +325,8 @@ These counters occupy the indexed input table above the keyboard slots.
 
 **Observed and derived (555).** FPS stores a signed 16.16 period. SKIP
 uses its low bit and the native lag gates to defer presentation without
-discarding a dirty frame. DIALOG INPUT opens the ANSI native edit template;
+discarding a dirty frame. DIALOG INPUT opens the native edit template with
+Unicode calls. The text is CP932 on both sides, whatever the system code page;
 INPUT presence selects it even when its value is zero. LET receives 1 and
 LETSTR receives the edit bytes independently. A positive INPUTLIMIT limits
 typing, but does not truncate DEFSTR. The 290 template has different widths.

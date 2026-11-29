@@ -30,7 +30,11 @@ use tests::tracked_flash_window_ex as FlashWindowEx;
 #[cfg(test)]
 use tests::tracked_joy_get_num_devs as joyGetNumDevs;
 #[cfg(test)]
-use tests::tracked_send_message_a as SendMessageA;
+use tests::tracked_send_message as SendMessageW;
+
+const EM_LIMITTEXT: u32 = 0xc5;
+#[cfg(any(test, feature = "testing"))]
+const EM_SETSEL: u32 = 0xb1;
 
 struct Image {
     size: (u32, u32),
@@ -45,11 +49,11 @@ struct ClientBuffer {
 }
 
 struct InputDialog {
-    caption: Vec<u8>,
-    prompt: Vec<u8>,
-    default_text: Vec<u8>,
+    caption: Vec<u16>,
+    prompt: Vec<u16>,
+    default_text: Vec<u16>,
     limit: i32,
-    text: Option<Vec<u8>>,
+    text: Option<String>,
 }
 
 pub struct DragMask {
@@ -173,12 +177,12 @@ unsafe extern "system" fn input_dialog_proc(
             SetWindowLongPtrW(hwnd, GWLP_USERDATA, lparam);
             let state = &mut *(lparam as *mut InputDialog);
             EnableMenuItem(GetSystemMenu(hwnd, 0), SC_CLOSE, MF_DISABLED | MF_GRAYED);
-            SetWindowTextA(hwnd, state.caption.as_ptr());
-            SetDlgItemTextA(hwnd, 1000, state.default_text.as_ptr());
-            SetDlgItemTextA(hwnd, 1001, state.prompt.as_ptr());
+            SetWindowTextW(hwnd, state.caption.as_ptr());
+            SetDlgItemTextW(hwnd, 1000, state.default_text.as_ptr());
+            SetDlgItemTextW(hwnd, 1001, state.prompt.as_ptr());
             let edit = GetDlgItem(hwnd, 1000);
             if state.limit > 0 {
-                SendMessageA(edit, 0xc5, state.limit as usize, 0);
+                SendMessageW(edit, EM_LIMITTEXT, state.limit as usize, 0);
             }
             SetFocus(edit);
             #[cfg(any(test, feature = "testing"))]
@@ -188,9 +192,8 @@ unsafe extern "system" fn input_dialog_proc(
             if let Some(state) = ptr.as_mut() {
                 let mut text = vec![0; 0x1000];
                 let length =
-                    GetWindowTextA(GetDlgItem(hwnd, 1000), text.as_mut_ptr(), text.len() as i32);
-                text.truncate(length as usize);
-                state.text = Some(text);
+                    GetWindowTextW(GetDlgItem(hwnd, 1000), text.as_mut_ptr(), text.len() as i32);
+                state.text = Some(String::from_utf16_lossy(&text[..length as usize]));
                 EndDialog(hwnd, 1);
             }
         }
@@ -909,12 +912,12 @@ impl Window {
     pub fn input_dialog(
         &self,
         version: u32,
-        prompt: &[u8],
-        caption: &[u8],
-        default: &[u8],
+        prompt: &str,
+        caption: &str,
+        default: &str,
         limit: i32,
-    ) -> io::Result<Option<Vec<u8>>> {
-        let terminated = |text: &[u8]| text.iter().copied().chain([0]).collect();
+    ) -> io::Result<Option<String>> {
+        let terminated = |text: &str| text.encode_utf16().chain([0]).collect();
         let mut state = InputDialog {
             caption: terminated(caption),
             prompt: terminated(prompt),
@@ -924,7 +927,7 @@ impl Window {
         };
         let template = input_template(version);
         let result = unsafe {
-            DialogBoxIndirectParamA(
+            DialogBoxIndirectParamW(
                 GetModuleHandleW(null()),
                 template.as_ptr().cast(),
                 self.handle,
@@ -1461,7 +1464,7 @@ pub mod testing {
     use super::*;
 
     thread_local! {
-        static INPUT_ANSWER: RefCell<Option<Option<Vec<u8>>>> = const { RefCell::new(None) };
+        static INPUT_ANSWER: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
         static FIXED_GAMEPADS: Cell<bool> = const { Cell::new(false) };
     }
 
@@ -1492,8 +1495,8 @@ pub mod testing {
         FixedGamepads(FIXED_GAMEPADS.with(|fixed| fixed.replace(true)))
     }
 
-    pub fn answer_next_input(text: Option<&[u8]>) {
-        INPUT_ANSWER.with(|answer| *answer.borrow_mut() = Some(text.map(<[u8]>::to_vec)));
+    pub fn answer_next_input(text: Option<&str>) {
+        INPUT_ANSWER.with(|answer| *answer.borrow_mut() = Some(text.map(str::to_owned)));
     }
 
     pub(super) fn expects_input() -> bool {
@@ -1504,10 +1507,10 @@ pub mod testing {
         if let Some(answer) = INPUT_ANSWER.with(|answer| answer.borrow_mut().take()) {
             unsafe {
                 if let Some(text) = answer {
-                    SendMessageA(edit, 0xb1, 0, -1);
-                    SendMessageA(edit, WM_CLEAR, 0, 0);
-                    for byte in text {
-                        SendMessageA(edit, WM_CHAR, usize::from(byte), 0);
+                    SendMessageW(edit, EM_SETSEL, 0, -1);
+                    SendMessageW(edit, WM_CLEAR, 0, 0);
+                    for unit in text.encode_utf16() {
+                        SendMessageW(edit, WM_CHAR, usize::from(unit), 0);
                     }
                 }
                 PostMessageW(dialog, WM_COMMAND, 1, 0);
@@ -1703,17 +1706,17 @@ mod tests {
             .unwrap_or_else(|| unsafe { windows_sys::Win32::Media::Multimedia::joyGetNumDevs() })
     }
 
-    pub(super) unsafe fn tracked_send_message_a(
+    pub(super) unsafe fn tracked_send_message(
         hwnd: HWND,
         msg: u32,
         wparam: WPARAM,
         lparam: LPARAM,
     ) -> LRESULT {
-        if msg == 0xc5 {
+        if msg == EM_LIMITTEXT {
             EDIT_LIMIT_CALLS.with(|calls| calls.borrow_mut().push(wparam));
         }
         unsafe {
-            windows_sys::Win32::UI::WindowsAndMessaging::SendMessageA(hwnd, msg, wparam, lparam)
+            windows_sys::Win32::UI::WindowsAndMessaging::SendMessageW(hwnd, msg, wparam, lparam)
         }
     }
 
@@ -1829,13 +1832,13 @@ mod tests {
             use_hidden_desktop();
             let window = Window::open("YU-RIS input limit calls", (320, 200)).unwrap();
             EDIT_LIMIT_CALLS.with(|calls| calls.borrow_mut().clear());
-            for (limit, expected) in [(3, b"abc".as_slice()), (0, b"abcde"), (-1, b"abcde")] {
-                testing::answer_next_input(Some(b"abcde"));
+            for (limit, expected) in [(3, "abc"), (0, "abcde"), (-1, "abcde")] {
+                testing::answer_next_input(Some("abcde"));
                 assert_eq!(
                     window
-                        .input_dialog(555, b"Prompt", b"Caption", b"old", limit)
+                        .input_dialog(555, "Prompt", "Caption", "old", limit)
                         .unwrap(),
-                    Some(expected.to_vec())
+                    Some(expected.into())
                 );
             }
             EDIT_LIMIT_CALLS.with(|calls| assert_eq!(*calls.borrow(), [3]));
@@ -2141,27 +2144,34 @@ mod tests {
         testing::on_hidden_desktop(move || {
             use_hidden_desktop();
             let window = Window::open("YU-RIS input dialog", (320, 200)).unwrap();
-            testing::answer_next_input(Some(b"abcde"));
+            testing::answer_next_input(Some("abcde"));
             assert_eq!(
                 window
-                    .input_dialog(555, b"Prompt", b"Caption", b"old", 3)
+                    .input_dialog(555, "Prompt", "Caption", "old", 3)
                     .unwrap(),
-                Some(b"abc".to_vec())
+                Some("abc".into())
             );
             testing::answer_next_input(None);
             assert_eq!(
                 window
-                    .input_dialog(555, b"Prompt", b"Caption", b"default", 3)
+                    .input_dialog(555, "Prompt", "Caption", "default", 3)
                     .unwrap(),
-                Some(b"default".to_vec())
+                Some("default".into())
             );
+            // The code page of the system does not matter.
+            testing::answer_next_input(Some("ひ𠮷"));
+            let answer = window.input_dialog(555, "問", "題", "あ", 0);
+            assert_eq!(answer.unwrap(), Some("ひ𠮷".into()));
+            testing::answer_next_input(None);
+            let answer = window.input_dialog(555, "問", "題", "あ é", 0);
+            assert_eq!(answer.unwrap(), Some("あ é".into()));
             for limit in [0, -1] {
                 testing::answer_next_input(None);
                 assert_eq!(
                     window
-                        .input_dialog(555, b"Prompt", b"Caption", &vec![b'x'; 4096], limit)
+                        .input_dialog(555, "Prompt", "Caption", &"x".repeat(4096), limit)
                         .unwrap(),
-                    Some(vec![b'x'; 4095])
+                    Some("x".repeat(4095))
                 );
             }
             let bytes = |version| {
@@ -2194,9 +2204,9 @@ mod tests {
             testing::answer_next_input(None);
             assert_eq!(
                 window
-                    .input_dialog(290, b"Prompt", b"Caption", b"legacy", 0)
+                    .input_dialog(290, "Prompt", "Caption", "legacy", 0)
                     .unwrap(),
-                Some(b"legacy".to_vec())
+                Some("legacy".into())
             );
         });
     }

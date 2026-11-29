@@ -5,6 +5,7 @@ use std::path::Path;
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
+use encoding_rs::SHIFT_JIS;
 use yuris_core::vm::{INPUT_KEYS, InputFrame, Limits, Site, Time, VisualCommand, VisualResult};
 use yuris_desktop::{
     DragMask, FrameClock, Gamepads, Viewport, Window, keyboard, messages, system_time,
@@ -1030,15 +1031,24 @@ impl Play {
             .as_ref()
             .ok_or_else(|| io::Error::other("DIALOG requires a main window"))?;
         if command.operand(b"INPUT").is_some() {
+            let text = |name| {
+                let bytes = raw(command, name).unwrap_or_default();
+                decode_text(bytes.split(|&byte| byte == 0).next().unwrap_or_default())
+            };
+            let default = raw(command, b"DEFSTR").unwrap_or_default();
+            let limit = int(command, b"INPUTLIMIT").unwrap_or(0) as i32;
             let answer = view.native.input_dialog(
                 self.graphics.version,
-                raw(command, b"STR").unwrap_or_default(),
-                raw(command, b"CAPTION").unwrap_or_default(),
-                raw(command, b"DEFSTR").unwrap_or_default(),
-                int(command, b"INPUTLIMIT").unwrap_or(0) as i32,
+                &text(b"STR")?,
+                &text(b"CAPTION")?,
+                &text(b"DEFSTR")?,
+                limit,
             )?;
             return match answer {
-                Some(text) => Ok(VisualResult::DialogInput { result: 1, text }),
+                Some(text) => Ok(VisualResult::DialogInput {
+                    result: 1,
+                    text: input_bytes(&text, default.len(), limit),
+                }),
                 None if command.operand(b"LETSTR").is_none() => Ok(VisualResult::Integer(1)),
                 None => Err(io::Error::other(
                     "native DIALOG INPUT cancellation text is not established",
@@ -1092,6 +1102,28 @@ impl Play {
             eprintln!("stubbed {name}: {count} (first at {site})");
         }
     }
+}
+
+/// The CP932 bytes the ANSI dialog of the engine returns. Its limit counts
+/// bytes and does not shorten a default text.
+fn input_bytes(text: &str, default: usize, limit: i32) -> Vec<u8> {
+    let typed = usize::try_from(limit).unwrap_or(0);
+    let room = if typed == 0 || default > typed {
+        0xfff
+    } else {
+        typed.min(0xfff)
+    };
+    let mut bytes = Vec::new();
+    for char in text.chars() {
+        let mut utf8 = [0; 4];
+        let (encoded, _, failed) = SHIFT_JIS.encode(char.encode_utf8(&mut utf8));
+        let encoded = if failed { b"?" } else { &*encoded };
+        if bytes.len() + encoded.len() > room {
+            break;
+        }
+        bytes.extend_from_slice(encoded);
+    }
+    bytes
 }
 
 fn window_index(command: &VisualCommand<'_>) -> io::Result<usize> {
@@ -1636,12 +1668,28 @@ mod tests {
     }
 
     #[test]
+    fn dialog_input_returns_cp932_bytes_within_the_byte_limit() {
+        for (text, default, limit, expected) in [
+            ("あb", 0, 0, b"\x82\xa0b".as_slice()),
+            ("あいう", 0, -1, b"\x82\xa0\x82\xa2\x82\xa4"),
+            ("あいう", 0, 4, b"\x82\xa0\x82\xa2"),
+            ("aあい", 3, 4, b"a\x82\xa0"),
+            ("a𠮷é①", 0, 0, b"a??\x87\x40"),
+            ("あいう", 5, 4, b"\x82\xa0\x82\xa2\x82\xa4"),
+        ] {
+            assert_eq!(super::input_bytes(text, default, limit), expected, "{text}");
+        }
+        let long = super::input_bytes(&"あ".repeat(4096), 0, 5000);
+        assert_eq!(long.len(), 4094);
+    }
+
+    #[test]
     fn c3_dialog_input_is_selected_by_presence_and_returns_both_destinations() {
         yuris_desktop::testing::on_hidden_desktop(move || {
             yuris_desktop::testing::use_hidden_desktop();
             let mut play = Play::new(Options::default(), (320, 200), b"Input", false).unwrap();
             play.pointer.set_mode(0);
-            yuris_desktop::testing::answer_next_input(Some(b"abcd"));
+            yuris_desktop::testing::answer_next_input(Some("abcd"));
             let result = play
                 .query(
                     Site {
