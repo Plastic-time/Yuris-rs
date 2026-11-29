@@ -851,13 +851,12 @@ fn rotate_rows(
             let [a, b] = corners.map(edge);
             (a.0.max(b.1) + 1 + offset, a.1.min(b.0) + offset)
         };
-        let left = left.clamp(0, width);
-        let right = right.clamp(0, width - 1);
+        let left = left.max(0);
+        let right = right.min(width - 1);
+        let clear_edges = !second || quarter_turn;
         let dest_y = bitmap.destination_y(output, y as u32);
-        if !second || quarter_turn {
-            for x in (0..left).chain(right..width) {
-                output.put_pixel(x as u32, dest_y, Pixel(blank));
-            }
+        if clear_edges {
+            clear_rotation_span(bitmap, output, y, 0..left, blank, dib);
         }
         for x in left..right {
             let sx = (cx << 16) + (x - cx) * c - (y - cy) * s;
@@ -875,6 +874,48 @@ fn rotate_rows(
             if let Some(color) = pixel {
                 output.put_pixel(x as u32, dest_y, Pixel(color));
             }
+        }
+        if clear_edges {
+            // The native suffix starts at the running destination pointer.
+            // An empty span can still clear pixels on the following row.
+            let end = left.max(right);
+            clear_rotation_span(bitmap, output, y, end..end + width - right, blank, dib);
+        }
+    }
+}
+
+fn clear_rotation_span(
+    bitmap: &NativeRows<'_>,
+    output: &mut Pixels,
+    y: i64,
+    columns: std::ops::Range<i64>,
+    blank: [u8; 4],
+    dib: bool,
+) {
+    let width = i64::from(output.width());
+    let height = i64::from(output.height());
+    if dib {
+        let pitch = dib_pitch(width);
+        let start = y * pitch + 3 * columns.start;
+        let end = (y * pitch + 3 * columns.end).min(pitch * height);
+        for offset in start..end {
+            let col = offset % pitch;
+            if col < 3 * width {
+                let row = bitmap.destination_y(output, (offset / pitch) as u32);
+                let pixel = output.get_pixel_mut((col / 3) as u32, row);
+                let channel = 2 - (col % 3) as usize;
+                pixel[channel] = blank[channel];
+                if channel == 2 {
+                    pixel[3] = blank[3];
+                }
+            }
+        }
+    } else {
+        let start = y * width + columns.start;
+        let end = (y * width + columns.end).min(width * height);
+        for index in start..end {
+            let row = bitmap.destination_y(output, (index / width) as u32);
+            output.put_pixel((index % width) as u32, row, Pixel(blank));
         }
     }
 }
@@ -1302,6 +1343,18 @@ mod tests {
         assert_eq!(quarter.pixel((0, 0)), Some([7, 3, 20, 255]));
         assert_eq!(quarter.pixel((1, 0)), Some([10, 3, 20, 255]));
         assert_eq!(quarter.pixel((2, 0)), Some([0; 4]));
+    }
+
+    #[test]
+    fn narrow_rotation_clears_before_sampling_the_next_row() {
+        let source = Bitmap::solid(2, 9, [37, 93, 171, 255]).unwrap();
+        let target = Bitmap::solid(2, 9, [18, 49, 120, 97]).unwrap();
+        let result = source
+            .rotated_with_backing(1, 116, 481, Some(&target))
+            .unwrap();
+        // Erewhon 0x43a221/0x43a2d8 use a running destination pointer.
+        // When the span is empty its suffix can reach the following row.
+        assert_eq!(result.pixel((0, 7)), Some([0; 4]));
     }
 
     #[test]
