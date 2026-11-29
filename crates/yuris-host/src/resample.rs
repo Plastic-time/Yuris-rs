@@ -128,7 +128,6 @@ impl Bitmap {
         let output_size = retained.map_or((width, height), Self::size);
         let alpha = self.has_alpha() || version != 247 && angle % 180 != 0;
         let dib = version == 247;
-        let blank = [0, 0, 0, if dib || !alpha { 255 } else { 0 }];
         if width == 0
             || height == 0
             || angle == 0 && output_size == (width, height) && (!dib || alpha)
@@ -139,16 +138,17 @@ impl Bitmap {
             bitmap: self,
             bottom_up: version < 300,
         };
+        if dib {
+            let pixels = rotate_dib(&bitmap, output_size, retained, angle, rotation, alpha)?;
+            return Ok(Self::with_native_alpha(pixels, alpha));
+        }
+        let blank = [0, 0, 0, if alpha { 0 } else { 255 }];
         let backing = match angle {
             0 => Some(self),
             180 => None,
             _ => retained,
         };
-        let mut pixels = if dib && let Some(backing) = backing {
-            remap_dib(backing, None, (width, height), blank)?
-        } else {
-            retained_surface((width, height), blank, bitmap.bottom_up, backing)?
-        };
+        let mut pixels = retained_surface((width, height), blank, bitmap.bottom_up, backing)?;
         match angle {
             180 => {
                 for y in 0..height {
@@ -158,21 +158,12 @@ impl Bitmap {
                     }
                 }
             }
-            1..=359 => rotate_rows(&bitmap, &mut pixels, angle, rotation, blank, dib),
+            1..=359 => rotate_rows(&bitmap, &mut pixels, angle, rotation, blank),
             _ => {}
         }
         if output_size != (width, height) {
             let working = Self::with_native_alpha(pixels, alpha);
-            pixels = if dib {
-                remap_dib(&working, retained, output_size, blank)?
-            } else {
-                retained_surface(output_size, blank, bitmap.bottom_up, Some(&working))?
-            };
-        }
-        if dib && !alpha {
-            for pixel in pixels.pixels_mut() {
-                pixel[3] = 255;
-            }
+            pixels = retained_surface(output_size, blank, bitmap.bottom_up, Some(&working))?;
         }
         Ok(Self::Image {
             pixels: Arc::new(pixels),
@@ -207,47 +198,6 @@ fn retained_surface(
 
 fn dib_pitch(width: i64) -> i64 {
     (3 * width + 3) & !3
-}
-
-fn remap_dib(
-    source: &Bitmap,
-    retained: Option<&Bitmap>,
-    (width, height): (i64, i64),
-    blank: [u8; 4],
-) -> io::Result<Pixels> {
-    let source_alpha = source.has_alpha();
-    let retained_alpha = retained.is_some_and(Bitmap::has_alpha);
-    let source = NativeRows {
-        bitmap: source,
-        bottom_up: true,
-    };
-    let retained = retained.map(|bitmap| NativeRows {
-        bitmap,
-        bottom_up: true,
-    });
-    let pitch = dib_pitch(width);
-    let mut output = surface(width, height, blank)?;
-    for (x, y, pixel) in output.enumerate_pixels_mut() {
-        let offset = (height - 1 - i64::from(y)) * pitch + i64::from(x) * 3;
-        for c in 0..4 {
-            let byte = offset + [2, 1, 0, 0][c];
-            let alpha = c == 3;
-            let current = if !alpha || source_alpha {
-                source.dib_byte(byte, alpha)
-            } else {
-                None
-            };
-            pixel[c] = current
-                .or_else(|| {
-                    retained
-                        .as_ref()
-                        .filter(|_| !alpha || retained_alpha)?
-                        .dib_byte(byte, alpha)
-                })
-                .unwrap_or(blank[c]);
-        }
-    }
-    Ok(output)
 }
 
 struct NativeRows<'a> {
@@ -796,15 +746,31 @@ enum Rotation {
     Bilinear,
 }
 
-fn rotate_rows(
-    bitmap: &NativeRows<'_>,
-    output: &mut Pixels,
+struct RotationRow {
+    y: i64,
+    columns: std::ops::Range<i64>,
+    source_x: i64,
+    source_y: i64,
+    cosine: i64,
+    sine: i64,
+    quarter_turn: bool,
+}
+
+impl RotationRow {
+    fn source_at(&self, x: i64) -> (i64, i64) {
+        (
+            self.source_x + x * self.cosine,
+            self.source_y + x * self.sine,
+        )
+    }
+}
+
+fn rotation_spans(
+    (width, height): (i64, i64),
     angle: i64,
     rotation: Rotation,
-    blank: [u8; 4],
-    dib: bool,
+    mut draw: impl FnMut(RotationRow),
 ) {
-    let (width, height) = bitmap.bitmap.size();
     let (cx, cy) = (width / 2, height / 2);
     let (sin, cos) = (angle as f64 * ENGINE_PI / 180.0).sin_cos();
     let s = (sin * 65536.0) as i64;
@@ -818,25 +784,6 @@ fn rotate_rows(
     };
     let quarter_turn = angle % 90 == 0;
     let second = rotation == Rotation::LinearIndex;
-    let direct = |x, y| {
-        if dib {
-            let pitch = dib_pitch(width);
-            let offset = y * pitch + x * 3;
-            (0..=pitch * height + 1).contains(&offset).then(|| {
-                let mut pixel = bitmap.dib_filter_sample(offset);
-                pixel[3] = 255 - pixel[3];
-                pixel
-            })
-        } else {
-            let index = y * width + x;
-            bitmap.linear_pixel(index).or_else(|| {
-                // The 32-bit raster allocation includes another row and pixel.
-                (width * height..=width * (height + 1))
-                    .contains(&index)
-                    .then_some([0; 4])
-            })
-        }
-    };
     let corners = if angle % 180 < 90 {
         [corner(0, 0), corner(width - 1, height - 1)]
     } else {
@@ -859,23 +806,51 @@ fn rotate_rows(
             let [a, b] = corners.map(edge);
             (a.0.max(b.1) + 1 + offset, a.1.min(b.0) + offset)
         };
-        let left = left.max(0);
-        let right = right.min(width - 1);
-        let clear_edges = !second || quarter_turn;
-        let dest_y = bitmap.destination_y(output, y as u32);
+        draw(RotationRow {
+            y,
+            columns: left.max(0)..right.min(width - 1),
+            source_x: (cx << 16) - cx * c - (y - cy) * s,
+            source_y: (cy << 16) - cx * s + (y - cy) * c,
+            cosine: c,
+            sine: s,
+            quarter_turn,
+        });
+    }
+}
+
+fn rotate_rows(
+    bitmap: &NativeRows<'_>,
+    output: &mut Pixels,
+    angle: i64,
+    rotation: Rotation,
+    blank: [u8; 4],
+) {
+    let (width, height) = bitmap.bitmap.size();
+    let direct = |x, y| {
+        let index = y * width + x;
+        // The 32-bit raster allocation includes another row and pixel.
+        bitmap
+            .linear_pixel(index)
+            .or((width * height..=width * (height + 1))
+                .contains(&index)
+                .then_some([0; 4]))
+    };
+    let read = |x, y| bitmap.bitmap.pixel((x, bitmap.source_y(y)));
+    rotation_spans((width, height), angle, rotation, |row| {
+        let clear_edges = rotation != Rotation::LinearIndex || row.quarter_turn;
+        let dest_y = bitmap.destination_y(output, row.y as u32);
+        let (left, right) = (row.columns.start, row.columns.end);
         if clear_edges {
-            clear_rotation_span(bitmap, output, y, 0..left, blank, dib);
+            clear_rotation_span(bitmap, output, row.y, 0..left, blank);
         }
-        for x in left..right {
-            let sx = (cx << 16) + (x - cx) * c - (y - cy) * s;
-            let sy = (cy << 16) + (x - cx) * s + (y - cy) * c;
-            let read = |x, y| bitmap.bitmap.pixel((x, bitmap.source_y(y)));
+        for x in row.columns.clone() {
+            let (sx, sy) = row.source_at(x);
             let pixel = match rotation {
-                Rotation::LinearIndex if quarter_turn && !dib => direct(sx >> 16, sy >> 16),
+                Rotation::LinearIndex if row.quarter_turn => direct(sx >> 16, sy >> 16),
                 // The second routine truncates and addresses the linear buffer directly.
-                Rotation::LinearIndex if !quarter_turn => direct(sx / 65536, sy / 65536),
-                Rotation::Bilinear if !quarter_turn => {
-                    rotate_bilinear(sx, sy, c.abs(), s.abs(), read)
+                Rotation::LinearIndex => direct(sx / 65536, sy / 65536),
+                Rotation::Bilinear if !row.quarter_turn => {
+                    rotate_bilinear(sx, sy, row.cosine.abs(), row.sine.abs(), read)
                 }
                 _ => read(sx >> 16, sy >> 16),
             };
@@ -887,9 +862,9 @@ fn rotate_rows(
             // The native suffix starts at the running destination pointer.
             // An empty span can still clear pixels on the following row.
             let end = left.max(right);
-            clear_rotation_span(bitmap, output, y, end..end + width - right, blank, dib);
+            clear_rotation_span(bitmap, output, row.y, end..end + width - right, blank);
         }
-    }
+    });
 }
 
 fn clear_rotation_span(
@@ -898,33 +873,143 @@ fn clear_rotation_span(
     y: i64,
     columns: std::ops::Range<i64>,
     blank: [u8; 4],
-    dib: bool,
 ) {
     let width = i64::from(output.width());
-    let height = i64::from(output.height());
-    if dib {
-        let pitch = dib_pitch(width);
-        let start = y * pitch + 3 * columns.start;
-        let end = (y * pitch + 3 * columns.end).min(pitch * height);
-        for offset in start..end {
-            let col = offset % pitch;
-            if col < 3 * width {
-                let row = bitmap.destination_y(output, (offset / pitch) as u32);
-                let pixel = output.get_pixel_mut((col / 3) as u32, row);
-                let channel = 2 - (col % 3) as usize;
-                pixel[channel] = blank[channel];
-                if channel == 2 {
-                    pixel[3] = blank[3];
+    let start = y * width + columns.start;
+    let end = (y * width + columns.end).min(width * i64::from(output.height()));
+    for index in start..end {
+        let row = bitmap.destination_y(output, (index / width) as u32);
+        output.put_pixel((index % width) as u32, row, Pixel(blank));
+    }
+}
+
+fn rotate_dib(
+    source: &NativeRows<'_>,
+    destination_size: (i64, i64),
+    retained: Option<&Bitmap>,
+    angle: i64,
+    rotation: Rotation,
+    alpha: bool,
+) -> io::Result<Pixels> {
+    let (width, height) = source.bitmap.size();
+    dimensions(width, height)?;
+    let (dest_width, dest_height) = destination_size;
+    dimensions(dest_width, dest_height)?;
+    let src_pitch = dib_pitch(width) as usize;
+    let dst_pitch = dib_pitch(dest_width) as usize;
+    let plane = |inverse_alpha| -> io::Result<Vec<u8>> {
+        let source = rotation_dib_plane(Some(source.bitmap), (width, height), inverse_alpha)?;
+        let backing = retained.filter(|bitmap| !inverse_alpha || bitmap.has_alpha());
+        let mut output = rotation_dib_plane(backing, destination_size, inverse_alpha)?;
+        match angle {
+            0 => {
+                // The identity path copies 3*width bytes on each padded row.
+                for row in 0..height as usize {
+                    let at = row * src_pitch;
+                    let n = (width as usize * 3).min(output.len().saturating_sub(at));
+                    if n != 0 {
+                        output[at..at + n].copy_from_slice(&source[at..at + n]);
+                    }
                 }
             }
+            180 => {
+                for y in 0..height as usize {
+                    for x in 0..width as usize {
+                        let input =
+                            (height as usize - 1 - y) * src_pitch + 3 * (width as usize - 1 - x);
+                        let dest = y * src_pitch + 3 * x;
+                        if let Some(out) = output.get_mut(dest..dest + 3) {
+                            out.copy_from_slice(&source[input..input + 3]);
+                        }
+                    }
+                }
+            }
+            1..=359 => rotation_spans((width, height), angle, rotation, |row| {
+                let clear_edges = rotation != Rotation::LinearIndex || row.quarter_turn;
+                let base = row.y as usize * src_pitch;
+                let (left, right) = (row.columns.start, row.columns.end);
+                if clear_edges {
+                    clear_dib_span(&mut output, base, left);
+                }
+                for x in row.columns.clone() {
+                    let (sx, sy) = row.source_at(x);
+                    let input = if rotation == Rotation::LinearIndex && !row.quarter_turn {
+                        sy / 65536 * src_pitch as i64 + sx / 65536 * 3
+                    } else {
+                        let (x, y) = (sx >> 16, sy >> 16);
+                        if !(0..width).contains(&x) || !(0..height).contains(&y) {
+                            continue;
+                        }
+                        y * src_pitch as i64 + 3 * x
+                    };
+                    let Ok(input) = usize::try_from(input) else {
+                        continue;
+                    };
+                    let dest = base + x as usize * 3;
+                    if let (Some(out), Some(pixel)) =
+                        (output.get_mut(dest..dest + 3), source.get(input..input + 3))
+                    {
+                        out.copy_from_slice(pixel);
+                    }
+                }
+                if clear_edges {
+                    clear_dib_span(
+                        &mut output,
+                        base + 3 * left.max(right) as usize,
+                        width - right,
+                    );
+                }
+            }),
+            _ => {}
         }
-    } else {
-        let start = y * width + columns.start;
-        let end = (y * width + columns.end).min(width * height);
-        for index in start..end {
-            let row = bitmap.destination_y(output, (index / width) as u32);
-            output.put_pixel((index % width) as u32, row, Pixel(blank));
+        Ok(output)
+    };
+    let color = plane(false)?;
+    let inverse_alpha = alpha.then(|| plane(true)).transpose()?;
+    let mut output = surface(dest_width, dest_height, [0, 0, 0, 255])?;
+    for (x, y, pixel) in output.enumerate_pixels_mut() {
+        let at = (dest_height as usize - 1 - y as usize) * dst_pitch + 3 * x as usize;
+        *pixel = Pixel([
+            color[at + 2],
+            color[at + 1],
+            color[at],
+            inverse_alpha.as_ref().map_or(255, |plane| 255 - plane[at]),
+        ]);
+    }
+    Ok(output)
+}
+
+fn rotation_dib_plane(
+    source: Option<&Bitmap>,
+    (width, height): (i64, i64),
+    inverse_alpha: bool,
+) -> io::Result<Vec<u8>> {
+    let pitch = dib_pitch(width) as usize;
+    let length = height as usize * pitch + 4;
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(length).map_err(io::Error::other)?;
+    bytes.resize(length, 0);
+    if let Some(source) = source {
+        for y in 0..height {
+            for x in 0..width {
+                let [r, g, b, a] = source.pixel((x, height - 1 - y)).unwrap_or_default();
+                let at = y as usize * pitch + 3 * x as usize;
+                let color = if inverse_alpha {
+                    [255 - a; 3]
+                } else {
+                    [b, g, r]
+                };
+                bytes[at..at + 3].copy_from_slice(&color);
+            }
         }
+    }
+    Ok(bytes)
+}
+
+fn clear_dib_span(output: &mut [u8], base: usize, pixels: i64) {
+    let end = (base + 3 * pixels as usize).min(output.len());
+    if base < end {
+        output[base..end].fill(0);
     }
 }
 
@@ -1404,10 +1489,8 @@ mod tests {
         assert_eq!(quarter.pixel((4, 2)), Some([0, 0, 0, 255]));
         assert!(quarter.has_alpha());
 
-        let unmarked = Bitmap::with_native_alpha(
-            Pixels::from_pixel(1, 1, Pixel([87, 49, 193, 61])),
-            false,
-        );
+        let unmarked =
+            Bitmap::with_native_alpha(Pixels::from_pixel(1, 1, Pixel([87, 49, 193, 61])), false);
         let identity = unmarked.rotated(1, 0, 247).unwrap();
         assert_eq!(identity.pixel((0, 0)), Some([87, 49, 193, 255]));
         assert!(!identity.has_alpha());
@@ -1423,6 +1506,20 @@ mod tests {
         // The first sample has X=-1, even though its byte offset is in range.
         assert_eq!(result.pixel((0, 9)), Some([39, 151, 97, 23]));
         assert_eq!(result.pixel((0, 8)), Some([87, 49, 193, 61]));
+    }
+
+    #[test]
+    fn four_leaf_retained_rotation_keeps_bytes_in_the_destination_stride() {
+        let source = Bitmap::solid(5, 1, [15, 72, 143, 91]).unwrap();
+        let target = Bitmap::from(Pixels::from_fn(1, 5, |_, y| {
+            Pixel([y as u8, 72 + y as u8, 142, 22 + y as u8])
+        }));
+        // At a negative angle the native worker writes no bytes. The
+        // destination's unaligned Alpha bytes keep their positions too.
+        let result = source
+            .rotated_with_backing(2, -94, 247, Some(&target))
+            .unwrap();
+        assert_eq!(pixels(&result), pixels(&target));
     }
 
     #[test]

@@ -490,6 +490,10 @@ opaque alpha in the cleared spans. The alpha byte used for a pixel is the
 first of the three DIB bytes.
 Four-leaf's mode 2 quarter turns validate X and Y before sampling
 (`0x41e01b–0x41e037`, `0x41e1f4–0x41e210`).
+With an equal-area named destination, the worker writes using the source
+pitch while the destination retains its original pitch. Its identity path
+copies only the pixel bytes of each row (`0x41ddf8–0x41de18`). The host
+keeps both DIB planes in their byte layout for the duration of rotation.
 
 **Observed.** Four-leaf runs the `SIZE2` and `SIZE3` filters on the inverse-alpha bytes stored in its DIB plane. It calls the same SIZE3 kernels for RGB and inverse alpha (`0x41c38f`, `0x41c3dd`). The host applies the interpolation or reduction to the inverted byte before converting it back to visible alpha. An unmarked Four-leaf `SIZE` produces opaque pixels.
 
