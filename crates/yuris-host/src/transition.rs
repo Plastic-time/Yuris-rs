@@ -224,6 +224,7 @@ fn blend_247_pixel(
     mask_blue: u8,
     alpha: Option<[u8; 3]>,
 ) {
+    let blend = layer.blend;
     let opacity = i32::from(layer.opacity);
     let t = i32::from(layer.transition.progress);
     let ta = i32::from(layer.transition.precision);
@@ -233,18 +234,19 @@ fn blend_247_pixel(
         return;
     }
     // Four-leaf's full-opacity Normal alpha table has 256 columns.
-    let limit = if layer.blend == Blend::Normal && opacity == 256 {
+    let limit = if blend == Blend::Normal && opacity == 256 {
         255
     } else {
         256
     };
     let weight = weight.min(limit);
 
-    // The alpha plane stores inverse alpha. The additive, subtractive and
-    // lighten rows use 255 minus that byte. Normal, multiply and screen use 256.
+    // Multiply reads a separate inverse alpha byte per color. The other
+    // masked rows read the blue byte for all three colors.
     for (i, (target, source)) in dst.0[..3].iter_mut().zip(src).enumerate() {
         let (alpha, coverage) = if let Some(alpha) = alpha {
-            let alpha = i32::from(alpha[i]);
+            let channel = if blend == Blend::Multiply { i } else { 2 };
+            let alpha = i32::from(alpha[channel]);
             (alpha, (weight * (alpha + 1)) >> 8)
         } else {
             (256, weight)
@@ -253,21 +255,23 @@ fn blend_247_pixel(
             let delta = (delta * opacity) >> 8;
             (delta * coverage) >> 8
         };
-        let add_delta = |delta: i32| {
+        let table_delta = |delta: i32| {
             let delta = (delta * alpha) >> 8;
-            let delta = (delta * weight) >> 8;
-            (delta * opacity) >> 8
+            let masked = delta * weight;
+            match blend {
+                // Difference reads the signed division table for its last step.
+                Blend::Difference if opacity == 256 => masked / 256,
+                Blend::Difference => ((masked >> 8) * opacity) / 256,
+                _ => ((masked >> 8) * opacity) >> 8,
+            }
         };
         let d = i32::from(*target);
         let s = i32::from(source);
-        *target = match layer.blend {
+        *target = match blend {
             Blend::Normal => d - fade(d - s),
-            Blend::Add => d + add_delta((s + d).min(255) - d),
-            Blend::Subtract => d + add_delta((s - d).max(0) - d),
             Blend::Multiply => d - fade(d - s * d / 255),
             Blend::Screen => d + fade(s - s * d / 255),
-            Blend::Lighten => d + add_delta(s.max(d) - d),
-            blend => d - fade(d - blend.channel(s as u32, d as u32) as i32),
+            _ => d + table_delta(blend.channel(s as u32, d as u32) as i32 - d),
         } as u8;
     }
 }
@@ -1177,6 +1181,173 @@ mod tests {
                     source.has_alpha()
                 );
             }
+        }
+    }
+
+    #[test]
+    fn a_247_mask_uses_the_table_rows_for_modes_four_and_seven_through_eighteen() {
+        // T=118, TA=15 and the blue TID byte 155 give weight 186.
+        // Divide's green lookup is floor(43 * 255 / 143) = 76. Its
+        // difference -67 becomes -49 after the mask, then -34 at A=173.
+        // With MID, the blue inverse byte 155 reduces it to -27 before
+        // applying those two weights, even for the green channel.
+        let check = four_leaf_table_fixture();
+        for (blend, expected) in [
+            (
+                Blend::Divide,
+                [
+                    [145, 109, 186],
+                    [196, 94, 190],
+                    [81, 129, 181],
+                    [101, 123, 183],
+                ],
+            ),
+            (
+                Blend::Darken,
+                [[41, 93, 158], [41, 70, 148], [41, 122, 170], [41, 113, 166]],
+            ),
+            (
+                Blend::Difference,
+                [
+                    [99, 122, 112],
+                    [127, 112, 80],
+                    [63, 135, 152],
+                    [74, 131, 140],
+                ],
+            ),
+            (
+                Blend::Exclusion,
+                [
+                    [107, 140, 151],
+                    [140, 139, 139],
+                    [66, 141, 168],
+                    [79, 141, 163],
+                ],
+            ),
+            (
+                Blend::Overlay,
+                [
+                    [51, 105, 180],
+                    [57, 87, 181],
+                    [44, 128, 179],
+                    [46, 121, 179],
+                ],
+            ),
+            (
+                Blend::ColorDodge,
+                [
+                    [113, 156, 216],
+                    [149, 163, 234],
+                    [69, 147, 193],
+                    [83, 150, 200],
+                ],
+            ),
+            (
+                Blend::ColorBurn,
+                [[20, 72, 147], [11, 39, 132], [32, 115, 166], [28, 102, 160]],
+            ),
+            (
+                Blend::LinearBurn,
+                [[20, 72, 120], [11, 39, 93], [32, 115, 155], [28, 102, 144]],
+            ),
+            (
+                Blend::HardLight,
+                [
+                    [99, 95, 181],
+                    [128, 73, 182],
+                    [63, 124, 179],
+                    [75, 115, 179],
+                ],
+            ),
+            (
+                Blend::SoftLight,
+                [
+                    [49, 121, 179],
+                    [54, 111, 180],
+                    [44, 134, 179],
+                    [46, 130, 179],
+                ],
+            ),
+            (
+                Blend::VividLight,
+                [[67, 72, 185], [80, 39, 189], [51, 115, 181], [56, 102, 182]],
+            ),
+            (
+                Blend::LinearLight,
+                [
+                    [112, 72, 187],
+                    [147, 39, 192],
+                    [68, 115, 182],
+                    [82, 102, 184],
+                ],
+            ),
+            (
+                Blend::PinLight,
+                [
+                    [93, 114, 179],
+                    [118, 101, 179],
+                    [60, 131, 179],
+                    [70, 126, 179],
+                ],
+            ),
+        ] {
+            let branches = [(173, false), (256, false), (173, true), (256, true)];
+            for ((opacity, mid), [r, g, b]) in branches.into_iter().zip(expected) {
+                assert_eq!(
+                    check(blend, opacity, mid),
+                    [r, g, b, 207],
+                    "{blend:?}, A={opacity}, MID={mid}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_247_mask_uses_per_channel_mid_only_for_multiply() {
+        let check = four_leaf_table_fixture();
+        for (blend, expected) in [
+            (Blend::Normal, [[73, 124, 172], [87, 115, 168]]),
+            (Blend::Add, [[78, 150, 193], [97, 154, 200]]),
+            (Blend::Subtract, [[63, 115, 144], [74, 102, 128]]),
+            (Blend::Multiply, [[37, 138, 164], [35, 135, 156]]),
+            (Blend::Screen, [[73, 146, 186], [89, 148, 190]]),
+            (Blend::Lighten, [[71, 143, 179], [86, 143, 179]]),
+        ] {
+            for (opacity, [r, g, b]) in [173, 256].into_iter().zip(expected) {
+                assert_eq!(
+                    check(blend, opacity, true),
+                    [r, g, b, 207],
+                    "{blend:?}, A={opacity}"
+                );
+            }
+        }
+    }
+
+    fn four_leaf_table_fixture() -> impl Fn(Blend, u16, bool) -> [u8; 4] {
+        let source = Bitmap::with_native_alpha(surface(1, 1, [201, 43, 137, 0]).unwrap(), false);
+        let tid = Bitmap::solid(1, 1, [3, 240, 155, 255]).unwrap();
+        let mid = Bitmap::solid(1, 1, [17, 231, 155, 0]).unwrap();
+        move |blend, opacity, use_mid| {
+            let mut out = surface(1, 1, [41, 143, 179, 207]).unwrap();
+            let clip = Rect::image(&out);
+            let mut scene = Scene::default();
+            let layer = scene.get_mut("image", 0, true).unwrap().unwrap();
+            layer.blend = blend;
+            layer.opacity = opacity;
+            layer.transition.progress = 118;
+            layer.transition.precision = 15;
+            layer.dib_mask.enabled = use_mid;
+            draw_transition(
+                layer,
+                &source,
+                &tid,
+                (true, use_mid.then_some(&mid)),
+                &mut out,
+                (0, 0),
+                clip,
+            )
+            .unwrap();
+            out.get_pixel(0, 0).0
         }
     }
 

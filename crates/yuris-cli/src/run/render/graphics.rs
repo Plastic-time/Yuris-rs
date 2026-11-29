@@ -439,14 +439,6 @@ impl Graphics {
         if unsupported_mode {
             self.stub(site, "CG MODE outside supported blend modes");
         }
-        if self.version == 247
-            && self
-                .scene
-                .get(name, number)
-                .is_some_and(uncovered_byte_mask)
-        {
-            self.stub(site, "CG TID on an unverified 247 row mode");
-        }
         if restack {
             self.scene.restack(name, number);
         }
@@ -1094,22 +1086,6 @@ pub(in crate::run) fn decode_text(bytes: &[u8]) -> io::Result<std::borrow::Cow<'
 pub(in crate::run) fn id(raw: &[u8]) -> io::Result<String> {
     let decoded = decode_text(raw)?.replace('\\', "/").to_ascii_lowercase();
     Ok(decoded.strip_prefix(":/w0/").unwrap_or(&decoded).to_owned())
-}
-
-// 247 draws these with row routines of their own. The host uses the later
-// versions' rules for them.
-fn uncovered_byte_mask(layer: &Layer) -> bool {
-    layer.transition.mask.is_some()
-        && (1..256).contains(&layer.transition.progress)
-        && !matches!(
-            layer.blend,
-            Blend::Normal
-                | Blend::Add
-                | Blend::Subtract
-                | Blend::Multiply
-                | Blend::Screen
-                | Blend::Lighten
-        )
 }
 
 pub(in crate::run) fn command_id(cmd: &VisualCommand<'_>) -> io::Result<String> {
@@ -3446,29 +3422,22 @@ mod tests {
     }
 
     #[test]
-    fn a_247_mask_on_a_layer_the_byte_rows_do_not_cover_is_reported() {
-        let report = |version, alpha, name: &str, mode, t| {
-            let mut bench = Bench::new(version);
-            bench.layer("mask").bitmap = Some(Bitmap::solid(2, 2, [9; 4]).unwrap());
-            bench.layer(name).bitmap = Some(Bitmap::solid(2, 2, [1, 2, 3, alpha]).unwrap());
-            let numbers = [("T", t), ("TA", 32), ("MODE", mode)];
-            bench
-                .cg(&[("ID", name), ("TID", "mask")], &numbers)
-                .unwrap();
-            bench
-                .stubs()
-                .iter()
-                .map(|name| name.to_string())
-                .collect::<Vec<_>>()
-        };
-        let stub = ["CG TID on an unverified 247 row mode"];
-        assert!(report(247, 255, "image", 0, 128).is_empty());
-        assert!(report(247, 128, "image", 0, 128).is_empty());
-        assert!(report(247, 255, "image", 1, 128).is_empty());
-        assert_eq!(report(247, 255, "image", 4, 128), stub);
-        assert!(report(247, 255, "set/", 0, 128).is_empty());
-        assert!(report(247, 128, "image", 0, 256).is_empty());
-        assert!(report(247, 128, "image", 0, 0).is_empty());
-        assert!(report(290, 128, "image", 0, 128).is_empty());
+    fn a_247_mask_draws_divide_with_the_native_row() {
+        let mut bench = Bench::new(247);
+        bench.put("base", 0, [41, 143, 179, 255]);
+        bench.put("image", 0, [201, 43, 137, 255]);
+        bench.put("mask", 0, [3, 240, 155, 255]);
+        bench.cg(&[("ID", "mask")], &[("E", 0)]).unwrap();
+        bench
+            .cg(
+                &[("ID", "image"), ("TID", "mask")],
+                &[("Z", 1), ("T", 118), ("TA", 15), ("MODE", 4), ("A", 173)],
+            )
+            .unwrap();
+        assert_eq!(
+            bench.graphics.draw().unwrap().get_pixel(0, 0).0,
+            [145, 109, 186, 255]
+        );
+        assert!(bench.stubs().is_empty());
     }
 }

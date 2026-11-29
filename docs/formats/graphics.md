@@ -281,10 +281,12 @@ the row use `w = ((m*TA)>>1) + base`, skip `w <= 1` and write
 pixel from the blue byte and looks `(d-s)*A/256`, rounded toward zero, up in
 the table built at `0x4302cb–0x43032f`. The Normal source-alpha rows at
 `0x406c98` and `0x406d68` fold the inverse alpha plane into the mask weight.
-The decoded source-alpha and opaque row families cover modes 0–3, 5 and 6.
-The engine updates 24-bit RGB. **Open.** The remaining row modes use the
-later channel tables. A translucent scratch destination for a masked layer
-set still needs a native compositing reference.
+The MODE 4 and 7–18 rows apply inverse source alpha first, TID weight second
+and layer opacity last. Difference truncates the last signed divide toward
+zero (table builder `0x4302db–0x4302ec`). Multiply reads one inverse-alpha
+byte per channel. The other marked rows use the blue byte for all three,
+also when MID supplies the plane. The compositor writes 24-bit RGB.
+It does not write the destination's separate alpha plane.
 
 **Observed (290, 481, 500 and 555).** `CG FILE="" SX=... SY=...` also
 creates the sized opaque bitmap in these builds. Erewhon allocates
