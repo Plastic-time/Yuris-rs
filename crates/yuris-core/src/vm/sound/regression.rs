@@ -715,11 +715,60 @@ fn sound_all_numeric_fields_and_query_priority_use_the_native_order() {
         assert_eq!(
             host.lines,
             lines(&[
-                256, 17, 73, 341, 3, 0, 17, 0, 173, 73, 389, 1, 2, 500, 2, 16, 1000, 1, 1000, 0
+                256, 17, 73, 341, 3, 0, 17, 0, 173, 73, 389, 1, 2, 500, 2, 16, 1000, 1, 1000, 1000
             ]),
             "{version}"
         );
         assert_eq!(host.prepared, 1);
+    }
+}
+
+#[test]
+fn sound_info_without_selectors_preserves_existing_nodes_and_clears_missing_nodes() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"tone");
+        fixture.file(b"empty", b"missing");
+        let mut ids = vec![(b"voice".as_slice(), true), (b"empty".as_slice(), true)];
+        if version != 247 {
+            fixture.sound(b"group/", &[]);
+            ids.push((b"group/", true));
+        }
+        ids.push((b"absent", false));
+        let mut expected = Vec::new();
+        for (id, exists) in ids {
+            for (prefix, slot, kind, initial) in [
+                (b'@', 1000, 1, number(73)),
+                (b'$', 1001, 3, string(b"keep")),
+            ] {
+                fixture.command(
+                    6,
+                    &[
+                        (b"SET", reference(prefix, slot), kind),
+                        (b"VALUE", initial, kind),
+                    ],
+                );
+                fixture.command(
+                    2,
+                    &[
+                        (b"ID", string(id), 3),
+                        (b"LET", reference(prefix, slot), kind),
+                    ],
+                );
+                fixture.command(4, &[(b"", reference(prefix, slot), kind)]);
+                if prefix == b'@' {
+                    expected.extend(lines(&[if exists { 73 } else { 0 }]));
+                } else if exists {
+                    expected.push(b"keep".to_vec());
+                }
+            }
+        }
+        fixture.command(4, &[(b"", string(b"done"), 3)]);
+        expected.push(b"done".to_vec());
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        assert_eq!(host.lines, expected, "{version}");
+        assert_eq!((host.assets, host.prepared), (2, 0));
     }
 }
 

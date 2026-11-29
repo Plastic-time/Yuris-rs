@@ -173,12 +173,15 @@ the 481/500 target is 173. 555 retains 173 for the next separate PLAY.
 
 ## Queries
 
+**Observed.** SOUNDINFO with no query selector leaves LET unchanged when
+the named node exists, including a group or an empty FILETYPE-0 node.
+A missing node writes the destination's numeric zero or empty string.
+
 **Observed.** Query selection tests presence, including selector value 0.
 EXIST, E, PLAY, PAUSE where present, VOLUME, PAN and PITCH short-circuit in
 that order. Later fields all run in order and can overwrite the same LET:
 FILETYPE, FILE, START, RESTART, END, LOOP, LOOPCOUNT, TIME, TOTALTIME,
 CHANNEL, BIT, SAMPLING, DATALEFT, DATARIGHT, CODEC where present.
-Missing IDs clear the destination to its numeric zero or empty string.
 
 | Query | Native result |
 | --- | --- |

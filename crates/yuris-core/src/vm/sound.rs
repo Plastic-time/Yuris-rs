@@ -159,7 +159,6 @@ pub(super) fn execute<'a>(
                 ]
             };
             let selected = short.iter().find(|field| decoded.int(field).is_some());
-            let mut written = false;
             if state.sound.runtime.exists(&name.bytes) {
                 if let Some(field) = selected {
                     let value = state.sound.runtime.query(&name.bytes, field, host)?;
@@ -205,10 +204,8 @@ pub(super) fn execute<'a>(
                         Value::Integer(state.sound.runtime.query(&name.bytes, field, host)?)
                     };
                     write(program, state, input.id, destination, *kind, value)?;
-                    written = true;
                 }
-            }
-            if !written {
+            } else {
                 let value = if *kind == 3 {
                     Value::EMPTY
                 } else {
