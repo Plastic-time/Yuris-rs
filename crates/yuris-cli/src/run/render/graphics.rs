@@ -1206,6 +1206,19 @@ mod tests {
             .unwrap();
         assert_eq!(bench.graphics.size, (80, 60));
 
+        // The text mode reads the size without a renderer in between.
+        let canvas = |name: &'static [u8], window| {
+            let operands = [("NO", window), ("SX", 30)]
+                .map(|(key, value)| {
+                    VisualOperand::new(key.as_bytes(), VisualResult::Integer(value))
+                })
+                .into();
+            main_canvas(&VisualCommand { name, operands }, (80, 60)).unwrap()
+        };
+        assert_eq!(canvas(b"WINDOW", 0), (30, 60));
+        assert_eq!(canvas(b"WINDOW", 1), (80, 60));
+        assert_eq!(canvas(b"TEXT", 0), (80, 60));
+
         bench
             .graphics
             .secondary
