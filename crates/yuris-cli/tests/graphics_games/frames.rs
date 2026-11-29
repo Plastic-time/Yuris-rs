@@ -204,7 +204,8 @@ fn sacrifice_street_scene_matches_its_rgba_hash() {
         &game,
         &EXPECTED[index],
         "line:30",
-        "827731447cb19f67fa772854280bad83f28189529c7caf8b1b1b285c6d5ba743",
+        // TEXTLINE keeps unread text white; COLOR removes gray placeholders.
+        "fce56b15c62e409cdd98cc786261eddcdddfb66fe4aeb18e60f95a129e8b4f60",
         EXPECTED[index].faces[1],
         &scratch.0.join("line-30.png"),
     );
@@ -300,7 +301,7 @@ fn erewhon_title_and_first_line_match_their_rgba_hashes() {
         size: (1152, 720),
         hashes: [
             "acd9ab87f304290402ac7820687bfb2e904e29572241e6f577c8401bd3dc7357",
-            "85995896678ff8279f4574ec36ae61922e10e386c18bc45008d896f5e024daa1",
+            "b65b2e88efa38c8e3b243e18cd547aa761997938ed5b7a148461562e7962a893",
         ],
         choices: &[],
         faces: [&[], &[DEFAULT, MS_GOTHIC]],
