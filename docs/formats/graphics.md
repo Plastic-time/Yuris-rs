@@ -50,6 +50,8 @@
 
 **Observed.** An unmarked BGRA software row includes the stored fourth byte in the blend. Drapri's Difference and Color Burn workers iterate over every byte (`0x413ec0–0x413ed9`, `0x4154b8–0x4154d1`). The independent source Alpha flag controls selection of the marked worker. For an opaque output target, the host emits alpha 255 after drawing.
 
+**Observed.** The modern software TID table applies layer opacity to the mask weight. Scalar rows use the mask's blue byte and preserve the target fourth byte. The separate unmarked Normal worker at opacity 256 uses each mask byte, including alpha, in its paired and tail loops (Erewhon `0x4032ff–0x4033d7`). `TA=256` sends that worker back to the scalar blue channel threshold (`0x403418`).
+
 **Observed (247, 290, 481, 500 and 555).** `SWAP2` restores X/Y,
 visibility, opacity, mode, T and TA to the original names. The texture,
 fixed transform, clipping, mask name and user integers move with the

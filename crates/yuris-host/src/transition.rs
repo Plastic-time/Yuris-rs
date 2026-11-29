@@ -178,6 +178,10 @@ pub(crate) fn draw_transition(
     )
     .map(|weight| (weight * i32::from(layer.opacity)) >> 8);
     let transparent = (!byte_masks || layer.dib_mask.enabled) && source.has_alpha();
+    if version != 0 && !byte_masks {
+        draw_bgra_transition(layer, source, mask, out, origin, bounds, &weights);
+        return Ok(());
+    }
     for y in bounds.top..bounds.bottom {
         for x in bounds.left..bounds.right {
             let point = (x - origin.0, y - origin.1);
@@ -203,24 +207,6 @@ pub(crate) fn draw_transition(
             if weight <= 1 {
                 continue;
             }
-            if version != 0
-                && (transparent
-                    || layer.blend != Blend::Normal
-                    || layer.opacity != 256
-                    || layer.transition.precision == 256)
-            {
-                let alpha = if transparent {
-                    i32::from(src[3]) + i32::from(layer.blend != Blend::Normal)
-                } else {
-                    256
-                };
-                for (i, d) in dst.0[..3].iter_mut().enumerate() {
-                    let blended = layer.blend.channel(u32::from(src[i]), u32::from(*d)) as i32;
-                    let current = i32::from(*d);
-                    *d = (current + (((blended - current) * alpha * weight) >> 16)) as u8;
-                }
-                continue;
-            }
             if dst[3] == 255 && layer.blend == Blend::Normal {
                 let coverage = weight * if transparent { i32::from(src[3]) } else { 256 };
                 for i in 0..3 {
@@ -233,6 +219,82 @@ pub(crate) fn draw_transition(
         }
     }
     Ok(())
+}
+
+fn draw_bgra_transition(
+    layer: &Layer,
+    source: &Bitmap,
+    mask: &Bitmap,
+    out: &mut Pixels,
+    origin: (i64, i64),
+    bounds: Rect,
+    weights: &[i32; 256],
+) {
+    let marked = source.has_alpha();
+    let t = i32::from(layer.transition.progress);
+    let ta = i32::from(layer.transition.precision);
+    let packed = !marked && layer.blend == Blend::Normal && layer.opacity == 256 && ta != 256;
+    let factor = broadcast_words(ta >> 1);
+    let bias = broadcast_words((ta >> 1) * t + t - (ta << 7));
+    let pair_end = bounds.right - (bounds.right - bounds.left) % 2;
+    let mut prior = [0; 4];
+    for y in bounds.top..bounds.bottom {
+        for x in bounds.left..bounds.right {
+            let point = (x - origin.0, y - origin.1);
+            let src = source.pixel(point).unwrap();
+            let level = mask.pixel(point).unwrap();
+            let dst = &mut out.get_pixel_mut(x as u32, y as u32).0;
+            if packed && x < pair_end {
+                let first_pixel = (x - bounds.left) % 2 == 0;
+                for i in 0..4 {
+                    let before = i32::from(dst[i]);
+                    let from = i32::from(src[i]);
+                    let weight = i16::from(level[i])
+                        .wrapping_mul(factor[i % 2])
+                        .wrapping_add(bias[i % 2])
+                        .clamp(0, 255);
+                    let weight = i32::from(weight) + 1;
+                    let low = if first_pixel { i32::from(prior[i]) } else { 0 };
+                    let source = (((from << 8) + low) * weight) >> 16;
+                    dst[i] = (before + source - ((before * weight) >> 8)).clamp(0, 255) as u8;
+                }
+                if first_pixel {
+                    // The low bytes of MM1 survive into the next pair.
+                    prior = *dst;
+                }
+            } else if packed {
+                for i in 0..4 {
+                    let weight = weights[usize::from(level[i])];
+                    if weight > 1 {
+                        let before = i32::from(dst[i]);
+                        dst[i] = (before - (((before - i32::from(src[i])) * weight) >> 8)) as u8;
+                    }
+                }
+            } else {
+                let weight = weights[usize::from(level[2])];
+                if weight <= 1 {
+                    continue;
+                }
+                let alpha = if marked {
+                    i32::from(src[3]) + i32::from(layer.blend != Blend::Normal)
+                } else {
+                    256
+                };
+                for (i, d) in dst[..3].iter_mut().enumerate() {
+                    let blended = layer.blend.channel(u32::from(src[i]), u32::from(*d)) as i32;
+                    let current = i32::from(*d);
+                    *d = (current + (((blended - current) * alpha * weight) >> 16)) as u8;
+                }
+            }
+        }
+    }
+}
+
+fn broadcast_words(value: i32) -> [i16; 2] {
+    // The original adds the input to its shifted value, carrying into the
+    // upper word for negative inputs. Green and alpha take that upper word.
+    let bits = ((value as u32) << 16).wrapping_add(value as u32);
+    [bits as i16, (bits >> 16) as i16]
 }
 
 fn blend_247_pixel(
@@ -1480,6 +1542,59 @@ mod tests {
             .unwrap();
             assert_eq!(out.get_pixel(0, 0).0, expected, "{blend:?}");
         }
+    }
+
+    #[test]
+    fn full_unmarked_tid_normal_pairs_and_tail_weight_all_bgra_lanes() {
+        let mut layer = Layer::default();
+        layer.transition.progress = 128;
+        layer.transition.precision = -2;
+        let source = Bitmap::with_native_alpha(
+            Pixels::from_raw(
+                5,
+                1,
+                vec![
+                    23, 99, 126, 255, 221, 93, 47, 225, 112, 174, 10, 9, 151, 182, 241, 192, 203,
+                    42, 170, 11,
+                ],
+            )
+            .unwrap(),
+            false,
+        );
+        let mask = Bitmap::from(
+            Pixels::from_raw(
+                5,
+                1,
+                vec![
+                    19, 75, 100, 128, 126, 180, 210, 1, 2, 191, 51, 99, 240, 2, 123, 147, 215, 62,
+                    205, 251,
+                ],
+            )
+            .unwrap(),
+        );
+        let mut out = surface(6, 1, [200, 128, 30, 190]).unwrap();
+        draw_transition(
+            &layer,
+            &source,
+            &mask,
+            (555, false, None),
+            &mut out,
+            (1, 0),
+            Rect::new(1, 0, 5, 1),
+        )
+        .unwrap();
+        // Drapri dispatches to 0x403274. The destination begins on an odd pixel.
+        assert_eq!(
+            out.pixels().map(|p| p.0).collect::<Vec<_>>(),
+            [
+                [200, 128, 30, 190],
+                [36, 116, 89, 190],
+                [211, 128, 33, 225],
+                [112, 128, 14, 149],
+                [197, 181, 141, 190],
+                [201, 63, 59, 186],
+            ]
+        );
     }
 
     #[test]
