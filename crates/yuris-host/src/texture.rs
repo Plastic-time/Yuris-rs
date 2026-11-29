@@ -77,6 +77,7 @@ impl Default for TextureTransform {
 
 #[derive(Clone, Copy)]
 pub struct TextureDraw {
+    pub version: u32,
     pub transform: TextureTransform,
     pub origin: (i64, i64),
     pub clip: Rect,
@@ -86,51 +87,74 @@ pub struct TextureDraw {
 
 impl TextureDraw {
     pub fn draw(self, target: &mut Pixels, source: &Bitmap) {
-        self.draw_with(target, source, |_, color| color);
+        self.draw_with(target, source, false, |_, color| color);
     }
 
     /// Draws into a surface whose stored RGBA will be read back by the VM.
     pub fn readback(self, target: &mut Pixels, source: &Bitmap) {
-        self.readback_with(target, source, |_, color| color);
+        self.readback_pixels(target, source, false, |_, color| color, true);
     }
 
     pub(crate) fn draw_with(
         self,
         target: &mut Pixels,
         source: &Bitmap,
+        padded: bool,
         shade: impl FnMut(TextureSample, [u8; 4]) -> [u8; 4],
     ) {
-        self.raster(target, source, shade, paint);
+        self.raster(target, source, padded, shade, paint);
     }
 
     pub(crate) fn readback_with(
         self,
         target: &mut Pixels,
         source: &Bitmap,
+        padded: bool,
         shade: impl FnMut(TextureSample, [u8; 4]) -> [u8; 4],
     ) {
-        self.raster(target, source, shade, paint_readback);
+        self.readback_pixels(target, source, padded, shade, false);
+    }
+
+    fn readback_pixels(
+        self,
+        target: &mut Pixels,
+        source: &Bitmap,
+        padded: bool,
+        shade: impl FnMut(TextureSample, [u8; 4]) -> [u8; 4],
+        fixed_function: bool,
+    ) {
+        let version = self.version;
+        // These modes can still change the destination alpha where both
+        // texel taps are transparent padding inside an uploaded tile.
+        let padded = padded || matches!(self.blend, Blend::Multiply | Blend::Darken);
+        self.raster(target, source, padded, shade, |dst, src, opacity, blend| {
+            paint_readback(dst, src, opacity, blend, version, fixed_function);
+        });
     }
 
     fn raster(
         self,
         target: &mut Pixels,
         source: &Bitmap,
+        padded: bool,
         mut shade: impl FnMut(TextureSample, [u8; 4]) -> [u8; 4],
         compose: impl Fn(&mut Pixel<u8>, Pixel<u8>, u16, Blend),
     ) {
-        let (width, height) = source.size();
-        if width == 0 || height == 0 || self.opacity == 0 {
+        if self.opacity == 0 {
             return;
         }
+        let Some(source_tiles) = TextureTiles::new(source) else {
+            return;
+        };
         let geometry = Geometry::new(self.transform, self.origin);
-        // The X uploader expands the first narrow tile to 512. Y uses
-        // the power-of-two size table even for the first tile.
-        let tiles = [
-            AxisTiles::new(width, 512, 512),
-            AxisTiles::new(height, 256, 16),
-        ];
-        let (x_end, y_end) = (tiles[0].extent, tiles[1].extent);
+        let tiles = source_tiles.axes;
+        let [x_end, y_end] = tiles.map(|axis| {
+            if padded {
+                (axis.last + axis.tail) as f64
+            } else {
+                axis.extent
+            }
+        });
         let clip = geometry
             .bounds(x_end, y_end)
             .intersect(self.clip)
@@ -141,9 +165,12 @@ impl TextureDraw {
                 if !(0.0..x_end).contains(&axes[0]) || !(0.0..y_end).contains(&axes[1]) {
                     continue;
                 }
-                let sample = TextureSample(std::array::from_fn(|axis| {
-                    tiles[axis].sample(axes[axis], geometry.base[axis], geometry.scale[axis])
-                }));
+                let sample = TextureSample {
+                    axes: std::array::from_fn(|axis| {
+                        tiles[axis].sample(axes[axis], geometry.base[axis], geometry.scale[axis])
+                    }),
+                    columns: tiles[0].count(),
+                };
                 let color = shade(sample, sample.read(source));
                 compose(
                     target.get_pixel_mut(x as u32, y as u32),
@@ -156,19 +183,62 @@ impl TextureDraw {
     }
 }
 
-fn paint_readback(dst: &mut Pixel<u8>, src: Pixel<u8>, opacity: u16, blend: Blend) {
-    if blend != Blend::Normal {
+fn paint_readback(
+    dst: &mut Pixel<u8>,
+    src: Pixel<u8>,
+    opacity: u16,
+    blend: Blend,
+    version: u32,
+    fixed_function: bool,
+) {
+    if !matches!(
+        blend,
+        Blend::Normal
+            | Blend::Add
+            | Blend::Subtract
+            | Blend::Multiply
+            | Blend::Screen
+            | Blend::Lighten
+            | Blend::Darken
+            | Blend::Exclusion
+    ) {
         paint(dst, src, opacity, blend);
         return;
     }
-    // Drapri 0x40d002 clamps diffuse opacity to 255. 0x40db83–0x40dba2
-    // select SRCALPHA/INVSRCALPHA for color and alpha in the render target.
-    let alpha = f64::from(opacity.min(255)) * f64::from(src[3]) / (255.0 * 255.0);
-    for index in 0..3 {
-        dst[index] =
-            (f64::from(src[index]) * alpha + f64::from(dst[index]) * (1.0 - alpha)).round() as u8;
+    // Drapri 0x40cfeb packs the diffuse factor. For the fixed-function
+    // pass, the mode chooses which RGB arguments get modulated. A pixel
+    // shader supplies its own fragment color before framebuffer blending.
+    let diffuse = f64::from(opacity.min(255)) / 255.0;
+    let mut fragment = src.0.map(|channel| f64::from(channel) / 255.0);
+    fragment[3] *= diffuse;
+    let alpha = fragment[3];
+    if fixed_function && !matches!(blend, Blend::Normal | Blend::Add) {
+        for channel in &mut fragment[..3] {
+            *channel *= diffuse;
+            *channel = match blend {
+                Blend::Multiply | Blend::Darken => *channel * alpha + 1.0 - alpha,
+                Blend::Screen => *channel * alpha,
+                _ => *channel,
+            };
+        }
     }
-    dst[3] = (255.0 * alpha * alpha + f64::from(dst[3]) * (1.0 - alpha)).round() as u8;
+    for (destination, source) in dst.0.iter_mut().zip(fragment) {
+        let target = f64::from(*destination) / 255.0;
+        let channel = match blend {
+            Blend::Normal => source * alpha + target * (1.0 - alpha),
+            Blend::Add => source * alpha + target,
+            // The 500 device sets ONE, INVSRCCOLOR, REVSUBTRACT.
+            Blend::Subtract if version == 500 => target * (1.0 - source) - source,
+            Blend::Subtract => target - source * alpha,
+            Blend::Multiply => target * source,
+            Blend::Screen => source * (1.0 - target) + target,
+            Blend::Lighten => source.max(target),
+            Blend::Darken => source.min(target),
+            Blend::Exclusion => source * (1.0 - target) + target * (1.0 - source),
+            _ => unreachable!(),
+        };
+        *destination = (channel.clamp(0.0, 1.0) * 255.0).round() as u8;
+    }
 }
 
 /// XYZRHW vertices are already in screen space. Rotating their XY plane
@@ -254,6 +324,7 @@ impl Geometry {
     }
 }
 
+#[derive(Clone, Copy)]
 struct AxisTiles {
     extent: f64,
     cap: i64,
@@ -278,25 +349,48 @@ impl AxisTiles {
     }
 
     fn sample(&self, source: f64, base: f64, scale: f64) -> AxisSample {
-        let tile = source as i64 / self.cap * self.cap;
-        let span = if tile == self.last {
-            self.tail
-        } else {
-            self.cap
-        };
+        let index = source as i64 / self.cap;
+        let tile = index * self.cap;
+        let span = self.span(index);
         // The vertex adds one quarter of the signed 16.16 screen-coordinate
         // remainder to its texture-coordinate endpoint (0x40d49b–0x40d51b).
         let correction = |edge: i64| ((base + edge as f64 * scale) * 65536.0).trunc() % 65536.0;
         let left = correction(tile);
         let right = correction(tile + span);
         let t = (source - tile as f64) / span as f64;
-        let position = source + (left + (right - left) * t) / 262144.0 - 0.5;
+        let correction = (left + (right - left) * t) / 262144.0;
+        let position = source + correction - 0.5;
+        let normalized = (source - tile as f64 + correction) / span as f64;
+        self.clamp_sample(index, normalized, position)
+    }
+
+    fn count(&self) -> i64 {
+        self.last / self.cap + 1
+    }
+
+    fn span(&self, index: i64) -> i64 {
+        if index * self.cap == self.last {
+            self.tail
+        } else {
+            self.cap
+        }
+    }
+
+    fn sample_uv(&self, index: i64, normalized: f64) -> AxisSample {
+        let position = (index * self.cap) as f64 + normalized * self.span(index) as f64 - 0.5;
+        self.clamp_sample(index, normalized, position)
+    }
+
+    fn clamp_sample(&self, index: i64, normalized: f64, position: f64) -> AxisSample {
+        let tile = index * self.cap;
         let floor = position.floor();
-        let clamp = |pixel: i64| pixel.clamp(tile, tile + span - 1);
+        let clamp = |pixel: i64| pixel.clamp(tile, tile + self.span(index) - 1);
         AxisSample {
             low: clamp(floor as i64),
             high: clamp(floor as i64 + 1),
             fraction: position - floor,
+            index,
+            normalized,
         }
     }
 }
@@ -306,34 +400,80 @@ struct AxisSample {
     low: i64,
     high: i64,
     fraction: f64,
+    index: i64,
+    normalized: f64,
 }
 
 #[derive(Clone, Copy)]
-pub(crate) struct TextureSample([AxisSample; 2]);
+pub(crate) struct TextureSample {
+    axes: [AxisSample; 2],
+    columns: i64,
+}
 
 impl TextureSample {
-    pub(crate) fn read(self, source: &Bitmap) -> [u8; 4] {
-        let [x, y] = self.0;
-        let at = |x, y| source.pixel((x, y)).unwrap_or([0; 4]);
-        let upper_left = at(x.low, y.low);
-        let upper_right = at(x.high, y.low);
-        let lower_left = at(x.low, y.high);
-        let lower_right = at(x.high, y.high);
-        let lerp = |a, b, t| a + (b - a) * t;
-        std::array::from_fn(|i| {
-            let upper = lerp(
-                f64::from(upper_left[i]),
-                f64::from(upper_right[i]),
-                x.fraction,
-            );
-            let lower = lerp(
-                f64::from(lower_left[i]),
-                f64::from(lower_right[i]),
-                x.fraction,
-            );
-            lerp(upper, lower, y.fraction).round() as u8
-        })
+    fn read(self, source: &Bitmap) -> [u8; 4] {
+        read_texels(source, self.axes)
     }
+}
+
+pub(crate) struct TextureTiles<'a> {
+    bitmap: &'a Bitmap,
+    axes: [AxisTiles; 2],
+}
+
+impl<'a> TextureTiles<'a> {
+    pub(crate) fn new(bitmap: &'a Bitmap) -> Option<Self> {
+        let (width, height) = bitmap.size();
+        if width == 0 || height == 0 {
+            return None;
+        }
+        // The X uploader expands the first narrow tile to 512. Y uses
+        // the power-of-two size table even for the first tile.
+        let axes = [
+            AxisTiles::new(width, 512, 512),
+            AxisTiles::new(height, 256, 16),
+        ];
+        Some(Self { bitmap, axes })
+    }
+
+    pub(crate) fn count(&self) -> i64 {
+        self.axes[0].count() * self.axes[1].count()
+    }
+
+    /// Both D3D samplers read t0. The native draw binds the same flat tile
+    /// index in either bitmap (Drapri 0x40d1df–0x40d204 and 0x40d8cf).
+    pub(crate) fn read(&self, sample: TextureSample) -> [u8; 4] {
+        let index = sample.axes[0].index + sample.axes[1].index * sample.columns;
+        let columns = self.axes[0].count();
+        let coordinates = [index % columns, index / columns];
+        debug_assert!(coordinates[1] < self.axes[1].count());
+        let axes = std::array::from_fn(|axis| {
+            self.axes[axis].sample_uv(coordinates[axis], sample.axes[axis].normalized)
+        });
+        read_texels(self.bitmap, axes)
+    }
+}
+
+fn read_texels(source: &Bitmap, [x, y]: [AxisSample; 2]) -> [u8; 4] {
+    let at = |x, y| source.pixel((x, y)).unwrap_or([0; 4]);
+    let upper_left = at(x.low, y.low);
+    let upper_right = at(x.high, y.low);
+    let lower_left = at(x.low, y.high);
+    let lower_right = at(x.high, y.high);
+    let lerp = |a, b, t| a + (b - a) * t;
+    std::array::from_fn(|i| {
+        let upper = lerp(
+            f64::from(upper_left[i]),
+            f64::from(upper_right[i]),
+            x.fraction,
+        );
+        let lower = lerp(
+            f64::from(lower_left[i]),
+            f64::from(lower_right[i]),
+            x.fraction,
+        );
+        lerp(upper, lower, y.fraction).round() as u8
+    })
 }
 
 #[cfg(test)]
@@ -403,6 +543,7 @@ mod tests {
         }));
         let mut target = surface(5, 7, [0; 4]).unwrap();
         TextureDraw {
+            version: 555,
             transform: TextureTransform {
                 position: (175, 250),
                 ..TextureTransform::default()
@@ -455,6 +596,7 @@ mod tests {
         }));
         let mut target = surface(1, 5, [0; 4]).unwrap();
         TextureDraw {
+            version: 555,
             transform: TextureTransform {
                 position: (50, 75),
                 scale: (10_000, 10_400),
@@ -476,6 +618,7 @@ mod tests {
         let source = Bitmap::solid(1, 1, [111, 177, 231, 153]).unwrap();
         let mut target = surface(3, 2, [29, 67, 101, 47]).unwrap();
         let draw = TextureDraw {
+            version: 555,
             transform: TextureTransform {
                 position: (50, 50),
                 ..TextureTransform::default()
@@ -492,7 +635,7 @@ mod tests {
         assert_eq!(target.get_pixel(2, 0).0, [29, 67, 101, 47]);
 
         let mut clear = surface(3, 2, [0; 4]).unwrap();
-        draw.readback_with(&mut clear, &source, |sample, color| {
+        draw.readback_with(&mut clear, &source, false, |sample, color| {
             assert_eq!(sample.read(&source), color);
             color
         });
@@ -506,5 +649,197 @@ mod tests {
         }
         .readback(&mut clear, &source);
         assert_eq!(clear.get_pixel(1, 0).0, [144, 60, 120, 92]);
+    }
+
+    #[test]
+    fn readback_uses_each_fixed_function_blend_for_rgb_and_alpha() {
+        let source = Bitmap::solid(1, 1, [108, 173, 229, 153]).unwrap();
+        let mut results = Vec::new();
+        // The native fragment alpha is (153 / 255) * (170 / 255) = 2/5.
+        // MODE 1 selects the sampled RGB. The other modes multiply it by
+        // diffuse A. MODEs 3 and 7 blend that color with white by 2/5.
+        for blend in [
+            Blend::Add,
+            Blend::Subtract,
+            Blend::Multiply,
+            Blend::Screen,
+            Blend::Lighten,
+            Blend::Darken,
+            Blend::Exclusion,
+        ] {
+            let mut target = surface(1, 1, [197, 58, 107, 131]).unwrap();
+            TextureDraw {
+                version: 555,
+                transform: TextureTransform {
+                    position: (50, 50),
+                    ..TextureTransform::default()
+                },
+                origin: (0, 0),
+                clip: Rect::new(0, 0, 1, 1),
+                opacity: 170,
+                blend,
+            }
+            .readback(&mut target, &source);
+            results.push(target.get_pixel(0, 0).0);
+        }
+        assert_eq!(
+            results,
+            [
+                [240, 127, 199, 172],
+                [168, 12, 46, 90],
+                [140, 45, 90, 52],
+                [204, 94, 142, 181],
+                [197, 115, 153, 131],
+                [182, 58, 107, 102],
+                [158, 121, 132, 128],
+            ]
+        );
+    }
+
+    #[test]
+    fn euphoria_subtract_readback_uses_inverse_source_color() {
+        let source = Bitmap::solid(1, 1, [108, 173, 229, 153]).unwrap();
+        let mut target = surface(1, 1, [197, 58, 107, 131]).unwrap();
+        TextureDraw {
+            version: 500,
+            transform: TextureTransform {
+                position: (50, 50),
+                ..TextureTransform::default()
+            },
+            origin: (0, 0),
+            clip: Rect::new(0, 0, 1, 1),
+            opacity: 170,
+            blend: Blend::Subtract,
+        }
+        .readback(&mut target, &source);
+        // 0x409ae5/0x409aff/0x409b18 set ONE, INVSRCCOLOR and REVSUBTRACT.
+        // Red is 197 * (255 - 72) / 255 - 72 ≈ 69. All other channels clip below zero.
+        assert_eq!(target.get_pixel(0, 0).0, [69, 0, 0, 0]);
+    }
+
+    #[test]
+    fn multiply_and_darken_affect_target_alpha_in_transparent_tile_padding() {
+        let source = Bitmap::solid(1, 1, [108, 173, 229, 153]).unwrap();
+        for blend in [Blend::Multiply, Blend::Darken] {
+            let mut target = surface(1, 8, [197, 58, 107, 131]).unwrap();
+            TextureDraw {
+                version: 555,
+                transform: TextureTransform {
+                    position: (50, 50),
+                    ..TextureTransform::default()
+                },
+                origin: (0, 0),
+                clip: Rect::new(0, 0, 1, 8),
+                opacity: 256,
+                blend,
+            }
+            .readback(&mut target, &source);
+            // The quad covers the 16-texel Y tile. At y=7 both bilinear
+            // taps are transparent padding. The white stage makes RGB 1
+            // and leaves alpha 0 for D3DBLEND_DESTCOLOR or D3DBLENDOP_MIN.
+            assert_eq!(target.get_pixel(0, 7).0, [197, 58, 107, 0]);
+        }
+    }
+
+    #[test]
+    fn raster_retains_column_and_row_clamp_at_tile_seams() {
+        let source = Bitmap::from(Pixels::from_fn(516, 260, |x, y| {
+            Pixel([
+                if x >= 512 { 220 } else { 20 },
+                if y >= 256 { 201 } else { 41 },
+                83,
+                255,
+            ])
+        }));
+        let mut target = surface(513, 257, [0; 4]).unwrap();
+        TextureDraw {
+            version: 555,
+            transform: TextureTransform {
+                position: (25, 25),
+                ..TextureTransform::default()
+            },
+            origin: (0, 0),
+            clip: Rect::new(512, 256, 1, 1),
+            opacity: 256,
+            blend: Blend::Normal,
+        }
+        .draw(&mut target, &source);
+        // Device CLAMP in the new tile keeps both taps at its first texel.
+        assert_eq!(target.get_pixel(512, 256).0, [220, 201, 83, 255]);
+    }
+
+    #[test]
+    fn raster_keeps_512_wide_first_tile_for_a_narrow_bitmap() {
+        let source = Bitmap::from(Pixels::from_fn(5, 1, |x, _| {
+            Pixel([if x == 2 { 233 } else { 0 }, 57, 89, 255])
+        }));
+        let mut target = surface(5, 1, [0; 4]).unwrap();
+        TextureDraw {
+            version: 555,
+            transform: TextureTransform {
+                position: (75, 50),
+                scale: (10_400, 10_000),
+                ..TextureTransform::default()
+            },
+            origin: (0, 0),
+            clip: Rect::new(0, 0, 5, 1),
+            opacity: 256,
+            blend: Blend::Normal,
+        }
+        .draw(&mut target, &source);
+        // Edge x=2 maps to texture x≈1.2456, after the 512-wide tile's UV correction.
+        assert_eq!(target.get_pixel(2, 0).0, [57, 57, 89, 255]);
+    }
+
+    #[test]
+    fn fixed_texel_remainders_truncate_before_taking_the_signed_fraction() {
+        let sample = AxisTiles::new(5, 512, 512).sample(1.25, -0.50001, 1.0);
+        // Truncating the 16.16 corners gives signed residues -32768 and 32767.
+        // Interpolate their quarter-texel correction at 5/2048 of the span.
+        assert_eq!(sample.fraction, 5.0 / 8.0 + 327_675.0 / 536_870_912.0);
+    }
+
+    #[test]
+    fn copying_an_equal_size_snapshot_reuses_backing_until_pixel_writes() {
+        let mut source = Bitmap::from(Pixels::from_pixel(5, 3, Pixel([27, 83, 159, 211])));
+        let texture = Texture::copy_from(&source, (5, 3)).unwrap();
+        let Bitmap::Image {
+            pixels: source_backing,
+            ..
+        } = &source
+        else {
+            panic!()
+        };
+        let Bitmap::Image {
+            pixels: texture_backing,
+            ..
+        } = texture.bitmap()
+        else {
+            panic!()
+        };
+        assert!(std::sync::Arc::ptr_eq(source_backing, texture_backing));
+        source.pixels_mut().unwrap().put_pixel(4, 1, Pixel([1; 4]));
+        assert_eq!(texture.bitmap().pixel((4, 1)), Some([27, 83, 159, 211]));
+    }
+
+    #[test]
+    fn an_invisible_texture_does_not_execute_a_pixel_shader() {
+        let source = Bitmap::solid(1, 1, [108, 173, 229, 153]).unwrap();
+        let mut target = surface(1, 1, [197, 58, 107, 131]).unwrap();
+        TextureDraw {
+            version: 555,
+            transform: TextureTransform {
+                position: (50, 50),
+                ..TextureTransform::default()
+            },
+            origin: (0, 0),
+            clip: Rect::new(0, 0, 1, 1),
+            opacity: 0,
+            blend: Blend::Normal,
+        }
+        .draw_with(&mut target, &source, false, |_, _| {
+            panic!("invisible texture reached the shader")
+        });
+        assert_eq!(target.get_pixel(0, 0).0, [197, 58, 107, 131]);
     }
 }

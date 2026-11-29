@@ -303,7 +303,7 @@ fn blend_bytes(
     }
 }
 
-/// Evaluates the two texture pixel shaders at corresponding texel centers.
+/// Evaluates the two texture pixel shaders using the same UV for both samplers.
 /// The Win32 presenter still blits the software scene.
 pub(crate) fn draw_texture(
     layer: &Layer,
@@ -312,14 +312,8 @@ pub(crate) fn draw_texture(
     out: &mut Pixels,
     origin: (i64, i64),
     clip: Rect,
-    readback: bool,
+    (version, readback): (u32, bool),
 ) -> io::Result<()> {
-    if let Some(mask) = mask {
-        same_size(source, mask, "textured CG TID")?;
-    }
-    if let Some(other) = other {
-        same_size(source, other, "textured CG FID")?;
-    }
     let (width, height) = source.size();
     let bounds = Rect::new(origin.0, origin.1, width, height).intersect(clip);
     let progress = i32::from(layer.transition.progress);
@@ -346,7 +340,23 @@ pub(crate) fn draw_texture(
         color
     };
     if layer.texture.is_some() {
+        use crate::texture::TextureTiles;
+
+        let Some(tiles) = TextureTiles::new(source) else {
+            return Ok(());
+        };
+        // The mask takes precedence. A fade can also draw an opaque piece
+        // of its other texture inside the source tile's transparent padding.
+        let padded = mask.is_none() && other.is_some_and(|bitmap| bitmap.size() != source.size());
+        let other = other
+            .filter(|_| mask.is_none())
+            .map(|bitmap| secondary_texture(bitmap, tiles.count(), "textured CG FID"))
+            .transpose()?;
+        let mask = mask
+            .map(|bitmap| secondary_texture(bitmap, tiles.count(), "textured CG TID"))
+            .transpose()?;
         let draw = crate::TextureDraw {
+            version,
             transform: layer.transform,
             origin: (
                 origin.0.saturating_sub(layer.position.0),
@@ -359,16 +369,22 @@ pub(crate) fn draw_texture(
         let shade_sample = |sample: crate::texture::TextureSample, color| {
             shade(
                 color,
-                mask.map(|bitmap| sample.read(bitmap)[0]),
-                other.map(|bitmap| sample.read(bitmap)),
+                mask.as_ref().map(|mask| mask.read(sample)[0]),
+                other.as_ref().map(|other| other.read(sample)),
             )
         };
         if readback {
-            draw.readback_with(out, source, shade_sample);
+            draw.readback_with(out, source, padded, shade_sample);
         } else {
-            draw.draw_with(out, source, shade_sample);
+            draw.draw_with(out, source, padded, shade_sample);
         }
         return Ok(());
+    }
+    if let Some(mask) = mask {
+        same_size(source, mask, "textured CG TID")?;
+    }
+    if let Some(other) = other {
+        same_size(source, other, "textured CG FID")?;
     }
     for y in bounds.top..bounds.bottom {
         for x in bounds.left..bounds.right {
@@ -388,6 +404,21 @@ pub(crate) fn draw_texture(
         }
     }
     Ok(())
+}
+
+fn secondary_texture<'a>(
+    bitmap: &'a Bitmap,
+    source_count: i64,
+    operation: &str,
+) -> io::Result<crate::texture::TextureTiles<'a>> {
+    crate::texture::TextureTiles::new(bitmap)
+        .filter(|secondary| secondary.count() >= source_count)
+        .ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                format!("{operation} has fewer uploaded tiles than the source"),
+            )
+        })
 }
 
 fn same_size(a: &Bitmap, b: &Bitmap, operation: &str) -> io::Result<()> {
@@ -431,6 +462,76 @@ mod tests {
             pixel[2] = value;
         }
         mask.into()
+    }
+
+    #[test]
+    fn differently_sized_texture_mask_uses_the_normalized_tile_coordinate() {
+        let source = Bitmap::solid(1, 5, [111, 177, 231, 255]).unwrap();
+        let mask = Bitmap::from(Pixels::from_fn(1, 21, |_, y| {
+            Pixel([
+                match y {
+                    3 => 64,
+                    4 => 192,
+                    _ => 0,
+                },
+                17,
+                241,
+                255,
+            ])
+        }));
+        let mut scene = Scene::default();
+        let layer = scene.get_mut("image", 0, true).unwrap().unwrap();
+        layer.texture = Some(crate::Texture::upload(&source));
+        layer.transform.position = (50, 50);
+        layer.transition.progress = 128;
+        layer.transition.precision = 2;
+        let mut output = surface(1, 9, [0; 4]).unwrap();
+        draw_texture(
+            layer,
+            &source,
+            (Some(&mask), None),
+            &mut output,
+            (0, 0),
+            Rect::new(0, 0, 1, 9),
+            (555, false),
+        )
+        .unwrap();
+        // y=2 supplies v=2/16 from the source tile. In the mask's 32-high
+        // tile that samples rows 3 and 4 evenly, giving red 128. TA=2 and
+        // T=128 give a mask weight of (255-128)/255.
+        assert_eq!(output.get_pixel(0, 2).0, [111, 177, 231, 127]);
+    }
+
+    #[test]
+    fn differently_sized_texture_fade_can_draw_in_the_source_tile_padding() {
+        let source = Bitmap::solid(1, 5, [111, 177, 231, 255]).unwrap();
+        let other = Bitmap::from(Pixels::from_fn(1, 21, |_, y| {
+            Pixel(match y {
+                13 => [59, 47, 197, 255],
+                14 => [193, 101, 221, 255],
+                _ => [0; 4],
+            })
+        }));
+        let mut scene = Scene::default();
+        let layer = scene.get_mut("image", 0, true).unwrap().unwrap();
+        layer.texture = Some(crate::Texture::upload(&source));
+        layer.transform.position = (50, 50);
+        layer.transition.texture.progress = 128;
+        let mut output = surface(1, 9, [0; 4]).unwrap();
+        draw_texture(
+            layer,
+            &source,
+            (None, Some(&other)),
+            &mut output,
+            (0, 0),
+            Rect::new(0, 0, 1, 9),
+            (555, false),
+        )
+        .unwrap();
+        // The 16-high source tile has transparent padding here. y=7 supplies
+        // v=7/16 for both samplers, picking rows 13 and 14 evenly in the other
+        // 32-high tile. F=128 halves that interpolated RGBA.
+        assert_eq!(output.get_pixel(0, 7).0, [63, 37, 105, 128]);
     }
 
     #[test]

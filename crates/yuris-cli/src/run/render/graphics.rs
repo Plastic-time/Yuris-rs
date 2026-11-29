@@ -66,6 +66,7 @@ impl Graphics {
     pub fn script_version(&mut self, version: u32) {
         self.version = version;
         self.fonts.script_version(version);
+        self.scene.version = version;
         self.scene.byte_masks = version == 247;
         self.scene.stacking = if matches!(version, 247 | 290) {
             Stacking::NewestBelow
@@ -436,11 +437,11 @@ impl Graphics {
 
     fn capture_frame(&mut self, id: &str, number: i64) -> io::Result<()> {
         if self.version == 500 {
-            if let Some(layer) = self.scene.get(id, number)
-                && let Some(image) = self.scene.copy_texture(layer, self.size)?
-                && let Some(layer) = self.scene.get_mut(id, number, false)?
-            {
-                layer.bitmap = Some(image.into());
+            if let Some(layer) = self.scene.get(id, number) {
+                let image = self.scene.copy_texture(layer, self.size)?;
+                if let Some(layer) = self.scene.get_mut(id, number, false)? {
+                    layer.bitmap = Some(image.into());
+                }
             }
         } else if let Some((target, slot)) = &self.capture {
             let size = self
@@ -635,7 +636,8 @@ impl Graphics {
                     {
                         dest.texture = Some(Texture::copy_from(src, target.size())?);
                     }
-                } else if let Some(image) = self.scene.copy_texture(&source, self.canvas(src_id))? {
+                } else {
+                    let image = self.scene.copy_texture(&source, self.size)?;
                     dest.set_resized_bitmap(image.into(), false, true)?;
                 }
                 self.scene.put(dst_id, dst_number, dest)?;
@@ -2535,6 +2537,71 @@ mod tests {
                 .unwrap();
             assert_eq!(bench.graphics.draw().unwrap().get_pixel(0, 0).0, expected);
             assert!(bench.stubs().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_500_device_capture_uses_the_selected_layer_and_an_opaque_clear() {
+        let mut bench = Bench::new(500);
+        bench.graphics.texture_backend = true;
+        bench.put("capture", 0, [111, 57, 93, 255]);
+        bench.put("other", 0, [183, 71, 89, 255]);
+        bench.cg(&[("ID", "other")], &[("DXBUF", 1)]).unwrap();
+        bench.cg(&[("ID", "capture")], &[("DXDRAW", 0)]).unwrap();
+        assert_eq!(bench.row("other", 0), [[183, 71, 89, 255]; 2]);
+        let captured = bench.layer("capture").bitmap.as_ref().unwrap();
+        assert_eq!(captured.size(), (64, 48));
+        assert_eq!(texel(captured, 13, 7), [0, 0, 0, 255]);
+
+        let capture = bench.layer("capture");
+        capture.bitmap = Some(Bitmap::solid(4, 3, [197, 87, 31, 255]).unwrap());
+        capture.texture = Some(Texture::upload(capture.bitmap.as_ref().unwrap()));
+        bench
+            .cg(&[("ID", "capture")], &[("X", 2), ("Y", 1), ("DXDRAW", 1)])
+            .unwrap();
+        let captured = bench.layer("capture").bitmap.as_ref().unwrap();
+        assert_eq!(texel(captured, 3, 2), [197, 87, 31, 255]);
+        assert_eq!(texel(captured, 8, 9), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn texsscopy_uses_main_dimensions_and_ignores_the_sources_transition() {
+        for version in [481, 555] {
+            let mut bench = Bench::new(version);
+            bench.graphics.texture_backend = true;
+            bench.graphics.secondary.insert("side/".into(), (13, 7));
+            let color = [63, 207, 159, 255];
+            bench.put("side/a", 0, color);
+            bench.put("mask", 0, [17, 51, 0, 255]);
+            bench.put("dst", 0, [255, 0, 0, 255]);
+            bench
+                .cg(
+                    &[("ID", "side/a"), ("TID", "mask")],
+                    &[("TEX", 1), ("TA", 256), ("T", 9)],
+                )
+                .unwrap();
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "side/a"), ("ID2", "dst")],
+                    &[("TEXSSCOPY", 0)],
+                )
+                .unwrap();
+            let captured = bench.layer("dst").bitmap.as_ref().unwrap();
+            assert_eq!(captured.size(), (64, 48));
+            assert_eq!(texel(captured, 0, 0), color);
+
+            bench.layer("side/a").texture = None;
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "side/a"), ("ID2", "dst")],
+                    &[("TEXSSCOPY", 0)],
+                )
+                .unwrap();
+            let captured = bench.layer("dst").bitmap.as_ref().unwrap();
+            assert_eq!(captured.size(), (64, 48));
+            assert_eq!(texel(captured, 0, 0), [0; 4]);
         }
     }
 

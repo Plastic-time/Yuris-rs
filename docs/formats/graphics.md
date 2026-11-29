@@ -419,11 +419,18 @@ and sets the pivot from half its dimensions (`0x424f97`, `0x407911`). A later
 `FILE` or pixel edit leaves the uploaded pixels available until the next
 upload. `TEXCOPY` refreshes an existing ID2 texture without editing its CPU
 bitmap (`0x43a6c4`). `TEXSSCOPY` draws one texture into a canvas-sized target
-and reads back the four channels (`0x43aa6a`, `0x43aad3`). `DXBUF` binds a
+and reads back the four channels (`0x43aa6a`, `0x43aad3`). Both
+Erewhon (`0x43c928`) and Drapri (`0x43aa7a`) use the main window
+dimensions for this operation and pass no TID or FID texture. `DXBUF` binds a
 single target at `0x4244ac`. `DXDRAW` at `0x424b35` reads the texture scene
 back into that target when its dimensions match the canvas. The distinct
-500 entry `0x41daea` captures a selected layer. These operations also run
-in the headless host without a GPU.
+500 entry `0x41daea` captures a selected layer. Its device worker at
+`0x423f20` clears the render target to opaque black. A selected layer with
+no texture skips the sprite worker at `0x40834a` and still takes the
+canvas-sized readback at `0x42403e`. The temporary surface at
+`0x40c6a7` is created in system memory. Passing this surface to
+SetRenderTarget leaves the main render target selected, which is the source
+of GetRenderTargetData at `0x40a5cb`.
 
 **Observed and derived.** Integer X and Y update the fixed position on change.
 FX and FY take priority and also update the integer positions by dividing
@@ -436,12 +443,15 @@ script's MIPMAP value is stored temporarily and the default engine setting
 allocates one level. FSD, FMD and FQU are retained with the layer. The traced
 555 sprite path has no reads of those fields.
 
+**Observed and derived.** The CPU rasterizer follows the fixed-function
+blend states for modes 0, 1, 2, 3, 5, 6, 7 and 9. euphoria's subtract state
+(`0x409ae5–0x409b18`) uses ONE and INVSRCCOLOR, while Drapri's
+(`0x40eaf1–0x40eb24`) uses SRCALPHA and ONE. The mask and second texture
+reuse each sprite tile's normalized UVs and sample the bound tile at its
+own physical dimensions.
+
 **Open.** GPU triangle edges, sampler precision and framebuffer rounding
-still need a hardware reference. For readback the CPU uses the traced normal
-blend state. The other GPU blend states use the software compositor. The
-host's backend flag still selects the scripts' software path. Two-dimensional
-texture results also need comparison for engine-specific mip settings and
-texture masks with mismatched sizes. The 290 and 481 color workers can start
+still need a hardware reference. The ordinary host keeps software mode. The 290 and 481 color workers can start
 the alpha read at the beginning of the source row when the RGB crop starts
 further right. The host crops all four channels together. The sampled scripts
 use full-width effects.

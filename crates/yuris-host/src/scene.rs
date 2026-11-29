@@ -265,8 +265,8 @@ impl Default for Layer {
             transition: Transition::default(),
             texture: None,
             transform: TextureTransform::default(),
-            texture_saturation: 0,
-            texture_modulation: 0,
+            texture_saturation: 128,
+            texture_modulation: 0x80_8080,
             texture_quality: 0,
             remalloc: false,
             visible: true,
@@ -280,6 +280,17 @@ impl Default for Layer {
 }
 
 impl Layer {
+    fn texture_draw(&self, version: u32, origin: (i64, i64), clip: Rect) -> TextureDraw {
+        TextureDraw {
+            version,
+            transform: self.transform,
+            origin,
+            clip,
+            opacity: self.opacity,
+            blend: self.blend,
+        }
+    }
+
     pub fn resize_backing(&self, size: (i64, i64), named_destination: bool) -> Option<&Bitmap> {
         self.bitmap.as_ref().filter(|bitmap| {
             let old = bitmap.size();
@@ -342,6 +353,7 @@ pub struct Scene {
     layers: BTreeMap<(String, i64), Layer>,
     order: u64,
     pub stacking: Stacking,
+    pub version: u32,
     /// 247 evaluates masked layers per byte of its 24-bit rows.
     pub byte_masks: bool,
 }
@@ -518,22 +530,21 @@ impl Scene {
         self.compose(group, size, size, [0; 4], true)
     }
 
-    pub fn copy_texture(&self, layer: &Layer, size: (i64, i64)) -> io::Result<Option<Pixels>> {
-        let Some(texture) = &layer.texture else {
-            return Ok(None);
-        };
-        let mut output = surface(size.0, size.1, [0; 4])?;
-        let clip = Rect::image(&output);
-        draw_layer(
-            self,
-            layer,
-            texture.bitmap(),
-            &mut output,
-            layer.position,
-            clip,
-            true,
+    pub fn copy_texture(&self, layer: &Layer, size: (i64, i64)) -> io::Result<Pixels> {
+        let selected_layer_capture = self.version == 500;
+        let mut output = surface(
+            size.0,
+            size.1,
+            [0, 0, 0, u8::from(selected_layer_capture) * 255],
         )?;
-        Ok(Some(output))
+        if let Some(texture) = &layer.texture {
+            // The selected-layer call provides no fade or transition textures.
+            let clip = Rect::image(&output);
+            layer
+                .texture_draw(self.version, (0, 0), clip)
+                .readback(&mut output, texture.bitmap());
+        }
+        Ok(output)
     }
 
     /// Draws a group with its own origin as (0, 0). Unclipped groups inside
@@ -634,7 +645,7 @@ fn draw_layer(
                 out,
                 origin,
                 bounds,
-                readback,
+                (scene.version, readback),
             );
         }
         if transition.texture.progress > 0
@@ -647,23 +658,18 @@ fn draw_layer(
                 out,
                 origin,
                 bounds,
-                readback,
+                (scene.version, readback),
             );
         }
     } else if let Some(mask) = mask.filter(|_| transition.progress < 256) {
         return draw_transition(layer, bitmap, mask, scene.byte_masks, out, origin, bounds);
     }
     if layer.texture.is_some() {
-        let draw = TextureDraw {
-            transform: layer.transform,
-            origin: (
-                origin.0.saturating_sub(layer.position.0),
-                origin.1.saturating_sub(layer.position.1),
-            ),
-            clip: bounds,
-            opacity: layer.opacity,
-            blend: layer.blend,
-        };
+        let parent = (
+            origin.0.saturating_sub(layer.position.0),
+            origin.1.saturating_sub(layer.position.1),
+        );
+        let draw = layer.texture_draw(scene.version, parent, bounds);
         if readback {
             draw.readback(out, bitmap);
         } else {
