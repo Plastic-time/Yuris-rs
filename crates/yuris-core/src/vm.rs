@@ -63,6 +63,9 @@ impl Default for Limits {
     }
 }
 const CALL_LIMIT: usize = 64;
+
+/// 247 only has the limit of the whole text stream.
+const TEXT_EXPRESSION_LIMIT: usize = 0x400;
 const FRAME_MS: i64 = 250;
 
 pub struct Program<'a> {
@@ -727,6 +730,9 @@ impl<'a> Program<'a> {
                         )
                         .and_then(Value::string)
                         .map_err(at)?;
+                    if version != 247 && text.get().len() > TEXT_EXPRESSION_LIMIT {
+                        return Err(at(Fault::Invalid("text expression length")));
+                    }
                     if draws {
                         let native = text::normalize_expression(text.get()).map_err(at)?;
                         if state.layout.word_text.is_some() {

@@ -1312,3 +1312,20 @@ fn ending_a_missing_or_the_system_task_is_an_error() {
         }
     }
 }
+
+#[test]
+fn a_text_expression_holds_at_most_1024_bytes_except_in_247() {
+    // 290 0x43b843, 500 0x444a91, 481 0x4580ca, 555 0x455c46.
+    for version in [247, 290, 500, 481, 555] {
+        for (length, accepted) in [(1024, true), (1025, version == 247)] {
+            let text = "a".repeat(length);
+            let mut vm = Fixture::default();
+            vm.emit("_", &[("", string(&text))]);
+            let (output, _) = vm.execute_version(version, false);
+            assert_eq!(output.status.success(), accepted, "{version} {length}");
+            if accepted {
+                assert_eq!(success(output), text + "\n");
+            }
+        }
+    }
+}
