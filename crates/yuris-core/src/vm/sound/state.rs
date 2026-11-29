@@ -607,9 +607,16 @@ impl Runtime {
             }
             Operation::Play(fade) => {
                 if node.state == 4 {
-                    std::mem::swap(&mut node.origin, &mut node.target);
+                    if self.version >= 481 {
+                        std::mem::swap(&mut node.origin, &mut node.target);
+                    }
                     node.state = 0;
                     node.cleanup();
+                    if self.version == 555 {
+                        return Ok(());
+                    }
+                    // Earlier dispatchers retain this entry after return 0.
+                    // Synchronous PLAY drains its state-0 retry before return.
                 }
                 match node.state {
                     0 | 1 => {

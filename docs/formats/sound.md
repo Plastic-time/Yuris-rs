@@ -122,7 +122,7 @@ operation in 290, 481 and 555. It does not implement time stretching.
 | --- | --- | --- |
 | E | Initial 1; signed DWORD in 247, signed byte in later layouts | Changes the named object's own flag; does not itself reset playback time |
 | FILE | Absent means no replacement | Existing playback is stopped before replacement lookup; a missing replacement and a decoder error have different results |
-| PLAY | Full i64 exactly 1 starts; other values that pass validation request stop | Absent leaves the playback request unchanged |
+| PLAY | Full i64 exactly 1 requests playback; other values that pass validation request stop | Absent leaves the playback request unchanged |
 | PAUSE | Absent in 247; full i64 exactly 1 pauses, other permitted values resume | Runs after PLAY; a group's own query flag differs from its descendants' physical pause |
 | FADE | Default 0; low signed DWORD in milliseconds | Read with PLAY; alone it has no effect |
 | START | Load/reset default 0; low signed DWORD | Sets the next start position rather than seeking immediately |
@@ -143,6 +143,16 @@ Their START/RESTART setters do not apply this newer upper-bound reset.
 operation to complete. Most other fields are queued asynchronously.
 SOUNDINFO takes the shared lock without flushing the queue. A query
 immediately after a command can therefore race the sound thread.
+
+**Observed.** PLAY during state 4 first cleans up that playback. In
+247/290, the worker retains the fade-out target. In 481/500/555 it swaps
+origin and target. The helper then returns zero. Dispatchers in
+247/290/481/500 retain that queue item, retry in state 0, and only then
+acknowledge the synchronous PLAY. 555 acknowledges it immediately without
+retry, leaving PLAY zero until another PLAY command. Thus the helper's
+zero return is not itself the synchronous command's result. With volume
+173 before STOP and no new VOLUME, the retried 247/290 target is zero;
+the 481/500 target is 173. 555 retains 173 for the next separate PLAY.
 
 ## Queries
 
@@ -318,6 +328,9 @@ Native OS scheduling and the first DirectSound cursor value are not
 deterministic. These virtual update points are a replay policy. The existing
 instruction budget still applies to a busy loop without dialogue or choices;
 sound progress and the reserved ROOT leaf do not reset that limit.
+Synchronous virtual barriers fold the pre-555 zero-return retries into
+completion, preserving the final state and target rules without reproducing
+the OS sleep or intervening thread updates.
 
 **Inferred: virtual Vorbis read sizes.** The virtual streaming buffer stores
 source-byte intervals and silent padding, rather than a second PCM copy.

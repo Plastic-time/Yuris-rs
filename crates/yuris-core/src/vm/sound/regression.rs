@@ -1298,6 +1298,43 @@ fn playing_again_retargets_fade_without_seeking_and_stopped_replay_starts_at_zer
 }
 
 #[test]
+fn play_during_fade_out_obeys_each_versions_retry_ack_and_target_rules() {
+    for version in [247, 290, 481, 500, 555] {
+        for play_again in [false, true] {
+            let mut fixture = Fixture::new(version);
+            fixture.file(b"voice", b"tone");
+            fixture.sound(b"voice", &[(b"LOOP", 1), (b"PLAY", 1), (b"VOLUME", 173)]);
+            fixture.wait(20);
+            fixture.sound(b"voice", &[(b"PLAY", 0), (b"FADE", 1000)]);
+            fixture.sound(b"voice", &[(b"PLAY", 1)]);
+            if play_again {
+                fixture.sound(b"voice", &[(b"PLAY", 1)]);
+                fixture.wait(20);
+            }
+            fixture.query(b"voice", b"PLAY");
+            if play_again {
+                fixture.query(b"voice", b"VOLUME");
+            }
+            let mut host = Recording::default();
+            assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+            // State 4 PLAY releases the buffer. Only 555 acknowledges it;
+            // earlier dispatchers retry before synchronous PLAY returns.
+            // Old versions retain target 0; modern versions swap in origin 173.
+            let expected = if play_again {
+                lines(&[1, if version <= 290 { 0 } else { 173 }])
+            } else {
+                lines(&[i64::from(version != 555)])
+            };
+            assert_eq!(host.lines, expected, "{version}/{play_again}");
+            assert_eq!(
+                host.prepared,
+                if !play_again && version == 555 { 1 } else { 2 }
+            );
+        }
+    }
+}
+
+#[test]
 fn negative_start_keeps_signed_time_and_virtual_padding_before_source_pcm() {
     for version in [247, 290, 481, 500, 555] {
         let mut fixture = Fixture::new(version);
