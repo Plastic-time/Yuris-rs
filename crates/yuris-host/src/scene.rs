@@ -3,14 +3,20 @@ use std::io;
 use std::sync::Arc;
 
 use crate::bitmap::extent;
-use crate::composite::paint;
+use crate::composite::{blit_pixels, paint};
 use crate::transition::{Transition, draw_texture, draw_transition};
 use crate::{Blend, Pixel, Pixels, Rect, blit, crop, resize, surface};
 
 #[derive(Clone)]
 pub enum Bitmap {
-    Solid { size: (i64, i64), color: [u8; 4] },
-    Image { pixels: Arc<Pixels>, alpha: bool },
+    Solid {
+        size: (i64, i64),
+        color: [u8; 4],
+    },
+    Image {
+        pixels: Arc<Pixels>,
+        alpha: Option<bool>,
+    },
 }
 
 impl Bitmap {
@@ -43,13 +49,23 @@ impl Bitmap {
     pub fn has_alpha(&self) -> bool {
         match self {
             Self::Solid { color, .. } => color[3] != 255,
-            Self::Image { pixels, alpha } => *alpha || pixels.pixels().any(|pixel| pixel[3] != 255),
+            Self::Image { pixels, alpha } => {
+                alpha.unwrap_or_else(|| pixels.pixels().any(|pixel| pixel[3] != 255))
+            }
         }
     }
 
-    pub(crate) fn mark_alpha(&mut self) {
+    pub fn mark_alpha(&mut self) {
         if let Self::Image { alpha, .. } = self {
-            *alpha = true;
+            *alpha = Some(true);
+        }
+    }
+
+    /// Keeps the engine's alpha flag independently of the stored fourth byte.
+    pub fn with_native_alpha(pixels: Pixels, alpha: bool) -> Self {
+        Self::Image {
+            pixels: Arc::new(pixels),
+            alpha: Some(alpha),
         }
     }
 
@@ -110,7 +126,15 @@ impl Bitmap {
             Self::Image { pixels, alpha } => {
                 crop(pixels, rect.left, rect.top, w, h).map(|pixels| Self::Image {
                     pixels: Arc::new(pixels),
-                    alpha: *alpha,
+                    alpha: if rect.left < 0
+                        || rect.top < 0
+                        || rect.right > width
+                        || rect.bottom > height
+                    {
+                        Some(true)
+                    } else {
+                        *alpha
+                    },
                 })
             }
             Self::Solid { .. } => {
@@ -128,6 +152,34 @@ impl Bitmap {
         }
     }
 
+    /// Changes the canvas dimensions and keeps the RGBA bytes in the overlap.
+    pub fn on_canvas(&self, rect: Rect, fill: [u8; 4]) -> io::Result<Self> {
+        let (w, h) = self.size();
+        let bounds = Rect::new(0, 0, w, h);
+        if rect.left >= 0 && rect.top >= 0 && rect.right <= w && rect.bottom <= h {
+            return self.cropped(rect);
+        }
+        let width = rect.right.saturating_sub(rect.left);
+        let height = rect.bottom.saturating_sub(rect.top);
+        if let Self::Solid { color, .. } = self
+            && *color == fill
+        {
+            return Self::solid(width, height, *color);
+        }
+        let mut out = surface(width, height, fill)?;
+        let overlap = rect.intersect(bounds);
+        for y in overlap.top..overlap.bottom {
+            for x in overlap.left..overlap.right {
+                *out.get_pixel_mut((x - rect.left) as u32, (y - rect.top) as u32) =
+                    Pixel(self.pixel((x, y)).unwrap());
+            }
+        }
+        Ok(Self::Image {
+            pixels: Arc::new(out),
+            alpha: Some(self.has_alpha() || fill[3] != 255),
+        })
+    }
+
     pub fn draw(
         &self,
         target: &mut Pixels,
@@ -137,7 +189,17 @@ impl Bitmap {
         blend: Blend,
     ) {
         match self {
-            Self::Image { pixels, .. } => blit(target, pixels, position, clip, opacity, blend),
+            Self::Image { pixels, alpha } => {
+                blit_pixels(
+                    target,
+                    pixels,
+                    position,
+                    clip,
+                    opacity,
+                    blend,
+                    *alpha != Some(false),
+                );
+            }
             Self::Solid { size, color } => {
                 if color[3] == 0 || opacity == 0 {
                     return;
@@ -164,7 +226,7 @@ impl From<Pixels> for Bitmap {
     fn from(pixels: Pixels) -> Self {
         Self::Image {
             pixels: Arc::new(pixels),
-            alpha: false,
+            alpha: None,
         }
     }
 }

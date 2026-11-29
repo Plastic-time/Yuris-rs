@@ -29,12 +29,111 @@ impl ResizePass {
 
 impl Bitmap {
     pub fn resized_fixed(&self, axes: ResizeAxes, pass: ResizePass) -> io::Result<Self> {
+        self.resize_linear(axes, pass, false)
+    }
+
+    pub fn resized_fixed_500(&self, axes: ResizeAxes, pass: ResizePass) -> io::Result<Self> {
+        self.resize_linear(axes, pass, true)
+    }
+
+    pub fn resized_nearest(&self, axes: ResizeAxes, version: u32) -> io::Result<Self> {
+        let x = axes.x.map(|value| value / 100);
+        let y = axes.y.map(|value| value / 100);
+        let (w, h) = self.size();
+        let width = i64::from(x[2]);
+        let height = i64::from(y[2]);
+        if x == [0, w as i32 - 1, w as i32] && y == [0, h as i32 - 1, h as i32] {
+            return Ok(self.clone());
+        }
+        let blank = if version == 247 {
+            [0, 0, 0, 255]
+        } else {
+            [0; 4]
+        };
+        let mut output = surface(width, height, blank)?;
+        let columns = nearest_samples(x, w);
+        let rows = if matches!(version, 247 | 290) {
+            let [start, end, length] = y;
+            nearest_samples([h as i32 - 1 - end, h as i32 - 1 - start, length], h)
+                .into_iter()
+                .map(|(dy, sy)| (height as u32 - 1 - dy, h as u32 - 1 - sy))
+                .collect()
+        } else {
+            nearest_samples(y, h)
+        };
+        for &(dy, sy) in &rows {
+            for &(dx, sx) in &columns {
+                let color = self.pixel((sx.into(), sy.into())).unwrap_or(blank);
+                output.put_pixel(dx, dy, Pixel(color));
+            }
+        }
+        Ok(Self::Image {
+            pixels: Arc::new(output),
+            alpha: Some(self.has_alpha()),
+        })
+    }
+
+    pub fn resized_legacy(&self, axes: ResizeAxes, version: u32) -> io::Result<Self> {
+        let x = axes.x.map(|value| i64::from(value / 100));
+        let y = axes.y.map(|value| i64::from(value / 100));
+        let (w, h) = self.size();
+        let (width, height) = (x[2], y[2]);
+        let alpha = self.has_alpha();
+        let dib = version == 247;
+        let mut output = surface(
+            width,
+            height,
+            [0, 0, 0, if dib && !alpha { 255 } else { 0 }],
+        )?;
+        if w == 0 || h == 0 {
+            return Ok(output.into());
+        }
+        let columns = legacy_samples(x, w, dib);
+        let rows = legacy_samples([h - 1 - y[1], h - 1 - y[0], height], h, dib);
+        // Early engines keep bottom-up rows. 247 also pads each RGB row to
+        // a multiple of four bytes, so a right tap can land in that padding.
+        let pitch = if dib { (3 * w + 3) & !3 } else { w };
+        let read = |pos: i64, channel: usize| {
+            let row = pos / pitch;
+            let col = pos % pitch;
+            if dib && channel != 3 {
+                let byte = col + (2 - channel) as i64;
+                let (row, col) = (row + byte / pitch, byte % pitch);
+                return self
+                    .pixel((col / 3, h - 1 - row))
+                    .map_or(0, |pixel| pixel[2 - (col % 3) as usize]);
+            }
+            self.pixel((if dib { col / 3 } else { col }, h - 1 - row))
+                .map_or(0, |pixel| pixel[channel])
+        };
+        let stride = if dib { 3 } else { 1 };
+        for &(dy, sy, fy) in &rows {
+            for &(dx, sx, fx) in &columns {
+                let p = i64::from(sy) * pitch + i64::from(sx) * stride;
+                let color = std::array::from_fn(|channel| {
+                    if dib && channel == 3 && !alpha {
+                        return 255;
+                    }
+                    let corners = [p, p + stride, p + pitch, p + pitch + stride]
+                        .map(|pos| u32::from(read(pos, channel)));
+                    interpolate(corners, fx, fy, ResizePass::Scalar)
+                });
+                output.put_pixel(dx, height as u32 - 1 - dy, Pixel(color));
+            }
+        }
+        Ok(Self::Image {
+            pixels: Arc::new(output),
+            alpha: Some(alpha),
+        })
+    }
+
+    fn resize_linear(&self, axes: ResizeAxes, pass: ResizePass, early: bool) -> io::Result<Self> {
         let width = i64::from(axes.x[2] / 100);
         let height = i64::from(axes.y[2] / 100);
         dimensions(width, height)?;
         let (w, h) = self.size();
-        let columns = samples(axes.x, w, true);
-        let rows = samples(axes.y, h, false);
+        let columns = samples(axes.x, w, true, early);
+        let rows = samples(axes.y, h, false, early);
         let mut output = surface(width, height, [0; 4])?;
         let read = |offset: usize| match self {
             // The native four neighbours are adjacent in linear image memory.
@@ -70,18 +169,60 @@ impl Bitmap {
         }
         Ok(Self::Image {
             pixels: Arc::new(output),
-            alpha: self.has_alpha(),
+            alpha: Some(self.has_alpha()),
         })
     }
 }
 
-fn samples(axis: [i32; 3], source: i64, horizontal: bool) -> Vec<(u32, usize, u32)> {
+fn nearest_samples(axis: [i32; 3], source: i64) -> Vec<(u32, u32)> {
+    let [start, end, length] = axis;
+    let mut samples = Vec::new();
+    if length <= 0 {
+        return samples;
+    }
+    let step = end.wrapping_sub(start).wrapping_add(1).wrapping_shl(16) / length;
+    let mut position = 0_u32;
+    for dest in 0..length as u32 {
+        let index = i64::from(start) + i64::from(position >> 16);
+        if index >= source {
+            break;
+        }
+        if index < 0 {
+            samples.clear();
+        } else {
+            samples.push((dest, index as u32));
+        }
+        position = position.wrapping_add(step as u32);
+    }
+    samples
+}
+
+fn legacy_samples(axis: [i64; 3], source: i64, dib: bool) -> Vec<(u32, u32, u32)> {
+    let [start, end, length] = axis;
+    let span = end - start + i64::from(!dib);
+    let mut samples = Vec::new();
+    for dest in 0..length {
+        let q = (((dest << 16) / length) * span) >> 8;
+        let index = start + (q >> 8);
+        if index >= source {
+            break;
+        }
+        if index < 0 {
+            samples.clear();
+        } else {
+            samples.push((dest as u32, index as u32, (q & 255) as u32));
+        }
+    }
+    samples
+}
+
+fn samples(axis: [i32; 3], source: i64, horizontal: bool, early: bool) -> Vec<(u32, usize, u32)> {
     let [start, end, length] = axis.map(i64::from);
     let extent = end - start;
     let base = start / 100;
     let fraction = (start % 100) * 256 / 100;
     let divisor = if length == 100 { 100 } else { length - 100 };
-    let (before, after) = if length < extent {
+    let (before, after) = if early || length < extent {
         (fraction, 0)
     } else {
         (0, fraction)
@@ -122,6 +263,30 @@ fn interpolate(corners: [u32; 4], fx: u32, fy: u32, pass: ResizePass) -> u8 {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn nearest_resize_keeps_the_native_alpha_flag_separate_from_the_pixel() {
+        let bitmap = Bitmap::with_native_alpha(surface(5, 3, [19, 63, 211, 0]).unwrap(), false);
+        let scaled = bitmap
+            .resized_nearest(
+                ResizeAxes {
+                    x: [0, 400, 300],
+                    y: [0, 200, 200],
+                },
+                481,
+            )
+            .unwrap();
+        assert!(!scaled.has_alpha());
+        assert_eq!(scaled.pixel((1, 1)).unwrap(), [19, 63, 211, 0]);
+        let mut target = surface(3, 2, [0, 0, 0, 255]).unwrap();
+        let clip = crate::Rect::image(&target);
+        scaled.draw(&mut target, (0, 0), clip, 256, crate::Blend::Normal);
+        assert_eq!(target.get_pixel(1, 1).0, [19, 63, 211, 255]);
+    }
+
+    fn samples(axis: [i32; 3], source: i64, horizontal: bool) -> Vec<(u32, usize, u32)> {
+        super::samples(axis, source, horizontal, false)
+    }
 
     #[test]
     fn fixed_resize_axes_keep_fractional_scale_and_clip_signed_edges() {
