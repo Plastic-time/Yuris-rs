@@ -263,6 +263,10 @@ impl GlyphPaint<'_> {
                     _ => (u, v),
                 };
                 let (x, y) = (left + x, top + y);
+                if version == TextVersion::V247 && !(0..bounds.right).contains(&x) {
+                    apply_dib_overflow(pixels, (x, y), color, alpha, style);
+                    continue;
+                }
                 let (x, y) = if version != TextVersion::V247 && !(0..bounds.right).contains(&x) {
                     let rows = x.div_euclid(bounds.right);
                     let y = if version == TextVersion::V290 {
@@ -288,6 +292,43 @@ impl GlyphPaint<'_> {
             }
         }
         true
+    }
+}
+
+fn apply_dib_overflow(
+    pixels: &mut Pixels,
+    (x, y): (i64, i64),
+    color: [u8; 3],
+    coverage: u8,
+    style: &TextStyle,
+) {
+    let (width, height) = (i64::from(pixels.width()), i64::from(pixels.height()));
+    let stride = (3 * width + 3) & !3;
+    let start = (height - 1 - y) * stride + 3 * x;
+    // RGB and inverse alpha each use three BGR bytes, including DIB padding.
+    let writes: [_; 3] = std::array::from_fn(|channel| {
+        let offset = start + channel as i64;
+        let row = offset.div_euclid(stride);
+        let byte = offset.rem_euclid(stride);
+        if !(0..height).contains(&row) || byte >= 3 * width {
+            return None;
+        }
+        let (x, y) = ((byte / 3) as u32, (height - 1 - row) as u32);
+        Some((x, y, (2 - byte % 3) as usize, *pixels.get_pixel(x, y)))
+    });
+    for (source_channel, write) in writes.into_iter().enumerate() {
+        let Some((x, y, channel, mut sample)) = write else {
+            continue;
+        };
+        let mut mapped = color;
+        mapped[channel] = color[2 - source_channel];
+        apply(&mut sample, mapped, coverage, style, TextVersion::V247);
+        let dest = pixels.get_pixel_mut(x, y);
+        dest[channel] = sample[channel];
+        // The visible alpha is the B byte of the separate inverse plane.
+        if channel == 2 {
+            dest[3] = sample[3];
+        }
     }
 }
 
@@ -867,6 +908,36 @@ mod tests {
                 assert_eq!(pixels.get_pixel(1, spill_y).0, [9, 11, 13, 0]);
                 assert_eq!(pixels.get_pixel(0, untouched_y).0, [9, 11, 13, 0]);
             }
+        }
+    }
+
+    #[test]
+    fn four_leaf_paired_text_spills_channels_past_dib_row_padding() {
+        for (width, spill) in [
+            (25, [9, 17, 33, 0]),
+            (26, [9, 11, 17, 0]),
+            (27, [9, 11, 13, 100]),
+            (28, [17, 33, 65, 0]),
+        ] {
+            let mut pixels = surface(width, 5, [9, 11, 13, 100]).unwrap();
+            let style = TextStyle {
+                width: 3,
+                height: 3,
+                color: [17, 33, 65],
+                color2: None,
+                compose: false,
+                antialias: true,
+                ..TextStyle::default()
+            };
+            GlyphPaint {
+                style: &style,
+                version: TextVersion::V247,
+                set: 0,
+                pitch: 0,
+            }
+            .stamp(&mut pixels, &mono(&[]), (width - 3, 1));
+            assert_eq!(pixels.get_pixel(0, 0).0, spill, "width {width}");
+            assert_eq!(pixels.get_pixel(1, 0).0, [9, 11, 13, 100]);
         }
     }
 }

@@ -499,6 +499,13 @@ logical row in 500's top-down BGRA buffer. euphoria advances each pair by
 eight bytes at `0x405d14` and `0x405f40`. The host preserves these in-buffer
 writes and discards addresses beyond the backing image.
 
+**Observed.** Four-leaf's paired glyph writes instead cross a bottom-up
+24-bit DIB with four-byte row alignment (`0x4035c3–0x4035c7`,
+`0x4037f1–0x4037f4`). Its zero to three padding bytes can consume part of
+the extra BGR pixel. Remaining bytes change the first channels of the
+preceding logical row. The separate inverse-alpha plane has the same
+layout; visible alpha comes from its B byte.
+
 | Operation | Observed inputs and derived sampling |
 |---|---|
 | `SIZE` | Erewhon dispatches both ordinary and F operands to mode `0x0a` at `0x42ca34`. The wrapper divides each F operand by 100 toward zero. `0x418290` advances a 16.16 map over the inclusive span. Four-leaf `0x41cb58` and Eroge `0x424a20` traverse the rows from the bottom. |
