@@ -463,6 +463,36 @@ mod tests {
     }
 
     #[test]
+    fn complete_depth_32_book_preserves_all_symbols_at_the_full_frontier() {
+        let lengths = [32u8, 32]
+            .into_iter()
+            .chain((1u8..32).rev())
+            .collect::<Vec<_>>();
+        let mut writer = BitWriter::default();
+        writer.put(0x564342, 24);
+        writer.put(1, 16);
+        writer.put(lengths.len() as u32, 24);
+        writer.put(0, 1);
+        writer.put(0, 1);
+        for &length in &lengths {
+            writer.put(u32::from(length) - 1, 5);
+        }
+        writer.put(0, 4);
+        let book = Book::read(&mut Bits::new(&writer.bytes), &mut 100000).unwrap();
+        assert_eq!(book.tree.len(), 65);
+        assert!(book.tree.capacity() <= lengths.len() * 2 + 1);
+        for (symbol, word) in std::iter::once(0u32)
+            .chain((0..32).rev().map(|shift| 1u32 << shift))
+            .enumerate()
+        {
+            let bytes = word.to_le_bytes();
+            let mut bits = Bits::new(&bytes);
+            assert_eq!(book.scalar(&mut bits).unwrap(), symbol);
+            assert_eq!(bits.remaining(), 32 - usize::from(lengths[symbol]));
+        }
+    }
+
+    #[test]
     fn lattice_lookup_size_uses_exact_integer_powers() {
         assert_eq!(lookup1_values(64, 3), 4);
         assert_eq!(lookup1_values(63, 3), 3);
