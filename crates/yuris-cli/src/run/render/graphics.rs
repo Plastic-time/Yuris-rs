@@ -645,17 +645,19 @@ impl Graphics {
                 self.unused(site, cmd, &used);
                 return Ok(());
             }
-            if let Some(mut dest) = destination {
-                if op == b"TEXCOPY" {
+            if op == b"TEXCOPY" {
+                if let Some(mut dest) = destination {
                     if dest.texture.is_some()
                         && let (Some(src), Some(target)) = (&source.bitmap, &dest.bitmap)
                     {
                         dest.texture = Some(Texture::copy_from(src, target.size())?);
                     }
-                } else {
-                    let image = self.scene.copy_texture(&source, self.size)?;
-                    dest.set_resized_bitmap(image.into(), false, true)?;
+                    self.scene.put(dst_id, dst_number, dest)?;
                 }
+            } else {
+                let image = self.scene.copy_texture(&source, self.size)?;
+                let mut dest = destination.unwrap_or_default();
+                dest.set_resized_bitmap(image.into(), false, true)?;
                 self.scene.put(dst_id, dst_number, dest)?;
             }
             self.unused(site, cmd, &used);
@@ -3189,7 +3191,6 @@ mod tests {
             let color = [63, 207, 159, 255];
             bench.put("side/a", 0, color);
             bench.put("mask", 0, [17, 51, 0, 255]);
-            bench.put("dst", 0, [255, 0, 0, 255]);
             bench
                 .cg(
                     &[("ID", "side/a"), ("TID", "mask")],

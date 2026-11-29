@@ -469,7 +469,10 @@ upload. `TEXCOPY` refreshes an existing ID2 texture without editing its CPU
 bitmap (`0x43a6c4`). `TEXSSCOPY` draws one texture into a canvas-sized target
 and reads back the four channels (`0x43aa6a`, `0x43aad3`). Both
 Erewhon (`0x43c928`) and Drapri (`0x43aa7a`) use the main window
-dimensions for this operation and pass no TID or FID texture. `DXBUF` binds a
+dimensions for this operation and pass no TID or FID texture.
+The command resolves or creates its named destination before the worker
+runs (Erewhon `0x42c0ce–0x42c0dc`, Drapri `0x426466–0x426471`
+and `0x4290d9–0x429105`). `DXBUF` binds a
 single target at `0x4244ac`. `DXDRAW` at `0x424b35` reads the texture scene
 back into that target when its dimensions match the canvas. The distinct
 500 entry `0x41daea` captures a selected layer. Its device worker at
