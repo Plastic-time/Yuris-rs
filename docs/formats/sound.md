@@ -151,6 +151,11 @@ to zero; negative values remain negative. These writes, END, PAN and PITCH
 are ignored while native playback state is zero. **Observed (247, 290).**
 Their START/RESTART setters do not apply this newer upper-bound reset.
 
+**Observed.** The first PLAY from loaded state 1 resets START to zero when
+START is at or beyond END in 481, 500 and 555. 247 and 290 preserve the
+stored START. Their decoder may reach EOF and loop to RESTART without
+rewriting START.
+
 **Observed (481, 500).** FILE, PLAY=1 and PAUSE wait for their queued
 operation to complete. Most other fields are queued asynchronously.
 SOUNDINFO takes the shared lock without flushing the queue. A query

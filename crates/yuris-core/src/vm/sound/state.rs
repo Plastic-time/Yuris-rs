@@ -642,7 +642,7 @@ impl Runtime {
                             }
                             return Err(Fault::Invalid("sound decoding"));
                         }
-                        if node.start >= node.end {
+                        if self.version >= 481 && node.start >= node.end {
                             node.start = 0;
                         }
                         node.seek(node.start);

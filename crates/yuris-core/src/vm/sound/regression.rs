@@ -486,31 +486,45 @@ impl Host for Recording {
     fn sound_asset(&mut self, name: &[u8]) -> io::Result<SoundAsset> {
         self.assets += 1;
         Ok(match name {
-            b"tone" | b"tone44k" | b"vorbis" | b"mono8" | b"stereo8" | b"minimum" | b"late-bad" => {
-                SoundAsset::Loaded(SoundFile {
-                    name: match name {
-                        b"vorbis" => b"audio/tone.ogg".as_slice(),
-                        b"mono8" => b"audio/mono8.wav",
-                        b"stereo8" => b"audio/stereo8.wav",
-                        b"minimum" => b"audio/minimum.wav",
-                        b"late-bad" => b"audio/late-bad.wav",
-                        b"tone44k" => b"audio/tone44k.wav",
-                        _ => b"audio/tone.wav",
-                    }
-                    .to_vec(),
-                    file_type: if name == b"vorbis" { 1 } else { 2 },
-                    codec: i8::from(name == b"vorbis"),
-                    channels: if name == b"mono8" { 1 } else { 2 },
-                    bits_per_sample: if matches!(name, b"mono8" | b"stereo8") {
-                        8
-                    } else {
-                        16
-                    },
-                    sample_rate: if name == b"tone44k" { 44100 } else { 1000 },
-                    frames: if name == b"tone44k" { 44100 } else { 500 },
-                    total_ms: if name == b"tone44k" { 1000 } else { 500 },
-                })
-            }
+            b"tone" | b"tone44k" | b"vorbis" | b"vorbis-long" | b"mono8" | b"stereo8"
+            | b"minimum" | b"late-bad" => SoundAsset::Loaded(SoundFile {
+                name: match name {
+                    b"vorbis" => b"audio/tone.ogg".as_slice(),
+                    b"vorbis-long" => b"audio/tone-long.ogg",
+                    b"mono8" => b"audio/mono8.wav",
+                    b"stereo8" => b"audio/stereo8.wav",
+                    b"minimum" => b"audio/minimum.wav",
+                    b"late-bad" => b"audio/late-bad.wav",
+                    b"tone44k" => b"audio/tone44k.wav",
+                    _ => b"audio/tone.wav",
+                }
+                .to_vec(),
+                file_type: if matches!(name, b"vorbis" | b"vorbis-long") {
+                    1
+                } else {
+                    2
+                },
+                codec: i8::from(matches!(name, b"vorbis" | b"vorbis-long")),
+                channels: if name == b"mono8" { 1 } else { 2 },
+                bits_per_sample: if matches!(name, b"mono8" | b"stereo8") {
+                    8
+                } else {
+                    16
+                },
+                sample_rate: if name == b"tone44k" { 44100 } else { 1000 },
+                frames: if name == b"tone44k" {
+                    44100
+                } else if name == b"vorbis-long" {
+                    1000
+                } else {
+                    500
+                },
+                total_ms: if matches!(name, b"tone44k" | b"vorbis-long") {
+                    1000
+                } else {
+                    500
+                },
+            }),
             b"broken" => SoundAsset::Invalid {
                 name: b"audio/broken.ogg".to_vec(),
                 file_type: 1,
@@ -1738,6 +1752,29 @@ fn negative_start_keeps_signed_time_and_virtual_padding_before_source_pcm() {
             ]),
             "{version}"
         );
+    }
+}
+
+#[test]
+fn ready_sound_start_at_or_beyond_end_resets_only_in_modern_versions() {
+    for version in [247, 290, 481, 500, 555] {
+        for start in [100, 200] {
+            let mut fixture = Fixture::new(version);
+            fixture.file(b"voice", b"vorbis-long");
+            fixture.sound(
+                b"voice",
+                &[(b"START", start), (b"END", 100), (b"LOOP", 0), (b"PLAY", 1)],
+            );
+            fixture.query(b"voice", b"START");
+            let mut host = Recording::default();
+            assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+            assert_eq!(
+                host.lines,
+                lines(&[if version <= 290 { start } else { 0 }]),
+                "{version}/{start}"
+            );
+            assert_eq!(host.prepared, 1);
+        }
     }
 }
 
