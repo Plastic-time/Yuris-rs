@@ -463,8 +463,10 @@ A single negative extent can send REVERSE to the fatal allocation branch
 an allocated native bitmap header and no pixel writes. The host rejects
 negative bitmap dimensions and keeps the prior destination.
 
-**Observed and derived.** Eroge and Erewhon read alpha at the beginning
-of the source row for cropped SAIDO and AKARUSA. MEIDO reads alpha at the
+**Observed and derived.** The 290, 481, 500 and 555 workers read alpha at the beginning
+of the source row for cropped SAIDO and AKARUSA. This includes both euphoria
+builds and the Neko-nin, Drapri and Sacrifice builds; euphoria's SAIDO loads
+the row-origin alpha at `0x429be1–0x429bed`. MEIDO reads alpha at the
 RGB crop's X. The 481 and 555 BLUR6 worker starts its running average with
 the available pixels, including source-row taps outside a short crop. The
 host bounds its reads and writes to the backing images.

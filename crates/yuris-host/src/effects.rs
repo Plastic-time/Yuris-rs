@@ -32,7 +32,7 @@ impl Bitmap {
         match effect {
             PixelEffect::Saido(level) => {
                 let level = checked_level(level, "SAIDO")?;
-                adjust_rgb(self, area, matches!(version, 290 | 481), |rgb| {
+                adjust_rgb(self, area, matches!(version, 290 | 481 | 500 | 555), |rgb| {
                     saido(rgb, level)
                 })
             }
@@ -52,7 +52,7 @@ impl Bitmap {
             }
             PixelEffect::Akarusa(level) => {
                 let delta = checked_level(level, "AKARUSA")? - 128;
-                adjust_rgb(self, area, matches!(version, 290 | 481), |rgb| {
+                adjust_rgb(self, area, matches!(version, 290 | 481 | 500 | 555), |rgb| {
                     rgb.map(|value| (i32::from(value) + delta).clamp(0, 255) as u8)
                 })
             }
@@ -493,7 +493,7 @@ mod tests {
     }
 
     #[test]
-    fn old_saturation_and_brightness_take_cropped_alpha_from_row_origin() {
+    fn saturation_and_brightness_take_cropped_alpha_from_row_origin() {
         let input = Bitmap::from(Pixels::from_fn(3, 3, |x, y| {
             Pixel([
                 (16 * x + 13 * y) as u8,
@@ -503,7 +503,7 @@ mod tests {
             ])
         }));
         let area = Rect::new(1, 1, 2, 1);
-        for version in [290, 481] {
+        for version in [290, 481, 500, 555] {
             for effect in [PixelEffect::Saido(128), PixelEffect::Akarusa(128)] {
                 let output = input
                     .apply_native_pixel_effect(area, effect, version, true)
