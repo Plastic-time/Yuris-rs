@@ -779,15 +779,29 @@ fn draw_layer(
         .or_else(|| scene.bitmap_at(&transition.mask))
         .filter(|_| transition.progress < 256)
     {
-        return draw_transition(
+        // The native rows blend onto an opaque output. A layer set keeps
+        // coverage in its own alpha, as the plain blit does below.
+        let native_rows = native_rows && scene.version != 0 && !scene.byte_masks;
+        let version = if native_rows { scene.version } else { 0 };
+        draw_transition(
             layer,
             bitmap,
             mask,
-            (scene.version, scene.byte_masks, dib_mask),
+            (version, scene.byte_masks, dib_mask),
             out,
             origin,
             bounds,
-        );
+        )?;
+        if native_rows {
+            let (width, height) = bitmap.size();
+            let drawn = Rect::new(origin.0, origin.1, width, height).intersect(bounds);
+            for y in drawn.top..drawn.bottom {
+                for x in drawn.left..drawn.right {
+                    out.get_pixel_mut(x as u32, y as u32)[3] = 255;
+                }
+            }
+        }
+        return Ok(());
     }
     if layer.texture.is_some() {
         let parent = (

@@ -172,11 +172,15 @@ pub(crate) fn draw_transition(
     }
     let (width, height) = source.size();
     let bounds = Rect::new(origin.0, origin.1, width, height).intersect(clip);
+    if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
+        return Ok(());
+    }
+    let opacity = layer.opacity.min(256);
     let weights = table(
         layer.transition.progress.into(),
         layer.transition.precision.into(),
     )
-    .map(|weight| (weight * i32::from(layer.opacity)) >> 8);
+    .map(|weight| (weight * i32::from(opacity)) >> 8);
     let transparent = (!byte_masks || layer.dib_mask.enabled) && source.has_alpha();
     if version != 0 && !byte_masks {
         draw_bgra_transition(layer, source, mask, out, origin, bounds, &weights);
@@ -233,7 +237,7 @@ fn draw_bgra_transition(
     let marked = source.has_alpha();
     let t = i32::from(layer.transition.progress);
     let ta = i32::from(layer.transition.precision);
-    let packed = !marked && layer.blend == Blend::Normal && layer.opacity == 256 && ta != 256;
+    let packed = !marked && layer.blend == Blend::Normal && layer.opacity >= 256 && ta != 256;
     let factor = broadcast_words(ta >> 1);
     let bias = broadcast_words((ta >> 1) * t + t - (ta << 7));
     let pair_end = bounds.right - (bounds.right - bounds.left) % 2;
@@ -1109,6 +1113,104 @@ mod tests {
         )
         .unwrap();
         assert_eq!(out.get_pixel(0, 0).0, [33, 26, 90, 137]);
+    }
+
+    /// A layer under a solid mask, on top of an opaque background or in a layer set.
+    fn bgra_masked_scene(
+        version: u32,
+        name: &str,
+        source: Bitmap,
+        level: [u8; 4],
+        t: u16,
+    ) -> Scene {
+        let mut scene = Scene::default();
+        scene.version = version;
+        let mask = scene.get_mut("mask", 0, true).unwrap().unwrap();
+        mask.visible = false;
+        mask.bitmap = Some(Bitmap::solid(source.size().0, 1, level).unwrap());
+        let image = scene.get_mut(name, 0, true).unwrap().unwrap();
+        image.bitmap = Some(source);
+        image.transition.mask = Some(("mask".to_owned(), 0));
+        image.transition.progress = t;
+        image.transition.precision = 2;
+        scene
+    }
+
+    #[test]
+    fn a_masked_member_keeps_its_coverage_in_a_layer_set() {
+        for version in [290, 481, 500, 555] {
+            let pixel = |source: &Bitmap, t, opacity, copy| {
+                let level = [128, 128, 128, 255];
+                let mut scene = bgra_masked_scene(version, "g/image", source.clone(), level, t);
+                scene.get_mut("g/", 0, true).unwrap();
+                let image = scene.get_mut("g/image", 0, false).unwrap().unwrap();
+                image.opacity = opacity;
+                if copy {
+                    let copied = scene.copy_group("g/", (1, 1), (1, 1)).unwrap();
+                    copied.get_pixel(0, 0).0
+                } else {
+                    let out = scene.frame("", (1, 1), [40, 40, 200, 255]).unwrap();
+                    out.get_pixel(0, 0).0
+                }
+            };
+            let marked =
+                Bitmap::with_native_alpha(surface(1, 1, [200, 120, 60, 255]).unwrap(), true);
+            let solid = Bitmap::solid(1, 1, [200, 120, 60, 255]).unwrap();
+            assert_eq!(pixel(&marked, 128, 256, false), [120, 80, 130, 255]);
+            assert_eq!(pixel(&marked, 255, 256, false), [200, 120, 60, 255]);
+            assert_eq!(pixel(&solid, 128, 256, false), [120, 80, 130, 255]);
+            assert_eq!(pixel(&solid, 1, 256, false), [40, 40, 200, 255]);
+            assert_eq!(pixel(&solid, 128, 200, true), [200, 120, 60, 100]);
+            assert_eq!(pixel(&solid, 128, 256, true), [200, 120, 60, 128]);
+        }
+    }
+
+    #[test]
+    fn a_masked_layer_leaves_the_opaque_output_opaque() {
+        for version in [290, 481, 500, 555] {
+            let source = surface(3, 1, [200, 120, 60, 0]).unwrap();
+            let source = Bitmap::with_native_alpha(source, false);
+            let mut scene = bgra_masked_scene(version, "image", source, [128, 128, 128, 255], 128);
+            // Only the drawn part of the row is written.
+            scene.get_mut("image", 0, false).unwrap().unwrap().position = (1, 0);
+            let out = scene.frame("", (5, 1), [40, 40, 200, 255]).unwrap();
+            let alpha: Vec<_> = out.pixels().map(|pixel| pixel[3]).collect();
+            assert_eq!(alpha, [255; 5]);
+            assert_ne!(out.get_pixel(1, 0).0, [40, 40, 200, 255]);
+            assert_eq!(out.get_pixel(4, 0).0, [40, 40, 200, 255]);
+        }
+    }
+
+    #[test]
+    fn masked_layers_outside_the_canvas_and_past_full_opacity_are_bounded() {
+        let source = Bitmap::solid(3, 1, [200, 120, 60, 255]).unwrap();
+        for (marked, blend) in [(false, Blend::Add), (true, Blend::Normal)] {
+            let pixels = surface(3, 1, [200, 120, 60, 255]).unwrap();
+            let source = Bitmap::with_native_alpha(pixels, marked);
+            let draw = |opacity| {
+                let mut scene = bgra_masked_scene(555, "image", source.clone(), [255; 4], 255);
+                let image = scene.get_mut("image", 0, false).unwrap().unwrap();
+                image.blend = blend;
+                image.opacity = opacity;
+                scene.frame("", (3, 1), [40, 40, 200, 255]).unwrap()
+            };
+            assert_eq!(draw(u16::MAX), draw(256));
+        }
+        let mut out = surface(1, 1, [1, 2, 3, 4]).unwrap();
+        let mut layer = Layer::default();
+        layer.transition.progress = 128;
+        let (origin, clip) = ((i64::MIN, 0), Rect::new(5, 0, 1, 1));
+        draw_transition(
+            &layer,
+            &source,
+            &source,
+            (555, false, None),
+            &mut out,
+            origin,
+            clip,
+        )
+        .unwrap();
+        assert_eq!(out.get_pixel(0, 0).0, [1, 2, 3, 4]);
     }
 
     #[test]
