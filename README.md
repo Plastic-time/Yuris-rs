@@ -135,18 +135,6 @@ ones. Do not upload game files or download links. For code, see [CONTRIBUTING.md
 
 If this is useful to you, a star helps other people find it.
 
-## Related projects
-
-Other engines reimplemented in Rust: [rfvp](https://github.com/xmoezzz/rfvp) (FVP),
-[siglus_rs](https://github.com/xmoezzz/siglus_rs) (Siglus, RealLive),
-[ethornell-rs](https://github.com/xmoezzz/ethornell-rs) (BGI),
-[cmvs-rs](https://github.com/Shizuku-in/cmvs-rs) (CMVS) and
-[shiinario_rs](https://github.com/asukaminato0721/shiinario_rs) (Shiina Rio).
-The crate split follows cmvs-rs.
-
-Archive and dialogue output was checked against the YU-RIS reader in
-[MeguLit](https://github.com/ilynthn/MeguLit).
-
 ## Disclaimer
 
 Unofficial. Not affiliated with the authors of YU-RIS or with any game company.

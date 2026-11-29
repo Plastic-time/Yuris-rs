@@ -119,12 +119,6 @@ cargo run --release --bin yuris -- render "游戏目录" --at title --out title.
 
 觉得有用就点个 Star，方便别人找到它。
 
-## 同类项目
-
-别的引擎也有人在用 Rust 重写：[rfvp](https://github.com/xmoezzz/rfvp)（FVP）、[siglus_rs](https://github.com/xmoezzz/siglus_rs)（Siglus、RealLive）、[ethornell-rs](https://github.com/xmoezzz/ethornell-rs)（BGI）、[cmvs-rs](https://github.com/Shizuku-in/cmvs-rs)（CMVS）、[shiinario_rs](https://github.com/asukaminato0721/shiinario_rs)（Shiina Rio）。本项目的分层参考了 cmvs-rs。
-
-测试时拿 [MeguLit](https://github.com/ilynthn/MeguLit) 的 YU-RIS 读取器对照过封包和台词。
-
 ## 声明
 
 非官方项目，和 YU-RIS 的作者及任何游戏公司无关。YU-RIS 和各作品名归其权利人所有。
