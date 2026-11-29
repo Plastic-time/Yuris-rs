@@ -174,17 +174,21 @@ pub(crate) fn draw_transition(
     )
     .map(|weight| (weight * i32::from(layer.opacity)) >> 8);
     let transparent = source.has_alpha();
-    let bytes = byte_masks && !transparent && layer.blend == Blend::Normal;
     for y in bounds.top..bounds.bottom {
         for x in bounds.left..bounds.right {
             let point = (x - origin.0, y - origin.1);
             let src = source.pixel(point).unwrap();
             let level = mask.pixel(point).unwrap();
             let dst = out.get_pixel_mut(x as u32, y as u32);
-            if bytes && dst[3] == 255 {
-                let offset = 3 * (x - bounds.left);
-                let row = 3 * (bounds.right - bounds.left);
-                blend_bytes(layer, &mut dst.0, src, level, offset, row - row % 4);
+            // The 247 row functions write RGB into a 24-bit destination.
+            if byte_masks && dst[3] == 255 {
+                if !transparent && layer.blend == Blend::Normal {
+                    let offset = 3 * (x - bounds.left);
+                    let row = 3 * (bounds.right - bounds.left);
+                    blend_bytes(layer, &mut dst.0, src, level, offset, row - row % 4);
+                } else {
+                    blend_247_pixel(layer, dst, src, level[2], transparent);
+                }
                 continue;
             }
             let weight = weights[usize::from(level[2])];
@@ -203,6 +207,62 @@ pub(crate) fn draw_transition(
         }
     }
     Ok(())
+}
+
+fn blend_247_pixel(
+    layer: &Layer,
+    dst: &mut Pixel<u8>,
+    src: [u8; 4],
+    mask_blue: u8,
+    transparent: bool,
+) {
+    let opacity = i32::from(layer.opacity);
+    let t = i32::from(layer.transition.progress);
+    let ta = i32::from(layer.transition.precision);
+    let base = (ta >> 1) * t + t - 128 * ta;
+    let weight = ((i32::from(mask_blue) * ta) >> 1) + base;
+    if weight <= 1 {
+        return;
+    }
+    // Four-leaf's full-opacity Normal alpha table has 256 columns.
+    let limit = if layer.blend == Blend::Normal && opacity == 256 {
+        255
+    } else {
+        256
+    };
+    let weight = weight.min(limit);
+
+    // The alpha plane stores inverse alpha. The additive, subtractive and
+    // lighten rows use 255 minus that byte. Normal, multiply and screen use 256.
+    let (alpha, coverage) = if transparent {
+        let alpha = i32::from(src[3]);
+        (alpha, (weight * (alpha + 1)) >> 8)
+    } else {
+        (256, weight)
+    };
+    let fade = |delta: i32| {
+        let delta = (delta * opacity) >> 8;
+        (delta * coverage) >> 8
+    };
+    let add_delta = |delta: i32| {
+        let delta = (delta * alpha) >> 8;
+        let delta = (delta * weight) >> 8;
+        (delta * opacity) >> 8
+    };
+
+    for (target, source) in dst.0[..3].iter_mut().zip(src) {
+        let d = i32::from(*target);
+        let s = i32::from(source);
+        *target = match layer.blend {
+            Blend::Normal => d - fade(d - s),
+            Blend::Add => d + add_delta((s + d).min(255) - d),
+            Blend::Subtract => d + add_delta((s - d).max(0) - d),
+            Blend::Multiply => d - fade(d - s * d / 255),
+            Blend::Screen => d + fade(s - s * d / 255),
+            Blend::Lighten => d + add_delta(s.max(d) - d),
+            blend => d - fade(d - blend.channel(s as u32, d as u32) as i32),
+        } as u8;
+    }
 }
 
 // 247 walks the row as plain B, G, R bytes. At A=256 its MMX loop takes four
@@ -248,11 +308,11 @@ fn blend_bytes(
 pub(crate) fn draw_texture(
     layer: &Layer,
     source: &Bitmap,
-    mask: Option<&Bitmap>,
-    other: Option<&Bitmap>,
+    (mask, other): (Option<&Bitmap>, Option<&Bitmap>),
     out: &mut Pixels,
     origin: (i64, i64),
     clip: Rect,
+    readback: bool,
 ) -> io::Result<()> {
     if let Some(mask) = mask {
         same_size(source, mask, "textured CG TID")?;
@@ -268,25 +328,57 @@ pub(crate) fn draw_texture(
     // sat(T * (TA + 2) / 512 - (red / 255) * TA / 2).
     const MASK_DENOMINATOR: i32 = 512 * 255;
     let ramp = progress * (precision + 2) * 255;
+    let shade = |mut color: [u8; 4], red: Option<u8>, second: Option<[u8; 4]>| {
+        if let Some(red) = red {
+            let red = i32::from(red);
+            let weight = (ramp - red * precision * 256).clamp(0, MASK_DENOMINATOR);
+            let scaled = i64::from(color[3]) * i64::from(weight) * i64::from(layer.opacity);
+            let denominator = i64::from(MASK_DENOMINATOR) * 256;
+            color[3] = ((scaled + denominator / 2) / denominator) as u8;
+        } else if let Some(second) = second {
+            let alpha = u32::from(color[3]) * (256 - fade) + u32::from(second[3]) * fade;
+            color[3] = ((alpha * u32::from(layer.opacity) + 32768) >> 16) as u8;
+            for (channel, next) in color[..3].iter_mut().zip(second) {
+                *channel = ((u32::from(*channel) * (256 - fade) + u32::from(next) * fade + 128)
+                    >> 8) as u8;
+            }
+        }
+        color
+    };
+    if layer.texture.is_some() {
+        let draw = crate::TextureDraw {
+            transform: layer.transform,
+            origin: (
+                origin.0.saturating_sub(layer.position.0),
+                origin.1.saturating_sub(layer.position.1),
+            ),
+            clip,
+            opacity: 256,
+            blend: layer.blend,
+        };
+        let shade_sample = |sample: crate::texture::TextureSample, color| {
+            shade(
+                color,
+                mask.map(|bitmap| sample.read(bitmap)[0]),
+                other.map(|bitmap| sample.read(bitmap)),
+            )
+        };
+        if readback {
+            draw.readback_with(out, source, shade_sample);
+        } else {
+            draw.draw_with(out, source, shade_sample);
+        }
+        return Ok(());
+    }
     for y in bounds.top..bounds.bottom {
         for x in bounds.left..bounds.right {
             let point = (x - origin.0, y - origin.1);
-            let mut color = source.pixel(point).unwrap();
-            if let Some(mask) = mask {
-                let red = i32::from(mask.pixel(point).unwrap()[0]);
-                let weight = (ramp - red * precision * 256).clamp(0, MASK_DENOMINATOR);
-                let scaled = i64::from(color[3]) * i64::from(weight) * i64::from(layer.opacity);
-                let denominator = i64::from(MASK_DENOMINATOR) * 256;
-                color[3] = ((scaled + denominator / 2) / denominator) as u8;
-            } else if let Some(other) = other {
-                let second = other.pixel(point).unwrap();
-                let alpha = u32::from(color[3]) * (256 - fade) + u32::from(second[3]) * fade;
-                color[3] = ((alpha * u32::from(layer.opacity) + 32768) >> 16) as u8;
-                for (channel, next) in color[..3].iter_mut().zip(second) {
-                    *channel = ((u32::from(*channel) * (256 - fade) + u32::from(next) * fade + 128)
-                        >> 8) as u8;
-                }
-            }
+            let color = shade(
+                source.pixel(point).unwrap(),
+                mask.and_then(|bitmap| bitmap.pixel(point))
+                    .map(|pixel| pixel[0]),
+                other.and_then(|bitmap| bitmap.pixel(point)),
+            );
             paint(
                 out.get_pixel_mut(x as u32, y as u32),
                 Pixel(color),
@@ -847,28 +939,114 @@ mod tests {
         let (even, odd) = ([125, 124, 125, 255], [124, 125, 124, 255]);
         assert_eq!(row(&scene, 4, black), [even, odd, even, odd]);
 
-        // The other cases keep the rules of the later versions.
-        let same = |mut scene: Scene, clear| {
-            let bytes = row(&scene, 4, clear);
-            scene.byte_masks = false;
-            assert_eq!(bytes, row(&scene, 4, clear));
-        };
+        // The RGBA path still handles a translucent destination.
         let uneven = [200, 100, 248, 255];
-        let scene = || masked(4, [90, 80, 70, 255], uneven, 256, (10, 128));
-        same(scene(), [40, 50, 60, 254]);
-        let mut added = scene();
-        added.get_mut("image", 0, false).unwrap().unwrap().blend = Blend::Add;
-        same(added, [40, 50, 60, 255]);
-        same(
-            masked(4, [90, 80, 70, 254], uneven, 256, (10, 128)),
-            [40, 50, 60, 255],
-        );
+        let mut scene = masked(4, [90, 80, 70, 255], uneven, 256, (10, 128));
+        let clear = [40, 50, 60, 254];
+        let rgba = row(&scene, 4, clear);
+        scene.byte_masks = false;
+        assert_eq!(rgba, row(&scene, 4, clear));
 
         // The scalar bytes skip a weight of 1, and treat 256 and above as full.
         let scene = masked(1, white, [0; 4], 256, (1, 0));
         assert_eq!(row(&scene, 1, black), [black]);
         let scene = masked(1, white, [250; 4], 256, (10, 128));
         assert_eq!(row(&scene, 1, black), [white]);
+    }
+
+    #[test]
+    fn a_247_mask_uses_the_inverse_alpha_plane_and_distinct_opacity_branches() {
+        let source = Bitmap::solid(1, 1, [201, 43, 137, 91]).unwrap();
+        assert_eq!(
+            four_leaf_masked_pixel(&source, Blend::Normal, 173, (118, 15)),
+            [70, 126, 114, 255]
+        );
+        assert_eq!(
+            four_leaf_masked_pixel(&source, Blend::Normal, 256, (118, 15)),
+            [83, 118, 117, 255]
+        );
+
+        let mut marked = Bitmap::from(surface(1, 1, [201, 43, 137, 255]).unwrap());
+        marked.mark_alpha();
+        // The full-opacity alpha lookup clamps the raw mask to 255, so
+        // the decreasing green channel still lands one above its source.
+        assert_eq!(
+            four_leaf_masked_pixel(&marked, Blend::Normal, 256, (210, 2)),
+            [201, 44, 137, 255]
+        );
+    }
+
+    #[test]
+    fn a_247_mask_blends_each_mode_in_its_native_arithmetic_order() {
+        let opaque = Bitmap::solid(1, 1, [201, 43, 137, 255]).unwrap();
+        let alpha = Bitmap::solid(1, 1, [201, 43, 137, 91]).unwrap();
+        for (blend, expected) in [
+            (
+                Blend::Add,
+                [
+                    [139, 163, 175],
+                    [187, 174, 208],
+                    [75, 149, 131],
+                    [92, 153, 143],
+                ],
+            ),
+            (
+                Blend::Subtract,
+                [[99, 72, 69], [127, 39, 50], [61, 117, 94], [71, 105, 87]],
+            ),
+            (
+                Blend::Multiply,
+                [[37, 85, 85], [35, 57, 72], [40, 123, 101], [39, 113, 96]],
+            ),
+            (
+                Blend::Screen,
+                [
+                    [123, 151, 147],
+                    [163, 156, 166],
+                    [70, 146, 122],
+                    [84, 147, 129],
+                ],
+            ),
+            (
+                Blend::Lighten,
+                [
+                    [119, 143, 122],
+                    [157, 143, 129],
+                    [68, 143, 113],
+                    [81, 143, 115],
+                ],
+            ),
+        ] {
+            let branches = [(&opaque, 173), (&opaque, 256), (&alpha, 173), (&alpha, 256)];
+            for ((source, opacity), [r, g, b]) in branches.into_iter().zip(expected) {
+                let pixel = four_leaf_masked_pixel(source, blend, opacity, (118, 15));
+                assert_eq!(
+                    pixel,
+                    [r, g, b, 255],
+                    "{blend:?}, {opacity}, {}",
+                    source.has_alpha()
+                );
+            }
+        }
+    }
+
+    fn four_leaf_masked_pixel(
+        source: &Bitmap,
+        blend: Blend,
+        opacity: u16,
+        (progress, precision): (u16, i16),
+    ) -> [u8; 4] {
+        let mask = Bitmap::solid(1, 1, [3, 240, 155, 255]).unwrap();
+        let mut out = surface(1, 1, [41, 143, 109, 255]).unwrap();
+        let bitmap = Rect::image(&out);
+        let mut scene = Scene::default();
+        let layer = scene.get_mut("image", 0, true).unwrap().unwrap();
+        layer.blend = blend;
+        layer.opacity = opacity;
+        layer.transition.progress = progress;
+        layer.transition.precision = precision;
+        draw_transition(layer, source, &mask, true, &mut out, (0, 0), bitmap).unwrap();
+        out.get_pixel(0, 0).0
     }
 
     #[test]

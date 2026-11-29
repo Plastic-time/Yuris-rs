@@ -5,7 +5,9 @@ use std::sync::Arc;
 use crate::bitmap::extent;
 use crate::composite::{blit_pixels, paint};
 use crate::transition::{Transition, draw_texture, draw_transition};
-use crate::{Blend, Pixel, Pixels, Rect, blit, crop, resize, surface};
+use crate::{
+    Blend, Pixel, Pixels, Rect, Texture, TextureDraw, TextureTransform, blit, crop, resize, surface,
+};
 
 #[derive(Clone)]
 pub enum Bitmap {
@@ -238,10 +240,17 @@ pub struct Layer {
     pub clip: (Option<i64>, Option<i64>),
     pub opacity: u16,
     pub transition: Transition,
+    pub texture: Option<Texture>,
+    pub transform: TextureTransform,
+    pub texture_saturation: u16,
+    pub texture_modulation: u32,
+    pub texture_quality: i8,
+    pub remalloc: bool,
     pub visible: bool,
     pub z: i64,
     pub blend: Blend,
     pub user_integers: [i64; 2],
+    resize_capacity: Option<(i64, i64)>,
     order: u64,
 }
 
@@ -253,12 +262,72 @@ impl Default for Layer {
             clip: (None, None),
             opacity: 256,
             transition: Transition::default(),
+            texture: None,
+            transform: TextureTransform::default(),
+            texture_saturation: 0,
+            texture_modulation: 0,
+            texture_quality: 0,
+            remalloc: false,
             visible: true,
             z: 0,
             blend: Blend::Normal,
             user_integers: [0; 2],
+            resize_capacity: None,
             order: 0,
         }
+    }
+}
+
+impl Layer {
+    pub fn set_bitmap(&mut self, bitmap: Option<Bitmap>) {
+        self.bitmap = bitmap;
+        self.resize_capacity = None;
+    }
+
+    pub fn swap_bitmap(&mut self, other: &mut Self) {
+        std::mem::swap(&mut self.bitmap, &mut other.bitmap);
+        std::mem::swap(&mut self.resize_capacity, &mut other.resize_capacity);
+    }
+
+    pub fn set_resized_bitmap(
+        &mut self,
+        mut bitmap: Bitmap,
+        version: u32,
+        named_destination: bool,
+    ) -> io::Result<()> {
+        let size = bitmap.size();
+        let capacity = self.bitmap.as_ref().map(Bitmap::size).map(|current| {
+            if version == 555 {
+                self.resize_capacity.unwrap_or(current)
+            } else {
+                current
+            }
+        });
+        if named_destination
+            && self.remalloc
+            && let Some(capacity) = capacity
+            && size.0 < capacity.0
+            && size.1 < capacity.1
+            && let Some(Bitmap::Image { pixels, .. }) = self.bitmap.as_ref()
+        {
+            let alpha = bitmap.has_alpha();
+            let bytes = bitmap.pixels_mut()?.as_raw();
+            let width = size.0 as u32;
+            let height = size.1 as u32;
+            let length = width as usize * height as usize * 4;
+            let mut backing = (**pixels).clone().into_raw();
+            backing
+                .get_mut(..length)
+                .ok_or_else(|| io::Error::other("resize backing is too short"))?
+                .copy_from_slice(&bytes[..length]);
+            let pixels = Pixels::from_raw(width, height, backing)
+                .ok_or_else(|| io::Error::other("resize backing is too short"))?;
+            self.bitmap = Some(Bitmap::with_native_alpha(pixels, alpha));
+            self.resize_capacity = Some(capacity);
+        } else {
+            self.set_bitmap(Some(bitmap));
+        }
+        Ok(())
     }
 }
 
@@ -363,8 +432,14 @@ impl Scene {
         let mut seen = HashSet::new();
         self.layers
             .values()
-            .filter_map(|layer| match &layer.bitmap {
-                Some(Bitmap::Image { pixels: image, .. }) if seen.insert(Arc::as_ptr(image)) => {
+            .flat_map(|layer| {
+                layer
+                    .bitmap
+                    .iter()
+                    .chain(layer.texture.iter().map(Texture::bitmap))
+            })
+            .filter_map(|bitmap| match bitmap {
+                Bitmap::Image { pixels: image, .. } if seen.insert(Arc::as_ptr(image)) => {
                     Some(image.as_raw().len())
                 }
                 _ => None,
@@ -394,7 +469,29 @@ impl Scene {
     }
 
     pub fn frame(&self, group: &str, size: (i64, i64), clear: [u8; 4]) -> io::Result<Pixels> {
-        self.compose(group, size, size, clear)
+        self.compose(group, size, size, clear, false)
+    }
+
+    pub fn texture_frame(&self, group: &str, size: (i64, i64)) -> io::Result<Pixels> {
+        self.compose(group, size, size, [0; 4], true)
+    }
+
+    pub fn copy_texture(&self, layer: &Layer, size: (i64, i64)) -> io::Result<Option<Pixels>> {
+        let Some(texture) = &layer.texture else {
+            return Ok(None);
+        };
+        let mut output = surface(size.0, size.1, [0; 4])?;
+        let clip = Rect::image(&output);
+        draw_layer(
+            self,
+            layer,
+            texture.bitmap(),
+            &mut output,
+            layer.position,
+            clip,
+            true,
+        )?;
+        Ok(Some(output))
     }
 
     /// Draws a group with its own origin as (0, 0). Unclipped groups inside
@@ -405,7 +502,7 @@ impl Scene {
         size: (i64, i64),
         canvas: (i64, i64),
     ) -> io::Result<Pixels> {
-        self.compose(group, size, canvas, [0; 4])
+        self.compose(group, size, canvas, [0; 4], false)
     }
 
     fn compose(
@@ -414,6 +511,7 @@ impl Scene {
         size: (i64, i64),
         canvas: (i64, i64),
         clear: [u8; 4],
+        only_textures: bool,
     ) -> io::Result<Pixels> {
         let mut out = surface(size.0, size.1, clear)?;
         let clip = Rect::image(&out);
@@ -442,6 +540,7 @@ impl Scene {
             scene: self,
             groups: &groups,
             canvas,
+            only_textures,
         }
         .draw(group, &mut out, (0, 0), clip, 128 * 1024 * 1024)?;
         Ok(out)
@@ -466,22 +565,68 @@ fn draw_layer(
     out: &mut Pixels,
     origin: (i64, i64),
     bounds: Rect,
+    readback: bool,
 ) -> io::Result<()> {
     let transition = &layer.transition;
-    let mask = scene.bitmap_at(&transition.mask);
+    let bitmap_for = |key: &Option<(String, i64)>| {
+        let (name, number) = key.as_ref()?;
+        let other = scene.get(name, *number)?;
+        if layer.texture.is_some()
+            && let Some(texture) = &other.texture
+        {
+            return Some(texture.bitmap());
+        }
+        other.bitmap.as_ref()
+    };
+    let mask = bitmap_for(&transition.mask);
+    let bitmap = layer.texture.as_ref().map_or(bitmap, Texture::bitmap);
     if transition.texture.enabled {
         if let Some(mask) = mask.filter(|_| transition.precision > 0) {
-            return draw_texture(layer, bitmap, Some(mask), None, out, origin, bounds);
+            return draw_texture(
+                layer,
+                bitmap,
+                (Some(mask), None),
+                out,
+                origin,
+                bounds,
+                readback,
+            );
         }
         if transition.texture.progress > 0
-            && let Some(other) = scene.bitmap_at(&transition.texture.target)
+            && let Some(other) = bitmap_for(&transition.texture.target)
         {
-            return draw_texture(layer, bitmap, None, Some(other), out, origin, bounds);
+            return draw_texture(
+                layer,
+                bitmap,
+                (None, Some(other)),
+                out,
+                origin,
+                bounds,
+                readback,
+            );
         }
     } else if let Some(mask) = mask.filter(|_| transition.progress < 256) {
         return draw_transition(layer, bitmap, mask, scene.byte_masks, out, origin, bounds);
     }
-    bitmap.draw(out, origin, bounds, layer.opacity, layer.blend);
+    if layer.texture.is_some() {
+        let draw = TextureDraw {
+            transform: layer.transform,
+            origin: (
+                origin.0.saturating_sub(layer.position.0),
+                origin.1.saturating_sub(layer.position.1),
+            ),
+            clip: bounds,
+            opacity: layer.opacity,
+            blend: layer.blend,
+        };
+        if readback {
+            draw.readback(out, bitmap);
+        } else {
+            draw.draw(out, bitmap);
+        }
+    } else {
+        bitmap.draw(out, origin, bounds, layer.opacity, layer.blend);
+    }
     Ok(())
 }
 
@@ -491,6 +636,7 @@ struct GroupDraw<'a> {
     scene: &'a Scene,
     groups: &'a Groups<'a>,
     canvas: (i64, i64),
+    only_textures: bool,
 }
 
 impl GroupDraw<'_> {
@@ -524,8 +670,22 @@ impl GroupDraw<'_> {
                     continue;
                 }
                 if !id.ends_with('/') || !self.groups.contains_key(id) {
-                    if let Some(bitmap) = &member.bitmap {
-                        draw_layer(self.scene, member, bitmap, out, origin, bounds)?;
+                    if let Some(bitmap) = member.texture.as_ref().map(Texture::bitmap).or({
+                        if self.only_textures {
+                            None
+                        } else {
+                            member.bitmap.as_ref()
+                        }
+                    }) {
+                        draw_layer(
+                            self.scene,
+                            member,
+                            bitmap,
+                            out,
+                            origin,
+                            bounds,
+                            self.only_textures,
+                        )?;
                     }
                     continue;
                 }
@@ -565,7 +725,9 @@ impl GroupDraw<'_> {
                     origin.0.saturating_sub(area.left),
                     origin.1.saturating_sub(area.top),
                 );
-                if let Some(bitmap) = &member.bitmap {
+                if let Some(bitmap) = &member.bitmap
+                    && !self.only_textures
+                {
                     bitmap.draw(&mut combined, relative, local, 256, Blend::Normal);
                 }
                 self.draw(id, &mut combined, relative, local, scratch_bytes - bytes)?;
@@ -586,6 +748,7 @@ impl GroupDraw<'_> {
                         out,
                         (area.left, area.top),
                         bounds,
+                        self.only_textures,
                     )?;
                 }
             }
