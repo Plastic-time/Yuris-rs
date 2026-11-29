@@ -57,8 +57,9 @@ For example, 4294967297 passes the E/PLAY/PAUSE range check. The subsequent
 PLAY test still compares the complete 64-bit value with 1.
 
 **Observed (247, 290, 481, 500, 555).** Floating operands convert to signed 64-bit integers
-with x87 rounding set to truncate toward zero. NaN and overflow produce the
-integer-indefinite value, `i64::MIN`. The argument guard then tests that
+with x87 rounding set to truncate toward zero. With invalid-operation
+exceptions masked, NaN and overflow produce the integer-indefinite value,
+`i64::MIN`. The argument guard then tests that
 integer. Numeric assignment tags are stored by the shared parser but are not
 read by these sound handlers.
 
@@ -124,7 +125,8 @@ node that loads the supplied game asset.
 
 ## Parameters and execution order
 
-**Observed.** Validation precedes all side effects. Handler order is FILE,
+**Observed.** Argument evaluation and validation precede the sound handler's
+state changes. Handler order is FILE,
 E, START, RESTART, END, LOOP, PAN, PITCH, SPEED where dispatched, VOLUME,
 PLAY, PAUSE where supported. Operand order in the script does not change it.
 SPEED is validated but not dispatched in 247 and 500. Its worker is an empty
@@ -283,10 +285,12 @@ the first two configured sound slots. 290 maps slot code 1 to WAV and 2 to
 Ogg. 481, 500 and 555 map 1 to Ogg and 2 to WAV. The other two copied
 slot bytes have no reader in the inspected lookup code.
 
-**Observed.** Resource locators search registered resource lists before
-their loose-file and pack alternatives. Their mode flag chooses the order
-of the latter two. 247/290/481 standalone initialization selects loose
-files first. 555 also uses its configuration/mode flags to choose priority.
+**Observed (290, 481, 500, 555).** Resource locators search registered
+resource lists before their loose-file and pack alternatives. Their mode
+flag chooses the order of the latter two. 247's locator checks loose files
+then packs, skipping loose files for a nonzero mode. 247/290/481 standalone
+initialization selects loose files first. 555 also uses its
+configuration/mode flags to choose priority.
 **Inferred (selected 500).** The CLI uses the standalone loose-first mode;
 the locator's conditional branches are confirmed, but the initial mode
 writer's complete provenance has not been audited.
@@ -411,7 +415,7 @@ DATA at an unprepared virtual buffer or beyond the available source
 returns -1. This does not establish the contents of a newly allocated
 native DirectSound buffer, its split lock or a stereo16 right read at
 the physical ring's last frame. Native division overflow also becomes
-a VM fault.
+a VM fault. A virtual loop that cannot produce any PCM frames also faults.
 An explicit non-variable LET also faults; the native expression parser can
 otherwise leave a stale destination. For an invalid array axis whose computed
 flat index is still valid, the VM retains its strict array-index fault.
