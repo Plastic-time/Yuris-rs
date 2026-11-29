@@ -852,14 +852,11 @@ impl Graphics {
                 let [r, g, b] = rgb(set);
                 let marked = bitmap.has_alpha();
                 let alpha = if marked { 255 - (set >> 24) as u8 } else { 255 };
-                bitmap = Bitmap::with_native_alpha(
-                    yuris_host::surface(
-                        area.right.saturating_sub(area.left).max(0),
-                        area.bottom.saturating_sub(area.top).max(0),
-                        [r, g, b, alpha],
-                    )?,
-                    marked,
-                );
+                let width = area.right.saturating_sub(area.left);
+                let height = area.bottom.saturating_sub(area.top);
+                // The engine's allocation fails for a negative extent.
+                let pixels = yuris_host::surface(width, height, [r, g, b, alpha])?;
+                bitmap = Bitmap::with_native_alpha(pixels, marked);
             }
             b"RECTPAINT" | b"RECTPAINT2" | b"RECTPAINT3" => {
                 used.extend([b"SET".as_slice(), b"X", b"Y", b"X2", b"Y2"]);
@@ -2020,6 +2017,39 @@ mod tests {
                 if named {
                     assert_eq!(bench.layer("src").bitmap.as_ref().unwrap().size(), (3, 2));
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn four_leaf_rectpaint_rejects_a_negative_extent_and_fills_the_whole_layer() {
+        for marked in [false, true] {
+            let mut bench = Bench::new(247);
+            let old = yuris_host::surface(4, 4, [9, 8, 7, 40]).unwrap();
+            bench.layer("src").bitmap = Some(Bitmap::with_native_alpha(old, marked));
+            for (start, end) in [("X", "X2"), ("Y", "Y2")] {
+                for last in [0, 1] {
+                    let values = [("RECTPAINT", 1), (start, 3), (end, last)];
+                    let result = bench.run(b"CGACT", &[("ID", "src")], &values);
+                    assert!(result.is_err(), "{start} {last}");
+                    assert_eq!(bench.layer("src").bitmap.as_ref().unwrap().size(), (4, 4));
+                }
+            }
+            for (set, alpha) in [(0xff12_3456_u32, 0), (0x0012_3456, 255)] {
+                let values = [("RECTPAINT", 1), ("SET", i64::from(set))];
+                bench.run(b"CGACT", &[("ID", "src")], &values).unwrap();
+                let layer = bench.layer("src").bitmap.clone().unwrap();
+                assert_eq!(layer.size(), (4, 4));
+                assert_eq!(layer.has_alpha(), marked);
+                let alpha = if marked { alpha } else { 255 };
+                assert_eq!(texel(&layer, 3, 3), [0x12, 0x34, 0x56, alpha]);
+            }
+            for (start, end, size) in [("X", "X2", (0, 4)), ("Y", "Y2", (4, 0))] {
+                let old = yuris_host::surface(4, 4, [9, 8, 7, 40]).unwrap();
+                bench.layer("src").bitmap = Some(Bitmap::with_native_alpha(old, marked));
+                let values = [("RECTPAINT", 1), (start, 1), (end, 0)];
+                bench.run(b"CGACT", &[("ID", "src")], &values).unwrap();
+                assert_eq!(bench.layer("src").bitmap.as_ref().unwrap().size(), size);
             }
         }
     }
