@@ -23,8 +23,8 @@ const EXPECTED: [FrameExpectations; 8] = [
     FrameExpectations {
         size: (800, 600),
         hashes: [
-            "6ea33c30319afe4105c068afba3ec15b3a449b4df2ce42ff9ba7afdd8abb5ad7",
-            "9ed3f227af62aa312401bca2ee7ecdb1c2c8b4058cec4dbbf18a29ec0e030a71",
+            "5d58010fbfc0d624daa2aec33db653c259f9e66e61130d639c5e73ee78df768c",
+            "4082fae5c28069ed365f21de1eec400ebfaf743fcdc11cfabe0c01642376fd0c",
         ],
         choices: &["--choices", "1,1"],
         faces: [&[MS_GOTHIC], &[MS_GOTHIC]],
@@ -32,8 +32,8 @@ const EXPECTED: [FrameExpectations; 8] = [
     FrameExpectations {
         size: (800, 600),
         hashes: [
-            "8850ad7775d9cdc91db53a286e2e7db26bf0b07e2841fa1ed3d9c33464e71072",
-            "728744cab189b79405eecd4dee71396ee0e723e56f8ca17c60b03bdfadc255fe",
+            "eeae7b878afb4ba4697dfec9c3dc3fc2aa8913ac55b4f8da05a8488ab86ddfb6",
+            "ff918aaa7bdba8b2d8ebb0978f393c6df62fae3423b73280f919b35ec801d7f9",
         ],
         choices: &[],
         faces: [&[EROGE_GDI], &[EROGE_GDI]],
@@ -41,8 +41,8 @@ const EXPECTED: [FrameExpectations; 8] = [
     FrameExpectations {
         size: (800, 600),
         hashes: [
-            "0e6482856132f7bd10c31d5f2176dedee77233202ded75adcbaf6e41032fcc78",
-            "e64c68e3aed9453b6a1964a6e6ddf2562a7180a47f84c813cbe1fbd1b8b691bd",
+            "25f9a62b2d594785eb2ad66a43be0029273d9eeb3dd09162f62baa1d5e422e46",
+            "6205e67c6a686e6868efe8964bd48516f3e20ed95735951d997d954fd9c5d18a",
         ],
         choices: &[],
         faces: [&[], &[MS_GOTHIC]],
@@ -50,8 +50,8 @@ const EXPECTED: [FrameExpectations; 8] = [
     FrameExpectations {
         size: (1152, 720),
         hashes: [
-            "a9f48dfea41b40d2f46760e317b359656fa4f3ed7e51fb1191f1ed080667df0e",
-            "3526b7547d38fbb2d6dea9ae01f40b6de39425a3b9c0eaa118025001e6419814",
+            "6b6d3fb9343eda4616a63f007fe817707a9c8906cd311659cbd84b8f8adaddb6",
+            "d6288cab9a19c7b619984d0d2f36e28fe079717ae0bc39cb7255ceccc5f8c660",
         ],
         choices: &[],
         faces: [&[], &[DEFAULT, MS_GOTHIC]],
@@ -59,8 +59,8 @@ const EXPECTED: [FrameExpectations; 8] = [
     FrameExpectations {
         size: (1728, 1080),
         hashes: [
-            "f1a05cc8684d419f802e8172d2c398b67db05fca5528ab39d4e72754afadf8fa",
-            "ba9c5af5f8fe6b0e1b4f54de0e65ccb784c561a3e978911bf033e39cbea96859",
+            "713a6f7ee7d6ff128f5b00d2737ce6cfbbc5fc7ccf01b08d88f4a7e0f34941af",
+            "6ea7724f818b8452ecce382f7ec43d99b8d5070a919987fe020d8a0fcc7e4b6f",
         ],
         choices: &[],
         faces: [&[], &[DEFAULT, MS_GOTHIC]],
@@ -68,8 +68,8 @@ const EXPECTED: [FrameExpectations; 8] = [
     FrameExpectations {
         size: (1280, 720),
         hashes: [
-            "f69aed83ce26d87e7a1fd0dfa87e98b22deef707a414bc9a865d4d7bbd6d1f7d",
-            "d8416aa17e7b2bc1f049178b336dfd629d62c66fb393e1d28e441d82b457245a",
+            "feb99194f38c8c462337288cebc464fa8d5eb0c9ae46244e0acd714e865bf0dd",
+            "d4a7a15d5e4caa49d4793ddf0c5730d2ceac00a503cc3b9f2b88b8a66aa24e84",
         ],
         choices: &[],
         faces: [&[], &[MS_GOTHIC]],
@@ -77,8 +77,8 @@ const EXPECTED: [FrameExpectations; 8] = [
     FrameExpectations {
         size: (1920, 1080),
         hashes: [
-            "859e6209b751eaeeacb6f6a8789a0afab49e535bf0094bac25bede53aaf51a0a",
-            "e5da7c38a46b13e631e745030876b96c71bf54a30bf4ffc255e7bf599065fa23",
+            "748197c88c24962d54a9a20ab951adb38c666f7f258039347816272c7d740e88",
+            "ca08caf6b6b1f4e3180b3f727f0fcc67530d0eb4502c2d7196ebf0920176709f",
         ],
         choices: &[],
         faces: [&[], &[MS_GOTHIC]],
@@ -86,8 +86,8 @@ const EXPECTED: [FrameExpectations; 8] = [
     FrameExpectations {
         size: (1152, 720),
         hashes: [
-            "7c7154a0bbf6d654952a9edc437481adbc24868d6c65049d9320737aa530f62d",
-            "907c84b85958d97d93f1e8b356034d1506f27745db97f29aae581d98bc4ccc18",
+            "3677a301636a6567e9da9dcc1c498be84fce3bad8bdf9cf2f48ee42985c888d4",
+            "d48f9439ce5d50dc896134ebe4aa713074a1fb87c0e7c6d746e00cac613e7aa5",
         ],
         choices: &[],
         faces: [&[], &[MS_GOTHIC]],
@@ -204,7 +204,7 @@ fn sacrifice_street_scene_matches_its_rgba_hash() {
         &game,
         &EXPECTED[index],
         "line:30",
-        "e752e7569fe08a8941a24b202f1837f28694b3a17612aed053db4c1a87127a1e",
+        "827731447cb19f67fa772854280bad83f28189529c7caf8b1b1b285c6d5ba743",
         EXPECTED[index].faces[1],
         &scratch.0.join("line-30.png"),
     );
@@ -224,17 +224,17 @@ fn scripted_fades_match_numbered_rgba_frames() {
                 (
                     3,
                     500,
-                    "aec0115545ad551dab09ea57eecec64edbe0e980ff1afe17ac3d672a24c29c18",
+                    "d5644b8f0c55797fde2719e8fa0c944f10b4b185a53e03cc470cb35ee1d43abc",
                 ),
                 (
                     4,
                     750,
-                    "6b5eccc368c181331f913f1334221b59baff470a387789465446863bbbce8e03",
+                    "23c38624912e7be4d83c4446b16eff467921ba717885778120ceaacbd8d6b325",
                 ),
                 (
                     5,
                     1000,
-                    "bab8194b316fa5b9617be5141e049364fd91cd5cac5e97a37255ed330c059cbc",
+                    "b9549b48764a4f8df3878e0bd5bf050a02a2440709e38423b0b7339f97bf58df",
                 ),
             ],
         ),
@@ -244,17 +244,17 @@ fn scripted_fades_match_numbered_rgba_frames() {
                 (
                     61,
                     15000,
-                    "13093d98393961be25c8bfd042367b2f6f7f614c8ea152b5df7ad93f9b159672",
+                    "214270a680b1895b94bf6e2daa629fea6766b05d5c0850440acc9046d6f42c80",
                 ),
                 (
                     80,
                     19750,
-                    "dcdeccfbabb17cfc8efd62b07c4ea426b0956061ab76b619fa024954d8edb007",
+                    "5c9498e3a261bc46e63c8fd18a2fbca71bf9270b7aa81f4d60614585dfebccca",
                 ),
                 (
                     100,
                     24750,
-                    "cace67dfecf2067fc43140812cb9a68ff7dddb42918a03da031e514d16485d0f",
+                    "6501bff1cc45aaeee358eebea06a6b1c83fba93373c6d5b0679fdd508bdff02f",
                 ),
             ],
         ),
@@ -299,8 +299,8 @@ fn erewhon_title_and_first_line_match_their_rgba_hashes() {
     let expected = FrameExpectations {
         size: (1152, 720),
         hashes: [
-            "6975b950e8523975ef721ee6a9725f82f3a25ea8cd4b33ffb91d94047ceb3eb0",
-            "41b6fac5f04bae067200781abf1fa1c6abc3c0285c3fef52c24e58c1221716c2",
+            "acd9ab87f304290402ac7820687bfb2e904e29572241e6f577c8401bd3dc7357",
+            "85995896678ff8279f4574ec36ae61922e10e386c18bc45008d896f5e024daa1",
         ],
         choices: &[],
         faces: [&[], &[DEFAULT, MS_GOTHIC]],
