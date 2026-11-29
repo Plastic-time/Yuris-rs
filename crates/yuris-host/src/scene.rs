@@ -251,6 +251,8 @@ pub struct Layer {
     pub blend: Blend,
     pub user_integers: [i64; 2],
     order: u64,
+    /// Four-leaf can change a node's reported Z after list insertion.
+    inserted_z: Option<i64>,
 }
 
 impl Default for Layer {
@@ -272,6 +274,7 @@ impl Default for Layer {
             blend: Blend::Normal,
             user_integers: [0; 2],
             order: 0,
+            inserted_z: None,
         }
     }
 }
@@ -387,19 +390,18 @@ impl Scene {
         if let Some(layer) = self.layers.get_mut(&(name.to_owned(), number)) {
             self.order = self.order.saturating_add(1);
             layer.order = self.order;
+            layer.inserted_z = None;
         }
     }
 
-    /// Exchanges two layers, or only their bitmaps, and creates the second
-    /// one when it is missing. Z and position stay with the IDs. The engine
-    /// renames both nodes and inserts each again at the Z of its new name,
-    /// except that 247 leaves the list alone when the two Z values agree.
+    /// Renames both nodes and inserts each at the Z of its new name.
+    /// SWAP2 also restores selected presentation fields to each name.
     pub fn swap(
         &mut self,
         src: (&str, i64),
         dst: (&str, i64),
-        only_bitmaps: bool,
-        keep_equal_z: bool,
+        restore_presentation: bool,
+        version: u32,
     ) -> io::Result<()> {
         let Some(mut a) = self.get_mut(src.0, src.1, false)?.cloned() else {
             return Ok(());
@@ -407,20 +409,29 @@ impl Scene {
         let Some(mut b) = self.get_mut(dst.0, dst.1, true)?.cloned() else {
             return Ok(());
         };
-        if only_bitmaps {
-            std::mem::swap(&mut a.bitmap, &mut b.bitmap);
-        } else {
-            std::mem::swap(&mut a, &mut b);
-            std::mem::swap(&mut a.z, &mut b.z);
-            std::mem::swap(&mut a.position, &mut b.position);
-            std::mem::swap(&mut a.order, &mut b.order);
-        }
-        if keep_equal_z && a.z == b.z {
-            std::mem::swap(&mut a.order, &mut b.order);
-        } else {
+        std::mem::swap(&mut a, &mut b);
+        std::mem::swap(&mut a.z, &mut b.z);
+        std::mem::swap(&mut a.position, &mut b.position);
+        if version != 247 || a.z != b.z {
             b.order = self.order.saturating_add(1);
             a.order = self.order.saturating_add(2);
             self.order = a.order;
+            a.inserted_z = None;
+            b.inserted_z = None;
+        }
+        if restore_presentation {
+            // 247 0x418e8d, 290 0x41e1e9, 481 0x42ee95,
+            // 500 0x42679a and Drapri 0x42bf8d.
+            std::mem::swap(&mut a.visible, &mut b.visible);
+            std::mem::swap(&mut a.opacity, &mut b.opacity);
+            std::mem::swap(&mut a.blend, &mut b.blend);
+            std::mem::swap(&mut a.transition.progress, &mut b.transition.progress);
+            std::mem::swap(&mut a.transition.precision, &mut b.transition.precision);
+            if version == 247 && a.z != b.z {
+                a.inserted_z = Some(a.z);
+                b.inserted_z = Some(b.z);
+                std::mem::swap(&mut a.z, &mut b.z);
+            }
         }
         self.layers.insert((src.0.to_owned(), src.1), a);
         self.layers.insert((dst.0.to_owned(), dst.1), b);
@@ -430,6 +441,7 @@ impl Scene {
     pub fn put(&mut self, name: &str, number: i64, mut layer: Layer) -> io::Result<()> {
         if let Some(old) = self.get_mut(name, number, true)? {
             layer.order = old.order;
+            layer.inserted_z = old.inserted_z;
             *old = layer;
         }
         Ok(())
@@ -557,7 +569,10 @@ impl Scene {
                 }
                 Stacking::NewestBelow => {
                     members.sort_unstable_by_key(|(_, layer)| {
-                        (layer.z, std::cmp::Reverse(layer.order))
+                        (
+                            layer.inserted_z.unwrap_or(layer.z),
+                            std::cmp::Reverse(layer.order),
+                        )
                     });
                 }
             }

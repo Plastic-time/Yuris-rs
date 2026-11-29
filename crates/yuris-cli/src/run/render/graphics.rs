@@ -639,14 +639,13 @@ impl Graphics {
         }
         if matches!(op, b"SWAP" | b"SWAP2") {
             if !named_destination {
-                self.stub(site, "CGACT SWAP without ID2");
-                return Ok(());
+                return Err(invalid("CGACT SWAP requires ID2"));
             }
             self.scene.swap(
                 (src_id, src_number),
                 (dst_id, dst_number),
                 op == b"SWAP2",
-                self.version == 247,
+                self.version,
             )?;
             self.unused(site, cmd, &used);
             return Ok(());
@@ -1492,6 +1491,71 @@ mod tests {
     }
 
     #[test]
+    fn swap2_moves_texture_clip_and_user_fields_with_the_bitmap() {
+        for version in VERSIONS {
+            let mut bench = Bench::new(version);
+            for (name, n) in [("a", 1), ("b", 3)] {
+                bench.put(name, 0, [n, 37, 89, 255]);
+                let layer = bench.layer(name);
+                let n = i64::from(n);
+                layer.z = n;
+                layer.position = (n + 17, -n);
+                layer.clip = (Some(n * 5), Some(n * 3));
+                layer.opacity = (n * 53) as u16;
+                layer.visible = n == 1;
+                layer.blend = if n == 1 { Blend::Add } else { Blend::Multiply };
+                layer.transition.mask = Some((format!("mask{n}"), n));
+                layer.transition.progress = (n * 23) as u16;
+                layer.transition.precision = n as i16 * 47;
+                layer.transform.position = (n * 211, -n * 79);
+                layer.remalloc = n == 3;
+                layer.user_integers = [n + 9, -n - 21];
+                layer.texture = Some(Texture::upload(layer.bitmap.as_ref().unwrap()));
+            }
+            bench
+                .run(b"CGACT", &[("ID", "a"), ("ID2", "b")], &[("SWAP2", 1)])
+                .unwrap();
+            let a = bench.layer("a");
+            assert_eq!(a.position, (18, -1), "{version}");
+            assert_eq!(a.z, if version == 247 { 3 } else { 1 }, "{version}");
+            assert_eq!(a.clip, (Some(15), Some(9)), "{version}");
+            assert_eq!(
+                (a.opacity, a.visible, a.blend),
+                (53, true, Blend::Add),
+                "{version}"
+            );
+            assert_eq!(
+                (a.transition.progress, a.transition.precision),
+                (23, 47),
+                "{version}"
+            );
+            assert_eq!(a.transition.mask, Some(("mask3".into(), 3)), "{version}");
+            assert_eq!(a.transform.position, (633, -237), "{version}");
+            assert_eq!(a.user_integers, [12, -24], "{version}");
+            assert!(a.remalloc, "{version}");
+            assert_eq!(
+                texel(a.texture.as_ref().unwrap().bitmap(), 0, 0),
+                [3, 37, 89, 255]
+            );
+        }
+    }
+
+    #[test]
+    fn a_247_swap2_changes_query_z_without_moving_the_nodes_again() {
+        let mut bench = Bench::new(247);
+        for (name, z, color) in [("a", 1, 79), ("b", 5, 193)] {
+            bench.put(name, 0, [color, 0, 0, 255]);
+            bench.layer(name).z = z;
+        }
+        bench
+            .run(b"CGACT", &[("ID", "a"), ("ID2", "b")], &[("SWAP2", 1)])
+            .unwrap();
+        assert_eq!((bench.layer("a").z, bench.layer("b").z), (5, 1));
+        // The original a bitmap now draws at b, still above a.
+        assert_eq!(bench.graphics.draw().unwrap().get_pixel(0, 0)[0], 79);
+    }
+
+    #[test]
     fn swap_with_a_missing_layer_creates_it() {
         for op in ["SWAP", "SWAP2"] {
             let mut bench = Bench::new(481);
@@ -1573,9 +1637,9 @@ mod tests {
             let mut bench = Bench::new(481);
             bench.put("a", 0, [1, 0, 0, 255]);
             bench.put("b", 0, [2, 0, 0, 255]);
-            bench.run(b"CGACT", &[("ID", "a")], &[(op, 1)]).unwrap();
+            let error = bench.run(b"CGACT", &[("ID", "a")], &[(op, 1)]).unwrap_err();
+            assert_eq!(error.to_string(), "CGACT SWAP requires ID2");
             assert_eq!(bench.graphics.draw().unwrap().get_pixel(0, 0)[0], 2);
-            assert!(!bench.stubs().is_empty());
         }
     }
 
@@ -2113,10 +2177,7 @@ mod tests {
         let image = Pixels::from_fn(5, 3, |x, y| {
             yuris_host::Pixel([(17 + 11 * x + 7 * y) as u8, 29, 73, 91])
         });
-        bench
-            .graphics
-            .cache
-            .insert(b"a.png".to_vec(), image.into());
+        bench.graphics.cache.insert(b"a.png".to_vec(), image.into());
         let file = [("ID", "a"), ("FILE", "a.png")];
         bench.cg(&file, &[("SX", 3), ("SY", 5)]).unwrap();
         let out = bench
