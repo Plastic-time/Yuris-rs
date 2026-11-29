@@ -47,6 +47,17 @@ again at `0x418e8d–0x418eae` while leaving the nodes in their new list
 positions. The next insertion scans the existing sibling order and tests
 each node's current Z (`0x41905c–0x419071`).
 
+The writeback offsets below are relative to each bitmap record, except
+the linked node's Z fields in 247. Each X/Y entry starts a 64-bit value.
+
+| Build | X / Y | E / A / T / TA / MODE | Other writebacks |
+|---|---|---|---|
+| Four-leaf 247 | `0x38 / 0x40` | `0x68 / 0x60 / 0x62 / 0x64 / 0x66` | Node Z `0x20`. Bitmap MX/MY `0x50 / 0x54`, inverse-alpha dimensions `0x58 / 0x5c`, flag `0x67` and ME `0x69`. |
+| Eroge 290 | `0x248 / 0x250` | `0x269 / 0x260 / 0x262 / 0x264 / 0x267` | Byte `0x268`. Its consumer is open. |
+| Erewhon 481 | `0x68 / 0x70` | `0x89 / 0x80 / 0x82 / 0x84 / 0x87` | |
+| euphoria 500 | `0x248 / 0x250` | `0x269 / 0x260 / 0x262 / 0x264 / 0x267` | |
+| Drapri 555 | `0x70 / 0x78` | `0xab / 0xa2 / 0xa4 / 0xa6 / 0xa9` | |
+
 **Capture policy, not engine behavior.** The engine accepts title input at any time. The renderer takes the title frame once every layer's visibility, opacity, position, Z and clip are unchanged after the game clock advances. Several tasks can reach the title wait at the same clock, so those checks do not count as a frame. A title that keeps changing for 512 checks is an error. Bitmap contents are not compared. **Observed**, Drapri `yst00142.ybn:0x634`: `ES.TITLE.LOOPDIRECTION` lowers the `ES.TITLE.TIP.FADE` button layers by 6 each title loop until they reach zero, so its title frame is taken after that fade.
 
 **Derived.** The render scene is the only layer state in a render run. `CGINFO` reads `EXIST`, `X`, `Y`, `SX`, `SY`, `E`, `A`, `Z`, `LINT` and `LINT2` from it. A missing layer reads 0 in every field, as in the text VM. On all 18 sample frames, every query that found no scene layer also read 0 from the text VM's layer table.
@@ -226,6 +237,13 @@ at 255. The 290 and 500 Add workers and the 500 Normal and Screen
 rounding branches use different row kernels. Advanced table rows agree
 across Eroge, Erewhon, euphoria, Neko-nin, Drapri and Sacrifice after
 normalizing relocated addresses.
+
+**Open.** The first packed Normal pixel reads low bits left by an earlier
+instruction in MM3. Erewhon and the three 555 builds use the read at
+`0x402476`. Four-leaf's corresponding worker starts at `0x4018f4`.
+The host initializes those bits to zero at the start of a draw and
+follows their recurrence within the draw. Cross-call register contents
+depend on which native worker thread ran each row.
 
 **Observed and derived (bitmap merge).** 481 and 555 `MERGE/MERGE2`
 choose separate RGBA kernels. MERGE2 multiplies the stored destination
