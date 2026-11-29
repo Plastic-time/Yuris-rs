@@ -888,7 +888,9 @@ impl GroupDraw<'_> {
         let mut pixels = surface(width, height, [0, 0, 0, 255])?;
         let area = Rect::image(&pixels);
         // Mask lookup reads a backing surface. It does not recurse into
-        // another mask lookup while the group is being painted.
+        // another mask lookup while the group is being painted, and leaves
+        // the registers of the layer loop alone.
+        let products = self.legacy_products.get();
         self.rendering_mask.set(true);
         let result = self.draw(
             &key.0,
@@ -899,8 +901,43 @@ impl GroupDraw<'_> {
             true,
         );
         self.rendering_mask.set(false);
+        self.legacy_products.set(products);
         result?;
         Ok(Some(Bitmap::with_native_alpha(pixels, false)))
+    }
+
+    /// Whether nothing below a layer of 247 can be seen in `clip`.
+    fn covers(&self, id: &str, layer: &Layer, offset: (i64, i64), clip: Rect) -> bool {
+        let clip_or = |size: (i64, i64)| {
+            (
+                layer.clip.0.unwrap_or(size.0),
+                layer.clip.1.unwrap_or(size.1),
+            )
+        };
+        let (size, alpha) = if id.ends_with('/') && self.groups.contains_key(id) {
+            (clip_or(self.canvas), false)
+        } else if let Some(bitmap) = &layer.bitmap {
+            let (size, clip) = (bitmap.size(), clip_or(bitmap.size()));
+            let size = (size.0.min(clip.0), size.1.min(clip.1));
+            (size, bitmap.has_alpha())
+        } else {
+            return false;
+        };
+        let x = offset.0.saturating_add(layer.position.0);
+        let y = offset.1.saturating_add(layer.position.1);
+        self.scene.version == 247
+            && !self.only_textures
+            && layer.visible
+            && layer.texture.is_none()
+            && layer.blend == Blend::Normal
+            && layer.opacity == 256
+            && layer.dib_mask.id.is_none()
+            && !alpha
+            && (layer.transition.mask.is_none() || layer.transition.progress == 256)
+            && x <= clip.left
+            && y <= clip.top
+            && x.saturating_add(size.0) >= clip.right
+            && y.saturating_add(size.1) >= clip.bottom
     }
 
     fn draw(
@@ -913,7 +950,13 @@ impl GroupDraw<'_> {
         native_rows: bool,
     ) -> io::Result<()> {
         if let Some(members) = self.groups.get(group) {
-            for &(id, member) in members {
+            // 247 starts at the topmost layer that hides everything below it
+            // (0x4042bf-0x404400).
+            let start = members
+                .iter()
+                .rposition(|&(id, member)| native_rows && self.covers(id, member, offset, clip))
+                .unwrap_or(0);
+            for &(id, member) in &members[start..] {
                 if !member.visible || member.opacity == 0 || member.transition.hidden() {
                     continue;
                 }
@@ -975,7 +1018,8 @@ impl GroupDraw<'_> {
                     && effect.texture.progress > 0
                     && has_input(&effect.texture.target);
                 // A mask samples the whole group in its original coordinates.
-                let area = if varying_mask || varying_texture {
+                // 247 paints a group into its own bitmap.
+                let area = if varying_mask || varying_texture || self.scene.version == 247 {
                     Rect::new(
                         origin.0,
                         origin.1,
@@ -1052,6 +1096,142 @@ impl GroupDraw<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    fn four_leaf(layers: &[(&str, [u8; 4], u16)]) -> Scene {
+        let mut scene = Scene {
+            version: 247,
+            byte_masks: true,
+            ..Scene::default()
+        };
+        for (z, &(name, color, opacity)) in layers.iter().enumerate() {
+            let layer = scene.get_mut(name, 0, true).unwrap().unwrap();
+            if !name.ends_with('/') {
+                let image = Pixels::from_pixel(4, 1, Pixel(color));
+                layer.bitmap = Some(Bitmap::with_native_alpha(image, color[3] != 255));
+            }
+            layer.visible = true;
+            layer.opacity = opacity;
+            layer.dib_mask.enabled = true;
+            layer.z = z as i64;
+        }
+        scene
+    }
+
+    fn red(scene: &Scene) -> Vec<u8> {
+        let frame = scene.frame("", (4, 1), [0, 0, 0, 255]).unwrap();
+        frame.pixels().map(|pixel| pixel[0]).collect()
+    }
+
+    // The expected values are those of the whole layer loop, 0x404280, which
+    // ran with MM3 cleared.
+    const PRODUCER: ([u8; 4], u16) = ([200, 200, 200, 180], 200);
+    const PROBE: ([u8; 4], u16) = ([1, 1, 1, 254], 256);
+    const OPAQUE: ([u8; 4], u16) = ([0, 0, 0, 255], 256);
+
+    #[test]
+    fn four_leaf_starts_at_the_topmost_layer_that_covers_the_frame() {
+        let layers = [
+            ("a", PRODUCER.0, PRODUCER.1),
+            ("b", OPAQUE.0, OPAQUE.1),
+            ("c", PROBE.0, PROBE.1),
+        ];
+        let scene = four_leaf(&layers);
+        assert_eq!(red(&scene), [0; 4]);
+        // Any difference from a plain covering layer lets `a` run first.
+        let changed = |change: fn(&mut Layer)| {
+            let mut scene = four_leaf(&layers);
+            change(scene.get_mut("b", 0, false).unwrap().unwrap());
+            red(&scene)[0]
+        };
+        assert_eq!(changed(|_| {}), 0);
+        assert_ne!(changed(|layer| layer.position.0 = 1), 0);
+        assert_ne!(changed(|layer| layer.position.0 = -1), 0);
+        assert_ne!(changed(|layer| layer.position.1 = -1), 0);
+        assert_ne!(changed(|layer| layer.position.1 = 1), 0);
+        assert_ne!(changed(|layer| layer.visible = false), 0);
+        assert_ne!(changed(|layer| layer.blend = Blend::Multiply), 0);
+        assert_ne!(changed(|layer| layer.opacity = 255), 0);
+        // An alpha plane rules it out even while the layer ignores it.
+        let mark = |layer: &mut Layer| {
+            layer.bitmap.as_mut().unwrap().mark_alpha();
+            layer.dib_mask.enabled = false;
+        };
+        assert_ne!(changed(mark), 0);
+        let name_mask = |layer: &mut Layer| layer.dib_mask.id = Some(("none".into(), 0));
+        assert_ne!(changed(name_mask), 0);
+        let fade = |layer: &mut Layer| {
+            layer.transition.mask = Some(("none".into(), 0));
+            layer.transition.progress = 255;
+        };
+        assert_ne!(changed(fade), 0);
+        let faded = |layer: &mut Layer| {
+            layer.transition.mask = Some(("none".into(), 0));
+            layer.transition.progress = 256;
+        };
+        assert_eq!(changed(faded), 0);
+        // A group covers with its own size.
+        let layers = [
+            ("a", PRODUCER.0, PRODUCER.1),
+            ("b/", OPAQUE.0, OPAQUE.1),
+            ("b/x", OPAQUE.0, OPAQUE.1),
+            ("c", PROBE.0, PROBE.1),
+        ];
+        let mut scene = four_leaf(&layers);
+        assert_eq!(red(&scene), [0; 4]);
+        scene.get_mut("b/", 0, false).unwrap().unwrap().clip.0 = Some(3);
+        assert_eq!(red(&scene)[0], 1);
+    }
+
+    #[test]
+    fn four_leaf_groups_share_the_products_with_their_parents() {
+        let scene = four_leaf(&[
+            ("a/", OPAQUE.0, OPAQUE.1),
+            ("a/x", PRODUCER.0, PRODUCER.1),
+            ("b", PROBE.0, PROBE.1),
+        ]);
+        let mut alone = four_leaf(&[("b", PROBE.0, PROBE.1)]);
+        assert_eq!(red(&alone), [0; 4]);
+        assert_ne!(red(&scene)[0], 0);
+        // Painting a group as a mask is not a draw of the layer loop.
+        for (name, color, opacity) in [
+            ("m/", OPAQUE.0, OPAQUE.1),
+            ("m/x", PRODUCER.0, PRODUCER.1),
+            ("a", [9, 9, 9, 3], 256),
+            ("x", OPAQUE.0, OPAQUE.1),
+        ] {
+            let layer = alone.get_mut(name, 0, true).unwrap().unwrap();
+            layer.visible = name != "m/";
+            layer.opacity = opacity;
+            layer.dib_mask.enabled = true;
+            layer.z = -1;
+            if !name.ends_with('/') {
+                let image = Pixels::from_pixel(4, 1, Pixel(color));
+                layer.bitmap = Some(Bitmap::with_native_alpha(image, color[3] != 255));
+            }
+        }
+        let layer = alone.get_mut("x", 0, false).unwrap().unwrap();
+        layer.transition.mask = Some(("m/".into(), 0));
+        layer.transition.progress = 128;
+        layer.transition.precision = 256;
+        assert_eq!(red(&alone), [0; 4]);
+    }
+
+    #[test]
+    fn four_leaf_draws_a_group_that_is_partly_outside_as_a_whole() {
+        // The bytes keep the place in the packed groups that they have in
+        // the group, also when only some of them are visible.
+        for value in 0..=255 {
+            let mut scene = four_leaf(&[
+                ("a/", OPAQUE.0, OPAQUE.1),
+                ("a/x", PRODUCER.0, PRODUCER.1),
+                ("a/y", [value, 0, 0, 180], 200),
+            ]);
+            let whole = red(&scene);
+            let layer = scene.get_mut("a/", 0, false).unwrap().unwrap();
+            layer.position.0 = -2;
+            assert_eq!(red(&scene), [whole[2], whole[3], 0, 0], "{value}");
+        }
+    }
 
     #[test]
     fn four_leaf_carries_mmx_products_between_layers_past_scalar_modes() {
