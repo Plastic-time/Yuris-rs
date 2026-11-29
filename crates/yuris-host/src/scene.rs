@@ -1131,6 +1131,7 @@ mod tests {
     #[test]
     fn four_leaf_starts_at_the_topmost_layer_that_covers_the_frame() {
         let layers = [
+            ("bottom", OPAQUE.0, OPAQUE.1),
             ("a", PRODUCER.0, PRODUCER.1),
             ("b", OPAQUE.0, OPAQUE.1),
             ("c", PROBE.0, PROBE.1),
@@ -1148,6 +1149,7 @@ mod tests {
         assert_ne!(changed(|layer| layer.position.0 = -1), 0);
         assert_ne!(changed(|layer| layer.position.1 = -1), 0);
         assert_ne!(changed(|layer| layer.position.1 = 1), 0);
+        assert_ne!(changed(|layer| layer.clip.0 = Some(3)), 0);
         assert_ne!(changed(|layer| layer.visible = false), 0);
         assert_ne!(changed(|layer| layer.blend = Blend::Multiply), 0);
         assert_ne!(changed(|layer| layer.opacity = 255), 0);
