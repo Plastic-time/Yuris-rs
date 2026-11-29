@@ -348,15 +348,14 @@ impl Graphics {
             let (key, slot) = self.layer_key(&name, None);
             (!key.is_empty()).then(|| (key.to_owned(), slot.unwrap_or_default()))
         });
-        let mode = int(cmd, b"MODE").and_then(|mode| Blend::from_mode(i64::from(mode as i8)));
-        if int(cmd, b"MODE").is_some() && mode.is_none() {
-            self.stub(site, "CG MODE outside supported blend modes");
-        }
+        let raw_mode = int(cmd, b"MODE").map(|mode| mode as i8);
+        let mode = raw_mode.and_then(|mode| Blend::from_mode(i64::from(mode)));
         let create =
             file.is_some() || name.ends_with('/') && clip.into_iter().any(|part| part.is_some());
         let texture_backend = self.uses_texture_backend();
         let upload =
             texture_backend && matches!(self.version, 481 | 555) && int(cmd, b"TEX") == Some(1);
+        let mut unsupported_mode = raw_mode.is_some() && mode.is_none();
         let mut restack = false;
         let same_z_restacks = self.scene.stacking == Stacking::NewestAbove;
         if let Some(layer) = self.scene.get_mut(name, number, create)? {
@@ -423,6 +422,10 @@ impl Graphics {
             if let Some(mode) = mode {
                 layer.blend = mode;
             }
+            if raw_mode.is_some() {
+                layer.texture_mode = raw_mode;
+                unsupported_mode &= layer.texture.is_none();
+            }
             if name.ends_with('/') {
                 layer.clip.0 = clip[0].or(layer.clip.0);
                 layer.clip.1 = clip[1].or(layer.clip.1);
@@ -432,6 +435,9 @@ impl Graphics {
                 Some(0) => self.capture = None,
                 _ => (),
             }
+        }
+        if unsupported_mode {
+            self.stub(site, "CG MODE outside supported blend modes");
         }
         if self.version == 247
             && self
@@ -2735,6 +2741,35 @@ mod tests {
         let captured = bench.layer("capture").bitmap.as_ref().unwrap();
         assert_eq!(texel(captured, 3, 2), [197, 87, 31, 255]);
         assert_eq!(texel(captured, 8, 9), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn texture_readbacks_keep_the_last_programmed_mode_on_the_same_device() {
+        let mut bench = Bench::new(555);
+        bench.graphics.texture_backend = true;
+        bench.put("src", 0, [108, 173, 229, 153]);
+        bench.put("dst", 0, [9, 19, 29, 255]);
+        let read = |bench: &mut Bench| {
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "src"), ("ID2", "dst")],
+                    &[("TEXSSCOPY", 0)],
+                )
+                .unwrap();
+            texel(bench.layer("dst").bitmap.as_ref().unwrap(), 0, 0)
+        };
+        bench
+            .cg(&[("ID", "src")], &[("TEX", 1), ("MODE", 8)])
+            .unwrap();
+        assert_eq!(read(&mut bench), [0, 0, 0, 153]);
+        bench.cg(&[("ID", "src")], &[("MODE", 2)]).unwrap();
+        assert_eq!(read(&mut bench), [0; 4]);
+        bench.cg(&[("ID", "src")], &[("MODE", 8)]).unwrap();
+        assert_eq!(read(&mut bench), [0; 4]);
+        bench.cg(&[("ID", "src")], &[("MODE", 98)]).unwrap();
+        assert_eq!(read(&mut bench), [0; 4]);
+        assert!(bench.stubs().is_empty());
     }
 
     #[test]

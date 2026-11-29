@@ -22,5 +22,5 @@ pub use fixed_resize::{ResizeAxes, ResizePass};
 pub use font::{FontCharset, FontEntry, Fonts, GlyphPaint, TextStyle, TextVersion};
 pub use resample::ResizeFilter;
 pub use scene::{Bitmap, Layer, Scene, Stacking};
-pub use texture::{Texture, TextureDraw, TextureTransform};
+pub use texture::{Texture, TextureDevice, TextureDraw, TextureTransform};
 pub use transition::{BitmapFade, TextureFade, Transition};

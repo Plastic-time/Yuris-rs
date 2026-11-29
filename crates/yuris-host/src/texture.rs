@@ -1,7 +1,6 @@
-use std::io;
+use std::{cell::Cell, io};
 
 use crate::bitmap::extent;
-use crate::composite::paint;
 use crate::{Bitmap, Blend, Pixel, Pixels, Rect, surface};
 
 /// Uploaded texels are kept separately from the editable CG bitmap.
@@ -78,6 +77,7 @@ impl Default for TextureTransform {
 #[derive(Clone, Copy)]
 pub struct TextureDraw {
     pub version: u32,
+    pub mode: Option<i8>,
     pub transform: TextureTransform,
     pub origin: (i64, i64),
     pub clip: Rect,
@@ -85,69 +85,108 @@ pub struct TextureDraw {
     pub blend: Blend,
 }
 
+/// Texture stages and framebuffer blending retained by the same D3D device.
+#[derive(Clone, Default)]
+pub struct TextureDevice {
+    mode: Cell<Option<Blend>>,
+}
+
 impl TextureDraw {
     pub fn draw(self, target: &mut Pixels, source: &Bitmap) {
-        self.draw_with(target, source, false, |_, color| color);
+        self.draw_on(target, source, &TextureDevice::default());
     }
 
     /// Draws into a surface whose stored RGBA will be read back by the VM.
     pub fn readback(self, target: &mut Pixels, source: &Bitmap) {
-        self.readback_pixels(target, source, false, |_, color| color, true);
+        self.readback_on(target, source, &TextureDevice::default());
     }
 
-    pub(crate) fn draw_with(
+    pub fn draw_on(self, target: &mut Pixels, source: &Bitmap, device: &TextureDevice) {
+        if self.opacity != 0 {
+            self.readback_on(target, source, device);
+        }
+    }
+
+    pub fn readback_on(self, target: &mut Pixels, source: &Bitmap, device: &TextureDevice) {
+        self.render_native(target, source, device, false, false, |_, color| color);
+    }
+
+    pub(crate) fn draw_shaded_on(
         self,
         target: &mut Pixels,
         source: &Bitmap,
-        padded: bool,
+        device: &TextureDevice,
+        (padded, readback): (bool, bool),
         shade: impl FnMut(TextureSample, [u8; 4]) -> [u8; 4],
     ) {
-        self.raster(target, source, padded, shade, paint);
+        if readback || self.opacity != 0 {
+            self.render_native(target, source, device, padded, true, shade);
+        }
     }
 
-    pub(crate) fn readback_with(
+    fn render_native(
         self,
         target: &mut Pixels,
         source: &Bitmap,
+        device: &TextureDevice,
         padded: bool,
+        shader: bool,
         shade: impl FnMut(TextureSample, [u8; 4]) -> [u8; 4],
     ) {
-        self.readback_pixels(target, source, padded, shade, false);
-    }
-
-    fn readback_pixels(
-        self,
-        target: &mut Pixels,
-        source: &Bitmap,
-        padded: bool,
-        shade: impl FnMut(TextureSample, [u8; 4]) -> [u8; 4],
-        fixed_function: bool,
-    ) {
+        let Some(source) = TextureTiles::new(source) else {
+            return;
+        };
+        let requested = self
+            .mode
+            .map_or(Some(self.blend), |mode| Blend::from_mode(i64::from(mode)));
+        let programmed = requested.filter(|blend| {
+            matches!(
+                blend,
+                Blend::Normal
+                    | Blend::Add
+                    | Blend::Subtract
+                    | Blend::Multiply
+                    | Blend::Screen
+                    | Blend::Lighten
+                    | Blend::Darken
+                    | Blend::Exclusion
+            )
+        });
+        // Drapri 0x40d8e7–0x40d942 keeps the device configuration for other
+        // mode numbers. The diffuse vertex color still follows the new draw.
+        if let Some(mode) = programmed {
+            device.mode.set(Some(mode));
+        }
+        let blend = device.mode.get();
+        let opacity = f64::from(self.opacity.min(255)) / 255.0;
+        let (rgb, alpha) = if programmed.is_some() || matches!(self.mode, Some(98 | 100)) {
+            (opacity, opacity)
+        } else {
+            (0.0, 1.0)
+        };
+        let diffuse = (!shader).then_some(Diffuse {
+            rgb,
+            alpha,
+            companion_bound: programmed.is_some(),
+        });
         let version = self.version;
-        // These modes can still change the destination alpha where both
-        // texel taps are transparent padding inside an uploaded tile.
-        let padded = padded || matches!(self.blend, Blend::Multiply | Blend::Darken);
-        self.raster(target, source, padded, shade, |dst, src, opacity, blend| {
-            paint_readback(dst, src, opacity, blend, version, fixed_function);
+        // These states can modify the destination even in transparent padding.
+        let padded = padded || matches!(blend, None | Some(Blend::Multiply | Blend::Darken));
+        self.raster(target, source, padded, shade, |dst, color| {
+            paint_readback(dst, color, blend, version, diffuse);
         });
     }
 
     fn raster(
         self,
         target: &mut Pixels,
-        source: &Bitmap,
+        source: TextureTiles<'_>,
         padded: bool,
         mut shade: impl FnMut(TextureSample, [u8; 4]) -> [u8; 4],
-        compose: impl Fn(&mut Pixel<u8>, Pixel<u8>, u16, Blend),
+        compose: impl Fn(&mut Pixel<u8>, [u8; 4]),
     ) {
-        if self.opacity == 0 {
-            return;
-        }
-        let Some(source_tiles) = TextureTiles::new(source) else {
-            return;
-        };
         let geometry = Geometry::new(self.transform, self.origin);
-        let tiles = source_tiles.axes;
+        let tiles = source.axes;
         let [x_end, y_end] = tiles.map(|axis| {
             if padded {
                 (axis.last + axis.tail) as f64
@@ -171,70 +210,66 @@ impl TextureDraw {
                     }),
                     columns: tiles[0].count(),
                 };
-                let color = shade(sample, sample.read(source));
-                compose(
-                    target.get_pixel_mut(x as u32, y as u32),
-                    Pixel(color),
-                    self.opacity,
-                    self.blend,
-                );
+                let color = shade(sample, sample.read(source.bitmap));
+                compose(target.get_pixel_mut(x as u32, y as u32), color);
             }
         }
     }
 }
 
+#[derive(Clone, Copy)]
+struct Diffuse {
+    rgb: f64,
+    alpha: f64,
+    companion_bound: bool,
+}
+
 fn paint_readback(
     dst: &mut Pixel<u8>,
-    src: Pixel<u8>,
-    opacity: u16,
-    blend: Blend,
+    src: [u8; 4],
+    blend: Option<Blend>,
     version: u32,
-    fixed_function: bool,
+    diffuse: Option<Diffuse>,
 ) {
-    if !matches!(
-        blend,
-        Blend::Normal
-            | Blend::Add
-            | Blend::Subtract
-            | Blend::Multiply
-            | Blend::Screen
-            | Blend::Lighten
-            | Blend::Darken
-            | Blend::Exclusion
-    ) {
-        paint(dst, src, opacity, blend);
-        return;
-    }
-    // Drapri 0x40cfeb packs the diffuse factor. For the fixed-function
-    // pass, the mode chooses which RGB arguments get modulated. A pixel
-    // shader supplies its own fragment color before framebuffer blending.
-    let diffuse = f64::from(opacity.min(255)) / 255.0;
-    let mut fragment = src.0.map(|channel| f64::from(channel) / 255.0);
-    fragment[3] *= diffuse;
-    let alpha = fragment[3];
-    if fixed_function && !matches!(blend, Blend::Normal | Blend::Add) {
-        for channel in &mut fragment[..3] {
-            *channel *= diffuse;
-            *channel = match blend {
-                Blend::Multiply | Blend::Darken => *channel * alpha + 1.0 - alpha,
-                Blend::Screen => *channel * alpha,
-                _ => *channel,
-            };
+    let mut fragment = src.map(|channel| f64::from(channel) / 255.0);
+    if let Some(diffuse) = diffuse {
+        // The initial alpha stage selects the texture. A configured mode
+        // modulates it with vertex alpha, even if a later mode inherits it.
+        if blend.is_some() {
+            fragment[3] *= diffuse.alpha;
+        }
+        let alpha = fragment[3];
+        if !matches!(blend, Some(Blend::Normal | Blend::Add)) {
+            for channel in &mut fragment[..3] {
+                *channel *= diffuse.rgb;
+                *channel = match blend {
+                    Some(Blend::Darken) => *channel * alpha + 1.0 - alpha,
+                    // The companion-texture stage has no color input after an
+                    // unprogrammed mode has cleared sampler 1 (0x40f380).
+                    Some(Blend::Multiply) if diffuse.companion_bound => {
+                        *channel * alpha + 1.0 - alpha
+                    }
+                    Some(Blend::Screen) if diffuse.companion_bound => *channel * alpha,
+                    _ => *channel,
+                };
+            }
         }
     }
+    let alpha = fragment[3];
     for (destination, source) in dst.0.iter_mut().zip(fragment) {
         let target = f64::from(*destination) / 255.0;
         let channel = match blend {
-            Blend::Normal => source * alpha + target * (1.0 - alpha),
-            Blend::Add => source * alpha + target,
+            None => source,
+            Some(Blend::Normal) => source * alpha + target * (1.0 - alpha),
+            Some(Blend::Add) => source * alpha + target,
             // The 500 device sets ONE, INVSRCCOLOR, REVSUBTRACT.
-            Blend::Subtract if version == 500 => target * (1.0 - source) - source,
-            Blend::Subtract => target - source * alpha,
-            Blend::Multiply => target * source,
-            Blend::Screen => source * (1.0 - target) + target,
-            Blend::Lighten => source.max(target),
-            Blend::Darken => source.min(target),
-            Blend::Exclusion => source * (1.0 - target) + target * (1.0 - source),
+            Some(Blend::Subtract) if version == 500 => target * (1.0 - source) - source,
+            Some(Blend::Subtract) => target - source * alpha,
+            Some(Blend::Multiply) => target * source,
+            Some(Blend::Screen) => source * (1.0 - target) + target,
+            Some(Blend::Lighten) => source.max(target),
+            Some(Blend::Darken) => source.min(target),
+            Some(Blend::Exclusion) => source * (1.0 - target) + target * (1.0 - source),
             _ => unreachable!(),
         };
         *destination = (channel.clamp(0.0, 1.0) * 255.0).round() as u8;
@@ -422,6 +457,8 @@ pub(crate) struct TextureTiles<'a> {
 }
 
 impl<'a> TextureTiles<'a> {
+    pub(crate) const UNBOUND: [u8; 4] = [0, 0, 0, 255];
+
     pub(crate) fn new(bitmap: &'a Bitmap) -> Option<Self> {
         let (width, height) = bitmap.size();
         if width == 0 || height == 0 {
@@ -436,21 +473,38 @@ impl<'a> TextureTiles<'a> {
         Some(Self { bitmap, axes })
     }
 
-    pub(crate) fn count(&self) -> i64 {
-        self.axes[0].count() * self.axes[1].count()
-    }
-
     /// Both D3D samplers read t0. The native draw binds the same flat tile
     /// index in either bitmap (Drapri 0x40d1df–0x40d204 and 0x40d8cf).
     pub(crate) fn read(&self, sample: TextureSample) -> [u8; 4] {
         let index = sample.axes[0].index + sample.axes[1].index * sample.columns;
         let columns = self.axes[0].count();
         let coordinates = [index % columns, index / columns];
-        debug_assert!(coordinates[1] < self.axes[1].count());
+        if coordinates[1] >= self.axes[1].count() {
+            return Self::UNBOUND;
+        }
         let axes = std::array::from_fn(|axis| {
             self.axes[axis].sample_uv(coordinates[axis], sample.axes[axis].normalized)
         });
         read_texels(self.bitmap, axes)
+    }
+}
+
+#[derive(Clone, Copy)]
+pub(crate) enum TextureInput<'a> {
+    Bitmap(&'a Bitmap),
+    Unbound,
+}
+
+impl<'a> TextureInput<'a> {
+    pub(crate) fn bitmap(self) -> Option<&'a Bitmap> {
+        match self {
+            Self::Bitmap(bitmap) => Some(bitmap),
+            Self::Unbound => None,
+        }
+    }
+
+    pub(crate) fn tiles(self) -> Option<TextureTiles<'a>> {
+        self.bitmap().and_then(TextureTiles::new)
     }
 }
 
@@ -544,6 +598,7 @@ mod tests {
         let mut target = surface(5, 7, [0; 4]).unwrap();
         TextureDraw {
             version: 555,
+            mode: None,
             transform: TextureTransform {
                 position: (175, 250),
                 ..TextureTransform::default()
@@ -558,7 +613,9 @@ mod tests {
         // then rows 0 and 1 with weight 1/2.
         assert_eq!(target.get_pixel(2, 3).0, [64, 52, 55, 255]);
         // (3,3) straddles the last column and the transparent padding.
-        assert_eq!(target.get_pixel(3, 3).0, [105, 66, 53, 175]);
+        // Over a transparent D3D target the four filtered channels are
+        // then weighted by the filtered alpha, 175/255.
+        assert_eq!(target.get_pixel(3, 3).0, [72, 45, 36, 120]);
         assert_eq!(target.get_pixel(4, 3).0, [0; 4]);
     }
 
@@ -597,6 +654,7 @@ mod tests {
         let mut target = surface(1, 5, [0; 4]).unwrap();
         TextureDraw {
             version: 555,
+            mode: None,
             transform: TextureTransform {
                 position: (50, 75),
                 scale: (10_000, 10_400),
@@ -619,6 +677,7 @@ mod tests {
         let mut target = surface(3, 2, [29, 67, 101, 47]).unwrap();
         let draw = TextureDraw {
             version: 555,
+            mode: None,
             transform: TextureTransform {
                 position: (50, 50),
                 ..TextureTransform::default()
@@ -635,10 +694,17 @@ mod tests {
         assert_eq!(target.get_pixel(2, 0).0, [29, 67, 101, 47]);
 
         let mut clear = surface(3, 2, [0; 4]).unwrap();
-        draw.readback_with(&mut clear, &source, false, |sample, color| {
-            assert_eq!(sample.read(&source), color);
-            color
-        });
+        draw.draw_shaded_on(
+            &mut clear,
+            &source,
+            &TextureDevice::default(),
+            (false, true),
+            |sample, mut color| {
+                assert_eq!(sample.read(&source), color);
+                color[3] = 102;
+                color
+            },
+        );
         assert_eq!(clear.get_pixel(1, 0).0, [44, 71, 92, 41]);
 
         let source = Bitmap::solid(1, 1, [240, 100, 200, 153]).unwrap();
@@ -670,6 +736,7 @@ mod tests {
             let mut target = surface(1, 1, [197, 58, 107, 131]).unwrap();
             TextureDraw {
                 version: 555,
+                mode: None,
                 transform: TextureTransform {
                     position: (50, 50),
                     ..TextureTransform::default()
@@ -702,6 +769,7 @@ mod tests {
         let mut target = surface(1, 1, [197, 58, 107, 131]).unwrap();
         TextureDraw {
             version: 500,
+            mode: None,
             transform: TextureTransform {
                 position: (50, 50),
                 ..TextureTransform::default()
@@ -718,12 +786,91 @@ mod tests {
     }
 
     #[test]
+    fn unprogrammed_texture_mode_inherits_the_device_blend_and_stages() {
+        let source = Bitmap::solid(1, 1, [108, 173, 229, 153]).unwrap();
+        let draw = TextureDraw {
+            version: 555,
+            mode: Some(8),
+            transform: TextureTransform {
+                position: (50, 50),
+                ..TextureTransform::default()
+            },
+            origin: (0, 0),
+            clip: Rect::new(0, 0, 1, 1),
+            opacity: 170,
+            blend: Blend::Difference,
+        };
+        let device = TextureDevice::default();
+        let mut target = surface(1, 1, [197, 58, 107, 131]).unwrap();
+        draw.readback_on(&mut target, &source, &device);
+        // Initial MODULATE uses black diffuse for RGB. SELECTARG1 picks
+        // texture alpha. ONE/ZERO/ADD then stores the fragment unchanged.
+        assert_eq!(target.get_pixel(0, 0).0, [0, 0, 0, 153]);
+
+        TextureDraw {
+            mode: Some(2),
+            ..draw
+        }
+        .draw_on(&mut target, &source, &device);
+        let mut target = surface(1, 1, [197, 58, 107, 131]).unwrap();
+        draw.readback_on(&mut target, &source, &device);
+        // MODE 2 left its subtract state active. MODE 8 changed diffuse
+        // to black with alpha 255, so RGB holds and alpha loses (153/255)^2.
+        assert_eq!(target.get_pixel(0, 0).0, [197, 58, 107, 39]);
+
+        for mode in [98, 100] {
+            let mut target = surface(1, 1, [197, 58, 107, 131]).unwrap();
+            TextureDraw {
+                mode: Some(mode),
+                ..draw
+            }
+            .readback_on(&mut target, &source, &device);
+            // The two internal modes keep the ordinary alpha-derived diffuse.
+            assert_eq!(target.get_pixel(0, 0).0, [168, 12, 46, 90]);
+        }
+    }
+
+    #[test]
+    fn inherited_stage_distinguishes_an_unbound_texture_from_the_factor() {
+        let source = Bitmap::solid(1, 1, [108, 173, 229, 153]).unwrap();
+        for (previous_mode, expected) in [(3, [0, 0, 0, 79]), (7, [102, 58, 102, 131])] {
+            let draw = TextureDraw {
+                version: 555,
+                mode: Some(previous_mode),
+                transform: TextureTransform {
+                    position: (50, 50),
+                    ..TextureTransform::default()
+                },
+                origin: (0, 0),
+                clip: Rect::new(0, 0, 1, 1),
+                opacity: 170,
+                blend: Blend::Normal,
+            };
+            let device = TextureDevice::default();
+            let mut target = surface(1, 1, [0; 4]).unwrap();
+            draw.draw_on(&mut target, &source, &device);
+            target.put_pixel(0, 0, Pixel([197, 58, 107, 131]));
+            TextureDraw {
+                mode: Some(4),
+                opacity: 0,
+                ..draw
+            }
+            .readback_on(&mut target, &source, &device);
+            // MODE 4 emits diffuse alpha 255 even with layer A=0. At MODE
+            // 3's second stage the old texture binding is gone, leaving a
+            // black RGB source. MODE 7 still sees its constant white factor.
+            assert_eq!(target.get_pixel(0, 0).0, expected);
+        }
+    }
+
+    #[test]
     fn multiply_and_darken_affect_target_alpha_in_transparent_tile_padding() {
         let source = Bitmap::solid(1, 1, [108, 173, 229, 153]).unwrap();
         for blend in [Blend::Multiply, Blend::Darken] {
             let mut target = surface(1, 8, [197, 58, 107, 131]).unwrap();
             TextureDraw {
                 version: 555,
+                mode: None,
                 transform: TextureTransform {
                     position: (50, 50),
                     ..TextureTransform::default()
@@ -754,6 +901,7 @@ mod tests {
         let mut target = surface(513, 257, [0; 4]).unwrap();
         TextureDraw {
             version: 555,
+            mode: None,
             transform: TextureTransform {
                 position: (25, 25),
                 ..TextureTransform::default()
@@ -776,6 +924,7 @@ mod tests {
         let mut target = surface(5, 1, [0; 4]).unwrap();
         TextureDraw {
             version: 555,
+            mode: None,
             transform: TextureTransform {
                 position: (75, 50),
                 scale: (10_400, 10_000),
@@ -828,6 +977,7 @@ mod tests {
         let mut target = surface(1, 1, [197, 58, 107, 131]).unwrap();
         TextureDraw {
             version: 555,
+            mode: None,
             transform: TextureTransform {
                 position: (50, 50),
                 ..TextureTransform::default()
@@ -837,9 +987,13 @@ mod tests {
             opacity: 0,
             blend: Blend::Normal,
         }
-        .draw_with(&mut target, &source, false, |_, _| {
-            panic!("invisible texture reached the shader")
-        });
+        .draw_shaded_on(
+            &mut target,
+            &source,
+            &TextureDevice::default(),
+            (false, false),
+            |_, _| panic!("invisible texture reached the shader"),
+        );
         assert_eq!(target.get_pixel(0, 0).0, [197, 58, 107, 131]);
     }
 }

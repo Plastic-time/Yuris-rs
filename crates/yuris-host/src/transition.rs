@@ -1,7 +1,8 @@
 use std::io;
 
 use crate::composite::paint;
-use crate::{Bitmap, Blend, Layer, Pixel, Pixels, Rect};
+use crate::texture::{TextureInput, TextureSample, TextureTiles};
+use crate::{Bitmap, Blend, Layer, Pixel, Pixels, Rect, TextureDevice};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub struct Transition {
@@ -314,11 +315,11 @@ fn blend_bytes(
 pub(crate) fn draw_texture(
     layer: &Layer,
     source: &Bitmap,
-    (mask, other): (Option<&Bitmap>, Option<&Bitmap>),
+    (mask, other): (Option<TextureInput<'_>>, Option<TextureInput<'_>>),
     out: &mut Pixels,
     origin: (i64, i64),
     clip: Rect,
-    (version, readback): (u32, bool),
+    (version, readback, device): (u32, bool, &TextureDevice),
 ) -> io::Result<()> {
     let (width, height) = source.size();
     let bounds = Rect::new(origin.0, origin.1, width, height).intersect(clip);
@@ -346,46 +347,41 @@ pub(crate) fn draw_texture(
         color
     };
     if layer.texture.is_some() {
-        use crate::texture::TextureTiles;
-
-        let Some(tiles) = TextureTiles::new(source) else {
-            return Ok(());
-        };
         // The mask takes precedence. A fade can also draw an opaque piece
         // of its other texture inside the source tile's transparent padding.
-        let padded = mask.is_none() && other.is_some_and(|bitmap| bitmap.size() != source.size());
-        let other = other
-            .filter(|_| mask.is_none())
-            .map(|bitmap| secondary_texture(bitmap, tiles.count(), "textured CG FID"))
-            .transpose()?;
-        let mask = mask
-            .map(|bitmap| secondary_texture(bitmap, tiles.count(), "textured CG TID"))
-            .transpose()?;
+        let padded = mask.is_none()
+            && other.is_some_and(|input| input.bitmap().map(Bitmap::size) != Some(source.size()));
+        let other = other.filter(|_| mask.is_none()).map(TextureInput::tiles);
+        let mask = mask.map(TextureInput::tiles);
         let draw = crate::TextureDraw {
             version,
+            mode: layer.texture_mode,
             transform: layer.transform,
             origin: (
                 origin.0.saturating_sub(layer.position.0),
                 origin.1.saturating_sub(layer.position.1),
             ),
             clip,
-            opacity: 256,
+            opacity: layer.opacity,
             blend: layer.blend,
         };
-        let shade_sample = |sample: crate::texture::TextureSample, color| {
+        let shade_sample = |sample: TextureSample, color| {
+            let texel = |tiles: &Option<TextureTiles<'_>>| {
+                tiles
+                    .as_ref()
+                    .map_or(TextureTiles::UNBOUND, |tiles| tiles.read(sample))
+            };
             shade(
                 color,
-                mask.as_ref().map(|mask| mask.read(sample)[0]),
-                other.as_ref().map(|other| other.read(sample)),
+                mask.as_ref().map(|mask| texel(mask)[0]),
+                other.as_ref().map(texel),
             )
         };
-        if readback {
-            draw.readback_with(out, source, padded, shade_sample);
-        } else {
-            draw.draw_with(out, source, padded, shade_sample);
-        }
+        draw.draw_shaded_on(out, source, device, (padded, readback), shade_sample);
         return Ok(());
     }
+    let mask = mask.and_then(TextureInput::bitmap);
+    let other = other.and_then(TextureInput::bitmap);
     if let Some(mask) = mask {
         same_size(source, mask, "textured CG TID")?;
     }
@@ -410,21 +406,6 @@ pub(crate) fn draw_texture(
         }
     }
     Ok(())
-}
-
-fn secondary_texture<'a>(
-    bitmap: &'a Bitmap,
-    source_count: i64,
-    operation: &str,
-) -> io::Result<crate::texture::TextureTiles<'a>> {
-    crate::texture::TextureTiles::new(bitmap)
-        .filter(|secondary| secondary.count() >= source_count)
-        .ok_or_else(|| {
-            io::Error::new(
-                io::ErrorKind::InvalidData,
-                format!("{operation} has fewer uploaded tiles than the source"),
-            )
-        })
 }
 
 fn same_size(a: &Bitmap, b: &Bitmap, operation: &str) -> io::Result<()> {
@@ -495,17 +476,18 @@ mod tests {
         draw_texture(
             layer,
             &source,
-            (Some(&mask), None),
+            (Some(TextureInput::Bitmap(&mask)), None),
             &mut output,
             (0, 0),
             Rect::new(0, 0, 1, 9),
-            (555, false),
+            (555, false, &TextureDevice::default()),
         )
         .unwrap();
         // y=2 supplies v=2/16 from the source tile. In the mask's 32-high
         // tile that samples rows 3 and 4 evenly, giving red 128. TA=2 and
-        // T=128 give a mask weight of (255-128)/255.
-        assert_eq!(output.get_pixel(0, 2).0, [111, 177, 231, 127]);
+        // T=128 give fragment alpha 127. The framebuffer weights all four
+        // fragment channels by 127/255 over transparent black.
+        assert_eq!(output.get_pixel(0, 2).0, [55, 88, 115, 63]);
     }
 
     #[test]
@@ -527,17 +509,55 @@ mod tests {
         draw_texture(
             layer,
             &source,
-            (None, Some(&other)),
+            (None, Some(TextureInput::Bitmap(&other))),
             &mut output,
             (0, 0),
             Rect::new(0, 0, 1, 9),
-            (555, false),
+            (555, false, &TextureDevice::default()),
         )
         .unwrap();
         // The 16-high source tile has transparent padding here. y=7 supplies
         // v=7/16 for both samplers, picking rows 13 and 14 evenly in the other
-        // 32-high tile. F=128 halves that interpolated RGBA.
-        assert_eq!(output.get_pixel(0, 7).0, [63, 37, 105, 128]);
+        // 32-high tile. F=128 halves that interpolated RGBA. The framebuffer
+        // weights those four channels by 128/255 over transparent black.
+        assert_eq!(output.get_pixel(0, 7).0, [32, 19, 53, 64]);
+    }
+
+    #[test]
+    fn fade_uses_unbound_shader_sample_for_absent_secondary_tile() {
+        let source = Bitmap::solid(530, 1, [180, 100, 60, 255]).unwrap();
+        let other = Bitmap::solid(16, 1, [220, 139, 88, 255]).unwrap();
+        let mut scene = Scene::default();
+        let layer = scene.get_mut("image", 0, true).unwrap().unwrap();
+        layer.texture = Some(crate::Texture::upload(&source));
+        layer.transform.position = (50, 50);
+        layer.transition.texture.progress = 128;
+        let mut output = surface(514, 1, [0; 4]).unwrap();
+        draw_texture(
+            layer,
+            &source,
+            (None, Some(TextureInput::Bitmap(&other))),
+            &mut output,
+            (0, 0),
+            Rect::new(0, 0, 514, 1),
+            (555, true, &TextureDevice::default()),
+        )
+        .unwrap();
+        // x=513 uses the source's second GPU tile. s1 is unbound at this
+        // flat tile index, so F=128 averages in opaque black.
+        assert_eq!(output.get_pixel(513, 0).0, [90, 50, 30, 255]);
+
+        draw_texture(
+            layer,
+            &source,
+            (None, Some(TextureInput::Unbound)),
+            &mut output,
+            (0, 0),
+            Rect::new(0, 0, 514, 1),
+            (555, true, &TextureDevice::default()),
+        )
+        .unwrap();
+        assert_eq!(output.get_pixel(1, 0).0, [90, 50, 30, 255]);
     }
 
     #[test]

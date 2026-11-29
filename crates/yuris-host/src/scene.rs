@@ -5,10 +5,11 @@ use std::sync::Arc;
 
 use crate::bitmap::extent;
 use crate::composite::{blit_four_leaf_mid, blit_native_solid, blit_pixels, paint_row};
+use crate::texture::TextureInput;
 use crate::transition::{Transition, draw_texture, draw_transition};
 use crate::{
-    Blend, Pixel, Pixels, Rect, SoftwareBlend, Texture, TextureDraw, TextureTransform, blit,
-    blit_native, crop, resize, surface,
+    Blend, Pixel, Pixels, Rect, SoftwareBlend, Texture, TextureDevice, TextureDraw,
+    TextureTransform, blit, blit_native, crop, resize, surface,
 };
 
 #[derive(Clone)]
@@ -270,6 +271,7 @@ pub struct Layer {
     pub visible: bool,
     pub z: i64,
     pub blend: Blend,
+    pub texture_mode: Option<i8>,
     pub user_integers: [i64; 2],
     order: u64,
     /// Four-leaf can change a node's reported Z after list insertion.
@@ -294,6 +296,7 @@ impl Default for Layer {
             visible: true,
             z: 0,
             blend: Blend::Normal,
+            texture_mode: None,
             user_integers: [0; 2],
             order: 0,
             inserted_z: None,
@@ -310,6 +313,7 @@ impl Layer {
             clip,
             opacity: self.opacity,
             blend: self.blend,
+            mode: self.texture_mode,
         }
     }
 
@@ -374,6 +378,7 @@ pub enum Stacking {
 pub struct Scene {
     layers: BTreeMap<(String, i64), Layer>,
     order: u64,
+    texture_device: TextureDevice,
     pub stacking: Stacking,
     pub version: u32,
     /// 247 evaluates masked layers per byte of its 24-bit rows.
@@ -394,6 +399,18 @@ impl Scene {
     fn bitmap_at(&self, key: &Option<(String, i64)>) -> Option<&Bitmap> {
         let (name, number) = key.as_ref()?;
         self.get(name, *number)?.bitmap.as_ref()
+    }
+
+    fn texture_at(&self, key: &Option<(String, i64)>) -> Option<TextureInput<'_>> {
+        let (name, number) = key.as_ref()?;
+        Some(
+            self.get(name, *number)?
+                .texture
+                .as_ref()
+                .map_or(TextureInput::Unbound, |texture| {
+                    TextureInput::Bitmap(texture.bitmap())
+                }),
+        )
     }
 
     pub fn get_mut(
@@ -463,6 +480,7 @@ impl Scene {
             std::mem::swap(&mut a.visible, &mut b.visible);
             std::mem::swap(&mut a.opacity, &mut b.opacity);
             std::mem::swap(&mut a.blend, &mut b.blend);
+            std::mem::swap(&mut a.texture_mode, &mut b.texture_mode);
             std::mem::swap(&mut a.transition.progress, &mut b.transition.progress);
             std::mem::swap(&mut a.transition.precision, &mut b.transition.precision);
             if version == 247 {
@@ -566,9 +584,11 @@ impl Scene {
         if let Some(texture) = &layer.texture {
             // The selected-layer call provides no fade or transition textures.
             let clip = Rect::image(&output);
-            layer
-                .texture_draw(self.version, (0, 0), clip)
-                .readback(&mut output, texture.bitmap());
+            layer.texture_draw(self.version, (0, 0), clip).readback_on(
+                &mut output,
+                texture.bitmap(),
+                &self.texture_device,
+            );
         }
         Ok(output)
     }
@@ -658,22 +678,20 @@ fn draw_layer(
     (readback, native_rows, group_mask): (bool, bool, Option<&Bitmap>),
 ) -> io::Result<()> {
     let transition = &layer.transition;
-    let bitmap_for = |key: &Option<(String, i64)>| {
-        let (name, number) = key.as_ref()?;
-        let other = scene.get(name, *number)?;
-        if layer.texture.is_some()
-            && let Some(texture) = &other.texture
-        {
-            return Some(texture.bitmap());
-        }
-        other.bitmap.as_ref()
-    };
-    let mask = group_mask.or_else(|| bitmap_for(&transition.mask));
     let dib_mask = (scene.version == 247 && layer.dib_mask.enabled)
         .then(|| scene.bitmap_at(&layer.dib_mask.id))
         .flatten();
     let bitmap = layer.texture.as_ref().map_or(bitmap, Texture::bitmap);
     if transition.texture.enabled {
+        let texture_input = |key| {
+            if layer.texture.is_some() {
+                scene.texture_at(key)
+            } else {
+                scene.bitmap_at(key).map(TextureInput::Bitmap)
+            }
+        };
+        let device = (scene.version, readback, &scene.texture_device);
+        let mask = texture_input(&transition.mask);
         if let Some(mask) = mask.filter(|_| transition.precision > 0) {
             return draw_texture(
                 layer,
@@ -682,11 +700,11 @@ fn draw_layer(
                 out,
                 origin,
                 bounds,
-                (scene.version, readback),
+                device,
             );
         }
         if transition.texture.progress > 0
-            && let Some(other) = bitmap_for(&transition.texture.target)
+            && let Some(other) = texture_input(&transition.texture.target)
         {
             return draw_texture(
                 layer,
@@ -695,10 +713,13 @@ fn draw_layer(
                 out,
                 origin,
                 bounds,
-                (scene.version, readback),
+                device,
             );
         }
-    } else if let Some(mask) = mask.filter(|_| transition.progress < 256) {
+    } else if let Some(mask) = group_mask
+        .or_else(|| scene.bitmap_at(&transition.mask))
+        .filter(|_| transition.progress < 256)
+    {
         return draw_transition(
             layer,
             bitmap,
@@ -716,9 +737,9 @@ fn draw_layer(
         );
         let draw = layer.texture_draw(scene.version, parent, bounds);
         if readback {
-            draw.readback(out, bitmap);
+            draw.readback_on(out, bitmap, &scene.texture_device);
         } else {
-            draw.draw(out, bitmap);
+            draw.draw_on(out, bitmap, &scene.texture_device);
         }
     } else if native_rows && scene.version != 0 {
         let row = SoftwareBlend {
@@ -852,16 +873,22 @@ impl GroupDraw<'_> {
                     continue;
                 }
                 let effect = &member.transition;
-                let varying_mask = (group_mask.is_some()
-                    || self.scene.bitmap_at(&effect.mask).is_some())
-                    && if effect.texture.enabled {
-                        effect.precision > 0
+                let has_input = |key| {
+                    if member.texture.is_some() {
+                        self.scene.texture_at(key).is_some()
                     } else {
-                        effect.progress < 256
-                    };
+                        self.scene.bitmap_at(key).is_some()
+                    }
+                };
+                let varying_mask = if effect.texture.enabled {
+                    has_input(&effect.mask) && effect.precision > 0
+                } else {
+                    (group_mask.is_some() || self.scene.bitmap_at(&effect.mask).is_some())
+                        && effect.progress < 256
+                };
                 let varying_texture = effect.texture.enabled
                     && effect.texture.progress > 0
-                    && self.scene.bitmap_at(&effect.texture.target).is_some();
+                    && has_input(&effect.texture.target);
                 // A mask samples the whole group in its original coordinates.
                 let area = if varying_mask || varying_texture {
                     Rect::new(

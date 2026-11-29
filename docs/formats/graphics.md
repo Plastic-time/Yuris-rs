@@ -468,22 +468,28 @@ rotation helper applies FRZ around Z, FRY around X and FRX around Y. The
 usual texture path uses clamped bilinear sampling and limits each tile to
 512 × 256. The CG handler passes those limits independently of TSX/TSY. The
 script's MIPMAP value is stored temporarily and the default engine setting
-allocates one level. FSD, FMD and FQU are retained with the layer. The traced
-555 sprite path has no reads of those fields.
+allocates one level on 481 and 555. The 500 allocator at `0x407282` would
+request four levels, but its only upload caller is TEXCOPY and skips initial
+allocation. FSD, FMD and FQU default to 128, `0x808080` and 0. Ordinary
+sprites do not read them. The 481 kind-2 sprite path passes
+`(FMD << 8) | 255` to ordinal `0xe2` of YSEmote.dll, obtained at
+`0x4687ff` and called at `0x4141d1`. The sample has no separate copy of
+that module, so the effect inside the library remains open.
 
 **Observed and derived.** The CPU rasterizer follows the fixed-function
 blend states for modes 0, 1, 2, 3, 5, 6, 7 and 9. euphoria's subtract state
 (`0x409ae5–0x409b18`) uses ONE and INVSRCCOLOR, while Drapri's
 (`0x40eaf1–0x40eb24`) uses SRCALPHA and ONE. The mask and second texture
 reuse each sprite tile's normalized UVs and sample the bound tile at its
-own physical dimensions.
+own physical dimensions. A missing secondary tile samples black with
+alpha 1. Other MODE values use the current device blend and texture
+stages (Drapri `0x40d8e7–0x40d942`, default ONE/ZERO/ADD).
+The sprite gives them black diffuse RGB at full alpha, except 98 and 100
+use the stored layer opacity in all four diffuse components
+(`0x40d06a–0x40d07f`). TEXSSCOPY shares this state with the scene.
 
 **Open.** GPU triangle edges, sampler precision and framebuffer rounding
-still need a hardware reference. The ordinary host keeps software mode. Eroge and Erewhon read alpha at the beginning of the source row for
-cropped SAIDO and AKARUSA. MEIDO reads alpha at the RGB crop's X.
-The 481 and 555 BLUR6 worker starts its continuous window with the available
-pixels, including source-row taps outside a short crop. The host bounds
-its reads and writes to the backing images.
+still need a hardware reference. The ordinary host keeps software mode.
 
 ## Stubs and open checks
 
