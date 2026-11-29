@@ -32,9 +32,12 @@ impl Bitmap {
         match effect {
             PixelEffect::Saido(level) => {
                 let level = checked_level(level, "SAIDO")?;
-                adjust_rgb(self, area, matches!(version, 290 | 481 | 500 | 555), |rgb| {
-                    saido(rgb, level)
-                })
+                adjust_rgb(
+                    self,
+                    area,
+                    matches!(version, 290 | 481 | 500 | 555),
+                    |rgb| saido(rgb, level),
+                )
             }
             PixelEffect::Meido(levels) => {
                 let tables: [[u8; 256]; 3] = levels.map(|level| {
@@ -52,9 +55,12 @@ impl Bitmap {
             }
             PixelEffect::Akarusa(level) => {
                 let delta = checked_level(level, "AKARUSA")? - 128;
-                adjust_rgb(self, area, matches!(version, 290 | 481 | 500 | 555), |rgb| {
-                    rgb.map(|value| (i32::from(value) + delta).clamp(0, 255) as u8)
-                })
+                adjust_rgb(
+                    self,
+                    area,
+                    matches!(version, 290 | 481 | 500 | 555),
+                    |rgb| rgb.map(|value| (i32::from(value) + delta).clamp(0, 255) as u8),
+                )
             }
             PixelEffect::Gradation { start, end } => {
                 let (start, end) = (i64::from(start), i64::from(end));
