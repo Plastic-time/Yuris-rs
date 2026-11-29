@@ -833,9 +833,6 @@ impl Graphics {
             }
             b"REVERSE" => {
                 used.extend(RECTANGLE);
-                if area.left > area.right || area.top > area.bottom {
-                    return Ok(());
-                }
                 bitmap = bitmap.cropped(area)?;
                 for pixel in bitmap.pixels_mut()?.pixels_mut() {
                     pixel.0[..3]
@@ -2105,6 +2102,35 @@ mod tests {
                 "{version}"
             );
         }
+    }
+
+    #[test]
+    fn reverse_with_a_negative_extent_errors_before_replacing_the_destination() {
+        let mut bench = Bench::new(481);
+        bench.layer("src").bitmap = Some(Bitmap::solid(4, 4, [17, 31, 89, 255]).unwrap());
+        let retained = [7, 149, 19, 255];
+        bench.put("dst", 0, retained);
+        for (start, end) in [("X", "X2"), ("Y", "Y2")] {
+            let error = bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "src"), ("ID2", "dst")],
+                    &[("REVERSE", 1), (start, 3), (end, 0)],
+                )
+                .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData, "{start}");
+            assert_eq!(bench.row("dst", 0), [retained; 2], "{start}");
+            assert_eq!(bench.layer("src").bitmap.as_ref().unwrap().size(), (4, 4));
+        }
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", "src"), ("ID2", "dst")],
+                &[("REVERSE", 1), ("X", 1), ("X2", 0)],
+            )
+            .unwrap();
+        assert_eq!(bench.layer("dst").bitmap.as_ref().unwrap().size(), (0, 4));
+        assert!(bench.stubs().is_empty());
     }
 
     #[test]

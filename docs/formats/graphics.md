@@ -403,6 +403,17 @@ use placement offsets. `TEXT` reads its pen position again before drawing.
 source returns success in Four-leaf (`0x417c3a–0x417c49`), Erewhon
 (`0x42bddf–0x42bdf1`) and Drapri (`0x42619b–0x4261ad`). Erewhon's
 `RESIZE` at `0x43c399` rejects a zero or negative output extent.
+Adjacent reversed endpoints give a zero extent for COPY2 and REVERSE.
+A single negative extent can send REVERSE to the fatal allocation branch
+(`0x42d728`, `0x430e06–0x430e6f`). Two negative extents can end up with
+an allocated native bitmap header and no pixel writes. The host rejects
+negative bitmap dimensions and keeps the prior destination.
+
+**Observed and derived.** Eroge and Erewhon read alpha at the beginning
+of the source row for cropped SAIDO and AKARUSA. MEIDO reads alpha at the
+RGB crop's X. The 481 and 555 BLUR6 worker starts its running average with
+the available pixels, including source-row taps outside a short crop. The
+host bounds its reads and writes to the backing images.
 
 | Operation | Observed inputs and derived sampling |
 |---|---|
@@ -427,6 +438,9 @@ only when both dimensions agree. It clears the target alpha plane when
 the source lacks one (`0x41c41c`). When the source has a plane and the reused
 target lacks it (`0x41c247`), RGB is written before the worker exits. The
 target retains its absent alpha plane. An unnamed resize uses new storage.
+The Four-leaf CGACT command table contains RECTPAINT only. Its handler at
+`0x4188f9–0x418974` sends mode `0x0b` to the BGR worker. The next slot
+dispatches TEXT, which can allocate an inverse-alpha plane separately.
 
 **Observed (481 and 555).** Erewhon's CGACT skips the ROTATION2 field at
 `0x42cdaf–0x42cdbe`. The Neko-nin 555 dispatcher enters `0x437218` and uses
