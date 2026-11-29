@@ -422,6 +422,20 @@ mod tests {
     }
 
     #[test]
+    fn every_part_of_a_book_is_charged_to_the_budget() {
+        // Four entries, a seven-node tree with its two spare nodes, and either
+        // two lattice values or eight explicit ones.
+        for (lookup, values) in [(1, 2), (2, 8)] {
+            let bytes = vector_book(lookup, false);
+            let exact = 4 + 9 * std::mem::size_of::<Node>() + 4 * values;
+            let mut budget = exact;
+            assert!(Book::read(&mut Bits::new(&bytes), &mut budget).is_ok());
+            assert_eq!(budget, 0);
+            assert!(Book::read(&mut Bits::new(&bytes), &mut (exact - 1)).is_err());
+        }
+    }
+
+    #[test]
     fn reserved_lookup_tag_is_rejected_with_other_vector_fields_complete() {
         let legal = vector_book(2, false);
         let reserved = vector_book(3, false);

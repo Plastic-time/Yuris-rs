@@ -254,6 +254,51 @@ mod tests {
     }
 
     #[test]
+    fn setup_requires_a_classbook_with_every_class_combination() {
+        let books = [book(2, false), book(2, true)];
+        let setup = |classes: u32| {
+            let mut b = BitWriter::default();
+            b.put(1, 16);
+            b.put(0, 24);
+            b.put(8, 24);
+            b.put(3, 24);
+            b.put(classes - 1, 6);
+            b.put(1, 8); // Book 1 has two entries of two dimensions.
+            b.put(0, 4 * classes);
+            b.bytes.extend([0; 8]);
+            Residue::read(&mut Bits::new(&b.bytes), &books)
+        };
+        assert!(setup(1).is_ok());
+        assert!(setup(2).is_err());
+    }
+
+    #[test]
+    fn a_skipped_channel_takes_no_bits_from_its_bundle() {
+        let books = [book(2, false), book(2, true)];
+        let residue = Residue {
+            kind: 1,
+            begin: 0,
+            end: 8,
+            partition: 4,
+            classifications: 1,
+            classbook: 0,
+            books: vec![[Some(1), None, None, None, None, None, None, None]],
+        };
+        for skipped in [0, 1] {
+            let mut flags = [false; 2];
+            flags[skipped] = true;
+            let mut bits = Bits::new(&[0b0_1_1_0_0]);
+            let mut output = vec![vec![0.0; 8]; 2];
+            residue
+                .decode(&mut bits, &books, &[0, 1], &flags, &mut output)
+                .unwrap();
+            assert_eq!(bits.remaining(), 3);
+            assert_eq!(output[skipped], [0.0; 8]);
+            assert_eq!(output[1 - skipped], [3., 7., 11., 17., 11., 17., 3., 7.]);
+        }
+    }
+
+    #[test]
     fn a_partition_takes_only_the_vector_values_it_can_hold() {
         // A 65535-value vector fills a one-value partition. Walking all of it
         // would take tens of seconds for this small packet.

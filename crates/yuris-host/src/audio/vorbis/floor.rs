@@ -460,6 +460,27 @@ mod tests {
         assert_eq!(curve, expected);
     }
 
+    #[test]
+    fn floor_one_ranges_follow_the_multiplier() {
+        for (multiplier, width, top) in [(1, 8, 255), (2, 7, 127), (3, 7, 85), (4, 6, 63)] {
+            let mut setup = BitWriter::default();
+            setup.put(1, 16);
+            setup.put(0, 5);
+            setup.put(multiplier - 1, 2);
+            setup.put(3, 4);
+            let floor = Floor::read(&mut Bits::new(&setup.bytes), &[]).unwrap();
+            let mut packet = BitWriter::default();
+            packet.put(1, 1);
+            packet.put(top, width);
+            packet.put((1 << width) - 1, width);
+            let mut bits = Bits::new(&packet.bytes);
+            let curve = floor.decode(&mut bits, &[], 13).unwrap().unwrap();
+            let expected = inverse_db((top * multiplier) as i32);
+            assert_eq!(curve, [expected; 13]);
+            assert!(bits.remaining() < 8);
+        }
+    }
+
     fn floor_zero_header(rate: u32, bark_size: u32, book: u32) -> Vec<u8> {
         let mut bits = BitWriter::default();
         bits.put(0, 16);
@@ -562,6 +583,8 @@ mod tests {
         }
         assert_eq!(floor.unwrap(vec![200, 220, 120], 256).0, [200, 220, 135]);
         assert_eq!(floor.unwrap(vec![60, 140, 500], 256).0, [60, 140, 255]);
+        // Equal rooms take the branch that goes down.
+        assert_eq!(floor.unwrap(vec![128, 128, 256], 256).0, [128, 128, 0]);
         assert_eq!(floor.unwrap(vec![200, 220, 500], 256).0, [200, 220, 0]);
     }
 
@@ -592,6 +615,12 @@ mod tests {
         assert!((ev[0] - (0.11512925_f64 * (7.0 * 63.0 / 15.0 / 2.0 - 63.0)).exp()).abs() < 1e-14);
         assert!((od[0] - (0.11512925_f64 * (7.0 * 63.0 / 15.0 - 63.0)).exp()).abs() < 1e-14);
         assert_ne!(ev[7], od[7]);
+        // Each bin takes the curve at the Bark step of its own frequency:
+        // bin 2 of 13 is step 58 of 97.
+        let cosine = (std::f64::consts::PI * 58.0 / 97.0).cos();
+        let q = 0.25 * 4.0 * cosine * cosine;
+        let expected = 7.0 * 63.0 / 15.0 / (1.0 - cosine * cosine + q).sqrt() - 63.0;
+        assert!((od[2] - (0.11512925 * expected).exp()).abs() < 1e-12);
         assert!(even.curve(7, &[0.0, 0.0], 13).is_err());
     }
 }
