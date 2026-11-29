@@ -297,6 +297,13 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
         }
     }
 
+    fn extended_timers(&mut self) -> io::Result<()> {
+        writeln!(
+            self.stderr,
+            "warning: extended timers are not implemented (SYSTEM TIMECOUNT2/3/4, @1[2..4]); settings are ignored and reads return 0"
+        )
+    }
+
     fn caption_pause_ms(&mut self) -> u32 {
         match &self.display {
             #[cfg(windows)]

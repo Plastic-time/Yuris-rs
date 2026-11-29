@@ -3,7 +3,7 @@
 use std::cell::Cell;
 use std::collections::{HashMap, HashSet, TryReserveError};
 use std::fmt;
-use std::io::{self, Write};
+use std::io;
 use std::num::NonZeroUsize;
 
 use crate::ybn::{
@@ -112,6 +112,11 @@ pub trait Host {
     /// Advance the built-in text consumer: ready, frame wait, or click wait.
     fn native_text_frame(&mut self, _clock_ms: i64, _clicked: bool, _skip: bool) -> io::Result<u8> {
         Ok(0)
+    }
+
+    /// The script set TIMECOUNT2, 3 or 4, or read @1[2..4]. Called once.
+    fn extended_timers(&mut self) -> io::Result<()> {
+        Ok(())
     }
 
     /// Modal caption movement accumulated since the previous sample.
@@ -348,7 +353,7 @@ struct State<'a> {
     frame: Frame<'a>,
     clock_ms: i64,
     caption_clock: CaptionClock,
-    warned_extended_timers: Cell<bool>,
+    extended_timers: Cell<bool>,
     live: Option<Live>,
     /// Key slots a click or a script wrote, with the time of the write.
     keys: HashMap<u16, (i64, i64)>,
@@ -495,7 +500,7 @@ impl<'a> Program<'a> {
             frame: Frame::default(),
             clock_ms: 0,
             caption_clock: CaptionClock::default(),
-            warned_extended_timers: Cell::new(false),
+            extended_timers: Cell::new(false),
             live: if host.real_time() {
                 Some(Live::new(version, self.commands.trailing).map_err(entry)?)
             } else {
@@ -547,6 +552,7 @@ impl<'a> Program<'a> {
             .map(|script| script.id)
             .collect();
         let mut idle = 0usize;
+        let mut reported_timers = false;
         let mut progress = 0usize;
         let mut round = 0;
         // The instruction that moved the program counter, named when the
@@ -623,6 +629,12 @@ impl<'a> Program<'a> {
                     presented_at = state.clock_ms;
                 }
             }
+            // A read sets this while its instruction is evaluated.
+            if state.extended_timers.get() && !reported_timers {
+                reported_timers = true;
+                host.extended_timers()
+                    .map_err(|error| at(Fault::Host(error)))?;
+            }
             host.instruction(site, command)
                 .map_err(|error| at(Fault::Host(error)))?;
             let args = script.arguments(instruction);
@@ -631,7 +643,7 @@ impl<'a> Program<'a> {
                     .into_iter()
                     .any(|field| named_argument(command, args, field).is_some())
             {
-                state.warn_extended_timers();
+                state.extended_timers.set(true);
             }
             pc.index += 1;
             match command.name {
@@ -1394,11 +1406,7 @@ impl<'a> Program<'a> {
                     let set_font = command.name == b"FONT";
                     if set_font
                         || live_command
-                        || draws
-                            && matches!(
-                                command.name,
-                                b"CG" | b"CGACT" | b"CGEND" | b"TEXT" | b"WINDOW"
-                            )
+                        || draws && matches!(command.name, b"CG" | b"CGACT" | b"CGEND" | b"WINDOW")
                         || matches!(command.name, b"WINDOW" | b"SYSTEM")
                             && [b"SX".as_slice(), b"SY"]
                                 .into_iter()
@@ -1411,15 +1419,6 @@ impl<'a> Program<'a> {
                         {
                             continue;
                         }
-                    }
-                    // TEXT CLEAR=1 empties the 247 WORD buffer. The command
-                    // still goes to the host, which owns its other operands.
-                    if command.name == b"TEXT"
-                        && state.layout.word_text.is_some()
-                        && input.argument(b"CLEAR").is_some()
-                        && input.int(self, &state, b"CLEAR", 0).map_err(at)? == 1
-                    {
-                        state.word_buffer.clear();
                     }
                     if matches!(command.name, b"CG" | b"CGACT" | b"CGEND" | b"CGINFO")
                         && layer::graphics(self, &mut state, &input, host).map_err(at)?
@@ -1645,7 +1644,7 @@ impl<'a> Program<'a> {
             && place.prefix == b'@'
             && matches!(&place.selection, Selection::Cell(indices) if matches!(indices.as_slice(), [2..=4]))
         {
-            state.warn_extended_timers();
+            state.extended_timers.set(true);
             return Ok(Value::Integer(0));
         }
         if slot == state.layout.characters && place.prefix == b'$' {
@@ -2115,15 +2114,6 @@ impl<'a> Program<'a> {
 }
 
 impl<'a> State<'a> {
-    fn warn_extended_timers(&self) {
-        if !self.warned_extended_timers.replace(true) {
-            let _ = writeln!(
-                io::stderr().lock(),
-                "warning: extended timers are not implemented (SYSTEM TIMECOUNT2/3/4, @1[2..4]); settings are ignored and reads return 0"
-            );
-        }
-    }
-
     fn advance_native_text(&mut self, host: &mut impl Host) -> Result<(), Fault> {
         if !self.scheduler.text_wait_due(self.now()) {
             return Ok(());
