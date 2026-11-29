@@ -86,18 +86,17 @@ fn samples(axis: [i32; 3], source: i64, horizontal: bool) -> Vec<(u32, usize, u3
     } else {
         (0, fraction)
     };
-    let mut inside = false;
     let mut samples = Vec::with_capacity((length / 100) as usize);
     for dest in 0..length / 100 {
         let q = extent * (256 * dest + before) / divisor + after;
         let index = base + (q >> 8);
-        if index < 0 && !inside {
+        if index < 0 {
+            samples.clear();
             continue;
         }
-        if !(0..source).contains(&index) {
+        if index >= source {
             break;
         }
-        inside = true;
         let t = q & 255;
         let weight = if horizontal {
             ((5 * t - 128) / 4).clamp(0, 255)
@@ -140,6 +139,17 @@ mod tests {
         );
         assert_eq!(samples([25, 325, 100], 7, false), [(0, 0, 192)]);
         assert_eq!(samples([225, 725, 550], 4, false), [(0, 2, 64), (1, 3, 92)]);
+        // The first drawn sample follows the last negative one, so a run that
+        // ends below zero draws nothing.
+        assert_eq!(samples([600, -200, 800], 7, true), []);
+        // A run stops at the first sample past the source.
+        assert_eq!(samples([900, 100, 800], 7, true), []);
+        assert_eq!(
+            samples([300, 100, 300], 7, false),
+            [(0, 3, 0), (1, 2, 0), (2, 1, 0)]
+        );
+        // An equal length keeps the fraction out of the scaled position.
+        assert_eq!(samples([25, 525, 500], 7, false)[4], (4, 5, 64));
     }
 
     #[test]
