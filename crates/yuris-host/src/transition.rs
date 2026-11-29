@@ -1732,6 +1732,7 @@ mod tests {
         assert_eq!(out.get_pixel(1, 0).0, [179, 78, 236, 43]);
     }
 
+    // The hashes are those of one task, 0x44161c in 290 and 0x425bb4 in 481.
     #[test]
     fn tid_tasks_carry_pairs_in_dib_order_only_in_290() {
         for (version, expected) in [(290, 0x9660ea196bb2c22c_u64), (481, 0x6df718d0e32757ff)] {

@@ -567,10 +567,27 @@ impl Graphics {
             let (key, alias) = self.layer_key(&name, number);
             Ok::<_, io::Error>((key.to_owned(), alias.unwrap_or_default()))
         };
+        let masked = op == b"TRANSITION2";
+        if self.version == 555 && masked {
+            // It resolves the names and returns (0x4261fa-0x426541, 0x427f5f
+            // in Drapri).
+            let mut names = vec![named(b"ID", number(cmd))?];
+            for (field, number, old) in [(b"ID2", b"IDNO2", b"NO2"), (b"ID3", b"IDNO3", b"NO3")] {
+                if raw(cmd, field).is_some() {
+                    names.push(named(field, int(cmd, number).or_else(|| int(cmd, old)))?);
+                }
+            }
+            if names
+                .iter()
+                .any(|(name, number)| self.scene.get(name, *number).is_none())
+            {
+                return Err(invalid("CGACT TRANSITION2 names a missing layer"));
+            }
+            return Ok(());
+        }
         let first = named(b"ID", number(cmd))?;
         let second = named(b"ID2", int(cmd, b"IDNO2").or_else(|| int(cmd, b"NO2")))?;
         let third = named(b"ID3", int(cmd, b"IDNO3").or_else(|| int(cmd, b"NO3")))?;
-        let masked = op == b"TRANSITION2";
         let destination = if masked {
             named(b"ID4", int(cmd, b"IDNO4").or_else(|| int(cmd, b"NO4")))?
         } else {
@@ -592,9 +609,6 @@ impl Graphics {
         };
         let first = bitmap(&first)?;
         let second = bitmap(&second)?;
-        if self.version == 555 && masked {
-            return Ok(());
-        }
         let level = int(cmd, b"SET").unwrap_or_default().min(255);
         let mask;
         let fade = if masked {
@@ -3730,6 +3744,27 @@ mod tests {
             bench.graphics.scene.remove(name, Some(number));
             assert!(run(&mut bench, count, &[(op, 1), ("SET", 9)]).is_err());
         }
+    }
+
+    #[test]
+    fn transition2_in_555_only_looks_up_the_layers_it_names() {
+        let run = |names: &[(&str, &str)], level: i64| {
+            let mut bench = Bench::new(555);
+            bench.put("a", 0, [201, 19, 57, 83]);
+            // This layer has no bitmap.
+            bench.graphics.scene.get_mut("b", 0, true).unwrap();
+            let operands = [("TRANSITION2", 1), ("SET", level)];
+            bench.run(b"CGACT", names, &operands).is_ok()
+        };
+        assert!(run(&[("ID", "a")], 255));
+        assert!(run(&[("ID", "b"), ("ID2", "b"), ("ID3", "a")], -1));
+        assert!(!run(&[], 255));
+        for field in ["ID", "ID2", "ID3"] {
+            let names = [("ID", "a"), (field, "missing")];
+            assert!(!run(&names[usize::from(field == "ID")..], 255), "{field}");
+        }
+        // There is no fourth name.
+        assert!(run(&[("ID", "a"), ("ID4", "missing")], 255));
     }
 
     #[test]

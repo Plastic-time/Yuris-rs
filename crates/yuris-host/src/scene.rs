@@ -1233,6 +1233,7 @@ mod tests {
         }
     }
 
+    // The hash is that of the layer loop 0x404280 on the same scenes.
     #[test]
     fn four_leaf_carries_mmx_products_between_layers_past_scalar_modes() {
         let mut seed = 2_026_112_906_u32;

@@ -423,9 +423,21 @@ The layer loop at `0x404ca8` advances directly to `0x4044a3`, retaining
 that register across layers. A marked partial Normal row leaves its packed
 alpha weights plus one in MM3 (`0x40164e–0x401651`); full Normal leaves
 source products (`0x40195d–0x401966`). Other checked MODE and TID rows
-preserve it. The host carries those low bytes through the scene's layer
-loop, including intervening scalar modes. The initial frame value remains
-zero; earlier frame or operating-system register contents are unknown.
+preserve it. This is the fastest CPU tier (`0x402071`); the middle one
+writes MM3 without reading it. The host carries those low bytes through the
+scene's layer loop, including groups and intervening scalar modes. The loop
+starts at the topmost layer that hides everything below it: visible, MODE 0,
+A=256, no MID name, no alpha plane, no TID or T=256, and covering the
+rectangle to draw (`0x4042bf–0x404400`). Painting a group as a TID mask
+leaves the bytes alone, since the engine reads the group's bitmap. A group
+is painted as a whole into that bitmap, also when part of it is outside.
+
+**Open (247).** The initial frame value remains zero; earlier frame or
+operating-system register contents are unknown. The engine draws only the
+changed rectangle of each group (`0x40559c`), and packed pixels count from
+its left edge. The host redraws everything. A changed group is painted before
+its visibility, A, T and position are tested (`0x4044b9–0x4045ea`), so a
+group nobody sees can leave its products too. The host skips such groups.
 
 **Open (290/481/555).** The first packed marked Normal pixel also reads
 old MM3 (481 and 555 `0x402476`). The row recurrence is modeled, but jobs
@@ -433,13 +445,16 @@ cross native event/wait calls. For example, Drapri calls WaitForSingleObject
 at `0x41f579` and SetEvent at `0x41f63f`. Register contents across those
 calls and worker assignment have not been established. The host retains
 its zero initial value for these cross-job paths. The checked 500 Normal
-row does not consume prior MM3.
+row does not consume prior MM3. The same holds for the MM1 pair of TID rows.
+290 splits a layer's rows between its threads (`0x41a84b–0x41a92c`), by
+default two at most and no more than the CPU count (`0x447889–0x4478c0`).
+The host draws one task.
 
 **Observed and derived (Neko-nin Steam title).** Three preserved capture
 differences occur at the first packed pixel of a possible drawing slice:
-Continue (1062,369), local row 5 of a 107x21 layer at (1061,364);
-Extras (1082,476), row 0 of 73x20 at (1082,476); Quit (1088,540), row 12
-of 51x24 at (1088,528). The slice builder at `0x4061cc` uses
+(1062,369), local row 5 of a 107x21 button at (1061,364); (1082,476),
+row 0 of a 73x20 button at (1082,476); (1088,540), row 12 of a 51x24
+button at (1088,528). The slice builder at `0x4061cc` uses
 `floor(H*j/N)..floor(H*(j+1)/N)` (`0x40621b`, `0x40622e`). Each slice's
 first packed iteration reads MM3 at `0x402476`. Multiple thread counts
 put boundaries on those rows: in the positive signed-byte mathematical
@@ -477,7 +492,7 @@ At `TA=256` the table is a hard cutoff at `b >= 256 - T`
 (`0x4092a9`). The table is multiplied by `A` and shifted right by 8.
 **Observed (290).** The complete TID task at `0x44161c` advances physical
 DIB rows (`0x441754–0x441768`), so packed MM1 history travels from the
-lowest visible row upward. It does not restart at each row. Erewhon's
+lowest visible row of a task upward. It does not restart at each row. Erewhon's
 complete task at `0x425bb4` advances its top-down rows instead. Both task
 paths were compared with clipped horizontal origins and multirow images.
 The same table is built at `0x41a72f–0x41a7ab` in 290 and
@@ -562,9 +577,10 @@ lookup precision. The two endpoints copy a source. In between,
 `0x42dc50` is `XOR`. The command tables of 290 and 500 have `TRANSITION`
 alone, and that of 555 has both. **Observed (555).** `TRANSITION2` returns
 success without drawing in all three checked builds: Drapri and Sacrifice
-`0x427f5f–0x427f7e`, Neko-nin `0x4278e3–0x427902`. These branches check the
-resolved operation context, clear EAX and return without a pixel call.
-The host keeps the destination unchanged for 555; ordinary `TRANSITION`
+`0x427f5f–0x427f7e`, Neko-nin `0x4278e3–0x427902`. The command resolves
+`ID`, `ID2` and `ID3` (Drapri `0x4261fa–0x426541`). Only `ID` has to be
+there; there is no `ID4`. The branch then returns without a pixel call or a
+bitmap check. The host keeps the destination unchanged for 555; ordinary `TRANSITION`
 still draws. The 481 masked row and its lookup builder were checked at
 Erewhon `0x43b898/0x43b9a4`, Maggot Baits `0x43b5f8/0x43b704`, and
 Fraternité HD `0x43b898/0x43b9a4`, including signed precision extremes.
