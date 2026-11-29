@@ -372,6 +372,210 @@ fn silent_ogg_with_setup(serial: u32, channels: u8, rate: u32, mut setup: Vec<u8
     out
 }
 
+/// A three-channel setup with two submaps, two coupling steps, two floors and
+/// two residues, so that every stage of a packet changes the output.
+fn busy_setup() -> Vec<u8> {
+    let mut b = BitWriter::default();
+    let mut put = |value: u32, width| b.put(value, width);
+    let book = |put: &mut dyn FnMut(u32, u32), dimensions, bits: u32| {
+        put(0x564342, 24);
+        put(dimensions, 16);
+        put(1 << bits, 24);
+        put(1, 1); // Ordered: every word has the same length.
+        put(bits - 1, 5);
+        put(1 << bits, bits + 1);
+    };
+    put(4, 8);
+    book(&mut put, 2, 2); // Book 0: two residue classes of two partitions.
+    put(0, 4);
+    book(&mut put, 2, 4); // Book 1: a lattice of -4.5 to 4.5.
+    put(1, 4);
+    put(0x8000_0000 | (781 << 21) | 9, 32);
+    put((782 << 21) | 3, 32);
+    put(1, 4);
+    put(0, 1);
+    for value in [0, 1, 2, 3] {
+        put(value, 2);
+    }
+    book(&mut put, 4, 2); // Book 2: explicit vectors of -7 to 8.
+    put(2, 4);
+    put(0x8000_0000 | (782 << 21) | 7, 32);
+    put((782 << 21) | 1, 32);
+    put(3, 4);
+    put(0, 1);
+    for value in [3, 11, 6, 0, 15, 8, 2, 13, 7, 1, 14, 5, 10, 4, 12, 9] {
+        put(value, 4);
+    }
+    book(&mut put, 1, 2); // Book 3: floor subclasses.
+    put(0, 4);
+    book(&mut put, 1, 6); // Book 4: floor corrections.
+    put(0, 4);
+    put(0, 6);
+    put(0, 16);
+    put(1, 6); // Two floors.
+    put(1, 16);
+    put(2, 5);
+    put(0, 4);
+    put(1, 4);
+    put(2, 3); // Class 0: three points, with one subclass left empty.
+    put(1, 2);
+    put(3, 8);
+    put(5, 8);
+    put(0, 8);
+    put(1, 3); // Class 1: two points.
+    put(0, 2);
+    put(5, 8);
+    put(3, 2); // Range 64.
+    put(5, 4); // The long block reaches past the last point.
+    for x in [9, 24, 3, 17, 28] {
+        put(x, 5);
+    }
+    put(1, 16);
+    put(1, 5);
+    put(0, 4);
+    put(1, 3);
+    put(0, 2);
+    put(5, 8);
+    put(1, 2); // Range 128.
+    put(6, 4);
+    put(40, 6);
+    put(10, 6);
+    put(1, 6); // Two residues, interleaved and separate.
+    for (kind, begin, end) in [(2, 4, 100), (1, 0, 64)] {
+        put(kind, 16);
+        put(begin, 24);
+        put(end, 24);
+        put(7, 24);
+        put(1, 6);
+        put(0, 8);
+        put(1, 3); // Class 0: stage 0.
+        put(0, 1);
+        put(2, 3); // Class 1: stages 1 and 4.
+        put(1, 1);
+        put(2, 5);
+        for book in [1, 2, 1] {
+            put(book, 8);
+        }
+    }
+    put(0, 6);
+    put(0, 16);
+    put(1, 1);
+    put(1, 4); // Two submaps.
+    put(1, 1);
+    put(1, 8); // Two coupling steps that share channel 1.
+    for channel in [0, 1, 2, 1] {
+        put(channel, 2);
+    }
+    put(0, 2);
+    for submap in [0, 1, 0] {
+        put(submap, 4);
+    }
+    for index in [0, 1] {
+        put(0, 8);
+        put(index, 8);
+        put(index, 8);
+    }
+    put(1, 6);
+    for long in [0, 1] {
+        put(long, 1);
+        put(0, 16);
+        put(0, 16);
+        put(0, 8);
+    }
+    put(1, 1);
+    let mut packet = b"\x05vorbis".to_vec();
+    packet.extend_from_slice(&b.bytes);
+    packet
+}
+
+/// Random bits are valid audio, so packets only fix their type, block size
+/// and window flags.
+fn busy_ogg(seed: u32, heads: [u8; 6]) -> Vec<u8> {
+    let mut random = seed;
+    let mut sizes = [96, 160, 160, 23, 96, 96].into_iter();
+    let packets = heads.map(|head| {
+        let size = sizes.next().unwrap();
+        let mut packet = (0..size)
+            .map(|_| {
+                random ^= random << 13;
+                random ^= random >> 17;
+                random ^= random << 5;
+                (random >> 11) as u8
+            })
+            .collect::<Vec<_>>();
+        let mask = if head & 2 == 0 { 3 } else { 15 };
+        packet[0] = packet[0] & !mask | head;
+        packet
+    });
+    let mut comment = b"\x03vorbis".to_vec();
+    comment.extend_from_slice(&[0; 8]);
+    comment.push(1);
+    let setup = busy_setup();
+    let id = identification(3, 32003);
+    let mut out = page(13, 0, 2, 0, &[id.len() as u8], &id);
+    let mut laces = vec![comment.len() as u8, setup.len() as u8];
+    let mut body = comment;
+    body.extend_from_slice(&setup);
+    out.extend_from_slice(&page(13, 1, 0, 0, &laces, &body));
+    laces = packets.iter().map(|packet| packet.len() as u8).collect();
+    let frames = 48 + 64 + 64 + 48 + 32;
+    out.extend_from_slice(&page(13, 2, 4, frames, &laces, &packets.concat()));
+    out
+}
+
+#[test]
+fn a_packet_with_every_stage_decodes_to_the_original_samples() {
+    // Played by 555 `0x48761e`, emulated alone on this synthetic stream.
+    const EXPECTED: [i16; 768] = [
+        -1, 289, 0, 6, 157, -7, 21, 38, -16, 50, -64, 14, 94, -73, 73, 142, 13, 63, 213, 92, -67,
+        311, 84, -188, 366, 45, -119, 376, 9, 115, 461, -41, 258, 515, -78, 144, 387, -71, -93,
+        293, -69, -202, 301, -112, -138, 152, -176, -38, -165, -163, 41, -378, -88, 174, -436, -47,
+        299, -674, -41, 161, -1067, -38, -298, -1151, -16, -643, -1140, 3, -349, -1393, 12, 450,
+        -1505, 17, 913, -1363, 14, 429, -1274, 1, -564, -1226, -6, -969, -1098, -3, -304, -869, 1,
+        683, -619, 1, 856, -348, 0, 33, -114, 0, -793, 39, 0, -645, 465, 0, 273, 787, 0, 834, 644,
+        0, 364, 996, 0, -545, 1479, 0, -771, 1155, 0, -32, 1135, 0, 774, 1561, 0, 656, 1318, 0,
+        -266, 994, 0, -917, 1118, 0, -540, 948, 0, 419, 563, 0, 865, 474, 0, 335, 230, 0, -509,
+        -117, 0, -699, -91, 1, -75, -356, 1, 599, -774, 1, 569, -591, 2, -72, -648, 3, -576, -1065,
+        3, -442, -952, 3, 86, -711, 3, 401, -883, 3, 260, -1060, 3, -44, -731, 3, -143, -448, 4,
+        -39, -711, 3, 11, -570, 4, -91, -147, 5, -152, -221, 5, -1, -167, 7, 224, 22, 10, 232, 130,
+        9, -26, 274, 2, -268, 94, -3, -214, 211, -3, 67, 554, -1, 248, 212, -3, 144, 166, -4, -91,
+        529, -9, -189, 274, -6, -86, 199, 3, 50, 436, 0, 75, 220, -1, 31, 211, 1, 30, 386, 0, 67,
+        163, -4, 41, 211, 7, -66, 379, 13, -133, 117, 5, -59, 137, 5, 86, 313, 2, 136, 110, 5, 34,
+        40, 7, -99, 105, -5, -113, 34, -23, -10, -9, -28, 80, -66, -23, 70, -68, -18, 0, -33, -20,
+        -38, -113, -17, -20, -118, -16, 2, -54, -21, -7, -87, -21, -21, -119, -24, -5, -90, -28,
+        27, -71, -34, 34, -84, -45, 6, -81, -55, -23, -49, -66, -23, -32, -76, -2, -19, -78, 11, 4,
+        -79, 7, 18, -86, 0, 25, -97, -1, 26, -96, 0, 20, -99, 0, 9, -123, 0, -3, -133, -1, -15,
+        -145, -2, -24, -149, -2, -26, -141, -1, -21, -137, 1, -11, -127, 5, 1, -109, 9, 10, -98,
+        13, 14, -85, 14, 15, -78, 11, 15, -80, 4, 17, -75, -6, 18, -58, -16, 13, -45, -25, -1, -43,
+        -29, -20, -48, -27, -36, -50, -18, -39, -49, -4, -23, -53, 13, 4, -66, 28, 28, -70, 38, 35,
+        -65, 39, 21, -68, 30, -2, -83, 14, -17, -97, -7, -13, -112, -27, 6, -115, -40, 25, -110,
+        -43, 26, -104, -33, 2, -111, -12, -32, -107, 13, -53, -93, 37, -43, -91, 52, -5, -88, 53,
+        39, -80, 39, 60, -64, 11, 44, -48, -23, 2, -35, -55, -39, -32, -77, -51, -34, -82, -26,
+        -29, -68, 18, -20, -34, 48, -15, 11, 43, -16, 58, 5, -15, 97, -40, -11, 118, -60, -8, 115,
+        -40, -10, 85, 8, -14, 35, 52, -14, -27, 63, -10, -87, 32, -7, -132, -19, -8, -152, -57, -8,
+        -140, -55, -6, -98, -17, -3, -34, 32, -4, 40, 58, -6, 108, 45, -4, 156, 2, 0, 173, -42, 3,
+        154, -57, 1, 103, -33, -2, 30, 13, -2, -51, 48, 0, -123, 50, 2, -172, 18, 0, -186, -25, -2,
+        -162, -50, 0, -104, -40, 2, -24, -4, 2, 62, 34, 0, 138, 47, -1, 186, 27, 0, 197, -10, 1,
+        168, -40, 0, 103, -40, -1, 16, -13, 0, -75, 22, 1, -153, 41, 0, -200, 30, -2, -207, -1, -2,
+        -174, -31, 1, -97, -38, 2, -22, -18, 1, 80, 14, -1, 130, 35, -2, 206, 30, 1, 195, 4, 2,
+        177, -23, 1, 107, -32, -1, -16, -18, -2, -92, 7, -1, -243, 24, 1, -146, 23, 1, -157, 6, 0,
+        32, -12, -1, -32, -18, -1, 33, -11, 1, 2, 2, 1, 22, 10, 0, 88, 9, 0, 43, 3, 0, 184, -3, 0,
+        50, -4, 0, 132, -2, 0, -40, 0, 0, 57, 1, 0, -13, 0, 0, 32, 0, 0, 36, -1, 0, 19, 5, 0, 77,
+        -6, 0, -14, -9, 0, 52, 46, 0, -65, -93, 0, -3, 132, 0, 1, -148, 0, 86, 136, 0, 95, -93, 0,
+        -69, 32, 0, -175, 44, 1, -217, -124, -1, -53, 223, 1, 125, -333, 0, 268, 430, 0, 78, -465,
+        0, -155, 421, 1, -402, -330, -1, -331, 216, 2, 73, -91, -2, 302, -79, 1, 422, 284, 0, 103,
+        -516, 1, -324, 715, 0, -431, -849, -1, -323, 829, 1, 155, -607, 0, 498, 197, -1, 415, 266,
+        0, 52, -618, 1, -424, 761, -1, -554,
+    ];
+    // The second set's window flags disagree with the neighboring blocks.
+    for heads in [[0, 10, 14, 6, 0, 0], [0, 6, 2, 14, 0, 0]] {
+        let bytes = busy_ogg(3, heads);
+        let pcm = decode_audio(&bytes).unwrap().streams.remove(0);
+        assert_eq!((pcm.channels, pcm.sample_rate), (3, 32003));
+        assert_eq!(pcm.samples, EXPECTED);
+    }
+}
+
 #[test]
 fn vorbis_rejects_invalid_identification_fields_before_setup() {
     let original = silent_ogg(13, 2, 32003);

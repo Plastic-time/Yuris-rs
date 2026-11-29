@@ -464,12 +464,26 @@ pub(super) fn decode(packets: &[Packet<'_>], sample_limit: usize) -> Result<Pcm,
     ];
     let mut previous: Option<Vec<Vec<f64>>> = None;
     let mut trim = Trim::default();
-    for packet in &packets[3..] {
+    for (index, packet) in packets.iter().enumerate().skip(3) {
         let mut bits = Bits::new(&packet.data);
-        let Some(frame) = headers.audio_header(&mut bits)? else {
+        let Some(mut frame) = headers.audio_header(&mut bits)? else {
             trim.skip();
             continue;
         };
+        if frame.n == id.blocks[1] {
+            // The original shapes a long block by its neighbors' sizes, which
+            // valid streams repeat in the packet's window flags.
+            let next = packets[index + 1..]
+                .iter()
+                .find_map(|packet| {
+                    headers
+                        .audio_header(&mut Bits::new(&packet.data))
+                        .transpose()
+                })
+                .transpose()?;
+            frame.previous_long = trim.previous.is_none_or(|n| n == id.blocks[1]);
+            frame.next_long = next.is_none_or(|next| next.n == id.blocks[1]);
+        }
         let block = headers
             .setup
             .frame(&mut bits, id, &frame, &transforms)
