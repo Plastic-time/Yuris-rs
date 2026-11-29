@@ -824,29 +824,44 @@ impl Graphics {
                 let [r, g, b] = rgb(set);
                 let rgba = [r, g, b, (set >> 24) as u8];
                 let change = |old: &mut [u8; 4]| match op {
-                    b"RECTPAINT" => old[..3].copy_from_slice(&rgba[..3]),
+                    b"RECTPAINT" if self.version == 247 => {
+                        old[..3].copy_from_slice(&rgba[..3]);
+                    }
+                    b"RECTPAINT" => *old = [r, g, b, 255],
                     b"RECTPAINT2" => old[3] = set as u8,
                     _ => *old = rgba,
                 };
                 let whole = (area.left, area.top, area.right, area.bottom) == (0, 0, w, h);
-                if whole && op == b"RECTPAINT3" {
-                    bitmap = Bitmap::solid(w, h, rgba)?;
-                } else if let Bitmap::Solid { color, .. } = &mut bitmap
-                    && whole
-                {
-                    change(color);
-                } else if area.left < area.right && area.top < area.bottom {
+                let value = if op == b"RECTPAINT2" {
+                    set as u8
+                } else {
+                    rgba[3]
+                };
+                // Alpha 255 clears the flag only when it fills the bitmap.
+                let alpha = match op {
+                    b"RECTPAINT" => bitmap.has_alpha(),
+                    _ if self.version == 247 => value != 255 || bitmap.has_alpha() && !whole,
+                    _ => value != 255 || !whole,
+                };
+                let flat = match &bitmap {
+                    Bitmap::Solid { color, .. } => Some(*color),
+                    _ if op == b"RECTPAINT3" => Some(rgba),
+                    _ => None,
+                };
+                let flat = flat.filter(|_| whole).map(|mut color| {
+                    change(&mut color);
+                    color
+                });
+                if let Some(color) = flat.filter(|color| (color[3] != 255) == alpha) {
+                    bitmap = Bitmap::solid(w, h, color)?;
+                } else {
                     let pixels = bitmap.pixels_mut()?;
                     for y in area.top..area.bottom {
                         for x in area.left..area.right {
                             change(&mut pixels.get_pixel_mut(x as u32, y as u32).0);
                         }
                     }
-                    if op == b"RECTPAINT2" && set as u8 != 255
-                        || op == b"RECTPAINT3" && rgba[3] != 255
-                    {
-                        bitmap.mark_alpha();
-                    }
+                    bitmap.set_alpha(alpha);
                 }
             }
             b"SAIDO" | b"MEIDO" | b"AKARUSA" | b"MOSAIC" | b"BLUR6" | b"GRADATION" => {
@@ -1530,6 +1545,70 @@ mod tests {
             }
             top_down.reverse();
             assert_eq!(top_down, expected, "{version}");
+        }
+    }
+
+    #[test]
+    fn rectpaint_stores_alpha_and_the_flag_by_version() {
+        // A 2x1 layer. The area is the left pixel, or the whole layer.
+        let paint = |version, op: &str, set, whole: bool, alpha: bool, solid: bool| {
+            let mut bench = Bench::new(version);
+            let color = [9, 8, 7, if alpha { 40 } else { 255 }];
+            bench.layer("a").bitmap = Some(if solid {
+                Bitmap::solid(2, 1, color).unwrap()
+            } else {
+                yuris_host::surface(2, 1, color).unwrap().into()
+            });
+            let mut numbers = vec![(op, 1), ("SET", set)];
+            if !whole {
+                numbers.push(("X2", 0));
+            }
+            bench.run(b"CGACT", &[("ID", "a")], &numbers).unwrap();
+            let bitmap = bench.layer("a").bitmap.clone().unwrap();
+            (bitmap.has_alpha(), bench.row("a", 0))
+        };
+        const OLD: [u8; 4] = [9, 8, 7, 40];
+        const OPAQUE: [u8; 4] = [9, 8, 7, 255];
+        for solid in [false, true] {
+            for version in [290, 481, 500, 555] {
+                let paint = |op, set, whole, alpha| paint(version, op, set, whole, alpha, solid);
+                // RECTPAINT writes an opaque pixel and keeps the flag.
+                let red = [0x12, 0x34, 0x56, 255];
+                let color = 0x0012_3456;
+                assert_eq!(paint("RECTPAINT", color, false, true), (true, [red, OLD]));
+                assert_eq!(paint("RECTPAINT", color, true, true), (true, [red, red]));
+                assert_eq!(paint("RECTPAINT", color, true, false), (false, [red, red]));
+                // Only a whole repaint at 255 clears the flag.
+                let alpha = |a| [9, 8, 7, a];
+                assert_eq!(
+                    paint("RECTPAINT2", 255, true, true),
+                    (false, [OPAQUE, OPAQUE])
+                );
+                assert_eq!(paint("RECTPAINT2", 255, false, true), (true, [OPAQUE, OLD]));
+                assert_eq!(
+                    paint("RECTPAINT2", 255, false, false),
+                    (true, [OPAQUE, OPAQUE])
+                );
+                assert_eq!(
+                    paint("RECTPAINT2", 254, true, false),
+                    (true, [alpha(254), alpha(254)])
+                );
+                let full = 0xff12_3456;
+                assert_eq!(paint("RECTPAINT3", full, true, true), (false, [red, red]));
+                assert_eq!(
+                    paint("RECTPAINT3", full, false, false),
+                    (true, [red, OPAQUE])
+                );
+                let half = [0x12, 0x34, 0x56, 0x80];
+                assert_eq!(
+                    paint("RECTPAINT3", 0x8012_3456, true, false),
+                    (true, [half, half])
+                );
+            }
+            assert_eq!(
+                paint(247, "RECTPAINT", 0x0012_3456, false, true, solid),
+                (true, [[0x12, 0x34, 0x56, 40], OLD])
+            );
         }
     }
 

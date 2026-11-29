@@ -63,6 +63,13 @@ impl Bitmap {
         }
     }
 
+    /// A solid bitmap has no flag of its own, so it keeps its color's.
+    pub fn set_alpha(&mut self, flag: bool) {
+        if let Self::Image { alpha, .. } = self {
+            *alpha = Some(flag);
+        }
+    }
+
     /// Keeps the engine's alpha flag independently of the stored fourth byte.
     pub fn with_native_alpha(pixels: Pixels, alpha: bool) -> Self {
         Self::Image {
