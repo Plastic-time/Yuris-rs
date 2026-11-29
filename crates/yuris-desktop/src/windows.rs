@@ -562,11 +562,10 @@ impl Window {
     }
 
     pub fn start_client_drag(&self) {
-        if let Some(at) = self.events.client_drag.get() {
+        if let Some(at) = self.events.client_drag.take() {
             unsafe {
-                SendMessageW(self.handle, WM_NCLBUTTONDOWN, HTCAPTION as usize, at);
+                PostMessageW(self.handle, WM_NCLBUTTONDOWN, HTCAPTION as usize, at);
             }
-            self.events.client_drag.set(None);
         }
     }
 
@@ -2334,9 +2333,15 @@ mod tests {
                 unsafe {
                     SendMessageW(window.handle, WM_LBUTTONDOWN, 0, packed(250, 150));
                 }
+                let before = window.events.modal_defaults.get();
                 window.start_client_drag();
+                // The modal loop starts with the next messages, after the
+                // script has seen this input round.
+                assert_eq!(window.events.modal_defaults.get(), before);
+                assert!(messages());
                 assert_eq!(window.events.modal_defaults.get(), Some(count));
                 window.start_client_drag();
+                assert!(messages());
                 assert_eq!(window.events.modal_defaults.get(), Some(count));
                 unsafe {
                     SendMessageW(window.handle, WM_LBUTTONUP, 0, 0);
