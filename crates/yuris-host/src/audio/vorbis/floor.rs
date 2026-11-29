@@ -618,9 +618,10 @@ mod tests {
         // Each bin takes the curve at the Bark step of its own frequency:
         // bin 2 of 13 is step 58 of 97.
         let cosine = (std::f64::consts::PI * 58.0 / 97.0).cos();
-        let q = 0.25 * 4.0 * cosine * cosine;
-        let expected = 7.0 * 63.0 / 15.0 / (1.0 - cosine * cosine + q).sqrt() - 63.0;
-        assert!((od[2] - (0.11512925 * expected).exp()).abs() < 1e-12);
+        let p = (1.0 - cosine) * 0.5 * 4.0 * (-1.0 - cosine) * (-1.0 - cosine);
+        let q = (1.0 + cosine) * 0.5 * 4.0 * cosine * cosine;
+        let expected = 7.0 * 63.0 / 15.0 / (p + q).sqrt() - 63.0;
+        assert!((ev[2] / (0.11512925 * expected).exp() - 1.0).abs() < 1e-12);
         assert!(even.curve(7, &[0.0, 0.0], 13).is_err());
     }
 }

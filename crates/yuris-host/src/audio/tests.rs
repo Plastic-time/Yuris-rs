@@ -852,6 +852,11 @@ fn negative_granules_and_reserved_page_flags_are_accepted() {
     assert_eq!(frames([(0, -5), (8, 43), (0xf4, 91)]), 96);
     assert_eq!(frames([(0, 0), (0, -5), (4, 43)]), 96);
     assert_eq!(frames([(0, 0), (0, 48), (4, -5)]), 48);
+    // A packet without audio makes the next granule a first one.
+    let mut gap = prefix.clone();
+    gap.extend_from_slice(&page(13, 3, 0, 48, &[1, 1], &[0, 2]));
+    gap.extend_from_slice(&page(13, 4, 4, 91, &[1, 1], &[1, 0]));
+    assert_eq!(decode_audio(&gap).unwrap().streams[0].frames(), 96);
     // Minus one is not a position.
     assert_eq!(frames([(0, 0), (0, -1), (4, 91)]), 91);
 }
