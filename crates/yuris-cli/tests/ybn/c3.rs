@@ -1125,3 +1125,53 @@ fn another_task_runs_first_when_its_timer_is_earlier_than_the_text_wait() {
     vm.emit("WAIT", &[("TIME", integer(5000))]);
     assert_eq!(vm.run(false).0, "499\n500\n");
 }
+
+#[test]
+fn line_of_another_task_is_the_instruction_before_its_position() {
+    for version in [247, 290, 500, 481, 555] {
+        let mut vm = Fixture::default();
+        vm.task("o", Some("other"), false, &[("E", 0)]);
+        vm.print_task("o", &["LINE"]);
+        vm.emit("END", &[]);
+        vm.emit("END", &[]);
+        vm.label("other");
+        // 247 and 290 report the line the task last ran instead.
+        let expected = match version {
+            247 | 290 => "0\n",
+            _ => "15\n",
+        };
+        assert_eq!(vm.run_version(version, false).0, expected, "{version}");
+    }
+}
+
+#[test]
+fn own_line_is_the_current_instruction() {
+    for version in [247, 290, 500, 481, 555] {
+        let mut vm = Fixture::default();
+        vm.emit("_", &[("", string("x"))]);
+        vm.emit("TASKINFO", &[("LINE", integer(1)), ("LET", output())]);
+        vm.emit("_", &[("", output())]);
+        let expected = match version {
+            247 | 290 => "x\n2\n",
+            _ => "x\n12\n",
+        };
+        assert_eq!(vm.run_version(version, false).0, expected, "{version}");
+    }
+}
+
+#[test]
+fn a_restored_line_is_the_restored_position() {
+    for version in [500, 481, 555] {
+        let mut vm = Fixture::default();
+        vm.task("o", Some("other"), false, &[("E", 0)]);
+        vm.save_position("o");
+        vm.task("SYSTEM", None, true, &[("E", 1)]);
+        vm.emit("_", &[("", string("skipped"))]);
+        vm.emit("END", &[]);
+        vm.label("other");
+        vm.emit("WAIT", &[]);
+        vm.emit("TASKINFO", &[("LINE", integer(1)), ("LET", output())]);
+        vm.emit("_", &[("", output())]);
+        assert_eq!(vm.run_version(version, false).0, "18\n", "{version}");
+    }
+}

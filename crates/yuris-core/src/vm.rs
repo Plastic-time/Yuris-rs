@@ -2032,11 +2032,13 @@ impl<'a> Program<'a> {
         } else if asks(b"FILENO") || asks(b"FILENO0") {
             Value::Integer(pos.map_or(0, |p| i64::from(p.script)))
         } else if asks(b"LINE") || asks(b"LINE0") {
-            Value::Integer(if !outermost {
+            // 247 (0x429221) and 290 (0x438ad9) read the task's last line. The
+            // others look up its position (481 0x453d7c, 500, 555 likewise).
+            Value::Integer(if matches!(input.script.header.version, 247 | 290) {
                 task.map_or(0, |task| i64::from(task.source_line as i32))
             } else {
                 pos.and_then(|p| self.scripts.get(&p.script)?.instructions().get(p.index))
-                    .map_or(0, |i| i64::from(i.line))
+                    .map_or(0, |i| i64::from(i.line as i32))
             })
         } else if asks(b"FILE") || asks(b"FILE0") {
             Value::String(Bytes::Borrowed(
