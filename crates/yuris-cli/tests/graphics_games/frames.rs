@@ -9,13 +9,14 @@ use yuris_host::decode;
 use super::super::{SAMPLES, find_game, game_dir, run};
 
 const MS_GOTHIC: &str = "font resolved \"ＭＳ ゴシック\" -> \"ＭＳ ゴシック\" (installed)";
+const SYSTEM: &str = "font resolved \"System\" -> \"System\" (installed)";
 const EROGE_GDI: &str = "font resolved \"HG丸ｺﾞｼｯｸM-PRO\" -> \"MS PGothic\" (GDI)";
 
 struct FrameExpectations {
     size: (u32, u32),
     hashes: [&'static str; 2],
     choices: &'static [&'static str],
-    face: &'static str,
+    faces: [&'static [&'static str]; 2],
 }
 
 const EXPECTED: [FrameExpectations; 8] = [
@@ -23,73 +24,73 @@ const EXPECTED: [FrameExpectations; 8] = [
         size: (800, 600),
         hashes: [
             "6ea33c30319afe4105c068afba3ec15b3a449b4df2ce42ff9ba7afdd8abb5ad7",
-            "4fca5b21d22c7377768199151115eaf4743d53ecda77a6a3e1275ce329c09318",
+            "9ed3f227af62aa312401bca2ee7ecdb1c2c8b4058cec4dbbf18a29ec0e030a71",
         ],
         choices: &["--choices", "1,1"],
-        face: MS_GOTHIC,
+        faces: [&[MS_GOTHIC], &[MS_GOTHIC]],
     },
     FrameExpectations {
         size: (800, 600),
         hashes: [
             "8850ad7775d9cdc91db53a286e2e7db26bf0b07e2841fa1ed3d9c33464e71072",
-            "ffceaddec9d2d93c49152c7bc594cea7da9a82250dd8e7320bb9c262f0d2f430",
+            "66599326a0ceab35a28cf61632036d27e5a613690fd657a6e43977db8b128d0c",
         ],
         choices: &[],
-        face: EROGE_GDI,
+        faces: [&[EROGE_GDI], &[EROGE_GDI]],
     },
     FrameExpectations {
         size: (800, 600),
         hashes: [
             "0e6482856132f7bd10c31d5f2176dedee77233202ded75adcbaf6e41032fcc78",
-            "b455a9d5567e1b23f26be934a615275c0d51a5e89f10488d3acbb4f49149d685",
+            "e64c68e3aed9453b6a1964a6e6ddf2562a7180a47f84c813cbe1fbd1b8b691bd",
         ],
         choices: &[],
-        face: MS_GOTHIC,
+        faces: [&[], &[MS_GOTHIC]],
     },
     FrameExpectations {
         size: (1152, 720),
         hashes: [
             "a9f48dfea41b40d2f46760e317b359656fa4f3ed7e51fb1191f1ed080667df0e",
-            "123e42ceeb2a7b9fc68d2fc9f9eb0880015fe48f8ffb6179463098a0443b5ebb",
+            "e76fe0e4e1b28c85fb42b894903379a9cb8d9ff9852adc586db802d3d5bdcaf9",
         ],
         choices: &[],
-        face: MS_GOTHIC,
+        faces: [&[], &[SYSTEM, MS_GOTHIC]],
     },
     FrameExpectations {
         size: (1728, 1080),
         hashes: [
             "f1a05cc8684d419f802e8172d2c398b67db05fca5528ab39d4e72754afadf8fa",
-            "6efe392ff785ae12534a7ee3da8a3c06b5c246b3381fbb86898d5bfbf6f7562b",
+            "7aece573cf6f3cb65bd7b812859b0387fb1ce423ca9561ea0a9748516e6320fd",
         ],
         choices: &[],
-        face: MS_GOTHIC,
+        faces: [&[], &[SYSTEM, MS_GOTHIC]],
     },
     FrameExpectations {
         size: (1280, 720),
         hashes: [
             "c5cf909a1e15439f39f524cc950f49265b85897c0e3427b54cbfc952f240cd43",
-            "0809b6da74fc5247e45b3632e9900be352e83356496ba5fc3a51f77ebfae3e29",
+            "f7ead969ab6e5c263a6c4dd92f56b6723a26ecbeace2654e3ca6f59cef9a3766",
         ],
         choices: &[],
-        face: MS_GOTHIC,
+        faces: [&[], &[MS_GOTHIC]],
     },
     FrameExpectations {
         size: (1920, 1080),
         hashes: [
             "859e6209b751eaeeacb6f6a8789a0afab49e535bf0094bac25bede53aaf51a0a",
-            "7a49bb34456f2003684d809ab6841b973d2808ecef758b0b8a8a7d8a0984b75a",
+            "86a12b0c3e0b69d74edc11b6172d11d95717b90bcaa4a90b2c89c9fbe3210632",
         ],
         choices: &[],
-        face: MS_GOTHIC,
+        faces: [&[], &[MS_GOTHIC]],
     },
     FrameExpectations {
         size: (1152, 720),
         hashes: [
             "7c7154a0bbf6d654952a9edc437481adbc24868d6c65049d9320737aa530f62d",
-            "2d6d6c2f558664c6a3e65d38e6a6d5e56e81b085c27fd1a9ce0a9effa54836e7",
+            "a71cf16dfc3ed63d499bcf5cfbbf45a6651207b4e33f0d3687642ab0f932a772",
         ],
         choices: &[],
-        face: MS_GOTHIC,
+        faces: [&[], &[MS_GOTHIC]],
     },
 ];
 
@@ -128,15 +129,30 @@ impl Drop for Scratch {
 
 fn verify_frames(game: &Path, expected: &FrameExpectations) {
     let scratch = Scratch::new().unwrap();
-    for ((target, name), hash) in [("title", "title.png"), ("line:1", "line-1.png")]
+    for (index, ((target, name), hash)) in [("title", "title.png"), ("line:1", "line-1.png")]
         .into_iter()
         .zip(expected.hashes)
+        .enumerate()
     {
-        verify_frame(game, expected, target, hash, &scratch.0.join(name));
+        verify_frame(
+            game,
+            expected,
+            target,
+            hash,
+            expected.faces[index],
+            &scratch.0.join(name),
+        );
     }
 }
 
-fn verify_frame(game: &Path, expected: &FrameExpectations, target: &str, hash: &str, png: &Path) {
+fn verify_frame(
+    game: &Path,
+    expected: &FrameExpectations,
+    target: &str,
+    hash: &str,
+    expected_faces: &[&str],
+    png: &Path,
+) {
     let mut args = vec!["--at", target, "--out", png.to_str().unwrap()];
     args.extend_from_slice(expected.choices);
     let result = run(game, &["render"], &args);
@@ -145,7 +161,7 @@ fn verify_frame(game: &Path, expected: &FrameExpectations, target: &str, hash: &
         .lines()
         .filter(|line| line.starts_with("font resolved "))
         .collect();
-    assert_eq!(faces, [expected.face], "{} {target}", game.display());
+    assert_eq!(faces, expected_faces, "{} {target}", game.display());
     let pixels = decode(&fs::read(png).unwrap()).unwrap();
     assert_eq!(pixels.dimensions(), expected.size);
     let first = pixels.get_pixel(0, 0);
@@ -188,7 +204,8 @@ fn sacrifice_street_scene_matches_its_rgba_hash() {
         &game,
         &EXPECTED[index],
         "line:30",
-        "6d9628c53f475be5fd9278e9d38dac23bee573a91cd5c6d5a0eae60c52c81b37",
+        "e9bc84543523bc626c53630747997f64a2c1f9c40e507960af976543e5933665",
+        EXPECTED[index].faces[1],
         &scratch.0.join("line-30.png"),
     );
 }
@@ -255,7 +272,11 @@ fn scripted_fades_match_numbered_rgba_frames() {
             let result = run(&game, &["render"], &args);
             let stderr = String::from_utf8(result.stderr).unwrap();
             assert!(stderr.contains(&format!("frame {number} at {clock_ms} virtual ms")));
-            assert!(stderr.lines().any(|line| line == expected.face));
+            let faces: Vec<_> = stderr
+                .lines()
+                .filter(|line| line.starts_with("font resolved "))
+                .collect();
+            assert_eq!(faces, expected.faces[0]);
             let pixels = decode(&fs::read(&png).unwrap()).unwrap();
             assert_eq!(pixels.dimensions(), expected.size);
             let first = pixels.get_pixel(0, 0);
@@ -279,10 +300,10 @@ fn erewhon_title_and_first_line_match_their_rgba_hashes() {
         size: (1152, 720),
         hashes: [
             "6975b950e8523975ef721ee6a9725f82f3a25ea8cd4b33ffb91d94047ceb3eb0",
-            "0da0fcbdb2c46b19fd3e1b27f001b5ae669de4e384fcbf5f039259732868ac63",
+            "57cfaea2f3f94f90e5bf61d24b1d0801c7d4432d82a4fe9820415592d17b3d1a",
         ],
         choices: &[],
-        face: MS_GOTHIC,
+        faces: [&[], &[SYSTEM, MS_GOTHIC]],
     };
     verify_frames(&find_game(&root, "bn.ypf"), &expected);
 }
