@@ -321,16 +321,11 @@ fn blend_247_pixel(
     };
     let weight = weight.min(limit);
 
-    // Multiply reads a separate inverse alpha byte per color. The other
-    // masked rows read the blue byte for all three colors.
-    for (i, (target, source)) in dst.0[..3].iter_mut().zip(src).enumerate() {
-        let (alpha, coverage) = if let Some(alpha) = alpha {
-            let channel = if blend == Blend::Multiply { i } else { 2 };
-            let alpha = i32::from(alpha[channel]);
-            (alpha, (weight * (alpha + 1)) >> 8)
-        } else {
-            (256, weight)
-        };
+    let (alpha, coverage) = alpha.map_or((256, weight), |alpha| {
+        let alpha = i32::from(alpha[2]);
+        (alpha, (weight * (alpha + 1)) >> 8)
+    });
+    for (target, source) in dst.0[..3].iter_mut().zip(src) {
         let fade = |delta: i32| {
             let delta = (delta * opacity) >> 8;
             (delta * coverage) >> 8
@@ -1401,13 +1396,13 @@ mod tests {
     }
 
     #[test]
-    fn a_247_mask_uses_per_channel_mid_only_for_multiply() {
+    fn a_247_tid_mask_takes_source_alpha_from_the_blue_mid_byte() {
         let check = four_leaf_table_fixture();
         for (blend, expected) in [
             (Blend::Normal, [[73, 124, 172], [87, 115, 168]]),
             (Blend::Add, [[78, 150, 193], [97, 154, 200]]),
             (Blend::Subtract, [[63, 115, 144], [74, 102, 128]]),
-            (Blend::Multiply, [[37, 138, 164], [35, 135, 156]]),
+            (Blend::Multiply, [[40, 121, 164], [39, 110, 156]]),
             (Blend::Screen, [[73, 146, 186], [89, 148, 190]]),
             (Blend::Lighten, [[71, 143, 179], [86, 143, 179]]),
         ] {
