@@ -709,7 +709,7 @@ impl Graphics {
                     used.extend(FIXED_RESIZE);
                     resize_axes(cmd, w, h)
                 } else {
-                    integer_resize_axes(cmd, w, h)
+                    integer_resize_axes(cmd, w, h, self.version == 247)
                 };
                 if [axes.x[2], axes.y[2]]
                     .into_iter()
@@ -734,7 +734,7 @@ impl Graphics {
                 if self.version >= 481 {
                     used.extend(FIXED_RESIZE);
                 } else {
-                    axes = integer_resize_axes(cmd, w, h);
+                    axes = integer_resize_axes(cmd, w, h, self.version == 247);
                 }
                 if [axes.x[2], axes.y[2]]
                     .into_iter()
@@ -1168,7 +1168,7 @@ fn layer_position(layer: &mut Layer, cmd: &VisualCommand<'_>, version: u32) -> i
 }
 
 fn resize_axes(cmd: &VisualCommand<'_>, width: i64, height: i64) -> ResizeAxes {
-    let mut axes = integer_resize_axes(cmd, width, height);
+    let mut axes = integer_resize_axes(cmd, width, height, false);
     for (length, field) in axes.x.iter_mut().chain(axes.y.iter_mut()).zip(FIXED_RESIZE) {
         if let Some(value) = int(cmd, field) {
             *length = value as i32;
@@ -1177,10 +1177,21 @@ fn resize_axes(cmd: &VisualCommand<'_>, width: i64, height: i64) -> ResizeAxes {
     axes
 }
 
-fn integer_resize_axes(cmd: &VisualCommand<'_>, width: i64, height: i64) -> ResizeAxes {
+/// 247 moves each endpoint into the bitmap (Four-leaf `0x417e13–0x417ec0`).
+/// 290 and later leave the SIZE family alone (Eroge `0x41c1d5–0x41c24a`).
+fn integer_resize_axes(
+    cmd: &VisualCommand<'_>,
+    width: i64,
+    height: i64,
+    inside: bool,
+) -> ResizeAxes {
     let axis = |names: [&[u8]; 3], defaults: [i64; 3]| {
         std::array::from_fn(|i| {
-            (int(cmd, names[i]).unwrap_or(defaults[i]) as i32).wrapping_mul(100)
+            let mut value = int(cmd, names[i]).unwrap_or(defaults[i]) as i32;
+            if inside && i < 2 {
+                value = value.min(defaults[1] as i32).max(0);
+            }
+            value.wrapping_mul(100)
         })
     };
     ResizeAxes {
@@ -1375,6 +1386,44 @@ mod tests {
         // 200 * 64 / 400 = 32, sharpened to 8. The first row has Y weight 0.
         assert_eq!(image.get_pixel(0, 0).0, [15, 70, 194, 96]);
         assert!(bench.stubs().is_empty());
+    }
+
+    #[test]
+    fn a_247_resize_moves_each_endpoint_into_the_bitmap() {
+        let resize = |version, op, x2, y2| {
+            let mut bench = Bench::new(version);
+            let source = Pixels::from_fn(5, 3, |x, y| {
+                yuris_host::Pixel([10 + x as u8, 20 + y as u8, 30, 255])
+            });
+            bench.layer("src").bitmap = Some(source.into());
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "src")],
+                    &[
+                        (op, 1),
+                        ("SX", 5),
+                        ("SY", 3),
+                        ("X", -2),
+                        ("Y", -1),
+                        ("X2", x2),
+                        ("Y2", y2),
+                    ],
+                )
+                .unwrap();
+            let bitmap = bench.layer("src").bitmap.as_mut().unwrap();
+            bitmap.pixels_mut().unwrap().clone().into_raw()
+        };
+        // Four-leaf's camera asks for X2=800 and Y2=600 of an 800x600 layer.
+        for (x2, y2) in [(5, 3), (9, 7)] {
+            for op in ["SIZE", "SIZE2", "SIZE3"] {
+                assert_eq!(resize(247, op, x2, y2), resize(247, op, 4, 2), "{op}");
+            }
+        }
+        let whole = resize(247, "SIZE", 5, 3);
+        assert_eq!(whole[..4], [10, 20, 30, 255]);
+        assert_eq!(whole[whole.len() - 4..], [14, 22, 30, 255]);
+        assert_ne!(resize(290, "SIZE", 5, 3), whole);
     }
 
     #[test]
