@@ -16,7 +16,7 @@ pub use bitmap::{
     resize, save_png, surface,
 };
 pub use blur::Blur5;
-pub use composite::{Blend, Rect, blit};
+pub use composite::{Blend, Rect, SoftwareBlend, blit, blit_native, merge_native};
 pub use effects::PixelEffect;
 pub use fixed_resize::{ResizeAxes, ResizePass};
 pub use font::{FontCharset, FontEntry, Fonts, GlyphPaint, TextStyle, TextVersion};

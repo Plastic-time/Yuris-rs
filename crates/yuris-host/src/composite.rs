@@ -1,5 +1,9 @@
 use crate::{Pixel, Pixels};
 
+mod software;
+pub use software::{SoftwareBlend, blit_native, merge_native};
+pub(super) use software::{blit_four_leaf_mid, blit_native_solid};
+
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Blend {
     #[default]
@@ -272,6 +276,30 @@ mod tests {
             let blend = Blend::from_mode(mode).unwrap();
             paint(&mut dst, Pixel([91, 91, 91, 137]), 223, blend);
             assert_eq!(dst, Pixel([expected, expected, expected, 255]), "{mode}");
+        }
+    }
+
+    #[test]
+    fn versionless_rows_keep_rgba_coverage_and_clamp_opacity() {
+        let mut target = Pixel([201, 46, 149, 109]);
+        paint(&mut target, Pixel([41, 209, 57, 91]), 211, Blend::Multiply);
+        assert_eq!(target, Pixel([120, 90, 99, 152]));
+
+        let mut target = Pixel([201, 46, 149, 255]);
+        paint(&mut target, Pixel([41, 209, 57, 255]), 511, Blend::Multiply);
+        assert_eq!(target, Pixel([32, 37, 33, 255]));
+    }
+
+    #[test]
+    fn versionless_add_and_screen_keep_their_rgba_rows_for_opaque_targets() {
+        let source = Pixel([41, 209, 57, 91]);
+        for (mode, expected) in [
+            (Blend::Add, [213, 107, 166, 255]),
+            (Blend::Screen, [204, 97, 156, 255]),
+        ] {
+            let mut target = Pixel([201, 46, 149, 255]);
+            paint(&mut target, source, 211, mode);
+            assert_eq!(target, Pixel(expected));
         }
     }
 

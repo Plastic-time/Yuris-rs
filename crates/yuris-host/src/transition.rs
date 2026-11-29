@@ -160,12 +160,15 @@ pub(crate) fn draw_transition(
     layer: &Layer,
     source: &Bitmap,
     mask: &Bitmap,
-    byte_masks: bool,
+    (byte_masks, dib_mask): (bool, Option<&Bitmap>),
     out: &mut Pixels,
     origin: (i64, i64),
     clip: Rect,
 ) -> io::Result<()> {
     same_size(source, mask, "CG TID")?;
+    if let Some(alpha) = dib_mask {
+        same_size(source, alpha, "CG MID")?;
+    }
     let (width, height) = source.size();
     let bounds = Rect::new(origin.0, origin.1, width, height).intersect(clip);
     let weights = table(
@@ -173,7 +176,7 @@ pub(crate) fn draw_transition(
         layer.transition.precision.into(),
     )
     .map(|weight| (weight * i32::from(layer.opacity)) >> 8);
-    let transparent = source.has_alpha();
+    let transparent = (!byte_masks || layer.dib_mask.enabled) && source.has_alpha();
     for y in bounds.top..bounds.bottom {
         for x in bounds.left..bounds.right {
             let point = (x - origin.0, y - origin.1);
@@ -181,13 +184,17 @@ pub(crate) fn draw_transition(
             let level = mask.pixel(point).unwrap();
             let dst = out.get_pixel_mut(x as u32, y as u32);
             // The 247 row functions write RGB into a 24-bit destination.
-            if byte_masks && dst[3] == 255 {
-                if !transparent && layer.blend == Blend::Normal {
+            if byte_masks {
+                let alpha = dib_mask
+                    .and_then(|mask| mask.pixel(point))
+                    .map(|pixel| [255 - pixel[0], 255 - pixel[1], 255 - pixel[2]])
+                    .or(transparent.then_some([src[3]; 3]));
+                if alpha.is_none() && layer.blend == Blend::Normal {
                     let offset = 3 * (x - bounds.left);
                     let row = 3 * (bounds.right - bounds.left);
                     blend_bytes(layer, &mut dst.0, src, level, offset, row - row % 4);
                 } else {
-                    blend_247_pixel(layer, dst, src, level[2], transparent);
+                    blend_247_pixel(layer, dst, src, level[2], alpha);
                 }
                 continue;
             }
@@ -214,7 +221,7 @@ fn blend_247_pixel(
     dst: &mut Pixel<u8>,
     src: [u8; 4],
     mask_blue: u8,
-    transparent: bool,
+    alpha: Option<[u8; 3]>,
 ) {
     let opacity = i32::from(layer.opacity);
     let t = i32::from(layer.transition.progress);
@@ -234,23 +241,22 @@ fn blend_247_pixel(
 
     // The alpha plane stores inverse alpha. The additive, subtractive and
     // lighten rows use 255 minus that byte. Normal, multiply and screen use 256.
-    let (alpha, coverage) = if transparent {
-        let alpha = i32::from(src[3]);
-        (alpha, (weight * (alpha + 1)) >> 8)
-    } else {
-        (256, weight)
-    };
-    let fade = |delta: i32| {
-        let delta = (delta * opacity) >> 8;
-        (delta * coverage) >> 8
-    };
-    let add_delta = |delta: i32| {
-        let delta = (delta * alpha) >> 8;
-        let delta = (delta * weight) >> 8;
-        (delta * opacity) >> 8
-    };
-
-    for (target, source) in dst.0[..3].iter_mut().zip(src) {
+    for (i, (target, source)) in dst.0[..3].iter_mut().zip(src).enumerate() {
+        let (alpha, coverage) = if let Some(alpha) = alpha {
+            let alpha = i32::from(alpha[i]);
+            (alpha, (weight * (alpha + 1)) >> 8)
+        } else {
+            (256, weight)
+        };
+        let fade = |delta: i32| {
+            let delta = (delta * opacity) >> 8;
+            (delta * coverage) >> 8
+        };
+        let add_delta = |delta: i32| {
+            let delta = (delta * alpha) >> 8;
+            let delta = (delta * weight) >> 8;
+            (delta * opacity) >> 8
+        };
         let d = i32::from(*target);
         let s = i32::from(source);
         *target = match layer.blend {
@@ -1040,13 +1046,13 @@ mod tests {
         let (even, odd) = ([125, 124, 125, 255], [124, 125, 124, 255]);
         assert_eq!(row(&scene, 4, black), [even, odd, even, odd]);
 
-        // The RGBA path still handles a translucent destination.
+        // A 247 row still writes the same BGR bytes when the host keeps
+        // a separate alpha value on the destination.
         let uneven = [200, 100, 248, 255];
-        let mut scene = masked(4, [90, 80, 70, 255], uneven, 256, (10, 128));
+        let scene = masked(4, [90, 80, 70, 255], uneven, 256, (10, 128));
         let clear = [40, 50, 60, 254];
-        let rgba = row(&scene, 4, clear);
-        scene.byte_masks = false;
-        assert_eq!(rgba, row(&scene, 4, clear));
+        let (even, odd) = ([40, 50, 66, 254], [40, 50, 65, 254]);
+        assert_eq!(row(&scene, 4, clear), [even, odd, even, odd]);
 
         // The scalar bytes skip a weight of 1, and treat 256 and above as full.
         let scene = masked(1, white, [0; 4], 256, (1, 0));
@@ -1146,7 +1152,7 @@ mod tests {
         layer.opacity = opacity;
         layer.transition.progress = progress;
         layer.transition.precision = precision;
-        draw_transition(layer, source, &mask, true, &mut out, (0, 0), bitmap).unwrap();
+        draw_transition(layer, source, &mask, (true, None), &mut out, (0, 0), bitmap).unwrap();
         out.get_pixel(0, 0).0
     }
 

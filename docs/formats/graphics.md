@@ -205,8 +205,33 @@ mask or one without a bitmap leaves the target alone. A size mismatch
 is an error. Erewhon compares dimensions at `0x42a077` and writes the
 alpha at `0x42a0ac`. Neko-nin uses `0x42017d–0x4201dc`. Eroge checks sizes
 at `0x414537–0x414555` and writes the blue byte at `0x41457c`. euphoria
-checks at `0x41d64f–0x41d669` and writes at `0x41d690`. **Open.** Four-leaf
-keeps a separate mask binding. Its `MID` drawing path still needs verification.
+checks at `0x41d64f–0x41d669` and writes at `0x41d690`.
+
+**Observed (247).** Four-leaf stores `MID/MNO` by name at
+`0x412c35–0x412c88`. At draw time `ME=1` enables the binding. The
+reader at `0x4046aa–0x404729` looks up the hidden or visible mask and
+reads its BGR bytes as three inverse-alpha values. If the name is
+unresolved it reads the source's own inverse-alpha plane. `ME=0` disables
+both paths. The row at `0x4049c1–0x4049ff` uses the same clipped coordinates
+as the sprite. A size mismatch reaches `0x404a57`. With TID active, the
+inverse channels feed the masked row at `0x4048f5`.
+
+**Observed and derived (software rows).** The normal, add and screen rows
+depend on source alpha allocation, layer opacity and the packed-loop
+boundary. In 481 and all three checked 555 programs, Normal with unmarked
+input and A=128 uses the pair averaging path at `0x401538`. Their marked
+Add scalar rows at `0x401340` and `0x4011e4` cap source alpha plus one
+at 255. The 290 and 500 Add workers and the 500 Normal and Screen
+rounding branches use different row kernels. Advanced table rows agree
+across Eroge, Erewhon, euphoria, Neko-nin, Drapri and Sacrifice after
+normalizing relocated addresses.
+
+**Observed and derived (bitmap merge).** 481 and 555 `MERGE/MERGE2`
+choose separate RGBA kernels. MERGE2 multiplies the stored destination
+alpha inside the overlap by its layer opacity and keeps the layer opacity.
+The source and destination pixels use their stored fourth bytes. Four-leaf
+uses BGR MODE rows on an unmarked destination and its inverse-alpha merge
+row on a marked one. The 247 command table has MERGE only.
 
 **Observed and derived (290, 481, 500 and 555).** Scripts advance regular
 fades with `CG A` and masked fades with `CG T`, often in a task that

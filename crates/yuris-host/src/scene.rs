@@ -3,10 +3,11 @@ use std::io;
 use std::sync::Arc;
 
 use crate::bitmap::extent;
-use crate::composite::{blit_pixels, paint_row};
+use crate::composite::{blit_four_leaf_mid, blit_native_solid, blit_pixels, paint_row};
 use crate::transition::{Transition, draw_texture, draw_transition};
 use crate::{
-    Blend, Pixel, Pixels, Rect, Texture, TextureDraw, TextureTransform, blit, crop, resize, surface,
+    Blend, Pixel, Pixels, Rect, SoftwareBlend, Texture, TextureDraw, TextureTransform, blit,
+    blit_native, crop, resize, surface,
 };
 
 #[derive(Clone)]
@@ -233,6 +234,24 @@ impl From<Pixels> for Bitmap {
     }
 }
 
+/// Four-leaf's display-time inverse RGB mask.
+#[derive(Clone)]
+pub struct DibMask {
+    pub id: Option<(String, i64)>,
+    pub enabled: bool,
+    pub offset: (i32, i32),
+}
+
+impl Default for DibMask {
+    fn default() -> Self {
+        Self {
+            id: None,
+            enabled: true,
+            offset: (0, 0),
+        }
+    }
+}
+
 #[derive(Clone)]
 pub struct Layer {
     pub bitmap: Option<Bitmap>,
@@ -240,6 +259,7 @@ pub struct Layer {
     pub clip: (Option<i64>, Option<i64>),
     pub opacity: u16,
     pub transition: Transition,
+    pub dib_mask: DibMask,
     pub texture: Option<Texture>,
     pub transform: TextureTransform,
     pub texture_saturation: u16,
@@ -263,6 +283,7 @@ impl Default for Layer {
             clip: (None, None),
             opacity: 256,
             transition: Transition::default(),
+            dib_mask: DibMask::default(),
             texture: None,
             transform: TextureTransform::default(),
             texture_saturation: 128,
@@ -443,6 +464,10 @@ impl Scene {
             std::mem::swap(&mut a.blend, &mut b.blend);
             std::mem::swap(&mut a.transition.progress, &mut b.transition.progress);
             std::mem::swap(&mut a.transition.precision, &mut b.transition.precision);
+            if version == 247 {
+                std::mem::swap(&mut a.dib_mask.enabled, &mut b.dib_mask.enabled);
+                std::mem::swap(&mut a.dib_mask.offset, &mut b.dib_mask.offset);
+            }
             if version == 247 && a.z != b.z {
                 a.inserted_z = Some(a.z);
                 b.inserted_z = Some(b.z);
@@ -598,7 +623,14 @@ impl Scene {
             canvas,
             only_textures,
         }
-        .draw(group, &mut out, (0, 0), clip, 128 * 1024 * 1024)?;
+        .draw(
+            group,
+            &mut out,
+            (0, 0),
+            clip,
+            128 * 1024 * 1024,
+            clear[3] == 255,
+        )?;
         Ok(out)
     }
 }
@@ -621,7 +653,7 @@ fn draw_layer(
     out: &mut Pixels,
     origin: (i64, i64),
     bounds: Rect,
-    readback: bool,
+    (readback, native_rows): (bool, bool),
 ) -> io::Result<()> {
     let transition = &layer.transition;
     let bitmap_for = |key: &Option<(String, i64)>| {
@@ -635,6 +667,9 @@ fn draw_layer(
         other.bitmap.as_ref()
     };
     let mask = bitmap_for(&transition.mask);
+    let dib_mask = (scene.version == 247 && layer.dib_mask.enabled)
+        .then(|| scene.bitmap_at(&layer.dib_mask.id))
+        .flatten();
     let bitmap = layer.texture.as_ref().map_or(bitmap, Texture::bitmap);
     if transition.texture.enabled {
         if let Some(mask) = mask.filter(|_| transition.precision > 0) {
@@ -662,7 +697,15 @@ fn draw_layer(
             );
         }
     } else if let Some(mask) = mask.filter(|_| transition.progress < 256) {
-        return draw_transition(layer, bitmap, mask, scene.byte_masks, out, origin, bounds);
+        return draw_transition(
+            layer,
+            bitmap,
+            mask,
+            (scene.byte_masks, dib_mask),
+            out,
+            origin,
+            bounds,
+        );
     }
     if layer.texture.is_some() {
         let parent = (
@@ -674,6 +717,29 @@ fn draw_layer(
             draw.readback(out, bitmap);
         } else {
             draw.draw(out, bitmap);
+        }
+    } else if native_rows && scene.version != 0 {
+        let row = SoftwareBlend {
+            version: scene.version,
+            opacity: layer.opacity,
+            blend: layer.blend,
+            source_alpha: (!scene.byte_masks || layer.dib_mask.enabled) && bitmap.has_alpha(),
+            target_alpha: false,
+        };
+        if let Some(mask) = dib_mask {
+            if !blit_four_leaf_mid(out, bitmap, mask, origin, bounds, row) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "CG MID sizes differ",
+                ));
+            }
+        } else {
+            match bitmap {
+                Bitmap::Image { pixels, .. } => blit_native(out, pixels, origin, bounds, row),
+                Bitmap::Solid { size, color } => {
+                    blit_native_solid(out, *color, *size, origin, bounds, row)
+                }
+            }
         }
     } else {
         bitmap.draw(out, origin, bounds, layer.opacity, layer.blend);
@@ -698,6 +764,7 @@ impl GroupDraw<'_> {
         offset: (i64, i64),
         clip: Rect,
         scratch_bytes: i64,
+        native_rows: bool,
     ) -> io::Result<()> {
         if let Some(members) = self.groups.get(group) {
             for &(id, member) in members {
@@ -735,7 +802,7 @@ impl GroupDraw<'_> {
                             out,
                             origin,
                             bounds,
-                            self.only_textures,
+                            (self.only_textures, native_rows),
                         )?;
                     }
                     continue;
@@ -781,7 +848,14 @@ impl GroupDraw<'_> {
                 {
                     bitmap.draw(&mut combined, relative, local, 256, Blend::Normal);
                 }
-                self.draw(id, &mut combined, relative, local, scratch_bytes - bytes)?;
+                self.draw(
+                    id,
+                    &mut combined,
+                    relative,
+                    local,
+                    scratch_bytes - bytes,
+                    false,
+                )?;
                 if !varying_mask && !varying_texture {
                     blit(
                         out,
@@ -799,7 +873,7 @@ impl GroupDraw<'_> {
                         out,
                         (area.left, area.top),
                         bounds,
-                        self.only_textures,
+                        (self.only_textures, native_rows),
                     )?;
                 }
             }

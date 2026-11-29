@@ -5,7 +5,7 @@ use encoding_rs::SHIFT_JIS;
 use yuris_core::vm::{Site, VisualCommand};
 use yuris_host::{
     Bitmap, BitmapFade, Blend, Blur5, Layer, PixelEffect, Pixels, Rect, ResizeAxes, ResizeFilter,
-    ResizePass, Scene, Stacking, Texture, dimensions,
+    ResizePass, Scene, Stacking, Texture, dimensions, merge_native,
 };
 
 use super::Assets;
@@ -158,7 +158,9 @@ impl Graphics {
                 ];
                 let version = self.version;
                 self.report_unused(site, cmd, |name| {
-                    common.contains(&name) || (version >= 481 && modern.contains(&name))
+                    common.contains(&name)
+                        || (version >= 481 && modern.contains(&name))
+                        || (version == 247 && matches!(name, b"MNO" | b"ME" | b"MX" | b"MY"))
                 });
                 return Ok(());
             }
@@ -243,7 +245,8 @@ impl Graphics {
         }
         let bitmap = match assets.image(asset) {
             Ok(mut bitmap) => {
-                if fills_transparent_rgb && bitmap.has_alpha() {
+                let alpha = bitmap.has_alpha();
+                if fills_transparent_rgb && alpha {
                     for pixel in bitmap
                         .pixels_mut()?
                         .pixels_mut()
@@ -252,6 +255,7 @@ impl Graphics {
                         pixel.0 = [128, 128, 128, 0];
                     }
                 }
+                bitmap.set_alpha(alpha);
                 bitmap
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound && fills_transparent_rgb => {
@@ -307,20 +311,34 @@ impl Graphics {
             None
         };
         let bitmap = file.map(|name| self.find_image(name, assets)).transpose()?;
-        let mask = if let Some(raw_id) = raw(cmd, b"MID").filter(|id| !id.is_empty()) {
-            if !matches!(self.version, 290 | 481 | 500 | 555) {
-                self.stub(site, "CG MID");
-                None
-            } else {
-                let name = id(raw_id)?;
-                let (key, alias) = self.layer_key(&name, None);
-                self.scene
-                    .get(key, alias.unwrap_or_default())
-                    .and_then(|layer| layer.bitmap.clone())
-            }
+        let mask_id = raw(cmd, b"MID").map(id).transpose()?;
+        let mask = if self.version != 247 {
+            mask_id
+                .as_deref()
+                .filter(|name| !name.is_empty())
+                .and_then(|name| {
+                    let (key, alias) = self.layer_key(name, None);
+                    self.scene
+                        .get(key, alias.unwrap_or_default())
+                        .and_then(|layer| layer.bitmap.clone())
+                })
         } else {
             None
         };
+        let legacy_mask =
+            if self.version == 247 && (mask_id.is_some() || cmd.operand(b"MNO").is_some()) {
+                Some(
+                    mask_id
+                        .as_deref()
+                        .filter(|name| !name.is_empty())
+                        .map(|name| {
+                            let (key, slot) = self.layer_key(name, int(cmd, b"MNO"));
+                            (key.to_owned(), slot.unwrap_or_default())
+                        }),
+                )
+            } else {
+                None
+            };
         let transition_id = raw(cmd, b"TID").map(id).transpose()?.map(|name| {
             let (key, slot) =
                 self.layer_key(&name, int(cmd, b"TIDNO").or_else(|| int(cmd, b"TNO")));
@@ -365,6 +383,18 @@ impl Graphics {
             }
             if let Some(key) = transition_id {
                 layer.transition.mask = key;
+            }
+            if self.version == 247 {
+                if let Some(binding) = legacy_mask {
+                    layer.dib_mask.id = binding;
+                }
+                if let Some(enabled) = int(cmd, b"ME") {
+                    layer.dib_mask.enabled = enabled as i8 == 1;
+                }
+                layer.dib_mask.offset.0 =
+                    update(cmd, b"MX", i64::from(layer.dib_mask.offset.0))? as i32;
+                layer.dib_mask.offset.1 =
+                    update(cmd, b"MY", i64::from(layer.dib_mask.offset.1))? as i32;
             }
             layer.transition.progress =
                 update(cmd, b"T", i64::from(layer.transition.progress))?.clamp(0, 256) as u16;
@@ -598,7 +628,7 @@ impl Graphics {
                     b"BLUR6" => matches!(self.version, 481 | 555) && present,
                     b"SIZE4" | b"SIZE5" => self.version != 247 && present,
                     b"ROTATION2" => self.version == 555 && present,
-                    b"RECTPAINT2" | b"RECTPAINT3" => self.version != 247 && present,
+                    b"RECTPAINT2" | b"RECTPAINT3" | b"MERGE2" => self.version != 247 && present,
                     b"TEXCOPY" => self.version >= 481 && present,
                     b"TEXSSCOPY" => matches!(self.version, 481 | 555) && present,
                     _ => present,
@@ -931,28 +961,17 @@ impl Graphics {
             }
             b"MERGE" | b"MERGE2" => {
                 used.extend([b"X".as_slice(), b"Y"]);
-                if let Some(base) = result.bitmap.take() {
-                    let (bw, bh) = base.size();
-                    let mut out = yuris_host::surface(bw, bh, [0; 4])?;
-                    let clip = Rect::image(&out);
-                    base.draw(
-                        &mut out,
-                        (0, 0),
-                        clip,
-                        if op == b"MERGE2" { result.opacity } else { 256 },
-                        Blend::Normal,
-                    );
-                    bitmap.draw(
-                        &mut out,
+                if let Some(mut base) = result.bitmap.take() {
+                    merge_native(
+                        &mut base,
+                        &bitmap,
                         (i64::from(param(b"X") as i32), i64::from(param(b"Y") as i32)),
-                        clip,
                         source.opacity,
+                        (op == b"MERGE2").then_some(result.opacity),
+                        self.version,
                         source.blend,
-                    );
-                    bitmap = out.into();
-                    if op == b"MERGE2" {
-                        result.opacity = 256;
-                    }
+                    )?;
+                    bitmap = base;
                 }
             }
             b"BLUR5" => {
@@ -2279,14 +2298,14 @@ mod tests {
     }
 
     #[test]
-    fn a_mask_copy_is_left_to_the_versions_whose_rules_are_known() {
-        for (version, alpha, size, stubs) in [
-            (247, 255, 1, &["CG MID"][..]),
-            (290, 90, 1, &[]),
-            (500, 90, 1, &[]),
-            (481, 90, 1, &[]),
-            (555, 90, 1, &[]),
-            (247, 255, 2, &["CG MID"]),
+    fn mid_binds_a_live_mask_in_247_and_copies_alpha_in_later_versions() {
+        for (version, alpha, size) in [
+            (247, 255, 1),
+            (290, 90, 1),
+            (500, 90, 1),
+            (481, 90, 1),
+            (555, 90, 1),
+            (247, 255, 2),
         ] {
             let mut bench = Bench::new(version);
             bench.layer("mask").bitmap = Some(Bitmap::solid(size, 1, [10, 20, 90, 255]).unwrap());
@@ -2301,7 +2320,7 @@ mod tests {
                 .unwrap()
                 .clone();
             assert_eq!(frame.get_pixel(0, 0).0, [1, 2, 3, alpha], "{version}");
-            assert_eq!(bench.stubs(), stubs, "{version}");
+            assert!(bench.stubs().is_empty(), "{version}");
             // An empty name binds nothing in any version.
             let mut bench = Bench::new(version);
             bench.layer("a").bitmap = Some(Bitmap::solid(1, 1, [1, 2, 3, 255]).unwrap());
@@ -2569,6 +2588,97 @@ mod tests {
         bench.cg(&[("ID", "a")], &[("TEX", 1)]).unwrap();
         assert_eq!(bench.graphics.draw().unwrap().get_pixel(0, 0).0, old);
         assert!(bench.stubs().is_empty());
+    }
+
+    #[test]
+    fn four_leaf_mid_is_live_and_reads_three_inverse_channels() {
+        let mut bench = Bench::new(247);
+        bench.put("base", 0, [201, 43, 137, 255]);
+        bench.put("src", 0, [40, 142, 108, 0]);
+        bench.put("mask", 0, [255, 255, 255, 255]);
+        bench.put("mask", 3, [17, 121, 239, 0]);
+        for n in [0, 3] {
+            bench.cg(&[("ID", "mask")], &[("NO", n), ("E", 0)]).unwrap();
+        }
+        bench
+            .cg(
+                &[("ID", "src"), ("MID", "mask")],
+                &[("X", -1), ("Z", 1), ("A", 173), ("MNO", 3)],
+            )
+            .unwrap();
+        assert_eq!(
+            bench.graphics.draw().unwrap().get_pixel(0, 0).0,
+            [99, 78, 136, 255]
+        );
+        bench.put("mask", 3, [255, 255, 255, 255]);
+        assert_eq!(
+            bench.graphics.draw().unwrap().get_pixel(0, 0).0,
+            [201, 43, 137, 255]
+        );
+        let mut source = bench.layer("src").bitmap.take().unwrap();
+        for pixel in source.pixels_mut().unwrap().pixels_mut() {
+            pixel[3] = 89;
+        }
+        source.mark_alpha();
+        bench.layer("src").bitmap = Some(source);
+        bench.cg(&[("ID", "src")], &[("ME", 0)]).unwrap();
+        let pixel = bench.graphics.draw().unwrap().get_pixel(0, 0).0;
+        assert_ne!(pixel, [201, 43, 137, 255]);
+        assert!(bench.stubs().is_empty());
+    }
+
+    #[test]
+    fn display_draw_selects_the_native_marked_add_rows() {
+        for (version, expected) in [(481, [236, 136, 176, 255]), (500, [237, 136, 177, 255])] {
+            let mut bench = Bench::new(version);
+            bench.layer("base").bitmap = Some(Bitmap::solid(1, 1, [200, 75, 17, 255]).unwrap());
+            bench.layer("src").bitmap = Some(Bitmap::with_native_alpha(
+                yuris_host::surface(1, 1, [173, 91, 237, 255]).unwrap(),
+                true,
+            ));
+            bench
+                .cg(&[("ID", "src")], &[("Z", 1), ("A", 173), ("MODE", 1)])
+                .unwrap();
+            assert_eq!(
+                bench.graphics.draw().unwrap().get_pixel(0, 0).0,
+                expected,
+                "{version}"
+            );
+        }
+    }
+
+    #[test]
+    fn a_modern_merge2_keeps_layer_opacity_and_uses_native_destination_alpha() {
+        for (version, expected) in [(481, [104, 95, 190, 147]), (500, [104, 94, 189, 148])] {
+            let mut bench = Bench::new(version);
+            let dst = [33, 123, 245, 181];
+            bench.layer("dst").bitmap = Some(Bitmap::with_native_alpha(
+                yuris_host::surface(3, 1, dst).unwrap(),
+                false,
+            ));
+            bench.layer("src").bitmap = Some(Bitmap::with_native_alpha(
+                yuris_host::surface(1, 1, [199, 57, 117, 95]).unwrap(),
+                false,
+            ));
+            bench.cg(&[("ID", "dst")], &[("A", 159)]).unwrap();
+            bench
+                .cg(&[("ID", "src")], &[("A", 173), ("MODE", 6)])
+                .unwrap();
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "src"), ("ID2", "dst")],
+                    &[("MERGE2", 1), ("X", (1_i64 << 32) + 1)],
+                )
+                .unwrap();
+            let layer = bench.layer("dst");
+            assert_eq!(layer.opacity, 159);
+            let bitmap = layer.bitmap.as_ref().unwrap();
+            assert!(bitmap.has_alpha());
+            assert_eq!(texel(bitmap, 0, 0), dst);
+            assert_eq!(texel(bitmap, 1, 0), expected);
+            assert_eq!(texel(bitmap, 2, 0), dst);
+        }
     }
 
     #[test]
