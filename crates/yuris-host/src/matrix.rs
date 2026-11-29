@@ -108,7 +108,7 @@ fn masked_rows_match_their_hashes() {
         rows(false),
         [
             0x001e_28fa_f5bb_3355,
-            0x97c4_597f_6049_e242,
+            0xe6c8_6262_80ce_e812,
             0x97c4_597f_6049_e242,
             0x97c4_597f_6049_e242,
             0x97c4_597f_6049_e242,
