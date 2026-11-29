@@ -7,6 +7,7 @@ mod effects;
 mod fixed_resize;
 mod font;
 mod scene;
+mod texture;
 mod transition;
 
 pub use bitmap::{
@@ -19,4 +20,5 @@ pub use effects::PixelEffect;
 pub use fixed_resize::{ResizeAxes, ResizePass};
 pub use font::{FontCharset, FontEntry, Fonts, GlyphPaint, TextStyle, TextVersion};
 pub use scene::{Bitmap, Layer, Scene, Stacking};
+pub use texture::{Texture, TextureDraw, TextureTransform};
 pub use transition::{BitmapFade, TextureFade, Transition};
