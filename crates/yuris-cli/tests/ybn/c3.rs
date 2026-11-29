@@ -1175,3 +1175,140 @@ fn a_restored_line_is_the_restored_position() {
         assert_eq!(vm.run_version(version, false).0, "18\n", "{version}");
     }
 }
+
+#[test]
+fn taskinfo_counts_nested_blocks_and_calls() {
+    for version in [500, 481, 555] {
+        let mut vm = Fixture::default();
+        let fields = ["IFNEST", "GOSUBNEST", "LOOPNEST"];
+        vm.print_task("SYSTEM", &fields);
+        vm.branch("IF", 100);
+        vm.branch("LOOP", 99);
+        vm.branch("IF", 98);
+        vm.emit("GOSUB", &[("#", string("call"))]);
+        vm.emit("END", &[]);
+        vm.label("call");
+        vm.branch("LOOP", 97);
+        vm.print_task("SYSTEM", &fields);
+        vm.task("o", Some("other"), false, &[]);
+        vm.emit("WAIT", &[]);
+        vm.emit("END", &[]);
+        vm.label("other");
+        vm.print_task("SYSTEM", &fields);
+        vm.print_task("o", &fields);
+        while vm.code.len() < 101 {
+            vm.emit("WAIT", &[]);
+        }
+        let expected = "0\n0\n0\n2\n1\n2\n2\n1\n2\n0\n0\n0\n";
+        let text = vm.run_version(version, false).0;
+        assert_eq!(text, expected, "{version}");
+    }
+}
+
+#[test]
+fn taskinfo_nesting_comes_after_textline_and_before_the_script_number() {
+    for version in [500, 481, 555] {
+        for (first, second, expected) in [
+            ("NEXTVOICE", "IFNEST", "8\n"),
+            ("IFNEST", "FILENO", "0\n"),
+            ("GOSUBNEST", "IFNEST", "0\n"),
+            ("LOOPNEST", "FILENO", "0\n"),
+        ] {
+            let mut vm = Fixture::default();
+            vm.return_code(7, 8);
+            let query = [(second, integer(1)), (first, integer(1)), ("LET", output())];
+            vm.emit("TASKINFO", &query);
+            vm.emit("_", &[("", output())]);
+            let text = vm.run_version(version, false).0;
+            assert_eq!(text, expected, "{version} {first}");
+        }
+    }
+}
+
+#[test]
+fn taskinfo_about_a_missing_task_empties_the_destination() {
+    for version in [247, 290, 500, 481, 555] {
+        for field in ["EXIST", "Z", "FILE", "LINE", "SCRIPTPOS", "IFNEST"] {
+            for text in [false, true] {
+                let mut vm = Fixture::default();
+                let target = reference(b'$', 1001);
+                vm.emit("STR", &[("SET", target.clone()), ("SET", string("old"))]);
+                vm.emit("LET", &[("SET", output()), ("SET", integer(19))]);
+                let target = if text { target } else { output() };
+                let query = [
+                    ("ID", string("missing")),
+                    (field, integer(1)),
+                    ("LET", target.clone()),
+                ];
+                vm.emit("TASKINFO", &query);
+                vm.emit("_", &[("", target)]);
+                let expected = if text { "" } else { "0\n" };
+                let result = vm.run_version(version, false).0;
+                assert_eq!(result, expected, "{version} {field} {text}");
+            }
+        }
+    }
+}
+
+#[test]
+fn queries_without_a_handler_leave_the_destination_unchanged() {
+    for version in [500, 481, 555] {
+        for field in ["GOLABEL", "GOSUBLABEL", "TEXTPOS"] {
+            let mut vm = Fixture::default();
+            vm.emit("LET", &[("SET", output()), ("SET", integer(19))]);
+            vm.print_task("SYSTEM", &[field]);
+            let text = vm.run_version(version, false).0;
+            assert_eq!(text, "19\n", "{version} {field}");
+        }
+    }
+}
+
+#[test]
+fn a_task_number_is_part_of_the_name_in_the_older_engines() {
+    for version in [247, 290] {
+        let mut vm = Fixture::default();
+        for (number, priority) in [(3, 7), (12, 8), (-4, 9)] {
+            let start = [
+                ("ID", string("o")),
+                ("NO", integer(number)),
+                ("#", string("other")),
+                ("E", integer(0)),
+                ("Z", integer(priority)),
+            ];
+            vm.emit("TASK", &start);
+        }
+        vm.emit("TASKEND", &[("ID", string("o")), ("NO", integer(12))]);
+        for number in [3, 12, -4] {
+            let query = [
+                ("ID", string("o")),
+                ("NO", integer(number)),
+                ("Z", integer(1)),
+                ("LET", output()),
+            ];
+            vm.emit("TASKINFO", &query);
+            vm.emit("_", &[("", output())]);
+        }
+        vm.print_task("o.3", &["Z"]);
+        vm.print_task("o", &["EXIST"]);
+        assert_eq!(vm.with_other(version), "7\n0\n9\n7\n0\n", "{version}");
+    }
+}
+
+#[test]
+fn ending_a_missing_or_the_system_task_is_an_error() {
+    for version in [247, 290, 500, 481, 555] {
+        for (id, error) in [
+            (Some("missing"), "task does not exist"),
+            (Some("system"), "TASKEND of the system task"),
+            (None, "TASKEND of the system task"),
+        ] {
+            let mut vm = Fixture::default();
+            vm.emit("_", &[("", string("x"))]);
+            let operands: Vec<_> = id.map(|id| ("ID", string(id))).into_iter().collect();
+            vm.emit("TASKEND", &operands);
+            let (output, _) = vm.execute_version(version, false);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains(error), "{version} {stderr}");
+        }
+    }
+}

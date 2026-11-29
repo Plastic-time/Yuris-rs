@@ -1085,21 +1085,19 @@ impl<'a> Program<'a> {
                         command,
                         args,
                     };
-                    let id = if args.is_empty() {
-                        state.current.name.clone()
-                    } else {
-                        input
-                            .value(self, &state, b"ID")
-                            .and_then(Value::string)
-                            .map_err(at)?
-                    };
+                    let id = self.task_id(&state, &input).map_err(at)?;
+                    if id.get().eq_ignore_ascii_case(b"SYSTEM") {
+                        return Err(at(Fault::Invalid("TASKEND of the system task")));
+                    }
                     if id.get().eq_ignore_ascii_case(state.current.name.get()) {
                         let Some(next) = state.switch(pc, None, host).map_err(at)? else {
                             return Ok(state.stop());
                         };
                         pc = next;
-                    } else {
+                    } else if state.scheduler.get(id.get()).is_some() {
                         state.scheduler.remove(id.get());
+                    } else {
+                        return Err(at(Fault::Invalid("task does not exist")));
                     }
                 }
                 b"TASKINFO" => {
@@ -1825,10 +1823,7 @@ impl<'a> Program<'a> {
         host: &mut impl Host,
     ) -> Result<Option<Pc>, Fault> {
         let version = input.script.header.version;
-        let id = match input.argument(b"ID") {
-            Some(_) => input.value(self, state, b"ID")?.string()?,
-            None => state.current.name.clone(),
-        };
+        let id = self.task_id(state, input)?;
         let destination = match input.argument(b"#") {
             Some(_) => {
                 let label = input.value(self, state, b"#")?.string()?;
@@ -1941,6 +1936,20 @@ impl<'a> Program<'a> {
         Ok(own.then_some(pc))
     }
 
+    /// The task a command names. 247 and 290 append NO to the ID.
+    fn task_id(&self, state: &State<'a>, input: &Operands<'a, '_>) -> Result<Bytes<'a>, Fault> {
+        let name = match input.argument(b"ID") {
+            Some(_) => input.value(self, state, b"ID")?.string()?,
+            None if input.argument(b"NO").is_some() => Bytes::Borrowed(b"".as_slice()),
+            None => state.current.name.clone(),
+        };
+        if input.argument(b"NO").is_none() {
+            return Ok(name);
+        }
+        let number = input.int(self, state, b"NO", 0)?;
+        name.join(&Bytes::owned(format!(".{number}").into_bytes())?)
+    }
+
     fn task_info(
         &self,
         state: &mut State<'a>,
@@ -1958,38 +1967,60 @@ impl<'a> Program<'a> {
             b"LINE0",
             b"TEXTLINE",
             b"NEXTVOICE",
+            b"IFNEST",
+            b"GOSUBNEST",
+            b"LOOPNEST",
             b"FILENO",
             b"FILENO0",
             b"SCRIPTPOS",
         ]
         .into_iter()
-        .find(|name| input.argument(name).is_some())
-        .ok_or(Fault::Unsupported("TASKINFO query"))?;
+        .find(|name| input.argument(name).is_some());
         // FILENO0 falls through to SCRIPTPOS in the 481/555 handler.
-        if field == b"FILENO0"
+        if field == Some(b"FILENO0")
             && input.argument(b"SCRIPTPOS").is_some()
             && input
                 .argument(b"LET")
                 .is_some_and(|arg| arg.value_type == 3)
         {
-            field = b"SCRIPTPOS";
+            field = Some(b"SCRIPTPOS");
         }
+        let id = self.task_id(state, input)?;
+        let own = id.get().eq_ignore_ascii_case(state.current.name.get());
+        let other = state.scheduler.get(id.get());
+        let task = if own {
+            Some(&state.current)
+        } else if let Some(other) = other {
+            Some(&other.task)
+        } else {
+            // Every query about a missing task empties the destination.
+            let text = input
+                .argument(b"LET")
+                .is_some_and(|arg| arg.value_type == 3);
+            let empty = if text {
+                Value::EMPTY
+            } else {
+                Value::Integer(0)
+            };
+            return input.let_value(self, state, empty);
+        };
+        let Some(field) = field else {
+            return Ok(());
+        };
         if matches!(field, b"FILE" | b"FILE0" | b"SCRIPTPOS")
             && input.argument(b"LET").is_none_or(|arg| arg.value_type != 3)
         {
             return Ok(());
         }
         let asks = |name: &[u8]| field == name;
-        let id = match input.argument(b"ID") {
-            Some(_) => input.value(self, state, b"ID")?.string()?,
-            None => state.current.name.clone(),
-        };
-        let own = id.get().eq_ignore_ascii_case(state.current.name.get());
-        let other = state.scheduler.get(id.get());
-        let task = if own {
-            Some(&state.current)
-        } else {
-            other.map(|t| &t.task)
+        let nest = || {
+            let (frame, callers) = match other {
+                Some(other) if !own => (&other.frame, &other.callers),
+                _ => (&state.frame, &state.callers),
+            };
+            let depths = callers.iter().chain([frame]).map(|f| f.blocks.depths());
+            let (conditions, loops) = depths.fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+            (conditions, callers.len(), loops)
         };
         // FILE0/FILENO0/LINE0 (481 and 555) read the caller of the outermost
         // GOSUB that has not returned, or the current position without one.
@@ -2029,6 +2060,12 @@ impl<'a> Program<'a> {
             Value::Integer(task.map_or(0, |t| i64::from(t.text_line as i32)))
         } else if asks(b"NEXTVOICE") {
             Value::Integer(task.map_or(0, |t| i64::from(t.next_voice as i32)))
+        } else if asks(b"IFNEST") {
+            Value::Integer(nest().0 as i64)
+        } else if asks(b"GOSUBNEST") {
+            Value::Integer(nest().1 as i64)
+        } else if asks(b"LOOPNEST") {
+            Value::Integer(nest().2 as i64)
         } else if asks(b"FILENO") || asks(b"FILENO0") {
             Value::Integer(pos.map_or(0, |p| i64::from(p.script)))
         } else if asks(b"LINE") || asks(b"LINE0") {

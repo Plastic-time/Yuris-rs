@@ -25,6 +25,11 @@ pub(super) struct Blocks {
 }
 
 impl Blocks {
+    /// The running IFs and LOOPs.
+    pub(super) fn depths(&self) -> (usize, usize) {
+        (self.conditions.len(), self.loops.len())
+    }
+
     pub(super) fn enter_if(&mut self, start: usize, end: usize) -> Result<(), Fault> {
         if start >= end {
             return Err(Fault::Invalid("IF target order"));
