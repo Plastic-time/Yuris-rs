@@ -115,8 +115,9 @@ REA records for Eroge `ev_0f58eb9988a17cbfac181e7638195811d807515cb15e090abab51a
 **Derived.** In 481 and 555, BLUR5 filters alpha horizontally and vertically and truncates after each pass. The observed 481 and Sacrifice paths use clipped box windows. Neko-nin and Drapri have weighted workers. Their clipped windows restart at the beginning of the weight table. X, Y, X2 and Y2 are 32-bit values that the engine moves into the source one by one before it forms the rectangle (Erewhon `0x42c2f1–0x42c56c`). The host recognizes the worker in the executable's code without loading the executable. The 555 recognition includes the glyph call following the first outline stamp, which distinguishes the game worker from the 481 installer bundled with Neko-nin.
 
 **Observed.** Cropped BLUR5 writes with the source X/Y and source row stride.
-The visible output is the prefix at the crop's dimensions; positions before
-the first write stay zero. This was checked separately in Erewhon
+The visible output is the prefix at the crop's dimensions. The worker does not
+clear it, so the engine leaves other positions as allocated. The host starts
+them at zero and drops writes past the prefix. This was checked separately in Erewhon
 (`0x433f80`), Maggot (`0x433d60`), Fraternite (`0x433f80`), Neko-nin
 (`0x4310c8`), Drapri (`0x4317e0`) and Sacrifice (`0x431a7c`). Erewhon's
 second pass forms `Y * source_stride + X * 4` at `0x4342d6–0x43437e`.
@@ -486,17 +487,19 @@ An unmarked source stays unmarked and opaque. The wrapper writes the crop's
 width and height to the bitmap at `0x4194ea–0x4194ed`.
 
 **Observed and derived.** Four-leaf MERGE into an unmarked DIB advances
-physical rows from the bottom upward (`0x41f94a–0x41f9d7`). A marked source
-at full layer opacity retains the packed products between those row calls.
-Changing only the logical row order changes later low-byte products by one.
-The host follows this order for MERGE and keeps the display path separate.
+physical rows from the bottom upward (`0x41f94a–0x41f9d7`). The display loop
+walks the same row table the same way (`0x404997–0x404a42`), and so does the
+290 display task (`0x4414f8`). A marked source at full layer opacity retains
+the packed products between those row calls. The 290 pixel pairs also align to
+the address of the physical row. The other engines draw from the top row.
 
 **Observed.** The 290 and both 500 AA glyph workers write pixel pairs for
 odd character widths. A second pixel past the right edge aliases the first
 pixel of the adjacent physical row, while remaining inside the allocation.
 This reaches the preceding logical row in 290's bottom-up DIB and the next
 logical row in 500's top-down BGRA buffer. euphoria advances each pair by
-eight bytes at `0x405d14` and `0x405f40`. The host preserves these in-buffer
+eight bytes at `0x405d14` and `0x405f40`. A rotated glyph that is not square
+reaches past the row in 481 and 555 as well. The host preserves these in-buffer
 writes and discards addresses beyond the backing image.
 
 **Observed.** Four-leaf's paired glyph writes instead cross a bottom-up
