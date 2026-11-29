@@ -34,7 +34,7 @@ impl Bitmap {
             ResizeFilter::Size5 if version == 500 => {
                 reconstruct(&bitmap, &mut pixels, axes, 2, 1, sinc_weights);
             }
-            ResizeFilter::Size5 => lanczos(&bitmap, &mut pixels, version >= 555)?,
+            ResizeFilter::Size5 => lanczos(&bitmap, &mut pixels, version >= 555),
         }
         Ok(Self::Image {
             pixels: Arc::new(pixels),
@@ -465,27 +465,24 @@ fn legacy_size4(bitmap: &NativeRows<'_>, output: &mut Pixels, axes: ResizeAxes, 
     }
 }
 
-fn lanczos(bitmap: &NativeRows<'_>, output: &mut Pixels, reflect: bool) -> io::Result<()> {
+fn lanczos(bitmap: &NativeRows<'_>, output: &mut Pixels, reflect: bool) {
     let (width, height) = bitmap.bitmap.size();
-    let out_width = i64::from(output.width());
-    let mut intermediate = surface(out_width, height, [0; 4])?;
-    for (x, weights) in lanczos_weights(width, out_width, reflect).enumerate() {
-        for y in 0..height {
-            let get = |src| bitmap.linear_pixel(y * width + src).unwrap_or_default();
-            intermediate.put_pixel(x as u32, y as u32, Pixel(weighted(&weights, get, reflect)));
+    let rows: Vec<_> = lanczos_weights(height, output.height().into(), reflect).collect();
+    let columns = lanczos_weights(width, output.width().into(), reflect);
+    // One output column at a time. The engine filters a whole bitmap of the
+    // new width and the old height first, which can pass the bitmap limit.
+    for (x, weights) in columns.enumerate() {
+        let column: Vec<_> = (0..height)
+            .map(|y| {
+                let get = |src| bitmap.linear_pixel(y * width + src).unwrap_or_default();
+                weighted(&weights, get, reflect)
+            })
+            .collect();
+        for (y, weights) in rows.iter().enumerate() {
+            let get = |src| column.get(src as usize).copied().unwrap_or_default();
+            output.put_pixel(x as u32, y as u32, Pixel(weighted(weights, get, reflect)));
         }
     }
-    for (y, weights) in lanczos_weights(height, i64::from(output.height()), reflect).enumerate() {
-        for x in 0..output.width() {
-            let get = |src| {
-                intermediate
-                    .get_pixel_checked(x, src as u32)
-                    .map_or([0; 4], |pixel| pixel.0)
-            };
-            output.put_pixel(x, y as u32, Pixel(weighted(&weights, get, reflect)));
-        }
-    }
-    Ok(())
 }
 
 fn lanczos_weights(
@@ -699,6 +696,25 @@ mod tests {
         let reduced = source.resampled(axes, ResizeFilter::Size4(4), 290).unwrap();
         // 144 * 255 wraps to -28816, which divides to -200. The store is one byte.
         assert_eq!(reduced.pixel((0, 0)), Some([56, 7, 10, 56]));
+    }
+
+    #[test]
+    #[cfg_attr(debug_assertions, ignore = "filters 17 million pixels")]
+    fn size5_does_not_need_a_tall_intermediate_bitmap() {
+        // 2100 columns of 8192 rows would pass the 64 MiB bitmap limit.
+        let source = Bitmap::solid(1400, 8192, [7, 77, 177, 255]).unwrap();
+        let axes = ResizeAxes {
+            x: [0, 139_900, 210_000],
+            y: [0, 819_100, 200],
+        };
+        for version in [481, 555] {
+            let resized = source
+                .resampled(axes, ResizeFilter::Size5, version)
+                .unwrap();
+            // Each pass divides by one more than the sum of its weights.
+            assert_eq!(resized.size(), (2100, 2));
+            assert_eq!(resized.pixel((1050, 0)).unwrap()[..3], [5, 75, 175]);
+        }
     }
 
     #[test]
