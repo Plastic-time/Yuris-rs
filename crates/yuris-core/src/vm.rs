@@ -236,8 +236,8 @@ pub trait Host {
         Ok(SoundAsset::Missing)
     }
 
-    /// Prepare the source for a new playback buffer. Header probing alone
-    /// cannot detect an error in a later compressed audio packet.
+    /// Whether the source can fill a new playback buffer. This runs for every
+    /// PLAY, so hosts need not read further than the start of the source.
     fn sound_prepare(&mut self, _name: &[u8]) -> io::Result<bool> {
         Ok(true)
     }

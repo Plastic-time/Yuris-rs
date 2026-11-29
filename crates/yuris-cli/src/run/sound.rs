@@ -8,6 +8,8 @@ use yuris_host::{AudioInfo, Pcm, decode_audio, probe_audio};
 use super::assets::{Assets, SoundData};
 
 const MAX_AUDIO_BYTES: usize = 512 * 1024 * 1024;
+const MAX_DECODED_ENTRIES: usize = 4;
+const MAX_DECODED_SAMPLES: usize = 64 * 1024 * 1024;
 const MAX_METADATA_ENTRIES: usize = 8192;
 const MAX_METADATA_BYTES: usize = 8 * 1024 * 1024;
 
@@ -19,7 +21,8 @@ pub(super) struct SoundHost {
     cfg40: u8,
     metadata: BTreeMap<Vec<u8>, SoundAsset>,
     metadata_bytes: usize,
-    decoded: Option<Decoded>,
+    /// Most recently used first.
+    decoded: Vec<Decoded>,
 }
 
 struct Decoded {
@@ -43,7 +46,7 @@ impl SoundHost {
             cfg40: byte(0x40),
             metadata: BTreeMap::new(),
             metadata_bytes: 0,
-            decoded: None,
+            decoded: Vec::new(),
         }
     }
 
@@ -52,7 +55,7 @@ impl SoundHost {
             self.version = version;
             self.metadata.clear();
             self.metadata_bytes = 0;
-            self.decoded = None;
+            self.decoded.clear();
         }
     }
 
@@ -171,12 +174,26 @@ impl SoundHost {
         self.metadata.insert(name, asset);
     }
 
+    /// Playing needs only the metadata. Like the original, which fills half a
+    /// ring at first, it does not notice a broken packet further on.
     pub(super) fn prepare(&mut self, assets: &mut Assets, name: &[u8]) -> io::Result<bool> {
+        match self.asset(assets, name)? {
+            SoundAsset::Loaded(_) => Ok(true),
+            SoundAsset::Invalid { .. } => Ok(false),
+            SoundAsset::Missing => Err(io::Error::new(
+                io::ErrorKind::NotFound,
+                "sound asset was not found",
+            )),
+        }
+    }
+
+    /// Scripts that show levels query several playing sounds in turn, so keep
+    /// a few of them decoded.
+    fn decode(&mut self, assets: &mut Assets, name: &[u8]) -> io::Result<Option<&Pcm>> {
         let name = canonical_name(name)?;
-        if let Some(decoded) = &self.decoded
-            && decoded.name == name
-        {
-            return Ok(decoded.pcm.is_some());
+        if let Some(index) = self.decoded.iter().position(|old| old.name == name) {
+            self.decoded[..=index].rotate_right(1);
+            return Ok(self.decoded[0].pcm.as_ref());
         }
         let data = assets.read_sound(&name, MAX_AUDIO_BYTES, self.version, self.pack_first())?;
         let file_type = self.file_type(&name, &data);
@@ -187,9 +204,16 @@ impl SoundHost {
         } else {
             None
         };
-        let ready = pcm.is_some();
-        self.decoded = Some(Decoded { name, pcm });
-        Ok(ready)
+        self.decoded.insert(0, Decoded { name, pcm });
+        self.decoded.truncate(MAX_DECODED_ENTRIES);
+        let mut samples = 0usize;
+        let kept = self.decoded.iter().take_while(|decoded| {
+            samples += decoded.pcm.as_ref().map_or(0, |pcm| pcm.samples.len());
+            samples <= MAX_DECODED_SAMPLES
+        });
+        let kept = kept.count().max(1);
+        self.decoded.truncate(kept);
+        Ok(self.decoded[0].pcm.as_ref())
     }
 
     pub(super) fn sample(
@@ -199,14 +223,7 @@ impl SoundHost {
         frame: u64,
         channel: u16,
     ) -> io::Result<Option<i16>> {
-        if !self.prepare(assets, name)? {
-            return Ok(None);
-        }
-        let Some(pcm) = self
-            .decoded
-            .as_ref()
-            .and_then(|decoded| decoded.pcm.as_ref())
-        else {
+        let Some(pcm) = self.decode(assets, name)? else {
             return Ok(None);
         };
         if channel >= pcm.channels {
@@ -528,7 +545,7 @@ mod tests {
     }
 
     #[test]
-    fn sound_prepare_decodes_once_and_reports_codec_failure_separately_from_access_errors() {
+    fn sound_prepare_reads_metadata_and_reports_codec_failure_separately_from_access_errors() {
         let dir = Scratch::new();
         dir.loose("tone.wav", &wave(1, 16, 1000, &19i16.to_le_bytes()));
         dir.loose("bad.wav", b"broken wave");
@@ -536,6 +553,8 @@ mod tests {
         let mut host = host(555, [1, 2, 0, 0], false);
         let file = loaded(host.asset(&mut assets, b"tone.wav").unwrap());
         assert!(host.prepare(&mut assets, &file.name).unwrap());
+        assert!(host.decoded.is_empty());
+        host.sample(&mut assets, &file.name, 0, 0).unwrap();
         fs::remove_file(dir.0.join("tone.wav")).unwrap();
         assert!(host.prepare(&mut assets, &file.name).unwrap());
         assert_eq!(
@@ -549,6 +568,61 @@ mod tests {
                 .kind(),
             io::ErrorKind::NotFound
         );
+    }
+
+    #[test]
+    fn sound_levels_keep_a_few_recent_sources_decoded() {
+        let dir = Scratch::new();
+        let mut assets = Assets::new(&dir.0).unwrap();
+        let mut host = host(555, [1, 2, 0, 0], false);
+        let mut name = b"0.wav".to_vec();
+        for index in 0..=MAX_DECODED_ENTRIES {
+            name[0] = b'0' + index as u8;
+            let path = String::from_utf8(name.clone()).unwrap();
+            dir.loose(&path, &wave(1, 16, 1000, &(index as i16).to_le_bytes()));
+        }
+        let mut sample = |index: usize| {
+            name[0] = b'0' + index as u8;
+            host.sample(&mut assets, &name, 0, 0)
+        };
+        for index in 0..MAX_DECODED_ENTRIES {
+            assert_eq!(sample(index).unwrap(), Some(index as i16));
+        }
+        // Using the oldest entry makes the second oldest the one to drop.
+        assert_eq!(sample(0).unwrap(), Some(0));
+        let last = MAX_DECODED_ENTRIES;
+        assert_eq!(sample(last).unwrap(), Some(last as i16));
+        for index in 0..=last {
+            fs::remove_file(dir.0.join(format!("{index}.wav"))).unwrap();
+        }
+        for index in [0, last] {
+            assert_eq!(sample(index).unwrap(), Some(index as i16));
+        }
+        assert!(sample(1).is_err());
+        host.script_version(481);
+        assert!(host.sample(&mut assets, b"0.wav", 0, 0).is_err());
+    }
+
+    #[test]
+    fn sound_decoded_sources_are_bounded_by_their_samples() {
+        let dir = Scratch::new();
+        dir.loose("new.wav", &wave(1, 16, 1000, &7i16.to_le_bytes()));
+        let mut assets = Assets::new(&dir.0).unwrap();
+        for (length, kept) in [(MAX_DECODED_SAMPLES - 1, 2), (MAX_DECODED_SAMPLES, 1)] {
+            let mut host = host(555, [1, 2, 0, 0], false);
+            host.decoded.push(Decoded {
+                name: b"old.wav".to_vec(),
+                pcm: Some(Pcm {
+                    sample_rate: 1000,
+                    channels: 1,
+                    bits_per_sample: 16,
+                    samples: vec![0; length],
+                    comments: Vec::new(),
+                }),
+            });
+            host.sample(&mut assets, b"new.wav", 0, 0).unwrap();
+            assert_eq!(host.decoded.len(), kept);
+        }
     }
 
     #[test]
