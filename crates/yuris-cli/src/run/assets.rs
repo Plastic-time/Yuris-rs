@@ -28,6 +28,10 @@ impl Assets {
         })
     }
 
+    pub(super) fn root(&self) -> &Path {
+        &self.root
+    }
+
     fn index(&mut self) -> io::Result<()> {
         if self.indexed {
             return Ok(());

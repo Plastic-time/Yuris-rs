@@ -8,6 +8,43 @@ const MAX_IMAGE_SIZE: u64 = 8 * 1024 * 1024;
 const MAX_IMAGES: usize = 32;
 
 pub(super) fn code(root: &Path) -> io::Result<Option<i64>> {
+    unique_in_engine(root, dispatch_literal)
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum BlurVariant {
+    ColouredBox,
+    BlackBox,
+    Weighted,
+}
+
+pub(super) fn blur(root: &Path) -> io::Result<Option<BlurVariant>> {
+    unique_in_engine(root, blur_variant)
+}
+
+fn blur_variant(code: &[u8]) -> Option<BlurVariant> {
+    // These instruction sequences are in the three case-6 workers.
+    // The coloured worker loads three SET2 bytes, the black worker
+    // uses its shorter stack frame, and the weighted worker initializes
+    // a 256-entry table. Relative call addresses are outside the signatures.
+    let signatures = [
+        (b"\x85\xd2\xbb\x01\0\0\0\x7e\x02\x8b\xda\x8b\xc8\xc1\xf9\x10\x0f\xb6\xc9\x89\x8c\x24\x34\x84\0\0".as_slice(), BlurVariant::ColouredBox),
+        (b"\x85\xc0\xbb\x01\0\0\0\x7e\x02\x8b\xd8\x8d\x04\x12\x03\xc0\x89\x84\x24\x14\x84\0\0".as_slice(), BlurVariant::BlackBox),
+        (b"\x8d\x3c\x1b\x33\xc0\xc7\x84\x84\x34\x84\0\0\x01\0\0\0\x40\x3d\0\x01\0\0\x7c\xed".as_slice(), BlurVariant::Weighted),
+    ];
+    let mut hits = signatures.into_iter().filter_map(|(signature, variant)| {
+        code.windows(signature.len())
+            .any(|bytes| bytes == signature)
+            .then_some(variant)
+    });
+    let answer = hits.next()?;
+    hits.next().is_none().then_some(answer)
+}
+
+fn unique_in_engine<T: Copy + Eq>(
+    root: &Path,
+    detect: impl Fn(&[u8]) -> Option<T>,
+) -> io::Result<Option<T>> {
     let mut result = None;
     let mut images = 0;
     for entry in fs::read_dir(root)? {
@@ -31,7 +68,7 @@ pub(super) fn code(root: &Path) -> io::Result<Option<i64>> {
         if data.len() as u64 > MAX_IMAGE_SIZE {
             continue;
         }
-        if let Some(value) = program_text(&data).and_then(dispatch_literal) {
+        if let Some(value) = program_text(&data).and_then(&detect) {
             if result.is_some_and(|old| old != value) {
                 return Ok(None);
             }

@@ -4,11 +4,12 @@ use std::io;
 use encoding_rs::SHIFT_JIS;
 use yuris_core::vm::{Site, VisualCommand};
 use yuris_host::{
-    Bitmap, BitmapFade, Blend, FontCharset, Fonts, Layer, Pixels, Rect, Scene, Stacking, TextStyle,
-    dimensions,
+    Bitmap, BitmapFade, Blend, Blur5, FontCharset, Fonts, Layer, Pixels, Rect, Scene, Stacking,
+    TextStyle, dimensions,
 };
 
 use super::Assets;
+use crate::run::product::{self, BlurVariant};
 
 const CACHE_BYTES: usize = 48 * 1024 * 1024;
 const SCENE_BYTES: usize = 768 * 1024 * 1024;
@@ -27,6 +28,7 @@ pub(in crate::run) struct Graphics {
     cache: HashMap<Vec<u8>, Option<Bitmap>>,
     cache_bytes: usize,
     pub version: u32,
+    blur_variant: Option<Option<BlurVariant>>,
     requested_face: String,
 }
 
@@ -46,6 +48,7 @@ impl Graphics {
             resolved_faces: BTreeSet::new(),
             substitutes,
             version: 0,
+            blur_variant: None,
             requested_face: String::new(),
         })
     }
@@ -128,7 +131,7 @@ impl Graphics {
                 self.scene.remove(key, number);
                 used = &[b"ID", b"NO", b"IDNO"];
             }
-            b"CGACT" => return self.act(site, cmd),
+            b"CGACT" => return self.act(site, cmd, assets),
             b"FONT" => {
                 self.font(cmd)?;
                 used = &[
@@ -438,7 +441,7 @@ impl Graphics {
         self.budget()
     }
 
-    fn act(&mut self, site: Site, cmd: &VisualCommand<'_>) -> io::Result<()> {
+    fn act(&mut self, site: Site, cmd: &VisualCommand<'_>, assets: &Assets) -> io::Result<()> {
         for op in [b"TRANSITION".as_slice(), b"TRANSITION2"] {
             match int(cmd, op) {
                 None => {}
@@ -478,10 +481,15 @@ impl Graphics {
             b"MERGE2",
             b"TEXT",
         ];
+        let blur = int(cmd, b"BLUR5").filter(|_| matches!(self.version, 481 | 555));
+        if blur.is_some_and(|value| !matches!(value, 0 | 1)) {
+            return Err(invalid("CGACT BLUR5 expects 0 or 1"));
+        }
         let Some(op) = ops
             .iter()
             .copied()
             .find(|op| int(cmd, op).is_some_and(|value| value != 0))
+            .or_else(|| blur.map(|_| b"BLUR5".as_slice()))
         else {
             self.unused(
                 site,
@@ -646,6 +654,42 @@ impl Graphics {
                         result.opacity = 256;
                     }
                 }
+            }
+            b"BLUR5" => {
+                used.extend([b"SET".as_slice(), b"SET2", b"X", b"Y", b"X2", b"Y2"]);
+                let radius = param(b"SET") as u32;
+                if radius > 256 {
+                    return Err(invalid("CGACT BLUR5 SET must be in 0..=256"));
+                }
+                let rgb = rgb(param(b"SET2"));
+                let variant = if self.version == 481 && rgb == [0; 3] {
+                    // All three observed 481 workers use the same weights
+                    // and write black when SET2 is zero.
+                    Some(BlurVariant::BlackBox)
+                } else if let Some(variant) = self.blur_variant {
+                    variant
+                } else {
+                    let variant = product::blur(assets.root())?;
+                    self.blur_variant = Some(variant);
+                    variant
+                };
+                let kernel = match variant {
+                    Some(BlurVariant::ColouredBox) => Blur5::Box(rgb),
+                    Some(BlurVariant::BlackBox) => Blur5::Box([0; 3]),
+                    Some(BlurVariant::Weighted) => Blur5::Weighted,
+                    None => {
+                        self.stub(site, "CGACT BLUR5 without an identified engine worker");
+                        self.unused(site, cmd, &used);
+                        return Ok(());
+                    }
+                };
+                let area = Rect {
+                    left: param(b"X"),
+                    top: param(b"Y"),
+                    right: int(cmd, b"X2").map_or(w, |x| x.saturating_add(1)),
+                    bottom: int(cmd, b"Y2").map_or(h, |y| y.saturating_add(1)),
+                };
+                bitmap = bitmap.blur5(area, radius, kernel)?;
             }
             b"TEXT" => {
                 used.extend([b"SETSTR".as_slice(), b"SET", b"X", b"Y"]);
@@ -1183,6 +1227,78 @@ mod tests {
             let mut bench = fresh();
             bench.graphics.scene.remove(name, Some(number));
             assert!(run(&mut bench, count, &[(op, 1), ("SET", 9)]).is_err());
+        }
+    }
+
+    #[test]
+    fn blur5_uses_the_inclusive_source_rectangle_and_two_integer_passes() {
+        let mut bench = Bench::new(481);
+        let mut pixels = yuris_host::surface(7, 8, [33, 74, 129, 0]).unwrap();
+        pixels.put_pixel(3, 4, yuris_host::Pixel([7, 19, 51, 255]));
+        bench.layer("ink").bitmap = Some(pixels.into());
+        bench.put("blur", 2, [229; 4]);
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", "ink"), ("ID2", "blur")],
+                &[
+                    ("IDNO2", 2),
+                    ("BLUR5", 1),
+                    ("SET", 1),
+                    ("X", 1),
+                    ("Y", 2),
+                    ("X2", 5),
+                    ("Y2", 6),
+                ],
+            )
+            .unwrap();
+        let mut bitmap = bench
+            .graphics
+            .scene
+            .get("blur", 2)
+            .unwrap()
+            .bitmap
+            .clone()
+            .unwrap();
+        assert_eq!(bitmap.size(), (5, 5));
+        assert!(bitmap.has_alpha());
+        let pixels = bitmap.pixels_mut().unwrap();
+        assert_eq!(pixels.get_pixel(2, 2).0, [0, 0, 0, 28]);
+        assert_eq!(pixels.get_pixel(1, 3).0, [0, 0, 0, 28]);
+        assert_eq!(pixels.get_pixel(0, 0).0, [0; 4]);
+        assert_eq!(bench.layer("ink").bitmap.as_ref().unwrap().size(), (7, 8));
+        assert!(bench.stubs().is_empty());
+    }
+
+    #[test]
+    fn blur5_selects_the_native_worker_and_tint() {
+        for (version, variant, pixel) in [
+            (481, BlurVariant::ColouredBox, [19, 33, 67, 28]),
+            (481, BlurVariant::BlackBox, [0, 0, 0, 28]),
+            (555, BlurVariant::ColouredBox, [19, 33, 67, 28]),
+            (555, BlurVariant::Weighted, [0, 0, 0, 63]),
+        ] {
+            let mut bench = Bench::new(version);
+            bench.graphics.blur_variant = Some(Some(variant));
+            let mut pixels = yuris_host::surface(5, 5, [9, 19, 29, 0]).unwrap();
+            pixels.put_pixel(2, 2, yuris_host::Pixel([9, 8, 7, 255]));
+            bench.layer("ink").bitmap = Some(pixels.into());
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "ink")],
+                    &[("BLUR5", 0), ("SET2", 0x132143)],
+                )
+                .unwrap();
+            let pixels = bench
+                .layer("ink")
+                .bitmap
+                .as_mut()
+                .unwrap()
+                .pixels_mut()
+                .unwrap();
+            assert_eq!(pixels.get_pixel(2, 2).0, pixel, "{version} {variant:?}");
+            assert!(bench.stubs().is_empty());
         }
     }
 
