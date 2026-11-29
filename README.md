@@ -46,7 +46,7 @@ copy of the game you own.
 | YBN scripts | Works | Disassembly for YSTB 247, 290, 481, 500 and 555 |
 | Text mode | Works | Run the story in a terminal and type the number of a choice |
 | Window | Preview | Windows, mouse, keyboard, 60 Hz pacing |
-| Graphics | Partial | Backgrounds, sprites, transitions, masks and text. Outlines, blur and some filters are in progress |
+| Graphics | Partial | Backgrounds, sprites, transitions, masks, text with outlines and shadows. Some image filters are in progress |
 | Sound and movies | Not yet | |
 | Saves, menus, settings | Not yet | |
 | Other platforms | Not yet | Archives, scripts, text mode and headless rendering do not need the window. The preview window is Windows-only |
