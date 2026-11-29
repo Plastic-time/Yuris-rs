@@ -402,9 +402,39 @@ fn vorbis_complete_physical_eof_without_eos_keeps_all_completed_frames() {
     assert_eq!(audio.streams[0].samples, vec![0; 192]);
 
     assert!(decode_audio(&bytes[..bytes.len() - 1]).is_err());
-    bytes.extend_from_slice(&page(13, 5, 0, u64::MAX, &[255], &[0; 255]));
+    let mut partial_page = page(13, 5, 0, u64::MAX, &[255], &[0; 255]);
+    partial_page.pop();
+    bytes.extend_from_slice(&partial_page);
     assert!(decode_audio(&bytes).is_err());
     assert!(probe_audio(&bytes).is_err());
+}
+
+#[test]
+fn vorbis_physical_eof_discards_only_the_unfinished_packet_tail() {
+    let mut prefix = silent_ogg(13, 2, 32003);
+    prefix.truncate(prefix.len() - 33);
+    let mut body = vec![0, 2, 0];
+    body.extend_from_slice(&[0x06; 255]);
+    let mut bytes = prefix.clone();
+    bytes.extend_from_slice(&page(13, 3, 0, 96, &[1, 1, 1, 255], &body));
+    assert_eq!(probe_audio(&bytes).unwrap()[0].frames, 96);
+    let audio = decode_audio(&bytes).unwrap();
+    assert_eq!(audio.streams[0].frames(), 96);
+    assert_eq!(audio.streams[0].samples, vec![0; 192]);
+
+    assert!(decode_audio(&bytes[..bytes.len() - 1]).is_err());
+    let mut eos = prefix.clone();
+    eos.extend_from_slice(&page(13, 3, 4, 96, &[1, 1, 1, 255], &body));
+    assert!(decode_audio(&eos).is_err());
+    let mut no_granule = prefix.clone();
+    no_granule.extend_from_slice(&page(13, 3, 0, u64::MAX, &[1, 1, 1, 255], &body));
+    assert!(decode_audio(&no_granule).is_err());
+    let mut inconsistent = bytes.clone();
+    inconsistent.extend_from_slice(&page(13, 4, 0, 128, &[1], &[0]));
+    assert!(decode_audio(&inconsistent).is_err());
+    let corrupt = bytes.len() - 2;
+    bytes[corrupt] ^= 1;
+    assert!(decode_audio(&bytes).is_err());
 }
 
 #[test]

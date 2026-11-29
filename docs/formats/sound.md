@@ -299,11 +299,13 @@ container inconsistency and invalid framed indices return errors.
 
 **Observed (555).** Seekable open `0x485e17`, stream-length discovery
 `0x486371` and read `0x48761e` accept a complete physical EOF without an
-EOS-marked page. The last completed page must still provide a usable
-granule. Physical EOF reaches the reader's normal zero-length return at
-`0x487678`. **Derived.** The host accepts that form without inventing
-missing PCM. Truncated pages, incomplete continued packets, bad CRC and
-discontinuous page sequences remain errors.
+EOS-marked page. The last completed packet must still provide a usable
+granule. Native packet extraction `0x575ba4` exposes only completed
+packets; physical EOF reaches the reader's normal zero-length return at
+`0x487678`, leaving an unfinished final packet unconsumed. **Derived.**
+The host retains that completed prefix without inventing missing PCM.
+Truncated physical pages, inconsistent continuation flags, bad CRC,
+discontinuous sequences and EOS-marked incomplete packets remain errors.
 
 ## Text and voice metadata
 

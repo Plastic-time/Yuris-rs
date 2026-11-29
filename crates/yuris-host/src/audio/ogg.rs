@@ -146,9 +146,10 @@ fn packets_with_budget(bytes: &[u8], mut budget: usize) -> Result<Vec<Vec<Packet
         }
         cursor = end;
     }
-    // The engine also reads a clean physical EOF without an EOS-marked page.
-    // All page boundaries and the final packet must still be complete.
-    if continued || streams.is_empty() {
+    // At physical EOF the engine consumes completed packets and ignores an
+    // unfinished tail. Page boundaries, CRCs and continuation flags above must
+    // still be valid; the caller checks the complete headers and final granule.
+    if streams.is_empty() {
         return Err("unterminated Ogg logical stream".into());
     }
     Ok(streams)
