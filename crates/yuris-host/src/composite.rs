@@ -54,10 +54,10 @@ impl Blend {
         match self {
             Self::Normal => src,
             Self::Add => (src + dst).min(255),
-            Self::Subtract => dst.saturating_sub(src),
-            Self::Multiply => (src * dst + 127) / 255,
+            Self::Subtract => src.saturating_sub(dst),
+            Self::Multiply => src * dst / 255,
             Self::Divide => (255 * src / dst.max(1)).min(255),
-            Self::Screen => 255 - ((255 - src) * (255 - dst) + 127) / 255,
+            Self::Screen => src + dst - src * dst / 255,
             Self::Lighten => src.max(dst),
             Self::Darken => src.min(dst),
             Self::Difference => src.abs_diff(dst),
@@ -92,7 +92,7 @@ fn overlay(src: u32, dst: u32) -> u32 {
 fn soft_light(src: u32, dst: u32) -> u32 {
     let root = f64::from(256 - dst).sqrt();
     let (curve, shift) = if src >= 128 && dst <= 32 {
-        (root * f64::from(768 - 16 * dst), 15)
+        (root * f64::from(768 - 8 * dst), 15)
     } else {
         (root, if src < 128 { 15 } else { 16 })
     };
@@ -238,15 +238,19 @@ mod tests {
 
     #[test]
     fn blends_the_modes_used_by_the_samples() {
-        for (mode, expected) in [(0, 80), (1, 240), (2, 80), (3, 50), (5, 190), (6, 160)] {
-            let mut dst = Pixel([160, 160, 160, 255]);
+        for (mode, expected) in [
+            (0, [80, 160, 10]),
+            (1, [240, 240, 30]),
+            (2, [0, 80, 0]),
+            (3, [50, 50, 0]),
+            (5, [190, 190, 30]),
+            (6, [160, 160, 20]),
+        ] {
+            let mut dst = Pixel([160, 80, 20, 255]);
             let blend = Blend::from_mode(mode).unwrap();
-            paint(&mut dst, Pixel([80, 80, 80, 255]), 256, blend);
-            assert_eq!(
-                dst,
-                Pixel([expected, expected, expected, 255]),
-                "mode {mode}"
-            );
+            paint(&mut dst, Pixel([80, 160, 10, 255]), 256, blend);
+            let [r, g, b] = expected;
+            assert_eq!(dst, Pixel([r, g, b, 255]), "mode {mode}");
         }
         assert!(Blend::from_mode(19).is_none());
     }
@@ -278,6 +282,20 @@ mod tests {
         assert_eq!(Blend::VividLight.channel(193, 97), 199);
         assert_eq!(Blend::VividLight.channel(255, 0), 255);
         assert_eq!(Blend::PinLight.channel(219, 136), 183);
+        // src, dst and the Drapri `0x462ac0–0x462c0d` entry worked out by hand.
+        for (src, dst, expected) in [
+            (255, 32, 65),
+            (255, 0, 15),
+            (200, 16, 30),
+            (255, 33, 64),
+            (127, 32, 31),
+            (128, 200, 200),
+            (0, 200, 136),
+        ] {
+            assert_eq!(Blend::SoftLight.channel(src, dst), expected, "{src} {dst}");
+        }
+        assert_eq!(Blend::PinLight.channel(127, 200), 200);
+        assert_eq!(Blend::PinLight.channel(128, 0), 1);
     }
 
     #[test]
