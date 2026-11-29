@@ -12,6 +12,7 @@ impl Bitmap {
     /// Replaces the source rectangle with a separate, alpha-marked bitmap.
     pub fn blur5(&self, area: Rect, radius: u32, kernel: Blur5) -> io::Result<Bitmap> {
         let (width, height) = self.size();
+        let source_stride = width as usize;
         let area = area.intersect(Rect::new(0, 0, width, height));
         let width = area.right.saturating_sub(area.left).max(0) as usize;
         let height = area.bottom.saturating_sub(area.top).max(0) as usize;
@@ -67,7 +68,17 @@ impl Bitmap {
                 radius,
                 weights.as_deref(),
                 |y| horizontal[y * width + x],
-                |y, alpha| out.put_pixel(x as u32, y as u32, Pixel([r, g, b, alpha])),
+                |y, alpha| {
+                    // Both passes retain the source coordinates and row stride.
+                    let index = (area.top as usize + y) * source_stride + area.left as usize + x;
+                    if index < width * height {
+                        out.put_pixel(
+                            (index % width) as u32,
+                            (index / width) as u32,
+                            Pixel([r, g, b, alpha]),
+                        );
+                    }
+                },
             );
         }
         let mut bitmap = Bitmap::from(out);
@@ -120,6 +131,34 @@ fn invalid(message: &str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn cropped_blur5_keeps_source_coordinates_and_stride() {
+        let input = Bitmap::from(crate::Pixels::from_fn(4, 3, |x, y| {
+            Pixel([71, 52, 33, (7 + 21 * (4 * y + x)) as u8])
+        }));
+        for (kernel, rgb, alpha) in [
+            (Blur5::Box([17, 35, 63]), [17, 35, 63], 80),
+            (Blur5::Box([0; 3]), [0; 3], 80),
+            (Blur5::Weighted, [0; 3], 98),
+        ] {
+            let output = input.blur5(Rect::new(1, 0, 2, 2), 1, kernel).unwrap();
+            assert_eq!(output.size(), (2, 2));
+            assert!(output.has_alpha());
+            let [r, g, b] = rgb;
+            assert_eq!(output.pixel((0, 0)), Some([0; 4]));
+            assert_eq!(output.pixel((1, 0)), Some([r, g, b, alpha]));
+            assert_eq!(output.pixel((0, 1)), Some([r, g, b, alpha]));
+            assert_eq!(output.pixel((1, 1)), Some([0; 4]));
+
+            let below_prefix = input.blur5(Rect::new(1, 1, 2, 2), 1, kernel).unwrap();
+            for y in 0..2 {
+                for x in 0..2 {
+                    assert_eq!(below_prefix.pixel((x, y)), Some([0; 4]));
+                }
+            }
+        }
+    }
 
     #[test]
     fn blur5_restarts_its_weight_table_on_a_clipped_edge() {

@@ -114,6 +114,13 @@ REA records for Eroge `ev_0f58eb9988a17cbfac181e7638195811d807515cb15e090abab51a
 
 **Derived.** In 481 and 555, BLUR5 filters alpha horizontally and vertically and truncates after each pass. The observed 481 and Sacrifice paths use clipped box windows. Neko-nin and Drapri have weighted workers. Their clipped windows restart at the beginning of the weight table. X, Y, X2 and Y2 are 32-bit values that the engine moves into the source one by one before it forms the rectangle (Erewhon `0x42c2f1–0x42c56c`). The host recognizes the worker in the executable's code without loading the executable. The 555 recognition includes the glyph call following the first outline stamp, which distinguishes the game worker from the 481 installer bundled with Neko-nin.
 
+**Observed.** Cropped BLUR5 writes with the source X/Y and source row stride.
+The visible output is the prefix at the crop's dimensions; positions before
+the first write stay zero. This was checked separately in Erewhon
+(`0x433f80`), Maggot (`0x433d60`), Fraternite (`0x433f80`), Neko-nin
+(`0x4310c8`), Drapri (`0x4317e0`) and Sacrifice (`0x431a7c`). Erewhon's
+second pass forms `Y * source_stride + X * 4` at `0x4342d6–0x43437e`.
+
 **Derived.** Fixed SIZE2=1 for 481 and 555 takes a signed start, inclusive end and target extent in hundredths. It interpolates straight RGBA and retains the original alpha flag. Drawing starts after the last negative source index and ends before the first index past the source (Erewhon `0x418ef3–0x418f54`). The integer operands feed the same worker after multiplication by 100. In 500, the starting fraction always goes into the scaled numerator. Its SSE path (`0x40c010`, rows at `0x448864`) also sharpens the Y weight, which no other engine does. The path without SSE is at `0x40b4bc`. A negative projected position can set destination Y to zero and trim the source and destination sizes. Sacrifice does this for the opening bars. The original can read allocation padding next to the last image row. The host uses zero beyond the available backing pixels.
 
 **Derived.** The 290, 481 and 500 E-ris tasks read the text and flag pairs `$59/$60`, `$122/$123`, and `$70/$71`, respectively. For the render host, `WORD` and the string-print opcode feed those pairs. The VM applies the 247 `RETURNCODE` producer/consumer scheduling rule to those tasks. The 555 titles with `es.ScenarioAddText` already populate a script queue. The 555 script bundle with inline `WORD` uses the modern pair. The 290 render clock advances during CPU polling, which lets its text task progress when it does not yield at `WAIT`. The terminal VM keeps its own scheduling and dialogue output.
