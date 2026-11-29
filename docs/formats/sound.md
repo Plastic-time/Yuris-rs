@@ -460,6 +460,8 @@ returns -1. This does not establish the contents of a newly allocated
 native DirectSound buffer, its split lock or a stereo16 right read at
 the physical ring's last frame. Native division overflow also becomes
 a VM fault. A virtual loop that cannot produce any PCM frames also faults.
+END can move before the decoder's position. The original WAV reader then
+copies a negative length; the VM treats that as the end of the source.
 An explicit non-variable LET also faults; the native expression parser can
 otherwise leave a stale destination. For an invalid array axis whose computed
 flat index is still valid, the VM retains its strict array-index fault.

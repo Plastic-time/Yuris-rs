@@ -304,3 +304,37 @@ fn a_loop_keeps_restart_beyond_end_in_the_old_versions() {
         );
     }
 }
+
+#[test]
+fn moving_end_before_the_decoder_ends_its_pass() {
+    for version in [247, 290, 481, 500, 555] {
+        // The ring already holds at least 500 ms.
+        check(
+            version,
+            &[
+                File(b"v", b"tone44k"),
+                Sound(b"v", &[(b"LOOP", 1), (b"PLAY", 1)]),
+                Wait(40),
+                Sound(b"v", &[(b"END", 367)]),
+                Wait(310),
+                Query(b"v", &[b"PLAY"]),
+                Wait(40),
+                Query(b"v", &[b"PLAY"]),
+            ],
+            &[1, 0],
+        );
+        // With repeats left the next pass starts at RESTART.
+        check(
+            version,
+            &[
+                File(b"v", b"tone44k"),
+                Sound(b"v", &[(b"LOOP", 3), (b"PLAY", 1)]),
+                Wait(40),
+                Sound(b"v", &[(b"END", 367)]),
+                Wait(5000),
+                Query(b"v", &[b"PLAY"]),
+            ],
+            &[0],
+        );
+    }
+}

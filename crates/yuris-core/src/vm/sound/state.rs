@@ -341,10 +341,9 @@ impl Node {
             let end = end - end % align;
             let requested = (end - self.decoder_position).min(4096);
             let requested = requested - requested % align;
-            if self.file.file_type == 2 && requested < 0 {
-                return Err(Fault::Invalid("negative sound PCM span"));
-            }
-            let length = if self.file.file_type == 1 && requested < 32 {
+            // END can move before the decoder. The original then copies a
+            // negative length, which writes outside its buffer.
+            let length = if requested < 0 || self.file.file_type == 1 && requested < 32 {
                 0
             } else {
                 requested
