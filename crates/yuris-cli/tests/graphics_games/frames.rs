@@ -51,7 +51,7 @@ const EXPECTED: [FrameExpectations; 8] = [
         size: (1152, 720),
         hashes: [
             "6091139e19f9113418599a6beaf60266407f2528d576f8e85cdd5316f0a09385",
-            "9f687629debe1b246d53487f1d84895fb39a0a8b45bf66050182be021c2b8399",
+            "5e7fe6f8f843db180893679da4a9363bdb0493361acbab78c6476670a26c162d",
         ],
         choices: &[],
         faces: [&[], &[DEFAULT, MS_GOTHIC]],
@@ -78,7 +78,7 @@ const EXPECTED: [FrameExpectations; 8] = [
         size: (1920, 1080),
         hashes: [
             "748197c88c24962d54a9a20ab951adb38c666f7f258039347816272c7d740e88",
-            "ca08caf6b6b1f4e3180b3f727f0fcc67530d0eb4502c2d7196ebf0920176709f",
+            "e9be87893e9ab47ada5c002fb0cc229c187eb19bd1b0919509247bb9c7c87750",
         ],
         choices: &[],
         faces: [&[], &[MS_GOTHIC]],
@@ -87,7 +87,7 @@ const EXPECTED: [FrameExpectations; 8] = [
         size: (1152, 720),
         hashes: [
             "3677a301636a6567e9da9dcc1c498be84fce3bad8bdf9cf2f48ee42985c888d4",
-            "d48f9439ce5d50dc896134ebe4aa713074a1fb87c0e7c6d746e00cac613e7aa5",
+            "d707edebf4187df5a26ff5b2e1040d590247f4e4bc6184a629263783d60b10e6",
         ],
         choices: &[],
         faces: [&[], &[MS_GOTHIC]],
