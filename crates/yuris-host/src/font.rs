@@ -15,6 +15,10 @@ const MAX_FACE_BYTES: u64 = 64 * 1024 * 1024;
 #[cfg(windows)]
 #[allow(unsafe_code)]
 mod gdi;
+#[cfg_attr(not(windows), allow(dead_code))]
+mod glyph;
+
+pub use glyph::{GlyphPaint, TextVersion};
 
 #[derive(Clone, Copy, Eq, Ord, PartialEq, PartialOrd)]
 pub enum FontCharset {
@@ -26,11 +30,62 @@ pub enum FontCharset {
 /// collection.
 type FaceIndex = BTreeMap<String, (PathBuf, u32)>;
 
+#[cfg(windows)]
+const GLYPH_BYTES: usize = 12 * 1024 * 1024;
+
+#[cfg(windows)]
+#[derive(Eq, Ord, PartialEq, PartialOrd)]
+struct GlyphKey {
+    width: i64,
+    height: i64,
+    bold: bool,
+    charset: FontCharset,
+    bottom_up: bool,
+    bytes: [u8; 2],
+}
+
+#[cfg(windows)]
+#[derive(Default)]
+struct GlyphCache {
+    glyphs: BTreeMap<String, BTreeMap<GlyphKey, std::sync::Arc<glyph::MonoGlyph>>>,
+    bytes: usize,
+}
+
+/// An entry returned by Windows, in the same order and encoding as the GDI
+/// enumeration callback.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct FontEntry {
+    pub name: Vec<u8>,
+    pub language: i64,
+    pub pitch: i8,
+}
+
+impl FontEntry {
+    #[cfg(any(windows, test))]
+    fn ansi(face: &[u8], script: &[u8], pitch: u8) -> Self {
+        fn without_nul(value: &[u8]) -> &[u8] {
+            value.split(|&byte| byte == 0).next().unwrap_or_default()
+        }
+        Self {
+            name: without_nul(face).to_vec(),
+            language: i64::from(without_nul(script) != b"\x93\xfa\x96\x7b\x8c\xea"),
+            pitch: match pitch & 3 {
+                1 => 0,
+                3 => -1,
+                _ => 1,
+            },
+        }
+    }
+}
+
 pub struct Fonts {
     directories: Vec<PathBuf>,
+    catalog: Option<Vec<FontEntry>>,
     /// Built on the first lookup, so a missing face costs one scan per run.
     index: Option<FaceIndex>,
     loaded: BTreeMap<String, Font>,
+    #[cfg(windows)]
+    glyph_cache: GlyphCache,
     mapped: BTreeMap<(String, i64, bool, FontCharset), String>,
 }
 
@@ -47,10 +102,24 @@ impl Fonts {
     fn in_directories(directories: Vec<PathBuf>) -> Self {
         Self {
             directories,
+            catalog: None,
             index: None,
             loaded: BTreeMap::new(),
+            #[cfg(windows)]
+            glyph_cache: GlyphCache::default(),
             mapped: BTreeMap::new(),
         }
+    }
+
+    pub fn catalog(&mut self) -> io::Result<&[FontEntry]> {
+        if let Some(ref catalog) = self.catalog {
+            return Ok(catalog);
+        }
+        #[cfg(windows)]
+        let entries = gdi::font_catalog()?;
+        #[cfg(not(windows))]
+        let entries = Vec::new();
+        Ok(self.catalog.insert(entries))
     }
 
     pub fn require(&mut self, name: &str) -> io::Result<()> {
@@ -119,6 +188,112 @@ impl Fonts {
         self.loaded
             .get(&key)
             .ok_or_else(|| io::Error::other("font was not loaded"))
+    }
+
+    #[cfg(windows)]
+    fn glyph(
+        &mut self,
+        request: &GlyphPaint<'_>,
+        bytes: &[u8],
+    ) -> io::Result<std::sync::Arc<glyph::MonoGlyph>> {
+        let style = request.style;
+        let version = request.version;
+        let width = style.width;
+        let height = version.raster_height(width, style.antialias);
+        let key = GlyphKey {
+            width,
+            height,
+            bold: style.bold,
+            charset: version.charset(),
+            bottom_up: matches!(version, TextVersion::V247 | TextVersion::V290),
+            bytes: [bytes[0], bytes.get(1).copied().unwrap_or(0)],
+        };
+        if let Some(cached) = self
+            .glyph_cache
+            .glyphs
+            .get(&style.face)
+            .and_then(|face| face.get(&key))
+        {
+            return Ok(cached.clone());
+        }
+        let mask = std::sync::Arc::new(gdi::raster(
+            &style.face,
+            key.width,
+            key.height,
+            key.bold,
+            key.charset,
+            key.bottom_up,
+            bytes,
+        )?);
+        if self.glyph_cache.bytes + mask.bits.len() > GLYPH_BYTES {
+            self.glyph_cache = GlyphCache::default();
+        }
+        self.glyph_cache.bytes += mask.bits.len();
+        self.glyph_cache
+            .glyphs
+            .entry(style.face.clone())
+            .or_default()
+            .insert(key, mask.clone());
+        Ok(mask)
+    }
+
+    #[cfg(windows)]
+    pub fn measure_first(
+        &mut self,
+        text: &[u8],
+        request: GlyphPaint<'_>,
+    ) -> io::Result<(i64, i64)> {
+        request.check_size()?;
+        let bytes = glyph::next_char(text)?;
+        if bytes.is_empty() {
+            return Ok((0, 0));
+        }
+        let glyph = self.glyph(&request, bytes)?;
+        Ok(glyph.measure(
+            (request.style.width, request.style.height),
+            bytes.len(),
+            request.pitch,
+        ))
+    }
+
+    #[cfg(windows)]
+    pub fn draw_glyphs(
+        &mut self,
+        bitmap: &mut crate::Bitmap,
+        mut text: &[u8],
+        mut pen: (i64, i64),
+        request: GlyphPaint<'_>,
+    ) -> io::Result<()> {
+        request.check_size()?;
+        if text.first().is_none_or(|&byte| byte == 0) {
+            return Ok(());
+        }
+        let clear_alpha = request.version == TextVersion::V247 && !bitmap.has_alpha();
+        let pixels = bitmap.pixels_mut()?;
+        if clear_alpha {
+            for pixel in pixels.pixels_mut() {
+                pixel[3] = 0;
+            }
+        }
+        let style = request.style;
+        while let bytes = glyph::next_char(text)?
+            && !bytes.is_empty()
+        {
+            let glyph = self.glyph(&request, bytes)?;
+            let within = request.stamp(pixels, &glyph, pen);
+            if within || request.version != TextVersion::V247 {
+                let height = if matches!(request.version, TextVersion::V290 | TextVersion::V500) {
+                    style.width
+                } else {
+                    style.height
+                };
+                let (advance, _) = glyph.measure((style.width, height), bytes.len(), request.pitch);
+                pen.0 = pen.0.saturating_add(advance);
+            }
+            text = &text[bytes.len()..];
+        }
+        bitmap.mark_alpha();
+        Ok(())
     }
 
     pub fn draw(
@@ -317,8 +492,9 @@ pub struct TextStyle {
     pub width: i64,
     pub height: i64,
     pub color: [u8; 3],
-    pub color2: [u8; 3],
-    pub gradient: bool,
+    pub color2: Option<[u8; 3]>,
+    pub gradient: u8,
+    pub rotation: u8,
     pub bold: bool,
     pub antialias: bool,
     pub compose: bool,
@@ -331,8 +507,9 @@ impl Default for TextStyle {
             width: 16,
             height: 16,
             color: [255; 3],
-            color2: [255; 3],
-            gradient: false,
+            color2: Some([255; 3]),
+            gradient: 0,
+            rotation: 0,
             bold: false,
             antialias: false,
             compose: false,
@@ -342,12 +519,13 @@ impl Default for TextStyle {
 
 impl TextStyle {
     fn color_at(&self, row: usize, height: usize) -> [u8; 3] {
-        if !self.gradient || height <= 1 {
+        if self.gradient == 0 || height <= 1 {
             return self.color;
         }
         let total = height - 1;
         std::array::from_fn(|i| {
-            ((usize::from(self.color[i]) * (total - row) + usize::from(self.color2[i]) * row)
+            ((usize::from(self.color[i]) * (total - row)
+                + usize::from(self.color2.unwrap_or(self.color)[i]) * row)
                 / total) as u8
         })
     }
@@ -399,6 +577,24 @@ mod tests {
             error.to_string().contains("does not fit a LOGFONT"),
             "{error}"
         );
+    }
+
+    #[test]
+    fn glyph_catalog_keeps_ansi_names_and_the_native_pitch_classification() {
+        let japanese = b"\x93\xfa\x96\x7b\x8c\xea\0";
+        let mixed = b"\x93\xfa\x96\x7b\x8c\xea!";
+        for (bits, pitch) in [(0, 1), (1, 0), (2, 1), (3, -1)] {
+            let entry = FontEntry::ansi(b"face\0padding", japanese, 0x20 | bits);
+            assert_eq!(
+                entry,
+                FontEntry {
+                    name: b"face".to_vec(),
+                    language: 0,
+                    pitch
+                }
+            );
+            assert_eq!(FontEntry::ansi(b"face", mixed, bits).language, 1);
+        }
     }
 
     #[test]

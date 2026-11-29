@@ -1,18 +1,14 @@
 use std::{io, ptr};
 
 use windows_sys::Win32::Graphics::Gdi::{
-    CreateCompatibleDC, CreateFontIndirectW, DEFAULT_CHARSET, DeleteDC, DeleteObject, GetTextFaceW,
-    HDC, HFONT, HGDIOBJ, LOGFONTW, SHIFTJIS_CHARSET, SelectObject,
+    CreateCompatibleDC, CreateFontIndirectW, DEFAULT_CHARSET, DeleteDC, DeleteObject,
+    ENUMLOGFONTEXA, EnumFontFamiliesExA, GetDC, GetTextFaceW, HDC, HFONT, HGDIOBJ, LOGFONTA,
+    LOGFONTW, ReleaseDC, SHIFTJIS_CHARSET, SelectObject, TEXTMETRICA,
 };
 
 use super::FontCharset;
 
-pub(super) fn select_face(
-    requested: &str,
-    height: i64,
-    bold: bool,
-    charset: FontCharset,
-) -> io::Result<String> {
+fn logfont(requested: &str, height: i64, bold: bool, charset: FontCharset) -> io::Result<LOGFONTW> {
     let mut face = LOGFONTW {
         lfHeight: i32::try_from(height).map_err(|_| {
             io::Error::new(
@@ -38,31 +34,18 @@ pub(super) fn select_face(
         }
         face.lfFaceName[index] = unit;
     }
-    // Each handle starts null. Drop restores the stock font before deleting
-    // the selected font and DC, including after a failed GetTextFace call.
-    let mut mapping = Mapping {
-        dc: ptr::null_mut(),
-        font: ptr::null_mut(),
-        old: ptr::null_mut(),
-    };
+    Ok(face)
+}
+
+pub(super) fn select_face(
+    requested: &str,
+    height: i64,
+    bold: bool,
+    charset: FontCharset,
+) -> io::Result<String> {
+    let mapping = Mapping::new(&logfont(requested, height, bold, charset)?)?;
     let mut selected = [0u16; 64];
-    // The pointers are either null (the documented compatible DC input) or
-    // valid stack arrays of the sizes passed to GDI. Handles stay local.
-    let count = unsafe {
-        mapping.dc = CreateCompatibleDC(ptr::null_mut());
-        if mapping.dc.is_null() {
-            return Err(failed("CreateCompatibleDC"));
-        }
-        mapping.font = CreateFontIndirectW(&face);
-        if mapping.font.is_null() {
-            return Err(failed("CreateFontIndirectW"));
-        }
-        mapping.old = SelectObject(mapping.dc, mapping.font);
-        if !valid(mapping.old) {
-            return Err(failed("SelectObject"));
-        }
-        GetTextFaceW(mapping.dc, selected.len() as i32, selected.as_mut_ptr())
-    };
+    let count = unsafe { GetTextFaceW(mapping.dc, selected.len() as i32, selected.as_mut_ptr()) };
     let length = selected
         .iter()
         .position(|&unit| unit == 0)
@@ -77,6 +60,31 @@ struct Mapping {
     dc: HDC,
     font: HFONT,
     old: HGDIOBJ,
+}
+
+impl Mapping {
+    fn new(face: &LOGFONTW) -> io::Result<Self> {
+        let mut mapping = Self {
+            dc: ptr::null_mut(),
+            font: ptr::null_mut(),
+            old: ptr::null_mut(),
+        };
+        unsafe {
+            mapping.dc = CreateCompatibleDC(ptr::null_mut());
+            if mapping.dc.is_null() {
+                return Err(failed("CreateCompatibleDC"));
+            }
+            mapping.font = CreateFontIndirectW(face);
+            if mapping.font.is_null() {
+                return Err(failed("CreateFontIndirectW"));
+            }
+            mapping.old = SelectObject(mapping.dc, mapping.font);
+            if !valid(mapping.old) {
+                return Err(failed("SelectObject (font)"));
+            }
+        }
+        Ok(mapping)
+    }
 }
 
 impl Drop for Mapping {
@@ -102,4 +110,185 @@ fn valid(object: HGDIOBJ) -> bool {
 
 fn failed(api: &str) -> io::Error {
     io::Error::other(format!("GDI {api} failed while resolving a font face"))
+}
+
+use windows_sys::Win32::Graphics::Gdi::{
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, CreateDIBSection, DIB_RGB_COLORS, GdiFlush, HBITMAP,
+    RGBQUAD, SetBkMode, SetTextColor, TRANSPARENT, TextOutA,
+};
+
+use super::glyph::MonoGlyph;
+
+pub(super) fn raster(
+    face: &str,
+    width: i64,
+    height: i64,
+    bold: bool,
+    charset: FontCharset,
+    bottom_up: bool,
+    text: &[u8],
+) -> io::Result<MonoGlyph> {
+    #[repr(C)]
+    struct Info {
+        header: BITMAPINFOHEADER,
+        palette: [RGBQUAD; 2],
+    }
+    let side = 32 * (width as usize / 8 + 2);
+    let stride = side / 8;
+    let mut info = Info {
+        header: BITMAPINFOHEADER {
+            biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
+            biWidth: side as i32,
+            biHeight: if bottom_up {
+                side as i32
+            } else {
+                -(side as i32)
+            },
+            biPlanes: 1,
+            biBitCount: 1,
+            biCompression: BI_RGB,
+            ..BITMAPINFOHEADER::default()
+        },
+        palette: [
+            RGBQUAD::default(),
+            RGBQUAD {
+                rgbBlue: 255,
+                rgbGreen: 255,
+                rgbRed: 255,
+                rgbReserved: 0,
+            },
+        ],
+    };
+    let mapping = Mapping::new(&logfont(face, height, bold, charset)?)?;
+    let mut bitmap = SelectedBitmap {
+        mapping: &mapping,
+        handle: ptr::null_mut(),
+        old: ptr::null_mut(),
+    };
+    let mut bits = ptr::null_mut();
+    let mut copied = vec![255; side * stride];
+    // The 1-bpp DIB owns side * stride bytes. Its bits remain valid until the
+    // selected bitmap goes out of scope, and GdiFlush finishes the draw.
+    unsafe {
+        bitmap.handle = CreateDIBSection(
+            mapping.dc,
+            (&raw mut info).cast::<BITMAPINFO>(),
+            DIB_RGB_COLORS,
+            &mut bits,
+            ptr::null_mut(),
+            0,
+        );
+        if bitmap.handle.is_null() || bits.is_null() {
+            return Err(failed("CreateDIBSection"));
+        }
+        bitmap.old = SelectObject(mapping.dc, bitmap.handle);
+        if !valid(bitmap.old) {
+            return Err(failed("SelectObject (bitmap)"));
+        }
+        let source = bits.cast::<u8>();
+        ptr::write_bytes(source, 255, copied.len());
+        SetBkMode(mapping.dc, TRANSPARENT as i32);
+        SetTextColor(mapping.dc, 0);
+        if TextOutA(mapping.dc, 0, 0, text.as_ptr(), text.len() as i32) == 0 {
+            return Err(failed("TextOutA"));
+        }
+        GdiFlush();
+        for (y, row) in copied.chunks_exact_mut(stride).enumerate() {
+            let sy = if bottom_up { side - 1 - y } else { y };
+            ptr::copy_nonoverlapping(source.add(sy * stride), row.as_mut_ptr(), stride);
+        }
+    }
+    Ok(MonoGlyph::from_bits(side, copied))
+}
+
+struct SelectedBitmap<'a> {
+    mapping: &'a Mapping,
+    handle: HBITMAP,
+    old: HGDIOBJ,
+}
+
+impl Drop for SelectedBitmap<'_> {
+    fn drop(&mut self) {
+        unsafe {
+            if valid(self.old) {
+                SelectObject(self.mapping.dc, self.old);
+            }
+            if !self.handle.is_null() {
+                DeleteObject(self.handle);
+            }
+        }
+    }
+}
+
+pub(super) fn font_catalog() -> io::Result<Vec<super::FontEntry>> {
+    let screen = ScreenDc(unsafe { GetDC(ptr::null_mut()) });
+    if screen.0.is_null() {
+        return Err(failed("GetDC"));
+    }
+    let filter = LOGFONTA {
+        lfCharSet: DEFAULT_CHARSET,
+        ..LOGFONTA::default()
+    };
+    let mut count = 0usize;
+    let mut filter = filter;
+    // EnumFontFamiliesExA calls back synchronously. Both arguments point
+    // to live stack values, and each callback returns before the next.
+    unsafe {
+        EnumFontFamiliesExA(
+            screen.0,
+            &mut filter,
+            Some(count_face),
+            &mut count as *mut usize as isize,
+            0,
+        );
+    }
+    let mut entries = Vec::new();
+    entries.try_reserve_exact(count).map_err(io::Error::other)?;
+    unsafe {
+        EnumFontFamiliesExA(
+            screen.0,
+            &mut filter,
+            Some(visit_face),
+            &mut entries as *mut Vec<super::FontEntry> as isize,
+            0,
+        );
+    }
+    Ok(entries)
+}
+
+struct ScreenDc(HDC);
+
+impl Drop for ScreenDc {
+    fn drop(&mut self) {
+        if !self.0.is_null() {
+            unsafe { ReleaseDC(ptr::null_mut(), self.0) };
+        }
+    }
+}
+
+unsafe extern "system" fn count_face(
+    _: *const LOGFONTA,
+    _: *const TEXTMETRICA,
+    _: u32,
+    data: isize,
+) -> i32 {
+    unsafe { *(data as *mut usize) += 1 };
+    1
+}
+
+unsafe extern "system" fn visit_face(
+    font: *const LOGFONTA,
+    _: *const TEXTMETRICA,
+    _: u32,
+    data: isize,
+) -> i32 {
+    // With EnumFontFamiliesExA the LOGFONT starts an ENUMLOGFONTEXA.
+    let record = unsafe { &*font.cast::<ENUMLOGFONTEXA>() };
+    let entries = unsafe { &mut *(data as *mut Vec<super::FontEntry>) };
+    entries.push(super::FontEntry::ansi(
+        &record.elfLogFont.lfFaceName.map(|byte| byte as u8),
+        &record.elfScript.map(|byte| byte as u8),
+        record.elfLogFont.lfPitchAndFamily,
+    ));
+    1
 }

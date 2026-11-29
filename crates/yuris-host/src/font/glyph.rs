@@ -1,0 +1,490 @@
+use std::io;
+
+use super::{FontCharset, TextStyle};
+use crate::{Pixel, Pixels, Rect};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextVersion {
+    V247,
+    V290,
+    V481,
+    V500,
+    V555Nine,
+    V555Cross,
+}
+
+impl TextVersion {
+    pub fn charset(self) -> FontCharset {
+        match self {
+            Self::V247 | Self::V290 | Self::V500 => FontCharset::ShiftJis,
+            _ => FontCharset::Default,
+        }
+    }
+
+    pub fn raster_height(self, width: i64, antialias: bool) -> i64 {
+        let scale = if self.early() || antialias { 4 } else { 1 };
+        width.saturating_mul(scale)
+    }
+
+    fn early(self) -> bool {
+        matches!(self, Self::V247 | Self::V290)
+    }
+
+    fn modern(self) -> bool {
+        matches!(self, Self::V481 | Self::V555Nine | Self::V555Cross)
+    }
+
+    fn offsets(self, set: i32) -> (&'static [(i64, i64)], i64) {
+        const ORIGIN: &[(i64, i64)] = &[(0, 0)];
+        const SHADOW: &[(i64, i64)] = &[(1, 0), (0, 1), (1, 1)];
+        const CROSS: &[(i64, i64)] = &[(1, 0), (0, -1), (0, 0), (0, 1), (-1, 0)];
+        const SQUARE: &[(i64, i64)] = &[
+            (1, -1),
+            (1, 0),
+            (1, 1),
+            (0, -1),
+            (0, 0),
+            (0, 1),
+            (-1, -1),
+            (-1, 0),
+            (-1, 1),
+        ];
+        match (self, set) {
+            (Self::V247, _) | (_, 0) => (ORIGIN, 0),
+            (_, 11..) if self.modern() => (SHADOW, i64::from(set - 10)),
+            (Self::V555Cross, _) => (CROSS, i64::from(set)),
+            _ => (SQUARE, i64::from(set)),
+        }
+    }
+}
+
+/// The raster is a 1-bpp DIB with white bits set and the top row first.
+pub(super) struct MonoGlyph {
+    pub(super) side: usize,
+    pub(super) bits: Vec<u8>,
+    // The bottom edge is counted from one, the right edge from zero.
+    pub(super) extent: (usize, usize),
+}
+
+impl MonoGlyph {
+    pub(super) fn from_bits(side: usize, bits: Vec<u8>) -> Self {
+        let mut extent = (0, 0);
+        for (y, row) in bits.chunks_exact(side / 8).enumerate() {
+            if let Some(x) = row.iter().rposition(|&byte| byte != 255) {
+                extent.0 = extent.0.max(8 * x + 7 - row[x].trailing_ones() as usize);
+                extent.1 = y + 1;
+            }
+        }
+        Self { side, bits, extent }
+    }
+
+    fn byte(&self, row: usize, col: usize) -> u8 {
+        let stride = self.side / 8;
+        if row < self.side && col < stride {
+            self.bits[row * stride + col]
+        } else {
+            255
+        }
+    }
+
+    fn nibble(&self, row: usize, col: usize) -> u8 {
+        let byte = self.byte(row, col / 2);
+        (if col % 2 == 0 { byte >> 4 } else { byte }) & 15
+    }
+
+    pub(super) fn measure(&self, size: (i64, i64), bytes: usize, pitch: i8) -> (i64, i64) {
+        let (w, h) = size;
+        match pitch {
+            0 => (w / (3 - bytes as i64), h),
+            1 => (
+                w.min((self.extent.0 / 4 + 4) as i64),
+                h.min((self.extent.1 / 4 + 4) as i64),
+            ),
+            _ => (w.min(4), h.min(4)),
+        }
+    }
+}
+
+pub(super) fn next_char(text: &[u8]) -> io::Result<&[u8]> {
+    match text.first() {
+        None | Some(0) => Ok(&[]),
+        Some(0x81..=0x9f | 0xe0..=0xfc) => text
+            .get(..2)
+            .filter(|bytes| bytes[1] != 0)
+            .ok_or_else(|| invalid("CGACT TEXT ends with a Shift-JIS lead byte")),
+        Some(_) => Ok(&text[..1]),
+    }
+}
+
+pub struct GlyphPaint<'a> {
+    pub style: &'a TextStyle,
+    pub version: TextVersion,
+    pub set: i32,
+    /// Width mode from the enumerated font record.
+    pub pitch: i8,
+}
+
+impl GlyphPaint<'_> {
+    pub(super) fn check_size(&self) -> io::Result<()> {
+        let (w, h) = (self.style.width, self.style.height);
+        if !(1..=256).contains(&w) || !(1..=256).contains(&h) {
+            return Err(invalid("font size outside 1–256 pixels"));
+        }
+        if h * 100 < w && !self.version.early() {
+            return Err(invalid("font size has a zero integer aspect ratio"));
+        }
+        Ok(())
+    }
+
+    pub(super) fn stamp(&self, pixels: &mut Pixels, mask: &MonoGlyph, pen: (i64, i64)) -> bool {
+        let Self {
+            style,
+            version,
+            set,
+            ..
+        } = *self;
+        let (w, h) = (style.width, style.height);
+        let (pattern, radius) = version.offsets(set);
+        let rotation = if version.modern() { style.rotation } else { 0 };
+        let (overdraw_width, sample_limit) = match version {
+            TextVersion::V247 | TextVersion::V290 if !style.antialias => (w & !1, mask.side),
+            TextVersion::V247 | TextVersion::V290 => {
+                let limit = if version == TextVersion::V290 && style.compose {
+                    (4 * w) as usize
+                } else {
+                    mask.side
+                };
+                ((w + 1) & !1, limit)
+            }
+            TextVersion::V500 if style.antialias => ((w + 1) & !1, (4 * h) as usize),
+            TextVersion::V500 => (w, h as usize),
+            _ => (w, mask.side),
+        };
+
+        let bounds = Rect::image(pixels);
+        let origins = pattern
+            .iter()
+            .map(|&(x, y)| {
+                (
+                    pen.0.saturating_add(radius * x),
+                    pen.1.saturating_add(radius * y),
+                )
+            })
+            .filter(|&(x, y)| x >= 0 && y >= 0 && x <= bounds.right - w && y <= bounds.bottom - h);
+        let mut origins = origins.peekable();
+        if origins.peek().is_none() {
+            return false;
+        }
+        let corners = colors(style, version, rotation);
+        let ratio = (100 * h / w).max(1);
+        // Reuse the same raster and color interpolation for each shifted impression.
+        let mut ink = Vec::with_capacity((overdraw_width * h) as usize);
+        for y in 0..h {
+            let row = match version {
+                TextVersion::V247 => 4 * y,
+                TextVersion::V290 if !style.antialias => 4 * y + 3,
+                TextVersion::V290 if !style.compose => 4 * y,
+                _ if style.antialias => 400 * y / ratio,
+                _ => 100 * y / ratio,
+            } as usize;
+            if row >= sample_limit || row >= mask.side {
+                break;
+            }
+            let [left, right] = [
+                lerp(corners[0], corners[2], y, h - 1),
+                lerp(corners[1], corners[3], y, h - 1),
+            ];
+            for x in 0..overdraw_width {
+                let x = x as usize;
+                let color = lerp(left, right, x as i64, w - 1);
+                let alpha = if style.antialias {
+                    let dark: u32 = (row..row + 4)
+                        .map(|y| 4 - mask.nibble(y, x).count_ones())
+                        .sum();
+                    (dark * if version.modern() { 18 } else { 16 }).min(255) as u8
+                } else if version.early() {
+                    if 15 - mask.nibble(row, x) >= 10 {
+                        255
+                    } else {
+                        0
+                    }
+                } else if mask.byte(row, x / 8) & (128 >> (x % 8)) == 0 {
+                    255
+                } else {
+                    0
+                };
+                ink.push((color, alpha));
+            }
+        }
+        for (left, top) in origins {
+            for (i, &(color, alpha)) in ink.iter().enumerate() {
+                let u = i as i64 % overdraw_width;
+                let v = i as i64 / overdraw_width;
+                let (x, y) = match rotation {
+                    1 => (h - 1 - v, u),
+                    2 => (w - 1 - u, h - 1 - v),
+                    3 => (v, w - 1 - u),
+                    _ => (u, v),
+                };
+                let (x, y) = (left + x, top + y);
+                // A paired write on an odd width, or a rotated rectangle,
+                // can reach outside the native unrotated bounds check.
+                if (0..bounds.right).contains(&x) && (0..bounds.bottom).contains(&y) {
+                    apply(
+                        pixels.get_pixel_mut(x as u32, y as u32),
+                        color,
+                        alpha,
+                        style,
+                        version,
+                    );
+                }
+            }
+        }
+        true
+    }
+}
+
+fn apply(
+    dest: &mut Pixel<u8>,
+    color: [u8; 3],
+    coverage: u8,
+    style: &TextStyle,
+    version: TextVersion,
+) {
+    let [r, g, b] = color;
+    if !style.antialias && !version.early() {
+        if coverage == 255 {
+            *dest = Pixel([r, g, b, 255]);
+        } else if !style.compose {
+            *dest = Pixel([0, 0, 0, 255]);
+        }
+        return;
+    }
+    if !style.compose {
+        *dest = Pixel([r, g, b, coverage]);
+        return;
+    }
+    let a = i32::from(coverage);
+    let old_alpha = i32::from(dest[3]);
+    let (alpha, weight) = if version == TextVersion::V247 {
+        (255 - (((255 - old_alpha) * (256 - a)) >> 8), a)
+    } else {
+        (old_alpha + a - ((old_alpha * (a + 1)) >> 8), a + 1)
+    };
+    for i in 0..3 {
+        let old = i32::from(dest[i]);
+        dest[i] = (old + (i32::from(color[i]) - old) * weight / (alpha + 1)) as u8;
+    }
+    dest[3] = alpha as u8;
+}
+
+fn colors(style: &TextStyle, version: TextVersion, rotation: u8) -> [[u8; 3]; 4] {
+    let p = style.color;
+    let q = style.color2.unwrap_or(p);
+    let m = lerp(p, q, 1, 2);
+    let gradient = match version {
+        TextVersion::V247 => 0,
+        TextVersion::V290 if style.antialias && style.compose => 1,
+        TextVersion::V290 => 0,
+        TextVersion::V500 => 1,
+        _ => style.gradient,
+    };
+    const DIRECTIONS: [[u8; 9]; 4] = [
+        [0, 1, 2, 3, 4, 5, 6, 7, 8],
+        [0, 3, 4, 2, 1, 8, 5, 6, 7],
+        [0, 2, 1, 4, 3, 7, 8, 5, 6],
+        [0, 4, 3, 1, 2, 6, 7, 8, 5],
+    ];
+    let direction = DIRECTIONS
+        .get(rotation as usize)
+        .and_then(|row| row.get(gradient as usize))
+        .copied()
+        .unwrap_or_default();
+    match direction {
+        1 => [p, p, q, q],
+        2 => [q, q, p, p],
+        3 => [p, q, p, q],
+        4 => [q, p, q, p],
+        5 => [p, m, m, q],
+        6 => [m, p, q, m],
+        7 => [q, m, m, p],
+        8 => [m, q, p, m],
+        _ => [p; 4],
+    }
+}
+
+fn lerp(a: [u8; 3], b: [u8; 3], pos: i64, last: i64) -> [u8; 3] {
+    if last == 0 || a == b {
+        return a;
+    }
+    std::array::from_fn(|i| {
+        let start = i64::from(a[i]);
+        (start + (i64::from(b[i]) - start) * pos / last) as u8
+    })
+}
+
+fn invalid(message: &str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::surface;
+
+    fn mono(ink: &[(usize, usize, u8)]) -> MonoGlyph {
+        let mut bytes = vec![255; 32 * 4];
+        for &(x, y, value) in ink {
+            bytes[y * 4 + x] = value;
+        }
+        MonoGlyph::from_bits(32, bytes)
+    }
+
+    #[test]
+    fn glyph_native_alpha_reads_transparency_and_truncates_signed_colors() {
+        let style = TextStyle {
+            compose: true,
+            antialias: true,
+            ..TextStyle::default()
+        };
+        let color = [0, 173, 200];
+        for (version, expected) in [
+            (TextVersion::V247, [239, 57, 106, 252]),
+            (TextVersion::V290, [238, 58, 106, 251]),
+            (TextVersion::V481, [238, 58, 106, 251]),
+            (TextVersion::V500, [238, 58, 106, 251]),
+            (TextVersion::V555Nine, [238, 58, 106, 251]),
+        ] {
+            let mut dest = Pixel([255, 50, 100, 251]);
+            apply(&mut dest, color, 16, &style, version);
+            assert_eq!(dest.0, expected, "{version:?}");
+        }
+        let mut blank = Pixel([233, 99, 66, 0]);
+        apply(&mut blank, color, 0, &style, TextVersion::V481);
+        assert_eq!(blank.0, [0, 173, 200, 0]);
+    }
+
+    #[test]
+    fn glyph_native_mask_and_old_colors_have_distinct_version_rules() {
+        let mask = mono(&[(0, 0, 0x7f), (0, 4, 0x7f), (0, 3, 0x46)]);
+        let mut style = TextStyle {
+            width: 3,
+            height: 3,
+            color: [203, 58, 17],
+            color2: Some([12, 94, 79]),
+            antialias: true,
+            ..TextStyle::default()
+        };
+        for (version, alpha, lower) in [
+            (TextVersion::V247, 64, [203, 58, 17]),
+            (TextVersion::V290, 64, [203, 58, 17]),
+            (TextVersion::V481, 72, [203, 58, 17]),
+            (TextVersion::V500, 64, [108, 76, 48]),
+            (TextVersion::V555Cross, 72, [203, 58, 17]),
+        ] {
+            let mut pixels = surface(8, 8, [9; 4]).unwrap();
+            GlyphPaint {
+                style: &style,
+                version,
+                set: 0,
+                pitch: 1,
+            }
+            .stamp(&mut pixels, &mask, (2, 1));
+            assert_eq!(
+                pixels.get_pixel(2, 1).0,
+                [203, 58, 17, alpha],
+                "{version:?}"
+            );
+            assert_eq!(&pixels.get_pixel(2, 2).0[..3], &lower, "{version:?}");
+            assert_eq!(
+                pixels.get_pixel(5, 1)[3],
+                if version.modern() { 9 } else { 0 }
+            );
+        }
+        style.antialias = false;
+        let mut pixels = surface(8, 8, [119, 27, 98, 208]).unwrap();
+        let paint = GlyphPaint {
+            style: &style,
+            version: TextVersion::V290,
+            set: 0,
+            pitch: 1,
+        };
+        paint.stamp(&mut pixels, &mask, (2, 2));
+        assert_eq!(pixels.get_pixel(2, 2).0, [203, 58, 17, 255]);
+        assert_eq!(pixels.get_pixel(3, 2).0, [203, 58, 17, 0]);
+        assert_eq!(pixels.get_pixel(4, 2).0, [119, 27, 98, 208]);
+
+        style.antialias = true;
+        style.compose = true;
+        let mut pixels = surface(8, 8, [0; 4]).unwrap();
+        let paint = GlyphPaint {
+            style: &style,
+            version: TextVersion::V290,
+            set: 0,
+            pitch: 1,
+        };
+        paint.stamp(&mut pixels, &mask, (2, 2));
+        assert_eq!(pixels.get_pixel(2, 3).0, [108, 76, 48, 16]);
+    }
+
+    #[test]
+    fn glyph_native_offsets_and_rotation_preserve_axes_and_order() {
+        let mask = mono(&[(0, 0, 0x7f), (0, 1, 0xbf)]);
+        let mut style = TextStyle {
+            width: 3,
+            height: 5,
+            color: [31, 99, 217],
+            color2: Some([90, 42, 197]),
+            compose: true,
+            ..TextStyle::default()
+        };
+        for (v, set, corner, center) in [
+            (TextVersion::V247, 11, 0, 0),
+            (TextVersion::V290, 1, 0, 0),
+            (TextVersion::V481, 1, 255, 255),
+            (TextVersion::V555Cross, 1, 0, 255),
+            (TextVersion::V555Nine, 11, 0, 0),
+        ] {
+            let mut pixels = surface(16, 16, [0; 4]).unwrap();
+            GlyphPaint {
+                style: &style,
+                version: v,
+                set,
+                pitch: 0,
+            }
+            .stamp(&mut pixels, &mask, (5, 5));
+            assert_eq!(pixels.get_pixel(6, 4)[3], corner, "{v:?}, SET={set}");
+            assert_eq!(pixels.get_pixel(5, 5)[3], center, "{v:?}, SET={set}");
+            if v == TextVersion::V555Nine {
+                assert_eq!(pixels.get_pixel(6, 5)[3], 255);
+                assert_eq!(pixels.get_pixel(5, 6)[3], 255);
+                assert_eq!(pixels.get_pixel(6, 6)[3], 255);
+            }
+        }
+
+        style.rotation = 1;
+        style.gradient = 2;
+        let mut pixels = surface(10, 10, [0; 4]).unwrap();
+        GlyphPaint {
+            style: &style,
+            version: TextVersion::V481,
+            set: 0,
+            pitch: 0,
+        }
+        .stamp(&mut pixels, &mask, (2, 1));
+        assert_eq!(pixels.get_pixel(6, 1).0, [90, 42, 197, 255]);
+        assert_eq!(pixels.get_pixel(2, 1)[3], 0);
+    }
+
+    #[test]
+    fn glyph_native_advance_uses_the_byte_width_and_catalog_pitch() {
+        let mask = mono(&[(1, 7, 0xdf)]);
+        assert_eq!(mask.measure((19, 13), 1, 0), (9, 13));
+        assert_eq!(mask.measure((19, 13), 2, 0), (19, 13));
+        assert_eq!(mask.measure((19, 13), 2, 1), (6, 6));
+        assert_eq!(mask.measure((19, 13), 2, -1), (4, 4));
+        assert_eq!(next_char(&[0xa6, 0x81, 0xe0]).unwrap(), &[0xa6]);
+        assert_eq!(next_char(&[0xe0, 0x83, b'!']).unwrap(), &[0xe0, 0x83]);
+        assert!(next_char(&[0xfc]).is_err());
+    }
+}

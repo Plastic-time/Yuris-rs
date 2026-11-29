@@ -758,7 +758,7 @@ impl Graphics {
             self.style.color = rgb(color);
         }
         if let Some(color) = int(cmd, b"COLOR2") {
-            self.style.color2 = rgb(color);
+            self.style.color2 = Some(rgb(color));
         }
         if let Some(value) = int(cmd, b"BOLD") {
             self.style.bold = value != 0;
@@ -770,7 +770,7 @@ impl Graphics {
             self.style.compose = value != 0;
         }
         if let Some(value) = int(cmd, b"GRADATION") {
-            self.style.gradient = value != 0;
+            self.style.gradient = u8::from(value != 0);
         }
         if name.is_some()
             || !self.requested_face.is_empty()

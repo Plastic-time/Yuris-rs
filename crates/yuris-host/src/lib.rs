@@ -13,6 +13,6 @@ pub use bitmap::{
 };
 pub use blur::Blur5;
 pub use composite::{Blend, Rect, blit};
-pub use font::{FontCharset, Fonts, TextStyle};
+pub use font::{FontCharset, FontEntry, Fonts, GlyphPaint, TextStyle, TextVersion};
 pub use scene::{Bitmap, Layer, Scene, Stacking};
 pub use transition::{BitmapFade, TextureFade, Transition};
