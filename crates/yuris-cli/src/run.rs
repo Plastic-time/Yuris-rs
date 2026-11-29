@@ -6,8 +6,8 @@ use std::path::Path;
 
 use encoding_rs::SHIFT_JIS;
 use yuris_core::vm::{
-    Effect, Host, InputFrame, LayerOperation, Limits, Program, Site, Stop, Time, VisualCommand,
-    VisualResult,
+    Effect, Host, InputFrame, LayerOperation, Limits, Program, Site, SoundAsset, Stop, Time,
+    VisualCommand, VisualResult,
 };
 use yuris_core::ybn::{
     Argument, ArgumentKind, Command, Commands, Config, Labels, Script, ScriptIndex, Variables,
@@ -21,6 +21,7 @@ mod layer;
 mod play;
 mod product;
 pub(crate) mod render;
+mod sound;
 mod text_font;
 use assets::Assets;
 
@@ -149,6 +150,7 @@ fn execute(
         assets: Assets::new(game)?,
         fonts: text_font::FontState::new(BTreeMap::new()),
         layers: layer::Layers::default(),
+        sound: sound::SoundHost::new(config_bytes.as_deref()),
         dimensions,
         display: match output {
             Output::Text => None,
@@ -227,6 +229,7 @@ struct TextHost<'a, O, E> {
     assets: Assets,
     fonts: text_font::FontState,
     layers: layer::Layers,
+    sound: sound::SoundHost,
     dimensions: (i64, i64),
     display: Option<Display>,
     steps: usize,
@@ -403,12 +406,29 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
     }
 
     fn script_version(&mut self, version: u32) {
+        self.sound.script_version(version);
         match &mut self.display {
             Some(Display::Capture(capture)) => capture.script_version(version),
             #[cfg(windows)]
             Some(Display::Desktop(play)) => play.script_version(version),
             None => self.fonts.script_version(version),
         }
+    }
+
+    fn sound_enabled(&self) -> bool {
+        self.sound.enabled()
+    }
+
+    fn sound_asset(&mut self, name: &[u8]) -> io::Result<SoundAsset> {
+        self.sound.asset(&mut self.assets, name)
+    }
+
+    fn sound_prepare(&mut self, name: &[u8]) -> io::Result<bool> {
+        self.sound.prepare(&mut self.assets, name)
+    }
+
+    fn sound_sample(&mut self, name: &[u8], frame: u64, channel: u16) -> io::Result<Option<i16>> {
+        self.sound.sample(&mut self.assets, name, frame, channel)
     }
 
     fn draws(&self) -> bool {

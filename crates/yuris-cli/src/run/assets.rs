@@ -11,10 +11,25 @@ const MAX_ARCHIVES: usize = 128;
 const MAX_MEMBERS: usize = 250_000;
 const MAX_DIRECTORY_FILES: usize = 1024;
 
+pub(super) struct SoundData {
+    pub(super) bytes: Vec<u8>,
+    pub(super) archive_type: Option<u8>,
+}
+
+#[derive(Clone, Copy)]
+struct SoundMember {
+    archive: usize,
+    index: usize,
+    update: u8,
+    base_count: u8,
+    duplicate: bool,
+}
+
 pub(super) struct Assets {
     root: PathBuf,
     packs: Vec<Archive<File>>,
     members: BTreeMap<String, (usize, usize)>,
+    sound_members: BTreeMap<String, SoundMember>,
     indexed: bool,
 }
 
@@ -24,6 +39,7 @@ impl Assets {
             root: root.canonicalize()?,
             packs: Vec::new(),
             members: BTreeMap::new(),
+            sound_members: BTreeMap::new(),
             indexed: false,
         })
     }
@@ -60,6 +76,7 @@ impl Assets {
         }
         paths.sort_unstable();
         for path in paths {
+            let update = sound_update(&path);
             let mut file = File::open(path)?;
             let mut magic = [0; 4];
             if file.read(&mut magic)? != 4 || &magic != b"YPF\0" {
@@ -74,9 +91,29 @@ impl Assets {
             }
             for (index, member) in archive.entries().iter().enumerate() {
                 if let Some(name) = name(member.raw_name()) {
+                    let key = name.to_ascii_lowercase();
                     self.members
-                        .entry(name.to_ascii_lowercase())
+                        .entry(key.clone())
                         .or_insert((self.packs.len(), index));
+                    self.sound_members
+                        .entry(key)
+                        .and_modify(|member| {
+                            member.duplicate = true;
+                            member.base_count =
+                                member.base_count.saturating_add(u8::from(update == 0));
+                            if update != 0 && update >= member.update {
+                                member.archive = self.packs.len();
+                                member.index = index;
+                                member.update = update;
+                            }
+                        })
+                        .or_insert(SoundMember {
+                            archive: self.packs.len(),
+                            index,
+                            update,
+                            base_count: u8::from(update == 0),
+                            duplicate: false,
+                        });
                 }
             }
             self.packs.push(archive);
@@ -166,6 +203,132 @@ impl Assets {
         Ok(data)
     }
 
+    pub(super) fn read_sound(
+        &mut self,
+        raw: &[u8],
+        limit: usize,
+        version: u32,
+        pack_first: bool,
+    ) -> io::Result<SoundData> {
+        let path = name(raw).ok_or_else(|| invalid("invalid sound asset path"))?;
+        // Registered native resource tables, memory caches and embedded EXE
+        // sources have no registration path in this filesystem host.
+        if pack_first && let Some(data) = self.sound_pack(&path, limit, version)? {
+            return Ok(data);
+        }
+        if let Some(path) = self.sound_loose_path(&path)?
+            && path.is_file()
+        {
+            let mut file = File::open(path)?;
+            if file.metadata()?.len() > limit as u64 {
+                return Err(invalid("sound asset exceeds the byte limit"));
+            }
+            let mut bytes = Vec::new();
+            file.by_ref()
+                .take(limit as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() > limit {
+                return Err(invalid("sound asset exceeds the byte limit"));
+            }
+            return Ok(SoundData {
+                bytes,
+                archive_type: None,
+            });
+        }
+        if !pack_first && let Some(data) = self.sound_pack(&path, limit, version)? {
+            return Ok(data);
+        }
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "sound asset was not found",
+        ))
+    }
+
+    fn sound_pack(
+        &mut self,
+        path: &str,
+        limit: usize,
+        version: u32,
+    ) -> io::Result<Option<SoundData>> {
+        if !self.indexed && !self.root.join("pac").try_exists()? {
+            return Ok(None);
+        }
+        self.index()?;
+        let Some(member) = self.sound_members.get(&path.to_ascii_lowercase()).copied() else {
+            return Ok(None);
+        };
+        if version == 247 && member.duplicate || member.base_count > 1 {
+            return Err(invalid("duplicate sound member in ordinary archives"));
+        }
+        let archive = &mut self.packs[member.archive];
+        let entry = &archive.entries()[member.index];
+        let archive_type = Some(entry.file_type);
+        let length = entry.unpacked_size as usize;
+        if length > limit {
+            return Err(invalid("sound asset exceeds the byte limit"));
+        }
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(length).map_err(io::Error::other)?;
+        archive
+            .write_entry(member.index, &mut bytes)
+            .map_err(io::Error::other)?;
+        Ok(Some(SoundData {
+            bytes,
+            archive_type,
+        }))
+    }
+
+    fn sound_loose_path(&self, path: &str) -> io::Result<Option<PathBuf>> {
+        match self.root.join(path).canonicalize() {
+            Ok(path) if path.starts_with(&self.root) => return Ok(Some(path)),
+            Ok(_) => return Err(invalid("sound asset is outside the game directory")),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                ) => {}
+            Err(error) => return Err(error),
+        }
+        // Match Win32's ASCII case-insensitive lookup on other hosts too.
+        let mut current = self.root.clone();
+        for part in path.split('/') {
+            let mut found = None;
+            let entries = match fs::read_dir(&current) {
+                Ok(entries) => entries,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound | io::ErrorKind::NotADirectory
+                    ) =>
+                {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            };
+            for entry in entries {
+                let entry = entry?;
+                if entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(part))
+                {
+                    if found.is_some() {
+                        return Err(invalid("ambiguous sound asset path"));
+                    }
+                    found = Some(entry.path());
+                }
+            }
+            let Some(path) = found else {
+                return Ok(None);
+            };
+            current = path.canonicalize()?;
+            if !current.starts_with(&self.root) {
+                return Err(invalid("sound asset is outside the game directory"));
+            }
+        }
+        Ok(Some(current))
+    }
+
     pub(super) fn image(&mut self, raw: &[u8], version: u32) -> io::Result<Bitmap> {
         let path = name(raw).ok_or_else(|| invalid("invalid image asset path"))?;
         // CG documents this extension order. The WebP extension is used by
@@ -239,7 +402,7 @@ fn add_filename(files: &mut BTreeMap<String, Vec<u8>>, filename: &str) -> io::Re
     Ok(())
 }
 
-fn name(bytes: &[u8]) -> Option<String> {
+pub(super) fn name(bytes: &[u8]) -> Option<String> {
     let name = SHIFT_JIS.decode_without_bom_handling_and_without_replacement(bytes)?;
     if name.starts_with(['/', '\\']) || name.contains(':') || name.contains('\0') {
         return None;
@@ -258,6 +421,22 @@ fn name(bytes: &[u8]) -> Option<String> {
         path.push_str(part);
     }
     (!path.is_empty()).then_some(path)
+}
+
+fn sound_update(path: &Path) -> u8 {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return 0;
+    };
+    let name = name.as_bytes();
+    if name.len() == 11
+        && name[..6].eq_ignore_ascii_case(b"update")
+        && (b'1'..=b'9').contains(&name[6])
+        && name[7..].eq_ignore_ascii_case(b".ypf")
+    {
+        name[6] - b'0'
+    } else {
+        0
+    }
 }
 
 fn invalid(message: &'static str) -> io::Error {

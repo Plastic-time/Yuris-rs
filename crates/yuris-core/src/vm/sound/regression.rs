@@ -1,0 +1,1466 @@
+use std::collections::HashMap;
+use std::io;
+use std::num::NonZeroUsize;
+
+use super::{SoundAsset, SoundFile};
+use crate::vm::{Effect, Host, Limits, Program, Site, Stop};
+use crate::ybn::{
+    Command, CommandArgument, Commands, Label, Labels, Script, Variable, VariableInitial,
+    VariableScope, Variables,
+};
+
+struct Descriptor {
+    id: u16,
+    kind: u8,
+    assignment: u8,
+    bytes: Vec<u8>,
+    branch: Option<usize>,
+}
+
+fn number(value: i64) -> Vec<u8> {
+    let mut bytes = b"L\x08\0".to_vec();
+    bytes.extend(value.to_le_bytes());
+    bytes
+}
+
+fn string(value: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![b'M'];
+    bytes.extend(((value.len() + 2) as u16).to_le_bytes());
+    bytes.push(b'"');
+    bytes.extend(value);
+    bytes.push(b'"');
+    bytes
+}
+
+fn reference(prefix: u8, slot: u16) -> Vec<u8> {
+    let mut bytes = vec![b'H', 3, 0, prefix];
+    bytes.extend(slot.to_le_bytes());
+    bytes
+}
+
+fn definition(name: &'static [u8], kind: u8, flags: u8) -> CommandArgument<'static> {
+    CommandArgument {
+        name,
+        type_code: kind,
+        flags,
+    }
+}
+
+struct Fixture {
+    version: u32,
+    commands: Commands<'static>,
+    instructions: Vec<(u8, Vec<Descriptor>)>,
+}
+
+impl Fixture {
+    fn new(version: u32) -> Self {
+        let (volume, spatial) = match version {
+            247 => (9, 11),
+            290 | 500 => (11, 13),
+            _ => (12, 14),
+        };
+        let mut sound = vec![definition(b"ID", 1, 0)];
+        let mut end = vec![definition(b"ID", 1, 0)];
+        let mut info = vec![definition(b"ID", 1, 0)];
+        if version <= 290 {
+            for arguments in [&mut sound, &mut end, &mut info] {
+                arguments.push(definition(b"NO", 0, 2));
+            }
+        }
+        for name in [
+            b"E".as_slice(),
+            b"FILE",
+            b"PLAY",
+            b"PAUSE",
+            b"FADE",
+            b"START",
+            b"RESTART",
+            b"END",
+            b"LOOP",
+            b"VOLUME",
+            b"PAN",
+            b"PITCH",
+            b"SPEED",
+        ] {
+            if name == b"PAUSE" && version == 247 {
+                continue;
+            }
+            let flag = match name {
+                b"E" | b"PLAY" | b"PAUSE" => 3,
+                b"FADE" | b"LOOP" => 1,
+                b"VOLUME" => volume,
+                b"PAN" | b"PITCH" | b"SPEED" => spatial,
+                _ => 0,
+            };
+            sound.push(definition(name, u8::from(name == b"FILE"), flag));
+        }
+        for name in [
+            b"EXIST".as_slice(),
+            b"E",
+            b"PLAY",
+            b"PAUSE",
+            b"VOLUME",
+            b"PAN",
+            b"PITCH",
+            b"FILE",
+            b"FILETYPE",
+            b"START",
+            b"RESTART",
+            b"END",
+            b"LOOP",
+            b"LOOPCOUNT",
+            b"TIME",
+            b"TOTALTIME",
+            b"CHANNEL",
+            b"BIT",
+            b"SAMPLING",
+            b"DATALEFT",
+            b"DATARIGHT",
+            b"CODEC",
+        ] {
+            if name == b"PAUSE" && version == 247
+                || name == b"CODEC" && !matches!(version, 481 | 555)
+            {
+                continue;
+            }
+            info.push(definition(name, 0, 3));
+        }
+        info.push(definition(b"LET", 0, 0));
+        Self {
+            version,
+            commands: Commands {
+                reserved: 0,
+                commands: vec![
+                    Command {
+                        name: b"SOUND",
+                        arguments: sound,
+                    },
+                    Command {
+                        name: b"SOUNDEND",
+                        arguments: end,
+                    },
+                    Command {
+                        name: b"SOUNDINFO",
+                        arguments: info,
+                    },
+                    Command {
+                        name: b"WAIT",
+                        arguments: vec![definition(b"TIME", 0, 0)],
+                    },
+                    Command {
+                        name: b"_",
+                        arguments: vec![definition(b"", 0, 0)],
+                    },
+                    Command {
+                        name: b"END",
+                        arguments: vec![],
+                    },
+                    Command {
+                        name: b"LET",
+                        arguments: vec![definition(b"SET", 0, 0), definition(b"VALUE", 0, 0)],
+                    },
+                    Command {
+                        name: b"IF",
+                        arguments: vec![
+                            definition(b"COND", 0, 0),
+                            definition(b"ELSE", 0, 0),
+                            definition(b"END", 0, 0),
+                        ],
+                    },
+                    Command {
+                        name: b"IFEND",
+                        arguments: vec![],
+                    },
+                    Command {
+                        name: b"LOOP",
+                        arguments: vec![definition(b"END", 0, 0)],
+                    },
+                    Command {
+                        name: b"LOOPEND",
+                        arguments: vec![],
+                    },
+                    Command {
+                        name: b"LOOPBREAK",
+                        arguments: vec![],
+                    },
+                ],
+                trailing: &[],
+            },
+            instructions: Vec::new(),
+        }
+    }
+
+    fn command(&mut self, opcode: u8, operands: &[(&[u8], Vec<u8>, u8)]) {
+        let arguments = operands
+            .iter()
+            .map(|(name, bytes, kind)| Descriptor {
+                id: self.commands.commands[usize::from(opcode)]
+                    .arguments
+                    .iter()
+                    .position(|arg| arg.name == *name)
+                    .unwrap() as u16,
+                kind: *kind,
+                assignment: 0,
+                bytes: bytes.clone(),
+                branch: None,
+            })
+            .collect();
+        self.instructions.push((opcode, arguments));
+    }
+
+    fn sound(&mut self, id: &[u8], operands: &[(&[u8], i64)]) {
+        let mut fields = vec![(b"ID".as_slice(), string(id), 3)];
+        fields.extend(
+            operands
+                .iter()
+                .map(|&(name, value)| (name, number(value), 1)),
+        );
+        self.command(0, &fields);
+    }
+
+    fn file(&mut self, id: &[u8], file: &[u8]) {
+        self.command(0, &[(b"ID", string(id), 3), (b"FILE", string(file), 3)]);
+    }
+
+    fn query(&mut self, id: &[u8], field: &[u8]) {
+        let text = field == b"FILE";
+        self.command(
+            2,
+            &[
+                (b"ID", string(id), 3),
+                (field, number(0), 1),
+                (
+                    b"LET",
+                    reference(
+                        if text { b'$' } else { b'@' },
+                        if text { 1001 } else { 1000 },
+                    ),
+                    if text { 3 } else { 1 },
+                ),
+            ],
+        );
+        self.command(
+            4,
+            &[(
+                b"",
+                reference(
+                    if text { b'$' } else { b'@' },
+                    if text { 1001 } else { 1000 },
+                ),
+                if text { 3 } else { 1 },
+            )],
+        );
+    }
+
+    fn wait(&mut self, millis: i64) {
+        self.command(3, &[(b"TIME", number(millis), 1)]);
+    }
+
+    fn selectors(&mut self, id: &[u8], fields: &[&[u8]]) {
+        let mut operands = vec![(b"ID".as_slice(), string(id), 3)];
+        operands.extend(fields.iter().map(|&field| (field, number(0), 1)));
+        operands.push((b"LET", reference(b'@', 1000), 1));
+        self.command(2, &operands);
+        self.command(4, &[(b"", reference(b'@', 1000), 1)]);
+    }
+
+    fn poll_until_stopped(&mut self) {
+        let start = self.instructions.len();
+        self.instructions.push((
+            9,
+            vec![Descriptor {
+                id: 0,
+                kind: 0,
+                assignment: 0,
+                bytes: vec![],
+                branch: Some(0),
+            }],
+        ));
+        self.command(
+            2,
+            &[
+                (b"ID", string(b"voice"), 3),
+                (b"PLAY", number(0), 1),
+                (b"LET", reference(b'@', 1000), 1),
+            ],
+        );
+        let mut condition = reference(b'@', 1000);
+        condition.extend(number(0));
+        condition.extend(b"=\0\0");
+        let conditional = self.instructions.len();
+        self.instructions.push((
+            7,
+            vec![
+                Descriptor {
+                    id: 0,
+                    kind: 1,
+                    assignment: 0,
+                    bytes: condition,
+                    branch: None,
+                },
+                Descriptor {
+                    id: 1,
+                    kind: 0,
+                    assignment: 0,
+                    bytes: vec![],
+                    branch: Some(0),
+                },
+                Descriptor {
+                    id: 2,
+                    kind: 0,
+                    assignment: 0,
+                    bytes: vec![],
+                    branch: Some(0),
+                },
+            ],
+        ));
+        self.command(11, &[]);
+        let if_end = self.instructions.len();
+        self.command(8, &[]);
+        let loop_end = self.instructions.len();
+        self.command(10, &[]);
+        self.instructions[start].1[0].branch = Some(loop_end);
+        self.instructions[conditional].1[1].branch = Some(if_end);
+        self.instructions[conditional].1[2].branch = Some(if_end);
+    }
+
+    fn run(self, host: &mut Recording) -> Result<Stop, crate::vm::Error> {
+        self.run_with_limits(host, Limits::default())
+    }
+
+    fn run_with_limits(
+        mut self,
+        host: &mut Recording,
+        limits: Limits,
+    ) -> Result<Stop, crate::vm::Error> {
+        self.command(5, &[]);
+        let mut data = Vec::<u8>::new();
+        let mut code = Vec::<u8>::new();
+        let mut descriptors = Vec::<u8>::new();
+        let mut offset = 0;
+        let addresses: Vec<_> = self
+            .instructions
+            .iter()
+            .map(|(_, arguments)| {
+                let address = offset;
+                offset += if self.version <= 290 {
+                    6 + 12 * arguments.len()
+                } else {
+                    1
+                };
+                address as u32
+            })
+            .collect();
+        for (line, (opcode, arguments)) in self.instructions.iter().enumerate() {
+            code.extend([*opcode, arguments.len() as u8]);
+            if self.version <= 290 {
+                code.extend((line as u32 + 1).to_le_bytes());
+            } else {
+                code.extend([0; 2]);
+            }
+            for argument in arguments {
+                let mut descriptor = argument.id.to_le_bytes().to_vec();
+                descriptor.extend([argument.kind, argument.assignment]);
+                if let Some(target) = argument.branch {
+                    descriptor.extend(addresses[target].to_le_bytes());
+                    descriptor.extend(0u32.to_le_bytes());
+                } else {
+                    descriptor.extend((argument.bytes.len() as u32).to_le_bytes());
+                    descriptor.extend((data.len() as u32).to_le_bytes());
+                    data.extend(&argument.bytes);
+                }
+                if self.version <= 290 {
+                    code.extend(descriptor);
+                } else {
+                    descriptors.extend(descriptor);
+                }
+            }
+        }
+        let mut bytes = b"YSTB".to_vec();
+        bytes.extend(self.version.to_le_bytes());
+        if self.version <= 290 {
+            for word in [
+                code.len() as u32,
+                data.len() as u32,
+                32 + code.len() as u32,
+                0,
+                0,
+                0,
+            ] {
+                bytes.extend(word.to_le_bytes());
+            }
+            bytes.extend(code);
+            bytes.extend(data);
+        } else {
+            for word in [
+                self.instructions.len() as u32,
+                code.len() as u32,
+                descriptors.len() as u32,
+                data.len() as u32,
+                self.instructions.len() as u32 * 4,
+                0,
+            ] {
+                bytes.extend(word.to_le_bytes());
+            }
+            bytes.extend(code);
+            bytes.extend(descriptors);
+            bytes.extend(data);
+            for line in 1..=self.instructions.len() as u32 {
+                bytes.extend(line.to_le_bytes());
+            }
+        }
+        let scripts = HashMap::from([(1, Script::read(bytes, &self.commands, Some(0)).unwrap())]);
+        let labels = Labels {
+            buckets: [0; 256],
+            labels: vec![Label {
+                name: b"SYSTEM_START",
+                checksum: 0,
+                instruction: 0,
+                script_id: 1,
+                if_depth: 0,
+                loop_depth: 0,
+            }],
+        };
+        let variables = Variables {
+            variables: [
+                VariableInitial::Integer(0),
+                VariableInitial::StringExpression(&[]),
+                VariableInitial::Float(0.0),
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, initial)| Variable {
+                scope: VariableScope::Global,
+                extension: 0,
+                script_id: 1,
+                slot: 1000 + index as u16,
+                dimensions: vec![],
+                initial,
+            })
+            .chain([Variable {
+                scope: VariableScope::Global,
+                extension: 0,
+                script_id: 1,
+                slot: 4,
+                dimensions: vec![],
+                initial: VariableInitial::Integer(1),
+            }])
+            .collect(),
+        };
+        Program {
+            scripts: &scripts,
+            commands: &self.commands,
+            labels: &labels,
+            variables: &variables,
+            script_index: None,
+        }
+        .run(host, limits)
+    }
+}
+
+#[derive(Default)]
+struct Recording {
+    lines: Vec<Vec<u8>>,
+    prepared: usize,
+    disabled: bool,
+    assets: usize,
+    instructions: usize,
+}
+
+impl Host for Recording {
+    fn instruction(&mut self, _: Site, _: &Command<'_>) -> io::Result<()> {
+        self.instructions += 1;
+        Ok(())
+    }
+    fn word(&mut self, _: Site, text: &[u8]) -> io::Result<()> {
+        self.lines.push(text.to_vec());
+        Ok(())
+    }
+    fn effect(&mut self, _: &Command<'_>, _: &Script, _: &[crate::ybn::Argument]) -> Effect {
+        Effect::Ignore
+    }
+    fn sound_enabled(&self) -> bool {
+        !self.disabled
+    }
+    fn sound_asset(&mut self, name: &[u8]) -> io::Result<SoundAsset> {
+        self.assets += 1;
+        Ok(match name {
+            b"tone" | b"vorbis" | b"mono8" | b"stereo8" | b"minimum" | b"late-bad" => {
+                SoundAsset::Loaded(SoundFile {
+                    name: match name {
+                        b"vorbis" => b"audio/tone.ogg".as_slice(),
+                        b"mono8" => b"audio/mono8.wav",
+                        b"stereo8" => b"audio/stereo8.wav",
+                        b"minimum" => b"audio/minimum.wav",
+                        b"late-bad" => b"audio/late-bad.wav",
+                        _ => b"audio/tone.wav",
+                    }
+                    .to_vec(),
+                    file_type: if name == b"vorbis" { 1 } else { 2 },
+                    codec: i8::from(name == b"vorbis"),
+                    channels: if name == b"mono8" { 1 } else { 2 },
+                    bits_per_sample: if matches!(name, b"mono8" | b"stereo8") {
+                        8
+                    } else {
+                        16
+                    },
+                    sample_rate: 1000,
+                    frames: 500,
+                    total_ms: 500,
+                })
+            }
+            b"broken" => SoundAsset::Invalid {
+                name: b"audio/broken.ogg".to_vec(),
+                file_type: 1,
+            },
+            _ => SoundAsset::Missing,
+        })
+    }
+    fn sound_prepare(&mut self, name: &[u8]) -> io::Result<bool> {
+        self.prepared += 1;
+        Ok(!matches!(name, b"audio/late-bad.wav" | b"audio/broken.ogg"))
+    }
+    fn sound_sample(&mut self, name: &[u8], frame: u64, channel: u16) -> io::Result<Option<i16>> {
+        Ok((frame < 500).then(|| {
+            if matches!(name, b"audio/mono8.wav" | b"audio/stereo8.wav") {
+                if channel == 0 { -127 * 256 } else { 73 * 256 }
+            } else if name == b"audio/minimum.wav" {
+                i16::MIN
+            } else if channel == 0 {
+                frame as i16 * 13 - 723
+            } else {
+                509
+            }
+        }))
+    }
+}
+
+#[test]
+fn sound_metadata_and_recursive_removal_reach_full_vm_queries() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"tone");
+        fixture.query(b"voice", b"EXIST");
+        fixture.query(b"voice", b"FILE");
+        fixture.query(b"voice", b"TOTALTIME");
+        fixture.command(1, &[(b"ID", string(b"voice"), 3)]);
+        fixture.query(b"voice", b"EXIST");
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        assert_eq!(
+            host.lines,
+            [
+                b"1".to_vec(),
+                b"audio/tone.wav".to_vec(),
+                b"500".to_vec(),
+                b"0".to_vec()
+            ],
+            "{version}"
+        );
+        assert_eq!(host.prepared, 0, "FILE probes metadata before playback");
+    }
+}
+
+#[test]
+fn virtual_sound_device_and_readonly_namespace_are_builtin_values() {
+    for (version, slot, directory) in [
+        (247, 64, b"".as_slice()),
+        (290, 66, b"S0"),
+        (481, 129, b"S0"),
+        (500, 77, b"S0"),
+        (555, 129, b"S0"),
+    ] {
+        let mut fixture = Fixture::new(version);
+        fixture.command(4, &[(b"", reference(b'$', slot), 3)]);
+        fixture.command(4, &[(b"", reference(b'@', 4), 1)]);
+        let mut host = Recording {
+            disabled: true,
+            ..Recording::default()
+        };
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        let mut expected = Vec::new();
+        if !directory.is_empty() {
+            expected.push(directory.to_vec());
+        }
+        expected.push(b"0".to_vec());
+        assert_eq!(host.lines, expected, "{version}");
+    }
+}
+
+fn lines(values: &[i64]) -> Vec<Vec<u8>> {
+    values
+        .iter()
+        .map(|value| value.to_string().into_bytes())
+        .collect()
+}
+
+#[test]
+fn sound_all_numeric_fields_and_query_priority_use_the_native_order() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"tone");
+        fixture.sound(
+            b"voice",
+            &[
+                (b"START", 17),
+                (b"RESTART", 73),
+                (b"END", 341),
+                (b"LOOP", 3),
+                (b"PAN", 73),
+                (b"PITCH", 389),
+                (b"SPEED", 511),
+                (b"VOLUME", 173),
+                (b"E", 0),
+            ],
+        );
+        fixture.query(b"voice", b"VOLUME");
+        fixture.sound(b"voice", &[(b"PLAY", 1)]);
+        for field in [
+            b"START".as_slice(),
+            b"RESTART",
+            b"END",
+            b"LOOP",
+            b"LOOPCOUNT",
+            b"TIME",
+            b"E",
+            b"VOLUME",
+            b"PAN",
+            b"PITCH",
+            b"PLAY",
+            b"FILETYPE",
+            b"TOTALTIME",
+            b"CHANNEL",
+            b"BIT",
+            b"SAMPLING",
+        ] {
+            fixture.query(b"voice", field);
+        }
+        fixture.selectors(b"voice", &[b"E", b"EXIST"]);
+        fixture.selectors(b"voice", &[b"BIT", b"FILETYPE", b"SAMPLING"]);
+        fixture.selectors(b"voice", &[]);
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        assert_eq!(
+            host.lines,
+            lines(&[
+                256, 17, 73, 341, 3, 0, 17, 0, 173, 73, 389, 1, 2, 500, 2, 16, 1000, 1, 1000, 0
+            ]),
+            "{version}"
+        );
+        assert_eq!(host.prepared, 1);
+    }
+}
+
+#[test]
+fn sound_async_updates_wait_for_a_worker_or_a_later_synchronous_operation() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"tone");
+        fixture.sound(
+            b"voice",
+            &[(b"VOLUME", 73), (b"START", 900), (b"RESTART", 901)],
+        );
+        fixture.query(b"voice", b"VOLUME");
+        fixture.file(b"other", b"tone");
+        fixture.query(b"voice", b"VOLUME");
+        fixture.query(b"voice", b"START");
+        fixture.query(b"voice", b"RESTART");
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        assert_eq!(
+            host.lines,
+            lines(if version <= 290 {
+                &[256, 73, 900, 901]
+            } else {
+                &[256, 73, 0, 0]
+            }),
+            "{version}"
+        );
+    }
+}
+
+#[test]
+fn natural_sound_completion_preserves_old_counts_and_clears_modern_counts() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"tone");
+        fixture.sound(b"voice", &[(b"LOOP", 2), (b"PLAY", 1)]);
+        fixture.wait(1000);
+        for field in [
+            b"PLAY".as_slice(),
+            b"TIME",
+            b"LOOP",
+            b"LOOPCOUNT",
+            b"EXIST",
+            b"END",
+            b"START",
+            b"RESTART",
+            b"DATALEFT",
+            b"DATARIGHT",
+        ] {
+            fixture.query(b"voice", field);
+        }
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        let count = if version <= 290 { 2 } else { 0 };
+        let data = if matches!(version, 247 | 290 | 500) {
+            4000
+        } else {
+            -1
+        };
+        assert_eq!(
+            host.lines,
+            lines(&[0, 0, count, count, 1, 500, 0, 0, data, data]),
+            "{version}"
+        );
+    }
+}
+
+#[test]
+fn fade_out_completion_has_version_specific_volume_reset() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"tone");
+        fixture.sound(b"voice", &[(b"PLAY", 1)]);
+        fixture.wait(20);
+        fixture.sound(b"voice", &[(b"PLAY", 0), (b"FADE", 11)]);
+        fixture.query(b"voice", b"PLAY");
+        fixture.wait(40);
+        fixture.query(b"voice", b"PLAY");
+        fixture.query(b"voice", b"VOLUME");
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        assert_eq!(
+            host.lines,
+            lines(&[1, 0, if version <= 290 { 0 } else { 256 }]),
+            "{version}"
+        );
+    }
+}
+
+#[test]
+fn pause_keeps_play_true_and_restores_only_the_fields_each_version_preserves() {
+    for version in [290, 481, 500, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"tone");
+        fixture.sound(
+            b"voice",
+            &[
+                (b"START", 17),
+                (b"RESTART", 73),
+                (b"END", 341),
+                (b"LOOP", 1),
+                (b"PLAY", 1),
+            ],
+        );
+        fixture.wait(40);
+        fixture.sound(b"voice", &[(b"PAUSE", 1)]);
+        for field in [
+            b"START".as_slice(),
+            b"RESTART",
+            b"END",
+            b"PLAY",
+            b"PAUSE",
+            b"TIME",
+        ] {
+            fixture.query(b"voice", field);
+        }
+        fixture.wait(100);
+        fixture.query(b"voice", b"TIME");
+        fixture.sound(b"voice", &[(b"PAUSE", 0)]);
+        for field in [b"START".as_slice(), b"RESTART", b"END", b"TIME", b"PAUSE"] {
+            fixture.query(b"voice", field);
+        }
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        let reset = matches!(version, 290 | 500);
+        assert_eq!(
+            host.lines,
+            lines(&[
+                if reset { 0 } else { 17 },
+                if reset { 0 } else { 73 },
+                341,
+                1,
+                1,
+                57,
+                57,
+                57,
+                if reset { 0 } else { 73 },
+                if reset { 500 } else { 341 },
+                57,
+                0
+            ]),
+            "{version}"
+        );
+        assert_eq!(host.prepared, 2);
+    }
+}
+
+#[test]
+fn data_queries_use_old_byte_rate_and_modern_next_frame_left_sample() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"tone");
+        fixture.query(b"voice", b"DATALEFT");
+        fixture.sound(b"voice", &[(b"LOOP", 1), (b"PLAY", 1)]);
+        fixture.query(b"voice", b"DATALEFT");
+        fixture.query(b"voice", b"DATARIGHT");
+        fixture.wait(20);
+        fixture.query(b"voice", b"DATALEFT");
+        fixture.query(b"voice", b"DATARIGHT");
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        assert_eq!(
+            host.lines,
+            lines(if matches!(version, 247 | 290 | 500) {
+                &[4000; 5]
+            } else {
+                &[-1, 723, 710, 463, 450]
+            }),
+            "{version}"
+        );
+    }
+}
+
+#[test]
+fn sound_pcm8_queries_and_signed_minimum_match_the_native_sample_width() {
+    for version in [481, 555] {
+        let mut fixture = Fixture::new(version);
+        for file in [b"mono8".as_slice(), b"stereo8", b"minimum"] {
+            fixture.file(b"voice", file);
+            fixture.sound(b"voice", &[(b"LOOP", 1), (b"PLAY", 1)]);
+            for field in [
+                b"BIT".as_slice(),
+                b"CHANNEL",
+                b"DATALEFT",
+                b"DATARIGHT",
+                b"CODEC",
+            ] {
+                fixture.query(b"voice", field);
+            }
+        }
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        assert_eq!(
+            host.lines,
+            lines(&[
+                8, 1, 127, 127, 0, 8, 2, 127, 73, 0, 16, 2, -32768, -32768, 0
+            ])
+        );
+    }
+}
+
+#[test]
+fn sound_full_64bit_play_pause_and_ignored_assignments_differ_from_low32_fields() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"tone");
+        fixture.sound(b"voice", &[(b"VOLUME", 173)]);
+        fixture.file(b"other", b"tone");
+        fixture.sound(b"voice", &[(b"VOLUME", 73)]);
+        fixture
+            .instructions
+            .last_mut()
+            .unwrap()
+            .1
+            .last_mut()
+            .unwrap()
+            .assignment = 1;
+        fixture.file(b"other", b"tone");
+        fixture.query(b"voice", b"VOLUME");
+        fixture.sound(b"voice", &[(b"PLAY", 1), (b"E", (1_i64 << 32) + 1)]);
+        fixture.wait(20);
+        fixture.query(b"voice", b"E");
+        if version != 247 {
+            fixture.sound(b"voice", &[(b"PAUSE", 1)]);
+            fixture.sound(b"voice", &[(b"PAUSE", (1_i64 << 32) + 1)]);
+            fixture.query(b"voice", b"PAUSE");
+        }
+        fixture.sound(b"voice", &[(b"PLAY", (1_i64 << 32) + 1)]);
+        fixture.wait(40);
+        fixture.query(b"voice", b"PLAY");
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        assert_eq!(
+            host.lines,
+            lines(if version == 247 {
+                &[73, 1, 0]
+            } else {
+                &[73, 1, 0, 0]
+            }),
+            "{version}"
+        );
+    }
+}
+
+#[test]
+fn repeated_sound_operands_are_all_checked_and_the_final_value_wins() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.command(
+            0,
+            &[
+                (b"ID", string(b"first"), 3),
+                (b"ID", string(b"last"), 3),
+                (b"FILE", string(b"tone"), 3),
+                (b"VOLUME", number(173), 1),
+                (b"VOLUME", number(73), 1),
+            ],
+        );
+        fixture.file(b"other", b"tone");
+        fixture.query(b"first", b"EXIST");
+        fixture.query(b"last", b"EXIST");
+        fixture.query(b"last", b"VOLUME");
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        assert_eq!(host.lines, lines(&[0, 1, 73]), "{version}");
+    }
+}
+
+#[test]
+fn old_number_suffixes_keep_the_entire_integer_and_ids_keep_their_case() {
+    for version in [247, 290] {
+        let mut fixture = Fixture::new(version);
+        fixture.command(
+            0,
+            &[
+                (b"ID", string(b"Voice"), 3),
+                (b"NO", number((1_i64 << 32) + 7), 1),
+                (b"FILE", string(b"tone"), 3),
+            ],
+        );
+        fixture.query(b"Voice.4294967303", b"EXIST");
+        fixture.query(b"Voice.7", b"EXIST");
+        fixture.query(b"voice.4294967303", b"EXIST");
+        fixture.command(0, &[(b"NO", number(7), 1), (b"FILE", string(b"tone"), 3)]);
+        fixture.query(b".7", b"EXIST");
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        assert_eq!(host.lines, lines(&[1, 0, 0, 1]), "{version}");
+    }
+}
+
+#[test]
+fn group_pause_changes_physical_playback_without_overwriting_child_pause() {
+    for version in [290, 481, 500, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.sound(b"group/", &[]);
+        fixture.file(b"group/voice", b"tone");
+        fixture.sound(b"group/voice", &[(b"LOOP", 1), (b"PLAY", 1)]);
+        fixture.wait(40);
+        fixture.sound(b"group/", &[(b"PAUSE", 1)]);
+        fixture.wait(100);
+        fixture.query(b"group/voice", b"PLAY");
+        fixture.query(b"group/voice", b"PAUSE");
+        fixture.query(b"group/voice", b"TIME");
+        fixture.query(b"group/", b"PAUSE");
+        fixture.sound(b"group/", &[(b"PAUSE", 0)]);
+        fixture.wait(20);
+        fixture.query(b"group/voice", b"TIME");
+        fixture.command(1, &[(b"ID", string(b"group/"), 3)]);
+        fixture.query(b"group/voice", b"EXIST");
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        assert_eq!(host.lines, lines(&[1, 0, 40, 1, 60, 0]), "{version}");
+    }
+}
+
+#[test]
+fn missing_and_invalid_files_follow_different_paths_and_late_failure_keeps_ready_state() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"tone");
+        fixture.sound(b"voice", &[(b"PLAY", 1)]);
+        fixture.file(b"voice", b"missing");
+        for field in [b"EXIST".as_slice(), b"PLAY", b"TOTALTIME"] {
+            fixture.query(b"voice", field);
+        }
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        assert_eq!(host.lines, lines(&[1, 0, 500]), "{version}");
+
+        let mut invalid = Fixture::new(version);
+        invalid.file(b"voice", b"broken");
+        invalid.query(b"voice", b"EXIST");
+        invalid.query(b"voice", b"PLAY");
+        let mut host = Recording::default();
+        if version == 555 {
+            assert_eq!(invalid.run(&mut host).unwrap(), Stop::End);
+            assert_eq!(host.lines, lines(&[1, 0]));
+        } else {
+            assert!(matches!(
+                invalid.run(&mut host).unwrap_err().fault,
+                crate::vm::Fault::Invalid("sound decoding")
+            ));
+        }
+
+        let mut late = Fixture::new(version);
+        late.file(b"voice", b"late-bad");
+        late.sound(b"voice", &[(b"PLAY", 1)]);
+        late.query(b"voice", b"EXIST");
+        late.query(b"voice", b"PLAY");
+        late.query(b"voice", b"END");
+        let mut host = Recording::default();
+        if version == 555 {
+            assert_eq!(late.run(&mut host).unwrap(), Stop::End);
+            assert_eq!(host.lines, lines(&[1, 0, 500]));
+        } else {
+            assert!(matches!(
+                late.run(&mut host).unwrap_err().fault,
+                crate::vm::Fault::Invalid("sound decoding")
+            ));
+        }
+    }
+}
+
+#[test]
+fn modern_missing_or_empty_ids_and_missing_results_are_explicit_safe_faults() {
+    for version in [481, 500, 555] {
+        for id in [None, Some(b"".as_slice())] {
+            let mut fixture = Fixture::new(version);
+            let fields: Vec<_> = id
+                .into_iter()
+                .map(|id| (b"ID".as_slice(), string(id), 3))
+                .collect();
+            fixture.command(0, &fields);
+            let error = fixture.run(&mut Recording::default()).unwrap_err();
+            assert!(matches!(
+                error.fault,
+                crate::vm::Fault::Invalid("missing modern sound ID" | "empty modern sound ID")
+            ));
+        }
+        let mut fixture = Fixture::new(version);
+        fixture.command(2, &[(b"ID", string(b"voice"), 3), (b"PLAY", number(0), 1)]);
+        assert!(matches!(
+            fixture.run(&mut Recording::default()).unwrap_err().fault,
+            crate::vm::Fault::Invalid("missing sound result")
+        ));
+    }
+}
+
+#[test]
+fn sound_names_preserve_native_colons_dots_spaces_separators_and_cp932_bytes() {
+    for version in [247, 290, 481, 500, 555] {
+        let prefix = if version == 247 {
+            b"".as_slice()
+        } else {
+            b"S0/"
+        };
+        for (source, tail) in [
+            (b"/x".as_slice(), b"x".as_slice()),
+            (b"with space", b"with space"),
+            (b"a//b", b"a//b"),
+            (b"a/b/../c", b"a/c"),
+            (b"a/./b", if version == 247 { b"a/./b" } else { b"a/b" }),
+            (b"a\\b", b"a\\b"),
+            (b"\x81\x5c/b", b"\x81\x5c/b"),
+        ] {
+            let name = super::names::normalize(version, source, None).unwrap();
+            assert_eq!(name.bytes, [prefix, tail].concat(), "{version}/{source:?}");
+        }
+        for source in [b":x".as_slice(), b":/x"] {
+            assert_eq!(
+                super::names::normalize(version, source, None)
+                    .unwrap()
+                    .bytes,
+                b"x"
+            );
+        }
+        let empty_names: &[&[u8]] = if version == 247 {
+            &[b"", b"/", b":", b":/"]
+        } else {
+            &[b":", b":/"]
+        };
+        for source in empty_names {
+            let name = super::names::normalize(version, source, None).unwrap();
+            assert!(name.bytes.is_empty(), "{version}/{source:?}");
+            assert!(!name.group, "{version}/{source:?}");
+        }
+        assert!(super::names::normalize(version, b"a./with space", None).is_err());
+    }
+}
+
+#[test]
+fn reserved_root_uses_each_versions_private_silent_wave_without_host_asset_access() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.query(b":ROOT", b"EXIST");
+        if version != 247 {
+            for field in [
+                b"FILE".as_slice(),
+                b"FILETYPE",
+                b"PLAY",
+                b"VOLUME",
+                b"TOTALTIME",
+                b"CHANNEL",
+                b"BIT",
+                b"SAMPLING",
+                b"LOOP",
+                b"LOOPCOUNT",
+                b"DATALEFT",
+                b"DATARIGHT",
+            ] {
+                fixture.query(b":ROOT", field);
+            }
+        }
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        if version == 247 {
+            assert_eq!(host.lines, lines(&[0]));
+        } else {
+            let old = matches!(version, 290 | 500);
+            let mut expected = lines(&[1]);
+            expected.push(b" ".to_vec());
+            expected.extend(lines(&[
+                2,
+                1,
+                2,
+                if old { 10 } else { 500 },
+                if old { 2 } else { 1 },
+                if old { 16 } else { 8 },
+                if old { 44100 } else { 8000 },
+                0,
+                0,
+                if old { 176400 } else { 0 },
+                if old { 176400 } else { 0 },
+            ]));
+            assert_eq!(host.lines, expected, "{version}");
+        }
+        assert_eq!((host.assets, host.prepared), (0, 0));
+    }
+}
+
+#[test]
+fn group_pause_and_own_pause_use_different_native_fade_gates() {
+    for version in [290, 481, 500, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.sound(b"group/", &[]);
+        fixture.file(b"group/child", b"tone");
+        fixture.file(b"own", b"tone");
+        for id in [b"group/child".as_slice(), b"own"] {
+            fixture.sound(id, &[(b"VOLUME", 173), (b"FADE", 200), (b"PLAY", 1)]);
+        }
+        fixture.wait(40);
+        fixture.sound(b"group/", &[(b"PAUSE", 1)]);
+        fixture.sound(b"own", &[(b"PAUSE", 1)]);
+        fixture.wait(100);
+        fixture.query(b"group/child", b"VOLUME");
+        fixture.query(b"own", b"VOLUME");
+        fixture.query(b"group/child", b"PAUSE");
+        fixture.query(b"own", b"PAUSE");
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        assert_eq!(host.lines, lines(&[120, 34, 0, 1]), "{version}");
+    }
+}
+
+#[test]
+fn playing_again_retargets_fade_without_seeking_and_stopped_replay_starts_at_zero() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"tone");
+        fixture.sound(
+            b"voice",
+            &[(b"LOOP", 1), (b"START", 17), (b"END", 341), (b"PLAY", 1)],
+        );
+        fixture.wait(40);
+        fixture.sound(
+            b"voice",
+            &[
+                (b"START", 91),
+                (b"PLAY", 1),
+                (b"FADE", 11),
+                (b"VOLUME", 173),
+            ],
+        );
+        fixture.query(b"voice", b"START");
+        fixture.query(b"voice", b"TIME");
+        fixture.sound(b"voice", &[(b"PLAY", 0)]);
+        fixture.wait(40);
+        fixture.sound(b"voice", &[(b"PLAY", 1)]);
+        fixture.query(b"voice", b"START");
+        fixture.query(b"voice", b"TIME");
+        fixture.query(b"voice", b"END");
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        assert_eq!(host.lines, lines(&[91, 57, 0, 0, 500]), "{version}");
+        assert_eq!(host.prepared, 2);
+    }
+}
+
+#[test]
+fn negative_start_keeps_signed_time_and_virtual_padding_before_source_pcm() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"tone");
+        fixture.sound(b"voice", &[(b"LOOP", 1), (b"START", -17), (b"PLAY", 1)]);
+        fixture.query(b"voice", b"START");
+        fixture.query(b"voice", b"TIME");
+        fixture.query(b"voice", b"DATALEFT");
+        fixture.wait(20);
+        fixture.query(b"voice", b"TIME");
+        fixture.query(b"voice", b"DATALEFT");
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        let old = matches!(version, 247 | 290 | 500);
+        assert_eq!(
+            host.lines,
+            lines(&[
+                -17,
+                -17,
+                if old { 4000 } else { 0 },
+                3,
+                if old { 4000 } else { 684 }
+            ]),
+            "{version}"
+        );
+    }
+}
+
+#[test]
+fn virtual_pcm_padding_keeps_negative_loop_controls_silent_after_the_first_pass() {
+    for version in [481, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"tone");
+        fixture.sound(b"voice", &[(b"LOOP", 1_i64 << 31), (b"PLAY", 1)]);
+        fixture.wait(520);
+        for field in [
+            b"PLAY".as_slice(),
+            b"LOOPCOUNT",
+            b"TIME",
+            b"DATALEFT",
+            b"DATARIGHT",
+        ] {
+            fixture.query(b"voice", field);
+        }
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        assert_eq!(host.lines, lines(&[1, 1, 20, 0, 0]), "{version}");
+    }
+}
+
+#[test]
+fn virtual_pcm_padding_honors_zero_end_and_the_vorbis_short_read_threshold() {
+    for version in [481, 555] {
+        for (file, end) in [(b"tone".as_slice(), 0), (b"vorbis", 7)] {
+            let mut fixture = Fixture::new(version);
+            fixture.file(b"voice", file);
+            fixture.sound(b"voice", &[(b"LOOP", 1), (b"END", end), (b"PLAY", 1)]);
+            fixture.query(b"voice", b"DATALEFT");
+            fixture.query(b"voice", b"DATARIGHT");
+            fixture.query(b"voice", b"PLAY");
+            let mut host = Recording::default();
+            assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+            assert_eq!(host.lines, lines(&[0, 0, 1]), "{version}/{file:?}");
+        }
+    }
+}
+
+#[test]
+fn sound_device_and_namespace_reject_ordinary_let_even_with_backing_storage() {
+    for (version, directory) in [(247, 64), (290, 66), (481, 129), (500, 77), (555, 129)] {
+        let mut device = Fixture::new(version);
+        device.command(
+            6,
+            &[(b"SET", reference(b'@', 4), 1), (b"VALUE", number(0), 1)],
+        );
+        assert!(
+            matches!(
+                device.run(&mut Recording::default()).unwrap_err().fault,
+                crate::vm::Fault::Invalid("read-only sound device")
+            ),
+            "{version}"
+        );
+        let mut namespace = Fixture::new(version);
+        namespace.command(
+            6,
+            &[
+                (b"SET", reference(b'$', directory), 3),
+                (b"VALUE", string(b"changed"), 3),
+            ],
+        );
+        assert!(
+            matches!(
+                namespace.run(&mut Recording::default()).unwrap_err().fault,
+                crate::vm::Fault::Invalid("read-only sound directory")
+            ),
+            "{version}"
+        );
+    }
+}
+
+#[test]
+fn group_defaults_state_zero_ignores_and_existing_group_file_are_separate_rules() {
+    for version in [290, 481, 500, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.sound(
+            b"group/",
+            &[
+                (b"E", 0),
+                (b"START", 17),
+                (b"RESTART", 73),
+                (b"END", 341),
+                (b"LOOP", 3),
+                (b"VOLUME", 173),
+                (b"PAN", 73),
+                (b"PITCH", 389),
+                (b"PLAY", 1),
+            ],
+        );
+        for field in [
+            b"EXIST".as_slice(),
+            b"E",
+            b"START",
+            b"RESTART",
+            b"END",
+            b"LOOP",
+            b"VOLUME",
+            b"PAN",
+            b"PITCH",
+            b"PLAY",
+        ] {
+            fixture.query(b"group/", field);
+        }
+        fixture.file(b"group/", b"tone");
+        fixture.sound(b"group/", &[(b"END", 903), (b"PAUSE", 0)]);
+        for field in [
+            b"EXIST".as_slice(),
+            b"E",
+            b"END",
+            b"VOLUME",
+            b"PAN",
+            b"PITCH",
+            b"PLAY",
+        ] {
+            fixture.query(b"group/", field);
+        }
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        assert_eq!(
+            host.lines,
+            lines(&[
+                0, 0, 0, 0, 0, 3, 256, 256, 0, 0, 1, 0, 500, 256, 256, 256, 0
+            ]),
+            "{version}"
+        );
+        let mut invalid = Fixture::new(version);
+        invalid.file(b"new/", b"tone");
+        assert!(matches!(
+            invalid.run(&mut Recording::default()).unwrap_err().fault,
+            crate::vm::Fault::Invalid("sound group FILE")
+        ));
+    }
+    let mut old = Fixture::new(247);
+    old.sound(b"group/", &[]);
+    assert!(matches!(
+        old.run(&mut Recording::default()).unwrap_err().fault,
+        crate::vm::Fault::Invalid("sound group request")
+    ));
+    let mut disabled = Fixture::new(247);
+    disabled.sound(b"group/", &[]);
+    assert_eq!(
+        disabled
+            .run(&mut Recording {
+                disabled: true,
+                ..Recording::default()
+            })
+            .unwrap(),
+        Stop::End
+    );
+}
+
+#[test]
+fn low32_negative_fade_is_reachable_and_standalone_fade_does_not_start_playback() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"tone");
+        fixture.sound(b"voice", &[(b"FADE", 11)]);
+        fixture.file(b"other", b"tone");
+        fixture.query(b"voice", b"PLAY");
+        fixture.sound(b"voice", &[(b"FADE", 1_i64 << 31), (b"PLAY", 1)]);
+        fixture.wait(1000);
+        fixture.query(b"voice", b"PLAY");
+        fixture.query(b"voice", b"VOLUME");
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        assert_eq!(host.lines, lines(&[0, 1, 0]), "{version}");
+    }
+}
+
+#[test]
+fn finite_sound_polling_is_repeatable_without_changing_game_time_or_idle_limits() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut observations = Vec::new();
+        for _ in 0..2 {
+            let mut fixture = Fixture::new(version);
+            fixture.file(b"voice", b"tone");
+            fixture.sound(b"voice", &[(b"END", 1), (b"LOOP", 1), (b"PLAY", 1)]);
+            fixture.poll_until_stopped();
+            fixture.query(b"voice", b"PLAY");
+            fixture.query(b"voice", b"TIME");
+            fixture.command(
+                4,
+                &[(b"", b"V\x03\0@\x01\0B\x01\0\x01)\x01\0\0".to_vec(), 1)],
+            );
+            let mut host = Recording::default();
+            let limits = Limits {
+                idle_instructions: NonZeroUsize::new(50_000).unwrap(),
+                ..Limits::default()
+            };
+            assert_eq!(
+                fixture.run_with_limits(&mut host, limits).unwrap(),
+                Stop::End
+            );
+            assert_eq!(host.lines, lines(&[0, 0, 0]), "{version}");
+            assert!((20_000..30_000).contains(&host.instructions));
+            observations.push(host.instructions);
+        }
+        assert_eq!(observations[0], observations[1], "{version}");
+        for loops in [0, 1] {
+            let mut fixture = Fixture::new(version);
+            fixture.file(b"voice", b"tone");
+            fixture.sound(b"voice", &[(b"END", 1), (b"LOOP", loops), (b"PLAY", 1)]);
+            fixture.poll_until_stopped();
+            let limit = if loops == 0 { 50_000 } else { 1000 };
+            let limits = Limits {
+                idle_instructions: NonZeroUsize::new(limit).unwrap(),
+                ..Limits::default()
+            };
+            assert!(matches!(
+                fixture
+                    .run_with_limits(&mut Recording::default(), limits)
+                    .unwrap_err()
+                    .fault,
+                crate::vm::Fault::StepLimit(_, _)
+            ));
+        }
+    }
+}
+
+#[test]
+fn queued_volume_precedes_fade_and_queued_end_precedes_position_on_the_worker() {
+    for version in [247, 290, 481, 500, 555] {
+        let delay = if version <= 290 { 20 } else { 3 };
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"tone");
+        fixture.sound(
+            b"voice",
+            &[(b"PLAY", 1), (b"FADE", 200), (b"VOLUME", 173), (b"LOOP", 1)],
+        );
+        fixture.wait(40);
+        fixture.sound(b"voice", &[(b"VOLUME", 73)]);
+        fixture.wait(delay);
+        fixture.query(b"voice", b"VOLUME");
+        fixture.sound(b"voice", &[(b"END", 10)]);
+        fixture.wait(delay);
+        fixture.query(b"voice", b"PLAY");
+        fixture.query(b"voice", b"TIME");
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        assert_eq!(
+            host.lines,
+            lines(&[if version <= 290 { 51 } else { 37 }, 0, 0]),
+            "{version}"
+        );
+    }
+}

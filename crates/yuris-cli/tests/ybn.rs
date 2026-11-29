@@ -1770,13 +1770,13 @@ fn render_lists_text_and_window_operands_it_does_not_draw() {
         "stubbed TEXT SPEED: 1",
         "stubbed WINDOW MOVE: 1",
         "stubbed WINDOW NO other than 0: 1",
-        "stubbed SOUND: 2",
         "stubbed CG TEX: 1",
         "stubbed CG FID: 1",
         "stubbed CG F: 1",
     ] {
         assert!(stderr.contains(stub), "{stub}\n{stderr}");
     }
+    assert!(!stderr.contains("stubbed SOUND"), "{stderr}");
 }
 
 #[test]

@@ -1,4 +1,266 @@
-use super::{Fault, Operands, Program, State, Value, destination_bytes};
+use super::{Bytes, Fault, Host, Operands, Place, Program, State, Value, destination_bytes, value};
+
+mod names;
+mod spans;
+mod state;
+
+pub(super) struct Sound {
+    version: u32,
+    runtime: state::Runtime,
+    virtual_ms: i64,
+    last_game_ms: i64,
+    live_origin_set: bool,
+}
+
+impl Sound {
+    pub(super) fn new(version: u32, enabled: bool) -> Result<Self, Fault> {
+        Ok(Self {
+            version,
+            runtime: state::Runtime::new(version, enabled)?,
+            virtual_ms: 0,
+            last_game_ms: 0,
+            live_origin_set: false,
+        })
+    }
+
+    pub(super) fn enabled(&self) -> bool {
+        self.runtime.enabled
+    }
+    pub(super) fn directory(&self) -> &'static [u8] {
+        names::directory(self.version)
+    }
+    pub(super) fn directory_slot(&self) -> u16 {
+        names::directory_slot(self.version)
+    }
+}
+
+struct Decoded<'a> {
+    id: Option<Bytes<'a>>,
+    file: Option<Bytes<'a>>,
+    numbers: Vec<(&'a [u8], i64)>,
+    output: Option<(Place, u8)>,
+}
+
+impl Decoded<'_> {
+    fn int(&self, name: &[u8]) -> Option<i64> {
+        self.numbers
+            .iter()
+            .rev()
+            .find(|(field, _)| *field == name)
+            .map(|(_, value)| *value)
+    }
+
+    fn name(&self, version: u32) -> Result<names::Name, Fault> {
+        let id = match &self.id {
+            Some(id) => id.get(),
+            None if version <= 290 => b"",
+            None => return Err(Fault::Invalid("missing modern sound ID")),
+        };
+        names::normalize(version, id, self.int(b"NO"))
+    }
+}
+
+fn decode<'a>(
+    program: &Program<'a>,
+    state: &State<'a>,
+    input: &Operands<'a, '_>,
+    version: u32,
+) -> Result<Decoded<'a>, Fault> {
+    let mut result = Decoded {
+        id: None,
+        file: None,
+        numbers: Vec::new(),
+        output: None,
+    };
+    result
+        .numbers
+        .try_reserve_exact(input.args.len())
+        .map_err(Fault::Allocation)?;
+    for argument in input.args {
+        let definition = input
+            .command
+            .arguments
+            .get(usize::from(argument.id))
+            .ok_or(Fault::Invalid("sound argument index"))?;
+        let bytes = destination_bytes(input.script, argument)?;
+        if definition.name == b"LET" {
+            result.output = Some((
+                value::evaluate(bytes, |place| program.read(state, input.id, place))?.place()?,
+                argument.value_type,
+            ));
+            continue;
+        }
+        let evaluated = program.evaluate(state, input.id, bytes)?;
+        match definition.name {
+            b"ID" => result.id = Some(evaluated.string()?),
+            b"FILE" if input.command.name == b"SOUND" => result.file = Some(evaluated.string()?),
+            name => {
+                let number = integer(&evaluated)?;
+                numeric_range(version, definition.flags, number)?;
+                result.numbers.push((name, number));
+            }
+        }
+    }
+    Ok(result)
+}
+
+pub(super) fn advance(state: &mut State<'_>, host: &mut impl Host) -> Result<(), Fault> {
+    let now = if let Some(live) = &state.live {
+        if !state.sound.live_origin_set {
+            state.sound.runtime.clock_origin(live.time.system_ms);
+            state.sound.live_origin_set = true;
+        }
+        live.time.system_ms
+    } else {
+        let sound = &mut state.sound;
+        sound.virtual_ms = sound
+            .virtual_ms
+            .saturating_add(state.clock_ms.saturating_sub(sound.last_game_ms).max(0));
+        sound.last_game_ms = state.clock_ms;
+        sound.virtual_ms
+    };
+    state.sound.runtime.advance(now, host)
+}
+
+pub(super) fn work(state: &mut State<'_>) {
+    if state.live.is_none()
+        && state.clock_ms == state.sound.last_game_ms
+        && state.sound.runtime.has_work()
+    {
+        state.sound.virtual_ms = state.sound.virtual_ms.saturating_add(1);
+    }
+}
+
+pub(super) fn execute<'a>(
+    program: &Program<'a>,
+    state: &mut State<'a>,
+    input: &Operands<'a, '_>,
+    host: &mut impl Host,
+) -> Result<(), Fault> {
+    let version = state.sound.version;
+    let decoded = decode(program, state, input, version)?;
+    if input.command.name == b"SOUND" && !state.sound.enabled() {
+        return Ok(());
+    }
+    let name = decoded.name(version)?;
+    match input.command.name {
+        b"SOUND" => state.sound.runtime.command(name, &decoded, host),
+        b"SOUNDEND" => state.sound.runtime.remove(&name.bytes, host),
+        b"SOUNDINFO" => {
+            let (destination, kind) = decoded
+                .output
+                .as_ref()
+                .ok_or(Fault::Invalid("missing sound result"))?;
+            let short: &[&[u8]] = if version == 247 {
+                &[b"EXIST", b"E", b"PLAY", b"VOLUME", b"PAN", b"PITCH"]
+            } else {
+                &[
+                    b"EXIST", b"E", b"PLAY", b"PAUSE", b"VOLUME", b"PAN", b"PITCH",
+                ]
+            };
+            let selected = short.iter().find(|field| decoded.int(field).is_some());
+            let mut written = false;
+            if state.sound.runtime.exists(&name.bytes) {
+                if let Some(field) = selected {
+                    let value = state.sound.runtime.query(&name.bytes, field, host)?;
+                    write(
+                        program,
+                        state,
+                        input.id,
+                        destination,
+                        *kind,
+                        Value::Integer(value),
+                    )?;
+                    return Ok(());
+                }
+                for field in [
+                    b"FILETYPE".as_slice(),
+                    b"FILE",
+                    b"START",
+                    b"RESTART",
+                    b"END",
+                    b"LOOP",
+                    b"LOOPCOUNT",
+                    b"TIME",
+                    b"TOTALTIME",
+                    b"CHANNEL",
+                    b"BIT",
+                    b"SAMPLING",
+                    b"DATALEFT",
+                    b"DATARIGHT",
+                    b"CODEC",
+                ] {
+                    if decoded.int(field).is_none() {
+                        continue;
+                    }
+                    let value = if field == b"FILE" {
+                        Value::String(super::native::copy(
+                            state
+                                .sound
+                                .runtime
+                                .filename(&name.bytes)
+                                .unwrap_or_default(),
+                        )?)
+                    } else {
+                        Value::Integer(state.sound.runtime.query(&name.bytes, field, host)?)
+                    };
+                    write(program, state, input.id, destination, *kind, value)?;
+                    written = true;
+                }
+            }
+            if !written {
+                let value = if *kind == 3 {
+                    Value::EMPTY
+                } else {
+                    Value::Integer(0)
+                };
+                write(program, state, input.id, destination, *kind, value)?;
+            }
+            Ok(())
+        }
+        _ => Err(Fault::Unsupported("sound command")),
+    }
+}
+
+fn write<'a>(
+    program: &Program<'a>,
+    state: &mut State<'a>,
+    script: u32,
+    place: &Place,
+    kind: u8,
+    value: Value<'a>,
+) -> Result<(), Fault> {
+    let value = match (kind, value) {
+        (3, value @ Value::String(_)) => value,
+        (3, _) | (_, Value::String(_)) => return Err(Fault::Invalid("sound result type")),
+        (2, Value::Integer(value)) => Value::Float(value as f64),
+        (_, value) => value,
+    };
+    program.store(state, script, place, value)
+}
+
+/// Native source metadata, independent of the host's PCM representation.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct SoundFile {
+    pub name: Vec<u8>,
+    /// 1 is Ogg Vorbis; 2 is WAV.
+    pub file_type: i8,
+    /// 0 is PCM, 1 is Vorbis, 2 is ACM-converted WAV.
+    pub codec: i8,
+    pub channels: u16,
+    pub bits_per_sample: u16,
+    pub sample_rate: u32,
+    pub frames: u64,
+    pub total_ms: i64,
+}
+
+/// A found but undecodable file differs from a missing filename.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SoundAsset {
+    Missing,
+    Loaded(SoundFile),
+    Invalid { name: Vec<u8>, file_type: i8 },
+}
 
 fn integer(value: &Value<'_>) -> Result<i64, Fault> {
     match value {
@@ -9,30 +271,6 @@ fn integer(value: &Value<'_>) -> Result<i64, Fault> {
         }
         _ => value.int(),
     }
-}
-
-pub(super) fn validate<'a>(
-    program: &Program<'a>,
-    state: &State<'a>,
-    input: &Operands<'a, '_>,
-    version: u32,
-) -> Result<(), Fault> {
-    for argument in input.args {
-        let definition = input
-            .command
-            .arguments
-            .get(usize::from(argument.id))
-            .ok_or(Fault::Invalid("sound argument index"))?;
-        if definition.type_code != 0 || definition.name == b"LET" {
-            continue;
-        }
-        // These handlers ignore the assignment tag. Their shared decoder
-        // still validates each supplied value, including overwritten fields.
-        let value =
-            program.evaluate(state, input.id, destination_bytes(input.script, argument)?)?;
-        numeric_range(version, definition.flags, integer(&value)?)?;
-    }
-    Ok(())
 }
 
 /// Command argument flags select different native tables in each layout.
@@ -253,3 +491,7 @@ mod tests {
         }
     }
 }
+
+#[cfg(test)]
+#[path = "sound/regression.rs"]
+mod regression;

@@ -36,6 +36,7 @@ use native::Operands;
 pub use native_text::{NativeTextActions, NativeTextState};
 use realtime::{CaptionClock, Live};
 pub use realtime::{INPUT_KEYS, InputFrame, Time};
+pub use sound::{SoundAsset, SoundFile};
 use storage::{Declarations, Variable};
 use tasks::{Context, Scheduler, Task, Wake};
 pub use text::normalize_expression;
@@ -223,6 +224,39 @@ pub trait Host {
         ))
     }
 
+    /// A headless host provides a virtual device. A live host reports whether
+    /// initialization succeeded; the game's configuration can disable either.
+    fn sound_enabled(&self) -> bool {
+        true
+    }
+
+    /// Resolve the native extension and resource-source order and return its
+    /// duration without opening an output device.
+    fn sound_asset(&mut self, _name: &[u8]) -> io::Result<SoundAsset> {
+        Ok(SoundAsset::Missing)
+    }
+
+    /// Prepare the source for a new playback buffer. Header probing alone
+    /// cannot detect an error in a later compressed audio packet.
+    fn sound_prepare(&mut self, _name: &[u8]) -> io::Result<bool> {
+        Ok(true)
+    }
+
+    /// The native source-byte position. None selects the VM's virtual clock.
+    fn sound_position(&mut self, _id: &[u8]) -> io::Result<Option<i64>> {
+        Ok(None)
+    }
+
+    /// One source sample normalized to signed 16-bit PCM, before gain/pan.
+    fn sound_sample(
+        &mut self,
+        _name: &[u8],
+        _frame: u64,
+        _channel: u16,
+    ) -> io::Result<Option<i16>> {
+        Ok(None)
+    }
+
     fn asset_list(&mut self, _folder: &[u8]) -> io::Result<Vec<Vec<u8>>> {
         Ok(Vec::new())
     }
@@ -354,6 +388,7 @@ struct State<'a> {
     layout: RegisterLayout,
     texture_backend: bool,
     text_files: file_text::TextFiles,
+    sound: sound::Sound,
     word_buffer: text::WordBuffer,
     native_text: NativeTextState,
     text_input_frame: Option<u64>,
@@ -500,6 +535,7 @@ impl<'a> Program<'a> {
             // euphoria 500 at 0x41b06a returns zero even with a device.
             texture_backend: version != 500 && host.uses_texture_backend(),
             text_files: file_text::TextFiles::default(),
+            sound: sound::Sound::new(version, host.sound_enabled()).map_err(entry)?,
             word_buffer: text::WordBuffer::default(),
             native_text: NativeTextState::for_version(version)
                 .ok_or_else(|| entry(Fault::Invalid("native text layout")))?,
@@ -646,6 +682,10 @@ impl<'a> Program<'a> {
                 host.extended_timers()
                     .map_err(|error| at(Fault::Host(error)))?;
             }
+            if idle.is_multiple_of(1024) {
+                sound::work(&mut state);
+            }
+            sound::advance(&mut state, host).map_err(at)?;
             host.instruction(site, command)
                 .map_err(|error| at(Fault::Host(error)))?;
             let args = script.arguments(instruction);
@@ -1334,6 +1374,20 @@ impl<'a> Program<'a> {
                         pc = next;
                     }
                 }
+                b"SOUND" | b"SOUNDEND" | b"SOUNDINFO" => {
+                    sound::execute(
+                        self,
+                        &mut state,
+                        &Operands {
+                            script,
+                            id: pc.script,
+                            command,
+                            args,
+                        },
+                        host,
+                    )
+                    .map_err(at)?;
+                }
                 b"DEBUGLIST" => {}
                 b"ERROR" => {
                     let input = Operands {
@@ -1355,9 +1409,6 @@ impl<'a> Program<'a> {
                         command,
                         args,
                     };
-                    if matches!(command.name, b"SOUND" | b"SOUNDEND" | b"SOUNDINFO") {
-                        sound::validate(self, &state, &input, version).map_err(at)?;
-                    }
                     let font_info = command.name == b"FONTINFO";
                     let dialog_input =
                         command.name == b"DIALOG" && input.argument(b"INPUT").is_some();
@@ -1576,6 +1627,12 @@ impl<'a> Program<'a> {
         depth: u8,
     ) -> Result<Value<'a>, Fault> {
         let slot = place.slot;
+        if place.prefix == b'$'
+            && place.selection == Selection::Scalar
+            && slot == state.sound.directory_slot()
+        {
+            return Ok(Value::String(Bytes::Borrowed(state.sound.directory())));
+        }
         if let Some(base) = state.layout.word_text
             && place.prefix == b'$'
             && place.selection == Selection::Scalar
@@ -1649,7 +1706,7 @@ impl<'a> Program<'a> {
                 return Ok(Value::Integer(32));
             }
             if slot == 4 {
-                return Ok(Value::Integer(1));
+                return Ok(Value::Integer(i64::from(state.sound.enabled())));
             }
         }
         if !matches!(place.prefix, b'@' | b'$' | b'#' | b'`') {
@@ -1730,6 +1787,20 @@ impl<'a> Program<'a> {
         let place =
             value::evaluate(destination, |place| self.read(state, script, place))?.place()?;
         let slot = place.slot;
+        if command == b"LET"
+            && place.prefix == b'@'
+            && place.selection == Selection::Scalar
+            && slot == 4
+        {
+            return Err(Fault::Invalid("read-only sound device"));
+        }
+        if command == b"LET"
+            && place.prefix == b'$'
+            && place.selection == Selection::Scalar
+            && slot == state.sound.directory_slot()
+        {
+            return Err(Fault::Invalid("read-only sound directory"));
+        }
         let location = (script, slot);
         if command != b"LET" {
             let default = match command {

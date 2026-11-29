@@ -428,10 +428,11 @@ count `@15`. `COM=29` reads the resource-mode flag at `0x459e31`.
 | Command or query | Headless behavior |
 | --- | --- |
 | `CG`, `CGACT`, `CGEND` | Track layer state and skip drawing. |
-| `FONT`, `WINDOW`, `SOUND`, `MOVIE`, `YMV` and their end commands | Skip rendering, sound and window effects. |
+| `FONT`, `WINDOW`, `MOVIE`, `YMV` and their end commands | Skip rendering, movie and window effects. |
+| `SOUND`, `SOUNDEND`, `SOUNDINFO` | Maintain versioned sound state and query decoded source metadata through the host. Headless playback uses a separate deterministic audio clock. See [sound](sound.md). |
 | `WINDOWINFO` | Use configured width and height and report an active window. |
 | `CGINFO ONMOUSE`, `ONMOUSE2` | Return -1 for a miss. The terminal synthesises a hit for the selected legacy button. |
-| `CGINFO`, `FONTINFO`, `SOUNDINFO`, `MOVIEINFO`, `YMVINFO`, `TEXTINFO` | Return neutral values outside the supported layer queries. |
+| `CGINFO`, `FONTINFO`, `MOVIEINFO`, `YMVINFO`, `TEXTINFO` | Return neutral values outside the supported layer queries. |
 | `FILEINFO` | Check supported file and folder queries against the game data. Other queries return a neutral result. |
 | `SAVEINFO`, `LOAD`, `SAVE`, `SAVEEND` | Use empty save state. |
 | `DIALOG` | Accept confirmation. INPUT writes DEFSTR to LETSTR and 1 to LET; this is a headless replay policy. |
@@ -449,7 +450,7 @@ devices. The original-engine column describes static evidence where available.
 | Where | Terminal answer | Original engine |
 | --- | --- | --- |
 | `CGINFO ONMOUSE`, `ONMOUSE2` | -1 for a miss, 0 RGB or 255 alpha for a terminal-selected legacy button | A miss is -1. A hit returns RGB or alpha. |
-| `@4` (all versions) | 1 | Sound-device initialisation supplies 0 or 1. |
+| `@4` (all versions) | The host's sound-enabled result; configuration can disable the virtual device | Sound-device initialization supplies the result. The 247/290 getters expose the signed byte; later getters normalize it. See [sound configuration](sound.md#files-configuration-and-decoding). |
 | `@1[0]`, `@1[1]` | The virtual clock in milliseconds | `[0]` reads system uptime and `[1]` uses an engine start baseline. |
 | Texture-backend slot (`@113` in 481 and 555, `@61` in 500) | The host setting that gates texture drawing in 481 and 555. Zero in 500. | Erewhon `0x44a984` and Drapri `0x4482f0` read the device flag. euphoria 500 `0x41b06a` returns zero. |
 | Colour-depth slot (`@52` in 247, `@54` in 290, `@62` in 500, `@114` in 481 and 555) | 32, a common display depth | These slots return `GetDeviceCaps(BITSPIXEL)`. Every sample reads it once, in a `<= 8` guard. The engine reads the DirectX major version through `@3`. |

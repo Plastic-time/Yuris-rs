@@ -47,7 +47,8 @@ copy of the game you own.
 | Text mode | Works | Run the story in a terminal and type the number of a choice |
 | Window | Preview | Windows, mouse, keyboard, 60 Hz pacing |
 | Graphics | Partial | Backgrounds, sprites, transitions, masks, text with outlines and shadows. Some image filters are in progress |
-| Sound and movies | Not yet | |
+| Sound | Partial | WAV and Ogg Vorbis decoding, script state and silent headless playback. Audible output is pending |
+| Movies | Not yet | |
 | Saves, menus, settings | Not yet | |
 | Other platforms | Not yet | Archives, scripts, text mode and headless rendering do not need the window. The preview window is Windows-only |
 
@@ -107,13 +108,14 @@ All commands are in [docs/cli.md](docs/cli.md).
 | Crate | Role |
 |---|---|
 | `yuris-core` | Archives, scripts, command tables, virtual machine. Standard library only, no `unsafe` |
-| `yuris-host` | Image decoding, layer composition, text drawing |
+| `yuris-host` | Image and audio decoding, layer composition, text drawing |
 | `yuris-desktop` | Windows client windows, presentation and input |
 | `yuris-cli` | The `yuris` command |
 
 Formats and behaviour are documented: [YPF](docs/formats/ypf.md),
 [YBN](docs/formats/ybn.md), [virtual machine](docs/formats/vm.md),
-[graphics](docs/formats/graphics.md), [MATH3D](docs/formats/math3d.md). Each claim
+[graphics](docs/formats/graphics.md), [sound](docs/formats/sound.md),
+[MATH3D](docs/formats/math3d.md). Each claim
 is marked as observed, derived or inferred, with the versions it was checked on.
 
 ## Roadmap
