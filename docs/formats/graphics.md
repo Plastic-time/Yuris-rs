@@ -187,8 +187,11 @@ it preserves the pen and bitmap. PAGE clears pixels and resets the pen.
 The 247 CLEAR helper only acts after its clear flag is armed. Later
 layouts explicitly arm it for `TEXT CLEAR=1`. The 247 handler processes
 RETURN/PAGE before CLICK. The other three layouts process CLICK first.
-CLICK in a nonzero mode suspends before later controls or automatic
-settings in that command are applied.
+CLICK in a nonzero mode yields one frame before later controls or automatic
+settings in that command are applied. It does not wait for the text
+(481 `0x45513b`, 247 `0x42997f`). An expression above 1024 bytes is an error
+outside 247. Text with no bound CG never finishes; a frame replay reports
+that instead of waiting.
 
 **Observed.** Each character saves its dimensions and colours. The
 290/500 records also save DRAWMODE; BOLD and AA stay current. The 481

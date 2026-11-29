@@ -78,6 +78,16 @@ current task. `E` and `A` govern whether it runs and `Z` gives its priority.
 `TASKINFO` reports its availability and state. `TASKEND` removes it. `RESTART` requests another scheduler pass without
 resetting the current script position. `nekonin.exe` sets the restart flag
 at `0x450375` and checks it in the scheduler at `0x404231`.
+
+Every engine applies `Z`, then the label, `E` and `A`, then `SCRIPTPOS` and
+`RESTART`. An operand the command leaves out keeps the task's old value.
+`Z` takes assignment operators. Every operator except addition raises a
+result below 1 to 1, and `RESTART` applies the operand a second time. 247
+and 290 reject a label for an existing task and append `NO` to the task
+name. `TASKEND` and a `TASK` without a label need an existing task. `TASKINFO`
+about a missing one clears its destination. A `TASK` that pauses the last
+runnable task stops the program.
+
 `WAIT` advances a virtual clock and schedules the next runnable task.
 `SYSTEMINFO SCRIPTNUM` and `SCRIPTFILE` use the indexed source paths.
 The E-ris scripts read a file index starting at 1.
@@ -88,7 +98,9 @@ euphoria 500 (`0x440c70`), Erewhon 481 (`0x453cb4`) and Drapri 555
 (`0x451838`), read-only REA/Ghidra. `TASKINFO FILE`, `FILENO` and `LINE`
 read the selected task's current script path, script number and source
 line. Without `ID` that is the `TASKINFO` instruction itself. With `ID` it
-is the instruction the task fetched last. Only the 481 and 555 command
+is the instruction the task fetched last. 247 (`0x429221`) and 290
+(`0x438ad9`) keep the last source line with the task, and `SCRIPTPOS`
+restores it. The others look the line up from the position. Only the 481 and 555 command
 tables have `FILE0`, `FILENO0` and `LINE0`. With no `GOSUB` on the task's
 stack they read the same position. Otherwise they read the file and line of
 the outermost `GOSUB` that has not returned. The engine saves those when it
