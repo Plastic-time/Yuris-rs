@@ -731,10 +731,10 @@ impl Graphics {
             used.push(b"BNO");
         }
         self.unused(site, cmd, &used);
-        if raw(cmd, b"SETSTR")
+        let empty = raw(cmd, b"SETSTR")
             .and_then(|text| text.first())
-            .is_none_or(|&byte| byte == 0)
-        {
+            .is_none_or(|&byte| byte == 0);
+        if empty && self.version != 247 {
             return Ok(());
         }
         let Some(layer) = self.scene.get_mut(id, number, false)? else {
@@ -745,6 +745,13 @@ impl Graphics {
             self.stub(site, "CGACT source has no pixels");
             return Ok(());
         };
+        if self.version == 247 {
+            // The 247 engine does this before it reads SETSTR.
+            bitmap.open_alpha()?;
+            if empty {
+                return self.budget();
+            }
+        }
         let set = int(cmd, b"SET").unwrap_or(0) as i32;
         let mut cross = false;
         if self.version == 555 && set != 0 && set < 11 {
@@ -1393,6 +1400,38 @@ mod tests {
                 .unwrap();
             assert_eq!(pixels.get_pixel(2, 2).0, pixel, "{version} {variant:?}");
             assert!(bench.stubs().is_empty());
+        }
+    }
+
+    #[test]
+    fn only_247_text_opens_a_transparent_alpha_plane_and_does_so_once() {
+        for version in [247, 290, 481, 500, 555] {
+            let mut bench = Bench::new(version);
+            bench.layer("ink").bitmap = Some(Bitmap::solid(3, 2, [10, 20, 30, 255]).unwrap());
+            let alpha = |bench: &mut Bench, text: &[(&str, &str)]| {
+                let names = [&[("ID", "ink")], text].concat();
+                bench.run(b"CGACT", &names, &[("TEXT", 1)]).unwrap();
+                let bitmap = bench.layer("ink").bitmap.as_mut().unwrap();
+                (
+                    bitmap.has_alpha(),
+                    bitmap.pixels_mut().unwrap().get_pixel(1, 1).0,
+                )
+            };
+            let opened = if version == 247 { 0 } else { 255 };
+            for text in [&[("SETSTR", "")][..], &[]] {
+                assert_eq!(
+                    alpha(&mut bench, text),
+                    (version == 247, [10, 20, 30, opened]),
+                    "{version}"
+                );
+            }
+            if version == 247 {
+                let bitmap = bench.layer("ink").bitmap.as_mut().unwrap();
+                for pixel in bitmap.pixels_mut().unwrap().pixels_mut() {
+                    pixel[3] = 255;
+                }
+                assert_eq!(alpha(&mut bench, &[]), (true, [10, 20, 30, 255]));
+            }
         }
     }
 

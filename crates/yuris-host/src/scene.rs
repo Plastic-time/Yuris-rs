@@ -53,6 +53,17 @@ impl Bitmap {
         }
     }
 
+    /// Gives an opaque bitmap a transparent alpha plane.
+    pub fn open_alpha(&mut self) -> io::Result<()> {
+        if !self.has_alpha() {
+            for pixel in self.pixels_mut()?.pixels_mut() {
+                pixel[3] = 0;
+            }
+            self.mark_alpha();
+        }
+        Ok(())
+    }
+
     pub fn pixels_mut(&mut self) -> io::Result<&mut Pixels> {
         if let Self::Solid {
             size: (width, height),

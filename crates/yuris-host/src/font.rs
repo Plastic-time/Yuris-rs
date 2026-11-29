@@ -273,13 +273,7 @@ impl Fonts {
         if text.is_empty() {
             return Ok(());
         }
-        let clear_alpha = request.version == TextVersion::V247 && !bitmap.has_alpha();
         let pixels = bitmap.pixels_mut()?;
-        if clear_alpha {
-            for pixel in pixels.pixels_mut() {
-                pixel[3] = 0;
-            }
-        }
         let style = request.style;
         while let Some((bytes, length)) = glyph::next_char(text) {
             let glyph = self.glyph(&request, &bytes[..length])?;
