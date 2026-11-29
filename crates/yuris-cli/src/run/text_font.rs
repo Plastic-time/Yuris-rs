@@ -2,8 +2,6 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
 use yuris_core::vm::{VisualCommand, VisualResult};
-#[cfg(not(windows))]
-use yuris_host::Blend;
 use yuris_host::{Bitmap, FontEntry, Fonts, TextStyle, TextVersion};
 
 use super::render::graphics::decode_text;
