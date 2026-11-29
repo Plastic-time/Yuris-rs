@@ -163,9 +163,6 @@ pub struct GlyphPaint<'a> {
 impl GlyphPaint<'_> {
     pub(super) fn check_size(&self) -> io::Result<()> {
         let (w, h) = (self.style.width, self.style.height);
-        if self.version.modern() && (self.style.rotation > 3 || self.style.gradient > 8) {
-            return Err(invalid("unsupported font rotation or gradation"));
-        }
         if !(1..=256).contains(&w) || !(1..=256).contains(&h) {
             return Err(invalid("font size outside 1–256 pixels"));
         }
@@ -551,6 +548,65 @@ mod tests {
         .stamp(&mut pixels, &mask, (2, 1));
         assert_eq!(pixels.get_pixel(6, 1).0, [90, 42, 197, 255]);
         assert_eq!(pixels.get_pixel(2, 1)[3], 0);
+    }
+
+    #[test]
+    fn unknown_rotations_and_gradients_draw_upright_text_in_one_color() {
+        let mask = mono(&[(0, 0, 0x7f), (0, 1, 0xbf)]);
+        let draw = |gradient, rotation| {
+            let style = TextStyle {
+                width: 3,
+                height: 5,
+                color: [31, 99, 217],
+                color2: Some([90, 42, 197]),
+                gradient,
+                rotation,
+                compose: true,
+                ..TextStyle::default()
+            };
+            let paint = GlyphPaint {
+                style: &style,
+                version: TextVersion::V481,
+                set: 0,
+                pitch: 0,
+            };
+            paint.check_size().unwrap();
+            let mut pixels = surface(10, 10, [0; 4]).unwrap();
+            paint.stamp(&mut pixels, &mask, (2, 1));
+            pixels
+        };
+        let plain = draw(0, 0);
+        assert!(plain.pixels().any(|pixel| pixel[3] != 0));
+        for (gradient, rotation) in [(0, 4), (0, 255), (9, 0), (255, 4), (1, 4)] {
+            assert!(draw(gradient, rotation) == plain, "{gradient} {rotation}");
+        }
+    }
+
+    #[test]
+    fn glyph_sizes_outside_the_raster_limits_are_errors() {
+        use TextVersion::*;
+        for version in [V247, V290, V481, V500, V555Nine, V555Cross] {
+            let check = |width, height| {
+                let style = TextStyle {
+                    width,
+                    height,
+                    ..TextStyle::default()
+                };
+                let paint = GlyphPaint {
+                    style: &style,
+                    version,
+                    set: 0,
+                    pitch: 0,
+                };
+                paint.check_size().is_ok()
+            };
+            assert!(check(1, 1) && check(256, 256) && check(100, 1) && check(1, 256));
+            for (width, height) in [(0, 9), (9, 0), (257, 9), (9, 257), (-1, 9), (9, -1)] {
+                assert!(!check(width, height), "{version:?} {width} {height}");
+            }
+            // A native division by the integer aspect ratio.
+            assert_eq!(check(101, 1), version.early());
+        }
     }
 
     #[test]
