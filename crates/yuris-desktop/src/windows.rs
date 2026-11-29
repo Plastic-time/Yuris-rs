@@ -1101,91 +1101,15 @@ fn region_data(size: (u32, u32), rgba: &[u8]) -> io::Result<Vec<u32>> {
     Ok(data)
 }
 
-// The sizing helper keeps its ratio on the x87 stack. Preserve the 64-bit
-// significand across division, multiplication and adding 0.5 before FISTP.
-#[derive(Clone, Copy)]
-struct SizingRatio {
-    mantissa: u64,
-    exponent: i32,
-}
-
-fn rounded_quotient(numerator: u128, denominator: u64) -> u128 {
-    let denominator = u128::from(denominator);
-    let quotient = numerator / denominator;
-    let remainder = numerator % denominator;
-    quotient
-        + u128::from(
-            remainder * 2 > denominator || remainder * 2 == denominator && quotient & 1 != 0,
-        )
-}
-
-fn round_significand(mut mantissa: u128, mut exponent: i32) -> SizingRatio {
-    let shift = (128 - mantissa.leading_zeros()).saturating_sub(64);
-    if shift != 0 {
-        let remainder = mantissa & ((1u128 << shift) - 1);
-        mantissa >>= shift;
-        let half = 1u128 << (shift - 1);
-        mantissa += u128::from(remainder > half || remainder == half && mantissa & 1 != 0);
-        exponent += shift as i32;
-    }
-    if mantissa >= 1u128 << 64 {
-        mantissa >>= 1;
-        exponent += 1;
-    }
-    SizingRatio {
-        mantissa: mantissa as u64,
-        exponent,
-    }
-}
-
-impl SizingRatio {
-    fn new(width: u32, height: u32) -> Self {
-        let mut shift = 63 + width.leading_zeros() as i32 - height.leading_zeros() as i32;
-        if (u128::from(width) << shift) / u128::from(height) < 1u128 << 63 {
-            shift += 1;
-        }
-        let mantissa = rounded_quotient(u128::from(width) << shift, u64::from(height));
-        round_significand(mantissa, -shift)
-    }
-
-    fn rounded(self, value: i32, divide: bool) -> i32 {
-        if value == 0 {
-            return 0;
-        }
-        let magnitude = value.unsigned_abs();
-        let value80 = if divide {
-            let mut shift = 126 - (31 - magnitude.leading_zeros());
-            if (u128::from(magnitude) << shift) / u128::from(self.mantissa) < 1u128 << 63 {
-                shift += 1;
-            }
-            round_significand(
-                rounded_quotient(u128::from(magnitude) << shift, self.mantissa),
-                -(shift as i32) - self.exponent,
-            )
-        } else {
-            round_significand(
-                u128::from(magnitude) * u128::from(self.mantissa),
-                self.exponent,
-            )
-        };
-        let signed = if value < 0 {
-            -i128::from(value80.mantissa)
-        } else {
-            i128::from(value80.mantissa)
-        };
-        let sum = signed + (1i128 << (-1 - value80.exponent));
-        let rounded = round_significand(sum.unsigned_abs(), value80.exponent);
-        let integer = if rounded.exponent <= -64 {
-            0
-        } else {
-            rounded.mantissa >> -rounded.exponent
-        };
-        let integer = if sum < 0 {
-            -(integer as i64)
-        } else {
-            integer as i64
-        };
-        i32::try_from(integer).unwrap_or(i32::MIN)
+// The CRT sets the x87 to 53 bits, so the sizing arithmetic is plain f64
+// (555 0x473fce and 0x45e2d0, 481 0x46ff8e). FISTP stores i32::MIN when the
+// truncated value does not fit.
+fn rounded(value: f64) -> i32 {
+    let value = (value + 0.5).trunc();
+    if (f64::from(i32::MIN)..=f64::from(i32::MAX)).contains(&value) {
+        value as i32
+    } else {
+        i32::MIN
     }
 }
 
@@ -1198,9 +1122,9 @@ fn constrain_sizing(part: usize, rect: &mut RECT, canvas: (u32, u32), decoration
         .bottom
         .wrapping_sub(rect.top)
         .wrapping_sub(decoration.1);
-    let ratio = SizingRatio::new(canvas.0, canvas.1);
-    let dx = ratio.rounded(height, false).wrapping_sub(width);
-    let dy = ratio.rounded(width, true).wrapping_sub(height);
+    let ratio = f64::from(canvas.0) / f64::from(canvas.1);
+    let dx = rounded(f64::from(height) * ratio).wrapping_sub(width);
+    let dy = rounded(f64::from(width) / ratio).wrapping_sub(height);
     match part as u32 {
         WMSZ_LEFT | WMSZ_RIGHT => rect.bottom = rect.bottom.wrapping_add(dy),
         WMSZ_TOP | WMSZ_BOTTOM => rect.right = rect.right.wrapping_add(dx),
@@ -1822,15 +1746,15 @@ mod tests {
     }
 
     #[test]
-    fn c3_sizing_keeps_the_extended_significand_at_a_half_boundary() {
-        testing::on_hidden_desktop(move || {
-            // With the accepted 64-bit significand, DIV rounds 59/14 to
-            // 9717481253114853083 * 2^-61 (integer division remainder 6/14).
-            // MUL by 7 then rounds to 17005592192950992895 * 2^-59.
-            // Adding 0.5 gives 30 - 2^-59; truncation therefore returns 29.
-            // Rounding these operations to 53 bits instead returns 30.
-            assert_eq!(SizingRatio::new(59, 14).rounded(7, false), 29);
-        });
+    fn sizing_rounds_to_53_bits_like_the_original_fpu_mode() {
+        // 59 / 14 * 7 is 29.5 in 53 bits and just below it in 64 bits.
+        let mut rect = RECT {
+            right: 30,
+            bottom: 7,
+            ..RECT::default()
+        };
+        constrain_sizing(WMSZ_BOTTOM as usize, &mut rect, (59, 14), (0, 0));
+        assert_eq!((rect.right, rect.bottom), (30, 7));
     }
 
     #[test]
@@ -2025,17 +1949,19 @@ mod tests {
     #[test]
     fn sizing_uses_the_native_aspect_rounding_and_edge_table() {
         testing::on_hidden_desktop(move || {
-            let round = |width, height, value, divide| {
-                SizingRatio::new(width, height).rounded(value, divide)
-            };
-            assert_eq!(round(1, 10, 5, false), 1);
-            assert_eq!(round(1, 10, -15, false), -1);
-            assert_eq!(round(7, 10, 5, false), 4);
-            assert_eq!(round(800, 600, 600, false), 800);
-            assert_eq!(round(800, 600, 800, true), 600);
-            assert_eq!(round(1, 10, 3, true), 30);
-            assert_eq!(round(i32::MAX as u32, 1, 2, false), i32::MIN);
-            assert_eq!(round(800, 600, 0, false), 0);
+            for (value, expected) in [
+                (0.0, 0),
+                (0.5, 1),
+                (-1.5, -1),
+                (-1.75, -1),
+                (3.5, 4),
+                (2_147_483_646.75, i32::MAX),
+                (2_147_483_647.5, i32::MIN),
+                (-2_147_483_649.0, i32::MIN),
+                (f64::INFINITY, i32::MIN),
+            ] {
+                assert_eq!(rounded(value), expected, "{value}");
+            }
             for (height, corners) in [
                 (
                     80,
