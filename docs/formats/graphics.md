@@ -52,6 +52,8 @@
 
 **Observed.** The modern software TID table applies layer opacity to the mask weight. Scalar rows use the mask's blue byte and preserve the target fourth byte. The separate unmarked Normal worker at opacity 256 uses each mask byte, including alpha, in its paired and tail loops (Erewhon `0x4032ff–0x4033d7`). `TA=256` sends that worker back to the scalar blue channel threshold (`0x403418`).
 
+**Observed.** Four-leaf computes the TID bias using an arithmetic right shift. Its packed Normal factor instead divides signed `TA` by two toward zero before broadcasting the word (`0x401cc1`, `0x401cd7–0x401ce7`). The packed worker groups four BGR bytes at a time. The tail uses the original signed `TA`.
+
 **Observed (247, 290, 481, 500 and 555).** `SWAP2` restores X/Y,
 visibility, opacity, mode, T and TA to the original names. The texture,
 fixed transform, clipping, mask name and user integers move with the

@@ -364,14 +364,16 @@ fn blend_bytes(
     let t = i32::from(layer.transition.progress);
     let ta = i32::from(layer.transition.precision);
     let base = (ta >> 1) * t + t - 128 * ta;
+    let factors = broadcast_words(ta / 2);
+    let base_words = broadcast_words(base);
     for (byte, i) in (offset..).zip([2, 1, 0]) {
         let (d, s) = (i32::from(dst[i]), i32::from(src[i]));
         if layer.opacity == 256 && byte < grouped {
-            // The two bases share one register pair, so a negative base
-            // borrows from the odd one.
-            let borrow = i32::from(base < 0 && byte % 2 == 1);
-            let level = i32::from(mask[i]) * (ta >> 1) + base - borrow;
-            let weight = level.clamp(0, 255) + 1;
+            let lane = (byte % 2) as usize;
+            let level = i16::from(mask[i])
+                .wrapping_mul(factors[lane])
+                .wrapping_add(base_words[lane]);
+            let weight = i32::from(level.clamp(0, 255)) + 1;
             dst[i] = (d + ((s * weight) >> 8) - ((d * weight) >> 8)) as u8;
             continue;
         }
@@ -1590,6 +1592,28 @@ mod tests {
                 [201, 63, 59, 186],
             ]
         );
+    }
+
+    #[test]
+    fn four_leaf_tid_packed_factor_divides_negative_precision_toward_zero() {
+        let mut layer = Layer::default();
+        layer.transition.progress = 128;
+        layer.transition.precision = -1;
+        let source = Bitmap::solid(2, 1, [105, 150, 254, 255]).unwrap();
+        let mask = Bitmap::solid(2, 1, [76, 90, 216, 255]).unwrap();
+        let mut out = surface(2, 1, [218, 42, 218, 43]).unwrap();
+        draw_transition(
+            &layer,
+            &source,
+            &mask,
+            (247, true, None),
+            &mut out,
+            (0, 0),
+            Rect::new(0, 0, 2, 1),
+        )
+        .unwrap();
+        assert_eq!(out.get_pixel(0, 0).0, [161, 96, 236, 43]);
+        assert_eq!(out.get_pixel(1, 0).0, [179, 78, 236, 43]);
     }
 
     #[test]
