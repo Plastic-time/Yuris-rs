@@ -115,6 +115,12 @@ impl Fonts {
         }
     }
 
+    /// Uses these records instead of the ones the system enumerates.
+    pub fn with_catalog(mut self, entries: Vec<FontEntry>) -> Self {
+        self.catalog = Some(entries);
+        self
+    }
+
     pub fn catalog(&mut self) -> io::Result<&[FontEntry]> {
         if let Some(ref catalog) = self.catalog {
             return Ok(catalog);

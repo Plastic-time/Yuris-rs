@@ -166,10 +166,14 @@ impl FontState {
         let bank = self.bank(cmd)?;
         let old = &self.banks[0];
         let mut next = self.banks[bank].clone();
-        if let Some(index) = number(cmd, b"NO") {
-            let index = valid_index(index, self.fonts.catalog()?.len())? + 1;
+        // Only Windows enumerates fonts. Without records NO selects nothing.
+        let records = self.fonts.catalog()?.len();
+        if let Some(index) = number(cmd, b"NO")
+            && records != 0
+        {
+            let index = valid_index(index, records)? + 1;
             // The setter receives NO verbatim after the one-based range check.
-            if self.fonts.catalog()?.get(index).is_some() {
+            if index < records {
                 next.index = Some(index);
                 next.request = None;
             }
@@ -358,7 +362,7 @@ impl FontState {
         }
         if flag(b"NAME") || flag(b"LANG") {
             let catalog = self.fonts.catalog()?;
-            if catalog.is_empty() && !cfg!(windows) && !has(b"NO") {
+            if catalog.is_empty() {
                 return Ok(if flag(b"NAME") {
                     VisualResult::Text(Vec::new())
                 } else {
@@ -387,6 +391,10 @@ impl FontState {
         let Some(text) = cmd.operand(b"SETSTR").and_then(|value| value.text()) else {
             return Ok((0, 0));
         };
+        // Measuring needs GDI, which also supplies the font records.
+        if self.fonts.catalog()?.is_empty() {
+            return Ok((0, 0));
+        }
         #[cfg(windows)]
         {
             let version = self.raster_version(false);
@@ -403,10 +411,10 @@ impl FontState {
             )
         }
         #[cfg(not(windows))]
-        Err(io::Error::new(
-            io::ErrorKind::Unsupported,
-            "FONTINFO glyph measurements require Windows GDI",
-        ))
+        {
+            let _ = text;
+            Ok((0, 0))
+        }
     }
 
     fn raster_version(&self, cross: bool) -> TextVersion {
@@ -567,6 +575,35 @@ mod tests {
             assert_eq!(size(Some(b""), 0), size(Some(b"A"), 0));
             assert_eq!(size(Some(b""), 1), (4, 4));
             assert_eq!(size(None, 0), (0, 0));
+        }
+    }
+
+    #[test]
+    fn text_mode_continues_without_a_system_font_catalog() {
+        for version in [247, 290, 481, 500, 555] {
+            let mut fonts = FontState::new(BTreeMap::new());
+            fonts.fonts = Fonts::windows().with_catalog(Vec::new());
+            fonts.script_version(version);
+            let size = if version == 247 { b"SIZE" } else { &b"SX"[..] };
+            fonts
+                .command(&command(b"FONT", &[(b"NO", 3), (size, 31)]))
+                .unwrap();
+            assert_eq!(fonts.banks[0].size.0, 31);
+            let mut query = |fields: &[(&[u8], i64)]| {
+                let mut command = command(b"FONTINFO", fields);
+                let text = VisualResult::Text(b"A".to_vec());
+                command.operands.push(VisualOperand::new(b"SETSTR", text));
+                fonts.query(&command).unwrap()
+            };
+            assert_eq!(integer(query(&[(b"NUM", 1)])), 0);
+            for no in [&[][..], &[(b"NO".as_slice(), 1)]] {
+                let mut query = |name: &'static [u8]| query(&[&[(name, 1)], no].concat());
+                assert_eq!(integer(query(b"X")), 0);
+                assert_eq!(integer(query(b"Y")), 0);
+                assert_eq!(integer(query(b"LANG")), 1);
+                let name = query(b"NAME");
+                assert!(matches!(name, VisualResult::Text(name) if name.is_empty()));
+            }
         }
     }
 
