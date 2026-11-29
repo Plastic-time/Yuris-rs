@@ -344,6 +344,40 @@ instead of inventing an empty result.
 
 ## Software fades and masks
 
+**Observed (four additional builds).** Each executable's own CPU selector,
+product initialization and software blend initialization were executed on
+synthetic memory before reading its MODE tables. The four consecutive tables
+are unmarked, marked, unmarked TID and marked TID. Each occupies 160 bytes.
+
+| Build | First table | Compared with | First reference table |
+| --- | --- | --- | --- |
+| Neko-nin Japanese disc, 555 | `0x793440` | Drapri 555 | `0x7899a0` |
+| Sacrifice Villains, 555 | `0x78afc0` | Drapri 555 | `0x7899a0` |
+| Maggot Baits, 481 | `0x7ad980` | Erewhon 481 | `0x7ac260` |
+| Fraternité HD, 481 | `0x7ad880` | Erewhon 481 | `0x7ac260` |
+
+Each build has 133 assigned slots and 27 unassigned slots, including MODE 19
+and the unused full-opacity marked TID entries. The 133 reachable row functions
+per build match the reference after address fields are accounted for: six
+are byte-identical and 127 have relocated addresses. Reachable direct and
+resolved CPU-pointer callees are included in this MODE comparison.
+
+**Comparison method.** Function bytes retain constants, stack offsets, internal
+branches and intervening bytes. Only 32-bit memory displacements that point
+inside the PE image and external relative control-transfer fields are masked.
+This is an explicit address-field comparison, not a claim that the on-disk
+files or PE relocation sections are identical. Each build's 22 numeric
+product/blend writer spans are separately byte-identical to its reference.
+Five TID table profiles, three glyph lookups and the CRC table also match
+per build. The TID profiles include signed precision endpoints and the hard
+cutoff. Coverage of data is separate from code-address normalization.
+
+Other effect, glyph, resize and numeric entry spans were listed by address and
+compared separately. Their differing instructions retain the per-build native
+comparisons already performed; same-version labels are not substituted for
+those results. Math precision limitations and allocation overruns below still
+apply. Family entry-span comparisons alone do not establish callee equivalence.
+
 **Observed (290, 481, 500 and 555).** `CG MID` copies the mask's blue channel
 to the target alpha at command time. A hidden mask is valid. A missing
 mask or one without a bitmap leaves the target alone. A size mismatch
@@ -400,6 +434,18 @@ at `0x41f579` and SetEvent at `0x41f63f`. Register contents across those
 calls and worker assignment have not been established. The host retains
 its zero initial value for these cross-job paths. The checked 500 Normal
 row does not consume prior MM3.
+
+**Observed and derived (Neko-nin Steam title).** Three preserved capture
+differences occur at the first packed pixel of a possible drawing slice:
+Continue (1062,369), local row 5 of a 107x21 layer at (1061,364);
+Extras (1082,476), row 0 of 73x20 at (1082,476); Quit (1088,540), row 12
+of 51x24 at (1088,528). The slice builder at `0x4061cc` uses
+`floor(H*j/N)..floor(H*(j+1)/N)` (`0x40621b`, `0x40622e`). Each slice's
+first packed iteration reads MM3 at `0x402476`. Multiple thread counts
+put boundaries on those rows: in the positive signed-byte mathematical
+domain, 4, 8, 12, 15, 16 and 18–127 fit all three. This does not establish
+the supported pool capacity, selected count or register contents. Those
+runtime values were not collected. The three pixels remain unchanged.
 
 **Observed and derived (bitmap merge).** 481 and 555 `MERGE/MERGE2`
 choose separate RGBA kernels. MERGE2 multiplies the stored destination
