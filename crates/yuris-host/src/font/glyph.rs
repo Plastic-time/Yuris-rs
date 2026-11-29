@@ -418,6 +418,7 @@ fn invalid(message: &str) -> io::Error {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::matrix::{Hash, Random, check};
     use crate::surface;
 
     fn mono(ink: &[(usize, usize, u8)]) -> MonoGlyph {
@@ -938,6 +939,87 @@ mod tests {
             .stamp(&mut pixels, &mono(&[]), (width - 3, 1));
             assert_eq!(pixels.get_pixel(0, 0).0, spill, "width {width}");
             assert_eq!(pixels.get_pixel(1, 0).0, [9, 11, 13, 100]);
+        }
+    }
+
+    fn edge_stamps(version: TextVersion, set: i32) -> u64 {
+        let mut random = Random(0x1f83_d9ab_fb41_bd6b);
+        let mut hash = Hash::new();
+        for _ in 0..500 {
+            let side = 64;
+            let bits = (0..side * side / 8).map(|_| random.next() as u8).collect();
+            let glyph = MonoGlyph::from_bits(side, bits);
+            let mut byte = || random.next() as u8;
+            let mut color = || [byte(), byte(), byte()];
+            let (first, second) = (color(), color());
+            let style = TextStyle {
+                width: random.range(1, 9),
+                height: random.range(1, 9),
+                color: first,
+                color2: random.next().is_multiple_of(2).then_some(second),
+                gradient: random.range(0, 3) as u8,
+                rotation: random.range(0, 3) as u8,
+                antialias: !random.next().is_multiple_of(4),
+                compose: random.next().is_multiple_of(2),
+                ..TextStyle::default()
+            };
+            let size = (
+                style.width + random.range(0, 4),
+                style.height + random.range(0, 4),
+            );
+            let mut pixels = random.pixels(size);
+            let pen = (
+                size.0 - style.width - random.range(0, 1),
+                random.range(0, size.1 - style.height),
+            );
+            let paint = GlyphPaint {
+                style: &style,
+                version,
+                set,
+                pitch: 0,
+            };
+            paint.stamp(&mut pixels, &glyph, pen);
+            hash.add(&pixels);
+        }
+        hash.0
+    }
+
+    #[test]
+    fn stamps_at_the_edges_match_their_hashes() {
+        let versions = [
+            TextVersion::V247,
+            TextVersion::V290,
+            TextVersion::V481,
+            TextVersion::V500,
+            TextVersion::V555Nine,
+            TextVersion::V555Cross,
+        ];
+        for (set, expected) in [
+            (
+                0,
+                [
+                    0x4ae7_1162_e77b_5d19,
+                    0x183a_0d41_4d7c_14e6,
+                    0x76ec_8ef4_36ab_44b1,
+                    0x0928_30ca_977f_c166,
+                    0x76ec_8ef4_36ab_44b1,
+                    0x76ec_8ef4_36ab_44b1,
+                ],
+            ),
+            (
+                2,
+                [
+                    0x4ae7_1162_e77b_5d19,
+                    0xadce_1f25_c2b8_3820,
+                    0x89aa_f07e_7821_477c,
+                    0x6246_5856_2497_775b,
+                    0x89aa_f07e_7821_477c,
+                    0xce07_54e3_f18c_ff17,
+                ],
+            ),
+        ] {
+            let hashes = versions.map(|version| edge_stamps(version, set));
+            check(&format!("SET {set}"), hashes, expected);
         }
     }
 }
