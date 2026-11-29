@@ -3,7 +3,7 @@ use std::io;
 use std::num::NonZeroUsize;
 
 use super::{SoundAsset, SoundFile, SoundPosition, SoundSamplePosition};
-use crate::vm::{Effect, Host, Limits, Program, Site, Stop};
+use crate::vm::{Bytes, Effect, Fault, Host, Limits, Operands, Program, Site, State, Stop, Value};
 use crate::ybn::{
     Command, CommandArgument, Commands, Label, Labels, Script, Variable, VariableInitial,
     VariableScope, Variables,
@@ -329,10 +329,14 @@ impl Fixture {
     }
 
     fn run_with_limits(
-        mut self,
+        self,
         host: &mut impl Host,
         limits: Limits,
     ) -> Result<Stop, crate::vm::Error> {
+        self.with_program(|program| program.run(host, limits))
+    }
+
+    fn with_program<R>(mut self, action: impl FnOnce(&Program<'_>) -> R) -> R {
         self.command(5, &[]);
         let mut data = Vec::<u8>::new();
         let mut code = Vec::<u8>::new();
@@ -447,14 +451,13 @@ impl Fixture {
             }])
             .collect(),
         };
-        Program {
+        action(&Program {
             scripts: &scripts,
             commands: &self.commands,
             labels: &labels,
             variables: &variables,
             script_index: None,
-        }
-        .run(host, limits)
+        })
     }
 }
 
@@ -464,6 +467,7 @@ struct Recording {
     prepared: usize,
     disabled: bool,
     assets: usize,
+    samples: usize,
     instructions: usize,
     prepare_results: VecDeque<bool>,
 }
@@ -551,6 +555,7 @@ impl Host for Recording {
         ))
     }
     fn sound_sample(&mut self, name: &[u8], frame: u64, channel: u16) -> io::Result<Option<i16>> {
+        self.samples += 1;
         let frames = if name == b"audio/tone44k.wav" {
             44100
         } else {
@@ -1408,7 +1413,7 @@ fn failed_sound_source_includes_late_prepare_error_only_after_state_zero_reload(
 }
 
 #[test]
-fn modern_missing_or_empty_ids_and_missing_results_are_explicit_safe_faults() {
+fn modern_missing_or_empty_ids_and_literal_results_are_explicit_safe_faults() {
     for version in [481, 500, 555] {
         for id in [None, Some(b"".as_slice())] {
             let mut fixture = Fixture::new(version);
@@ -1423,12 +1428,331 @@ fn modern_missing_or_empty_ids_and_missing_results_are_explicit_safe_faults() {
                 crate::vm::Fault::Invalid("missing modern sound ID" | "empty modern sound ID")
             ));
         }
+    }
+    // A literal LET can inherit a stale native expression target. This VM
+    // deliberately faults rather than modeling that expression-global latch.
+    for version in [247, 290, 481, 500, 555] {
         let mut fixture = Fixture::new(version);
-        fixture.command(2, &[(b"ID", string(b"voice"), 3), (b"PLAY", number(0), 1)]);
-        assert!(matches!(
-            fixture.run(&mut Recording::default()).unwrap_err().fault,
-            crate::vm::Fault::Invalid("missing sound result")
-        ));
+        fixture.file(b"voice", b"tone");
+        fixture.command(
+            2,
+            &[
+                (b"ID", string(b"voice"), 3),
+                (b"END", number(0), 1),
+                (b"LET", number(73), 1),
+            ],
+        );
+        assert!(fixture.run(&mut Recording::default()).is_err(), "{version}");
+    }
+}
+
+fn state_for_sound<'a>(program: &Program<'a>, version: u32) -> State<'a> {
+    State {
+        labels: HashMap::new(),
+        folded_labels: HashMap::new(),
+        declarations: crate::vm::storage::Declarations::new(program.variables, None).unwrap(),
+        layout: crate::ybn::registers(version).unwrap(),
+        texture_backend: version != 500,
+        text_files: Default::default(),
+        sound: super::Sound::new(version, true).unwrap(),
+        word_buffer: Default::default(),
+        native_text: crate::vm::NativeTextState::for_version(version).unwrap(),
+        text_input_frame: None,
+        text_stop: None,
+        random: crate::vm::random::Mt19937::new(1),
+        shared: HashMap::new(),
+        local_defaults: HashMap::new(),
+        frame: Default::default(),
+        clock_ms: 0,
+        caption_clock: Default::default(),
+        extended_timers: std::cell::Cell::new(false),
+        live: None,
+        keys: HashMap::new(),
+        pending_click: None,
+        current: crate::vm::Task {
+            name: Bytes::Borrowed(b"SYSTEM"),
+            enabled: true,
+            active: true,
+            priority: 1,
+            text_line: 0,
+            next_voice: 0,
+            source_line: 0,
+            position_state: [0; 2],
+            text_wait: false,
+        },
+        task_arguments: Default::default(),
+        scheduler: Default::default(),
+        callers: Vec::new(),
+    }
+}
+
+fn execute_sound<'a>(
+    program: &Program<'a>,
+    state: &mut State<'a>,
+    index: usize,
+    host: &mut impl Host,
+) -> Result<(), Fault> {
+    let script = &program.scripts[&1];
+    let instruction = &script.instructions()[index];
+    super::execute(
+        program,
+        state,
+        &Operands {
+            script,
+            id: 1,
+            command: &program.commands.commands[usize::from(instruction.opcode)],
+            args: script.arguments(instruction),
+        },
+        host,
+    )
+}
+
+fn slot_zero() -> Variables<'static> {
+    Variables {
+        variables: vec![Variable {
+            scope: VariableScope::Global,
+            extension: 0,
+            script_id: 1,
+            slot: 0,
+            dimensions: vec![2, 8],
+            initial: VariableInitial::Integer(0),
+        }],
+    }
+}
+
+#[test]
+fn sound_info_default_result_writes_raw_slot_zero_and_keeps_query_side_effects() {
+    for version in [247, 290, 481, 500, 555] {
+        for floating in [false, true] {
+            let mut fixture = Fixture::new(version);
+            fixture.file(b"voice", b"tone44k");
+            fixture.sound(b"voice", &[(b"END", 73), (b"LOOP", 0), (b"PLAY", 1)]);
+            for (id, selector) in [
+                (b"voice".as_slice(), Some(b"END".as_slice())),
+                (b"voice", None),
+                (b"missing", Some(b"END")),
+                (b"voice", Some(b"DATALEFT")),
+                (b"voice", Some(b"DATARIGHT")),
+                (b"voice", Some(b"FILE")),
+            ] {
+                let mut fields = vec![(b"ID".as_slice(), string(id), 3)];
+                fields.extend(selector.map(|field| (field, number(0), 1)));
+                fixture.command(2, &fields);
+            }
+            fixture.with_program(|source| {
+                let mut variables = slot_zero();
+                if floating {
+                    variables.variables[0].initial = VariableInitial::Float(0.0);
+                }
+                let program = Program {
+                    scripts: source.scripts,
+                    commands: source.commands,
+                    labels: source.labels,
+                    variables: &variables,
+                    script_index: None,
+                };
+                let mut state = state_for_sound(&program, version);
+                let mut host = Recording::default();
+                let numeric = |value: i64| {
+                    if floating {
+                        Value::Float(value as f64)
+                    } else {
+                        Value::Integer(value)
+                    }
+                };
+                program
+                    .variable_mut(&mut state, 1, 0)
+                    .unwrap()
+                    .write_flat(0, numeric(191))
+                    .unwrap();
+                for index in 0..2 {
+                    execute_sound(&program, &mut state, index, &mut host).unwrap();
+                }
+                let samples = if matches!(version, 481 | 555) {
+                    [723, 710]
+                } else {
+                    [176400, 176400]
+                };
+                for (index, expected) in [73, 73, 0, samples[0], samples[1]].into_iter().enumerate()
+                {
+                    execute_sound(&program, &mut state, index + 2, &mut host).unwrap();
+                    // Ordinary @0 reads the calendar. Inspect the YSVR shadow.
+                    assert_eq!(
+                        program
+                            .variable_mut(&mut state, 1, 0)
+                            .unwrap()
+                            .flat_value(0),
+                        &numeric(expected),
+                        "{version}/{floating}/{index}"
+                    );
+                }
+                assert_eq!(host.samples, usize::from(matches!(version, 481 | 555)) * 2);
+                assert!(matches!(
+                    execute_sound(&program, &mut state, 7, &mut host),
+                    Err(Fault::Invalid("sound result type"))
+                ));
+                assert_eq!(
+                    program
+                        .variable_mut(&mut state, 1, 0)
+                        .unwrap()
+                        .flat_value(0),
+                    &numeric(samples[1])
+                );
+            });
+        }
+    }
+}
+
+#[test]
+fn sound_info_default_result_without_slot_zero_discards_after_queries() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"tone44k");
+        fixture.sound(b"voice", &[(b"PLAY", 1)]);
+        for selector in [b"END".as_slice(), b"FILE", b"DATALEFT", b"DATARIGHT"] {
+            fixture.command(2, &[(b"ID", string(b"voice"), 3), (selector, number(0), 1)]);
+        }
+        fixture.command(2, &[(b"ID", string(b"missing"), 3), (b"END", number(0), 1)]);
+        fixture.command(2, &[(b"ID", string(b"voice"), 3)]);
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End, "{version}");
+        assert!(host.lines.is_empty());
+        assert_eq!(host.samples, usize::from(matches!(version, 481 | 555)) * 2);
+    }
+}
+
+#[test]
+fn sound_info_default_string_result_uses_typed_neutral_for_missing_nodes() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"tone");
+        fixture.command(2, &[(b"ID", string(b"voice"), 3), (b"FILE", number(0), 1)]);
+        fixture.command(2, &[(b"ID", string(b"voice"), 3)]);
+        fixture.command(
+            2,
+            &[(b"ID", string(b"missing"), 3), (b"TIME", number(0), 1)],
+        );
+        fixture.command(2, &[(b"ID", string(b"voice"), 3), (b"TIME", number(0), 1)]);
+        fixture.with_program(|source| {
+            let mut variables = slot_zero();
+            variables.variables[0].initial = VariableInitial::StringExpression(&[]);
+            let program = Program {
+                scripts: source.scripts,
+                commands: source.commands,
+                labels: source.labels,
+                variables: &variables,
+                script_index: None,
+            };
+            let mut state = state_for_sound(&program, version);
+            let mut host = Recording::default();
+            program
+                .variable_mut(&mut state, 1, 0)
+                .unwrap()
+                .write_flat(0, Value::String(Bytes::Borrowed(b"keep")))
+                .unwrap();
+            execute_sound(&program, &mut state, 0, &mut host).unwrap();
+            for (index, expected) in [b"audio/tone.wav".as_slice(), b"audio/tone.wav", b""]
+                .into_iter()
+                .enumerate()
+            {
+                execute_sound(&program, &mut state, index + 1, &mut host).unwrap();
+                assert_eq!(
+                    program
+                        .variable_mut(&mut state, 1, 0)
+                        .unwrap()
+                        .flat_value(0)
+                        .clone()
+                        .string()
+                        .unwrap()
+                        .get(),
+                    expected,
+                    "{version}/{index}"
+                );
+            }
+            // TIME really returns numeric zero here. It is not a neutral write.
+            assert!(matches!(
+                execute_sound(&program, &mut state, 4, &mut host),
+                Err(Fault::Invalid("sound result type"))
+            ));
+            assert!(
+                program
+                    .variable_mut(&mut state, 1, 0)
+                    .unwrap()
+                    .flat_value(0)
+                    .clone()
+                    .string()
+                    .unwrap()
+                    .get()
+                    .is_empty()
+            );
+        });
+    }
+}
+
+#[test]
+fn sound_info_result_bounds_are_ignored_before_type_checks() {
+    for version in [247, 290, 481, 500, 555] {
+        for dimensions in [vec![16], vec![2, 8]] {
+            Fixture::new(version).with_program(|source| {
+                let mut variables = slot_zero();
+                variables.variables[0].dimensions = dimensions.clone();
+                let program = Program {
+                    scripts: source.scripts,
+                    commands: source.commands,
+                    labels: source.labels,
+                    variables: &variables,
+                    script_index: None,
+                };
+                let mut state = state_for_sound(&program, version);
+                program
+                    .variable_mut(&mut state, 1, 0)
+                    .unwrap()
+                    .write_flat(0, Value::Integer(73))
+                    .unwrap();
+                let cells = if dimensions.len() == 1 {
+                    vec![vec![-1], vec![16], vec![23]]
+                } else {
+                    vec![vec![-1, 0], vec![2, 0], vec![3, 0]]
+                };
+                for indices in cells {
+                    let place = crate::vm::Place {
+                        prefix: b'@',
+                        slot: 0,
+                        selection: crate::vm::Selection::Cell(indices.clone()),
+                    };
+                    for value in [Value::Integer(191), Value::String(Bytes::Borrowed(b"file"))] {
+                        super::write(&program, &mut state, 1, &place, 1, value).unwrap();
+                        assert_eq!(
+                            program
+                                .variable_mut(&mut state, 1, 0)
+                                .unwrap()
+                                .flat_value(0),
+                            &Value::Integer(73),
+                            "{version}/{indices:?}"
+                        );
+                    }
+                }
+                if dimensions.len() == 2 {
+                    let place = crate::vm::Place {
+                        prefix: b'@',
+                        slot: 0,
+                        selection: crate::vm::Selection::Cell(vec![0, 8]),
+                    };
+                    assert!(matches!(
+                        super::write(&program, &mut state, 1, &place, 1, Value::Integer(191)),
+                        Err(Fault::Index { .. })
+                    ));
+                    let wrong_rank = crate::vm::Place {
+                        selection: crate::vm::Selection::Cell(vec![16]),
+                        ..place
+                    };
+                    assert!(matches!(
+                        super::write(&program, &mut state, 1, &wrong_rank, 1, Value::Integer(191)),
+                        Err(Fault::Invalid("array rank or scalar reference"))
+                    ));
+                }
+            });
+        }
     }
 }
 

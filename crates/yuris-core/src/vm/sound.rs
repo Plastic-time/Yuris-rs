@@ -147,10 +147,7 @@ pub(super) fn execute<'a>(
         b"SOUND" => state.sound.runtime.command(name, &decoded, host),
         b"SOUNDEND" => state.sound.runtime.remove(&name.bytes, host),
         b"SOUNDINFO" => {
-            let (destination, kind) = decoded
-                .output
-                .as_ref()
-                .ok_or(Fault::Invalid("missing sound result"))?;
+            let output = decoded.output.as_ref();
             let short: &[&[u8]] = if version == 247 {
                 &[b"EXIST", b"E", b"PLAY", b"VOLUME", b"PAN", b"PITCH"]
             } else {
@@ -162,13 +159,12 @@ pub(super) fn execute<'a>(
             if state.sound.runtime.exists(&name.bytes) {
                 if let Some(field) = selected {
                     let value = state.sound.runtime.query(&name.bytes, field, host)?;
-                    write(
+                    write_result(
                         program,
                         state,
                         input.id,
-                        destination,
-                        *kind,
-                        Value::Integer(value),
+                        output,
+                        Some(Value::Integer(value)),
                     )?;
                     return Ok(());
                 }
@@ -203,20 +199,57 @@ pub(super) fn execute<'a>(
                     } else {
                         Value::Integer(state.sound.runtime.query(&name.bytes, field, host)?)
                     };
-                    write(program, state, input.id, destination, *kind, value)?;
+                    write_result(program, state, input.id, output, Some(value))?;
                 }
             } else {
-                let value = if *kind == 3 {
-                    Value::EMPTY
-                } else {
-                    Value::Integer(0)
-                };
-                write(program, state, input.id, destination, *kind, value)?;
+                write_result(program, state, input.id, output, None)?;
             }
             Ok(())
         }
         _ => Err(Fault::Unsupported("sound command")),
     }
+}
+
+fn write_result<'a>(
+    program: &Program<'a>,
+    state: &mut State<'a>,
+    script: u32,
+    output: Option<&(Place, u8)>,
+    value: Option<Value<'a>>,
+) -> Result<(), Fault> {
+    if let Some((place, kind)) = output {
+        let value = value.unwrap_or_else(|| {
+            if *kind == 3 {
+                Value::EMPTY
+            } else {
+                Value::Integer(0)
+            }
+        });
+        return write(program, state, script, place, *kind, value);
+    }
+    // Missing LET selects metadata[0], flat cell 0, not the @0 getter.
+    let variable = match program.variable_mut(state, script, 0) {
+        Ok(variable) => variable,
+        Err(Fault::Variable(0)) => return Ok(()),
+        Err(error) => return Err(error),
+    };
+    if variable.flat_len() == 0 {
+        return Ok(());
+    }
+    let value = value.unwrap_or_else(|| {
+        if matches!(variable.flat_value(0), Value::String(_)) {
+            Value::EMPTY
+        } else {
+            Value::Integer(0)
+        }
+    });
+    let value = match (variable.flat_value(0), value) {
+        (Value::Integer(_), value @ Value::Integer(_))
+        | (Value::String(_), value @ Value::String(_)) => value,
+        (Value::Float(_), Value::Integer(value)) => Value::Float(value as f64),
+        _ => return Err(Fault::Invalid("sound result type")),
+    };
+    variable.write_flat(0, value)
 }
 
 fn write<'a>(
@@ -227,6 +260,30 @@ fn write<'a>(
     kind: u8,
     value: Value<'a>,
 ) -> Result<(), Fault> {
+    // Native result setters reject flat bounds before testing the type.
+    // A bad axis whose flat index is valid keeps the VM's strict-axis fault.
+    if super::register(state.layout, place).is_none()
+        && let super::Selection::Cell(indices) = &place.selection
+    {
+        match program.variable_mut(state, script, place.slot) {
+            Ok(variable) => {
+                if indices.len() == variable.sizes().len() {
+                    let flat = indices.iter().zip(variable.sizes()).try_fold(
+                        0_i128,
+                        |flat, (&index, &length)| {
+                            flat.checked_mul(i128::from(length))?
+                                .checked_add(i128::from(index))
+                        },
+                    );
+                    if flat.is_some_and(|flat| flat < 0 || flat >= variable.flat_len() as i128) {
+                        return Ok(());
+                    }
+                }
+            }
+            Err(Fault::Variable(_)) => {}
+            Err(error) => return Err(error),
+        }
+    }
     let value = match (kind, value) {
         (3, value @ Value::String(_)) => value,
         (3, _) | (_, Value::String(_)) => return Err(Fault::Invalid("sound result type")),

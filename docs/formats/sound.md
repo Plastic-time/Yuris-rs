@@ -177,6 +177,19 @@ the 481/500 target is 173. 555 retains 173 for the next separate PLAY.
 the named node exists, including a group or an empty FILETYPE-0 node.
 A missing node writes the destination's numeric zero or empty string.
 
+**Observed.** Omitting LET selects raw variable metadata 0, flat cell 0.
+The sampled variable tables in all five versions declare an integer array
+`[2, 8]` there.
+Numeric queries write this shadow storage; ordinary `@0` reads the calendar
+instead. FILE needs a string destination, so it faults with that integer
+array. With a declared string slot 0, FILE writes the filename and a missing
+node writes an empty string. An existing node's numeric result still faults
+with that string destination, including a real result of zero.
+Result setters check flat bounds before type and their callers ignore
+an out-of-bounds return. Queries still run before a result is discarded.
+If a synthetic script has no slot-0 declaration, both numeric and string
+results are discarded after the query.
+
 **Observed.** Query selection tests presence, including selector value 0.
 EXIST, E, PLAY, PAUSE where present, VOLUME, PAN and PITCH short-circuit in
 that order. Later fields all run in order and can overwrite the same LET:
@@ -392,6 +405,10 @@ returns -1. This does not establish the contents of a newly allocated
 native DirectSound buffer, its split lock or a stereo16 right read at
 the physical ring's last frame. Native division overflow also becomes
 a VM fault.
+An explicit non-variable LET also faults; the native expression parser can
+otherwise leave a stale destination. For an invalid array axis whose computed
+flat index is still valid, the VM retains its strict array-index fault.
+It does not reproduce an unverified native alias between array cells.
 
 **Inferred: filesystem host scope.** The CLI reads game-root loose files
 and registered YPF files under `pac`. Native internal resource tables,
