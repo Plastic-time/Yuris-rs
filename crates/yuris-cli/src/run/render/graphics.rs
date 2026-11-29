@@ -686,7 +686,7 @@ impl Graphics {
                 } else if let Some(variant) = self.blur_variant {
                     variant
                 } else {
-                    let variant = product::blur(assets.root())?;
+                    let variant = product::blur(assets.root(), self.version)?;
                     self.blur_variant = Some(variant);
                     variant
                 };

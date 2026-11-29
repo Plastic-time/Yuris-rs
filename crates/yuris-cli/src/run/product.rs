@@ -1,4 +1,4 @@
-//! Recover the embedded numeric PRODUCT.COM 1 result from a PE32 engine.
+//! Recognize known engine routines in PE32 code without loading it.
 
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -18,8 +18,13 @@ pub(super) enum BlurVariant {
     Weighted,
 }
 
-pub(super) fn blur(root: &Path) -> io::Result<Option<BlurVariant>> {
-    unique_in_engine(root, blur_variant)
+pub(super) fn blur(root: &Path, version: u32) -> io::Result<Option<BlurVariant>> {
+    unique_in_engine(root, |code| {
+        if version == 555 {
+            text_outline(code)?;
+        }
+        blur_variant(code)
+    })
 }
 
 fn blur_variant(code: &[u8]) -> Option<BlurVariant> {
@@ -48,11 +53,16 @@ pub(super) fn text_cross(root: &Path) -> io::Result<Option<bool>> {
 fn text_outline(code: &[u8]) -> Option<bool> {
     // Both 555 outlines use the same worker ABI. In the first stamp the
     // nine-point version adds radius to X and subtracts it from Y. The
-    // cross version leaves Y unchanged.
+    // cross version leaves Y unchanged. Older installers also include the
+    // nine-point code. The call after its first offset distinguishes the
+    // 555 glyph worker at this site from the 481 worker.
     let nine = b"\x8b\xbc\x24\x80\x00\x00\x00\x8b\x44\x24\x7c\x8d\x3c\x38\x89\x7c\x24\x34\x8b\xbc\x24\x84\x00\x00\x00\x2b\xf8\x89\x7c\x24\x38\x0f\xbe\x44\x24\x64\x88\x44\x24\x0c";
     let cross = b"\x0f\xbe\x44\x24\x60\x88\x44\x24\x0c\x0f\xbe\x44\x24\x64\x88\x44\x24\x10\x8b\x7c\x24\x68\x89\x7c\x24\x14\x8b\x7c\x24\x6c\x89\x7c\x24\x18\x8b\x44\x24\x70\x89\x44\x24\x1c\x8b\x44\x24\x7c\x8b\x7c\x24\x78\x8d\x3c\x07\x89\x7c\x24\x20\x8b\xbc\x24\x80\x00\x00\x00\x89\x7c\x24\x24";
     let contains = |signature: &[u8]| code.windows(signature.len()).any(|p| p == signature);
-    match (contains(nine), contains(cross)) {
+    let has_nine = code
+        .windows(0x76)
+        .any(|stamp| stamp.starts_with(nine) && &stamp[0x71..] == b"\xe8\x2c\x24\x00\x00");
+    match (has_nine, contains(cross)) {
         (true, false) => Some(false),
         (false, true) => Some(true),
         _ => None,
@@ -176,9 +186,15 @@ mod tests {
         // Instruction bytes at Sacrifice 0x4292e6 and Neko-nin 0x428c64.
         let nine = b"\x8b\xbc\x24\x80\x00\x00\x00\x8b\x44\x24\x7c\x8d\x3c\x38\x89\x7c\x24\x34\x8b\xbc\x24\x84\x00\x00\x00\x2b\xf8\x89\x7c\x24\x38\x0f\xbe\x44\x24\x64\x88\x44\x24\x0c";
         let cross = b"\x0f\xbe\x44\x24\x60\x88\x44\x24\x0c\x0f\xbe\x44\x24\x64\x88\x44\x24\x10\x8b\x7c\x24\x68\x89\x7c\x24\x14\x8b\x7c\x24\x6c\x89\x7c\x24\x18\x8b\x44\x24\x70\x89\x44\x24\x1c\x8b\x44\x24\x7c\x8b\x7c\x24\x78\x8d\x3c\x07\x89\x7c\x24\x20\x8b\xbc\x24\x80\x00\x00\x00\x89\x7c\x24\x24";
-        assert_eq!(text_outline(nine), Some(false));
+        let mut sacrifice = [0; 0x76];
+        sacrifice[..nine.len()].copy_from_slice(nine);
+        sacrifice[0x71..].copy_from_slice(b"\xe8\x2c\x24\x00\x00");
+        let mut installer = sacrifice;
+        installer[0x72] = 0x24;
+        assert_eq!(text_outline(&sacrifice), Some(false));
+        assert_eq!(text_outline(&installer), None);
         assert_eq!(text_outline(cross), Some(true));
-        assert_eq!(text_outline(&[nine.as_slice(), cross].concat()), None);
+        assert_eq!(text_outline(&[sacrifice.as_slice(), cross].concat()), None);
         assert_eq!(text_outline(b""), None);
     }
 
