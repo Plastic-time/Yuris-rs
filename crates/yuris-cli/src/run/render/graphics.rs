@@ -1676,6 +1676,28 @@ mod tests {
     }
 
     #[test]
+    fn a_box_filter_asked_to_enlarge_is_reported() {
+        // The engine divides by a zero step here.
+        for (version, op, value) in [(247, "SIZE3", 1), (290, "SIZE4", 4), (500, "SIZE4", 4)] {
+            let mut bench = Bench::new(version);
+            bench.put("a", 0, [1, 2, 3, 255]);
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "a")],
+                    &[(op, value), ("SX", 5), ("SY", 1)],
+                )
+                .unwrap();
+            assert_eq!(bench.row("a", 0), [[1, 2, 3, 255]; 2]);
+            assert_eq!(
+                bench.stubs(),
+                ["CGACT box filter cannot enlarge"],
+                "{version}"
+            );
+        }
+    }
+
+    #[test]
     fn c2_copy2_clamps_inclusive_endpoints_independently() {
         let mut bench = Bench::new(481);
         let source = Pixels::from_fn(4, 3, |x, y| {

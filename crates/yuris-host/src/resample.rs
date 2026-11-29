@@ -224,8 +224,8 @@ fn box_reduce(
     let step = width / i64::from(output.width());
     if step == 0 {
         return Err(io::Error::new(
-            io::ErrorKind::InvalidInput,
-            "CGACT box filter requires an integer reduction of at least one",
+            io::ErrorKind::Unsupported,
+            "CGACT box filter cannot enlarge",
         ));
     }
     for dy in 0..output.height() {
