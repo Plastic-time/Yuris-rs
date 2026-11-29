@@ -652,13 +652,13 @@ mod tests {
     }
 
     #[test]
-    fn difference_rounds_by_the_source_plane_and_leaves_target_alpha() {
+    fn difference_rounds_by_the_source_plane_and_blends_unmarked_alpha() {
         for version in [290, 481, 500, 555] {
             let src = [91, 91, 91, 255];
             let dst = [177, 177, 177, 47];
             assert_eq!(
                 pixels(1, src, dst, version, Blend::Difference, 128, false),
-                [[132, 132, 132, 47]]
+                [[132, 132, 132, 127]]
             );
             assert_eq!(
                 pixels(1, src, dst, version, Blend::Difference, 128, true),
