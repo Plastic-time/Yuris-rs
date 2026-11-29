@@ -65,7 +65,7 @@ fn masked_rows(version: u32, marked: bool) -> u64 {
     let mut random = Random(0x9e37_79b9_7f4a_7c15);
     let mut hash = Hash::new();
     let modes: Vec<_> = (0..=18).filter_map(Blend::from_mode).collect();
-    for _ in 0..1500 {
+    for case in 0..1500 {
         let size = (random.range(1, 9), random.range(1, 3));
         let mut layer = Layer::default();
         if random.next().is_multiple_of(2) {
@@ -78,6 +78,12 @@ fn masked_rows(version: u32, marked: bool) -> u64 {
             1 => random.range(-32768, 32767) as i16,
             _ => random.range(-300, 300) as i16,
         };
+        if case % 10 == 0 {
+            // A flat ramp, with a weight of 0, 1 or 2 everywhere.
+            layer.opacity = 256;
+            layer.transition.precision = 0;
+            layer.transition.progress = random.pick(&[0, 1, 2]);
+        }
         let source = Bitmap::with_native_alpha(random.pixels(size), marked);
         let mask = Bitmap::from(random.pixels(size));
         let mid = (version == 247 && marked && random.next().is_multiple_of(2))
@@ -101,22 +107,22 @@ fn masked_rows_match_their_hashes() {
         "plain masked",
         rows(false),
         [
-            0x844f_3dc8_c98c_2da5,
-            0x2134_7159_dab5_5fa0,
-            0x2134_7159_dab5_5fa0,
-            0x2134_7159_dab5_5fa0,
-            0x2134_7159_dab5_5fa0,
+            0x001e_28fa_f5bb_3355,
+            0x97c4_597f_6049_e242,
+            0x97c4_597f_6049_e242,
+            0x97c4_597f_6049_e242,
+            0x97c4_597f_6049_e242,
         ],
     );
     check(
         "marked masked",
         rows(true),
         [
-            0xb4da_4102_5e95_8815,
-            0x7e35_b142_03a9_73cd,
-            0x7e35_b142_03a9_73cd,
-            0x7e35_b142_03a9_73cd,
-            0x7e35_b142_03a9_73cd,
+            0x231d_8792_639d_7a1b,
+            0x5ed1_e1d5_9ad9_6ba4,
+            0x5ed1_e1d5_9ad9_6ba4,
+            0x5ed1_e1d5_9ad9_6ba4,
+            0x5ed1_e1d5_9ad9_6ba4,
         ],
     );
 }
@@ -294,7 +300,8 @@ fn resizes(version: u32, filter: usize) -> u64 {
         // Within the image and reducing, as the box filters need.
         let mut axis = |source: i64| {
             let start = random.range(0, source - 1);
-            let end = random.range(start, source - 1);
+            // The interpolating filter reads zeros past the last pixel.
+            let end = random.range(start, source - i64::from(filter != 1));
             let length = if filter < 2 {
                 random.range(1, 14)
             } else {
@@ -330,7 +337,7 @@ fn early_resizes_match_their_hashes() {
     check(
         "SIZE2",
         rows(1),
-        [0x9c86_423f_e7fc_d643, 0xa3e0_8848_a8af_51a6],
+        [0xed3b_1a49_7e23_2b94, 0x1378_5743_93be_4860],
     );
     let rows = [2, 3, 4, 5].map(|filter| resizes(247, filter));
     check(

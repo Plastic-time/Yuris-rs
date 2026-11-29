@@ -1176,7 +1176,8 @@ mod tests {
             let out = scene.frame("", (5, 1), [40, 40, 200, 255]).unwrap();
             let alpha: Vec<_> = out.pixels().map(|pixel| pixel[3]).collect();
             assert_eq!(alpha, [255; 5]);
-            assert_ne!(out.get_pixel(1, 0).0, [40, 40, 200, 255]);
+            // The native row rounds blue up. The shared compositor gives 129.
+            assert_eq!(out.get_pixel(1, 0).0, [120, 80, 130, 255]);
             assert_eq!(out.get_pixel(4, 0).0, [40, 40, 200, 255]);
         }
     }
