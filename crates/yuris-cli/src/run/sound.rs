@@ -623,6 +623,19 @@ mod tests {
     }
 
     #[test]
+    fn sound_names_the_file_system_cannot_hold_are_missing() {
+        let dir = Scratch::new();
+        dir.loose("tone.wav", &wave(1, 16, 1000, &7i16.to_le_bytes()));
+        let mut assets = Assets::new(&dir.0).unwrap();
+        for name in [b"to?ne".to_vec(), b"*/tone".to_vec(), vec![b'x'; 300]] {
+            for version in [247, 290, 481, 500, 555] {
+                let found = host(version, [1, 2, 0, 0], false).asset(&mut assets, &name);
+                assert!(matches!(found.unwrap(), SoundAsset::Missing));
+            }
+        }
+    }
+
+    #[test]
     fn sound_extension_order_is_versioned_and_stops_at_a_found_invalid_candidate() {
         let dir = Scratch::new();
         let pcm = wave(1, 16, 1000, &7i16.to_le_bytes());
