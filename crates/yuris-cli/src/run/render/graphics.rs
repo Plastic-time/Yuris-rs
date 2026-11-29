@@ -373,8 +373,10 @@ impl Graphics {
             && file.is_none()
             && cmd.operand(b"RID").is_none()
             && self.scene.get(name, number).is_none()
-            && self.error_flags.get(b"CG".as_slice()).copied().unwrap_or(1) != 0
         {
+            if self.error_flags.get(b"CG".as_slice()) == Some(&0) {
+                return Ok(());
+            }
             return Err(invalid(
                 "CG IDNO refers to an absent layer without FILE or RID",
             ));
@@ -1399,6 +1401,10 @@ mod tests {
             bench.run(b"ERROR", &[], &[("COM_CG", 256)]).unwrap();
             cg(&mut bench).unwrap();
             assert!(bench.graphics.scene.get("absent", 1).is_none());
+            // The engine returns before it can create a group (0x425035).
+            let size = [("IDNO", 1), ("SX", 8), ("SY", 8)];
+            bench.run(b"CG", &[("ID", "group/")], &size).unwrap();
+            assert_eq!(bench.graphics.scene.layers().count(), 0);
             bench
                 .run(b"ERROR", &[], &[("COM_FPS", 1), ("NO", 3), ("SET", 1)])
                 .unwrap();

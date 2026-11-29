@@ -89,9 +89,10 @@ query to recognize a gray 1x1 placeholder and clear it.
 
 **Observed and derived (481 and 555).** `ERROR` changes per-command byte
 flags, initialized to 1. NO and SET are ignored; 555 also ignores
-COM_ALIAS. A missing explicit CG IDNO without FILE or RID consults COM_CG
-(Drapri `0x425000–0x425035`). Zero permits a no-op without creating a
-layer. A nonzero byte selects the diagnostic path. The host reports that
+COM_ALIAS, which the other command tables do not have. A missing explicit
+CG IDNO without FILE or RID consults COM_CG (Drapri `0x425000–0x425035`).
+With zero the command has no effect. A nonzero byte selects the diagnostic
+path. The host reports that
 case as an error. It does not suppress unrelated Rust errors. The other
 command-specific diagnostic consumers have not been generalized.
 
