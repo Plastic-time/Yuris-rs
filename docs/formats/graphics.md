@@ -80,6 +80,21 @@ the linked node's Z fields in 247. Each X/Y entry starts a 64-bit value.
 
 **Derived.** The render scene is the only layer state in a render run. `CGINFO` reads `EXIST`, `X`, `Y`, `SX`, `SY`, `E`, `A`, `Z`, `LINT` and `LINT2` from it. A missing layer reads 0 in every field, as in the text VM. On all 18 sample frames, every query that found no scene layer also read 0 from the text VM's layer table.
 
+**Observed and derived (481 and 555).** `CGINFO COLOR` reads the CPU
+bitmap's RGB at signed low-32-bit SET/SET2 coordinates. The result is
+`0xRRGGBB`; source alpha, visibility, transforms and uploaded textures do
+not affect it (Erewhon `0x43d992`). A missing bitmap returns zero. A point
+outside an existing bitmap returns -1. The E-ris button scripts use this
+query to recognize a gray 1x1 placeholder and clear it.
+
+**Observed and derived (481 and 555).** `ERROR` changes per-command byte
+flags, initialized to 1. NO and SET are ignored; 555 also ignores
+COM_ALIAS. A missing explicit CG IDNO without FILE or RID consults COM_CG
+(Drapri `0x425000–0x425035`). Zero permits a no-op without creating a
+layer. A nonzero byte selects the diagnostic path. The host reports that
+case as an error. It does not suppress unrelated Rust errors. The other
+command-specific diagnostic consumers have not been generalized.
+
 ## Text and Windows font selection
 
 **Observed.** `FONT` supplies the face, sizes, colors, bold, antialias and draw mode to `CGACT TEXT`. Separate `CGACT TEXT` passes with a color change and an XY offset draw shadows. Neko-nin `yst00040.ybn:0x2e8–0x314` also sets `TEXT SET=1` for the outline pass. Four-leaf's `yst00067.ybn` draws onto `TX.MESW`. Later E-ris versions have separate window, backing and text-space layers.
@@ -138,6 +153,70 @@ second pass forms `Y * source_stride + X * 4` at `0x4342d6–0x43437e`.
 **Observed in the VM trace.** Both text tasks have placed their glyphs by the first `WAIT FRAME=1` after `es.TX.CLICK.PRE`. The text layer is disabled at that wait (`yst00020.ybn:0xa0` in Erewhon, `yst00007.ybn:0xa0` in Maggot Baits). The next scene iteration applies `CG E=1` (`yst00003.ybn:0x1ec` and `yst00000.ybn:0x8cc`, respectively). The same wait then sees the enabled layer with one copy of the first `WORD` in the glyph draws.
 
 **Derived.** The renderer captures at a recognized click wait after the requested record. For a click queued by the text task, it lets the scene task return to that wait before taking the frame. The VM holds input during this iteration. Layer visibility, wrapping and glyph placement come from the running scripts. The display can include the rest of that script page.
+
+## Native text output
+
+**Observed (247, 290, 481, 500).** The native text object starts with
+`OUTPUTMODE=1` and `AUTORETURN=AUTOPAGE=AUTOCLICK=1`. Mode 1 consumes the
+engine's text stream into the CG bitmap selected by `TEXT ID`. Startup has
+no bound CG and creates no window or background bitmap. All six
+`OUTPUTMODE` sites in the nine complete script sets pass literal 0. The
+555 command tables and text objects have removed this built-in consumer;
+they retain the text buffers used by E-ris. Initializers are Four-leaf
+`0x4303e0`, Eroge `0x445c34`, Erewhon `0x4619c8`, euphoria `0x44d6f4`, and
+Drapri `0x465738`.
+
+The other initializers were checked in their own executables: Maggot
+Baits `0x46161c`, Fraternite HD `0x461b0c`, Neko-nin `0x465ee4`, and
+SACRIFICE VILLAINS `0x465af8`. The latter two have the simplified 555
+object, without the old mode, automatic-control or CG-binding fields.
+
+**Observed.** The body and flags are separate streams. `WORD` preserves
+its bytes and appends `1` or `2` per CP932 character. Expression output
+substitutes ASCII space for single bytes outside `0x20..=0x7e`; CP932 pairs
+and the E-ris EF controls remain intact. `RETURN`, `PAGE`, `CLICKRETURN`,
+`CLICKPAGE`, and `CLICK` append R/P/r/p/C without body bytes. These controls
+require the full integer value 1. The consumer treats r/R and p/P alike.
+In a nonzero output mode, `RETURNCODE` adds enabled automatic controls in
+C, R, P order. It then appends E and suspends the producer in every mode.
+Output mode stores the operand's low byte.
+
+**Derived.** `CLEAR` resets stream counters and saved character records;
+it preserves the pen and bitmap. PAGE clears pixels and resets the pen.
+The 247 CLEAR helper only acts after its clear flag is armed. Later
+layouts explicitly arm it for `TEXT CLEAR=1`. The 247 handler processes
+RETURN/PAGE before CLICK. The other three layouts process CLICK first.
+CLICK in a nonzero mode suspends before later controls or automatic
+settings in that command are applied.
+
+**Observed.** Each character saves its dimensions and colours. The
+290/500 records also save DRAWMODE; BOLD and AA stay current. The 481
+records save GRADATION, ROTATION, and BOLD; DRAWMODE and AA stay current.
+The selected face stays current in all four layouts. WAIT is saved per
+character, with single-byte delays divided by two toward zero. The saved
+16-bit delay is sign-extended before the unsigned uptime comparison.
+Elapsed time uses 32-bit wrapping subtraction.
+
+**Derived.** The consumer retains the two-pixel bounds checks and the
+native CP932 kinsoku tables: 23 closing/small characters, three opening
+characters, and the exclamation/question pair. The earlier band begins
+at three cell widths in 247 and four in 290/481/500. The pair checks the
+flag two positions ahead. The opening-character branch indexes saved
+heights by the body-byte cursor. This indexing is preserved. Layout
+entries are `0x402eb0`, `0x404970`, `0x404c48`, and `0x404954`, respectively.
+
+**Observed.** Default click indices are `[1,13,0x3ff,0x3ff]`; skip indices
+are `[17,0x3ff,0x3ff,0x3ff]`. They select the 1024-entry key-counter table.
+TEXT can replace all eight indices. A zero operand selects `0x3ff`.
+Skip counters above zero are checked before parsing. Click counters
+equal to one and skip counters above zero are checked after parsing.
+Ordinary clicks therefore enable fast output after that parser pass.
+
+Legacy `TEXT NO` binding retains a diagnostic. None of the nine complete
+script sets uses it. Exact producer-resume behavior for other nonzero
+output modes remains open; the sample scripts select 0 and the old
+startup mode is 1. Native numeric expression formatting and the
+per-expression 1024-byte formatting limit remain open as well.
 
 ## Windows desktop
 
@@ -201,17 +280,19 @@ invalidates a real window with erase enabled. It counts its
 `WM_PAINT`, `WM_ERASEBKGND`, frame blits and any `FillRect` targeting
 the window DC. Fills of the memory DC are allowed.
 
-**Desktop host.** `MOUSE X/Y` rounds up to the first client pixel that
-reads back as the requested logical coordinate whenever the viewport has
-at least as many pixels as the canvas. In a smaller viewport some
-logical coordinates share a client pixel, and the warp stays within the
-viewport bounds.
+**Observed and derived.** Pointer warps preserve native version differences.
+247 and 290 use client pixels directly. 481 and 500 add the viewport offset
+without scaling. 555 adds that offset before signed low-32-bit scaling.
+An omitted axis retains its client pixel. These operations do not clamp
+to the viewport and need not invert the coordinate getter.
 
-**Desktop host.** Alt and F10 reach the input round without opening the
-Win32 system menu. Alt+F4 goes through the game's close handling.
-The host moves or resizes a normal window while it has mouse capture.
-Each mouse message returns to the outer loop, which keeps running the VM
-and presenting frames during the drag.
+**Observed and derived (481 and 555).** Caption buttons, movement and OS
+edge snapping use DefWindowProc. Only F10 and Alt WM_SYSKEYDOWN are
+filtered; other system-key and system-menu messages retain default
+handling. Native movement can enter the OS modal loop. WM_SIZING maintains
+the main canvas aspect ratio using the native x87 rounding sequence;
+secondary windows are unconstrained (Erewhon `0x45d910`). Caption elapsed
+time reaches the VM's default game-clock compensation.
 While the lock screen or a UAC prompt has the input, Windows denies the
 cursor position. No version tests the result of `GetCursorPos` (`0x42537b`
 in 247, `0x4327bd` in 290, `0x44bfe9` in 481, `0x43a9e7` in 500, `0x449671`
@@ -228,12 +309,32 @@ cursor shapes and `MOUSE MODE/TIME` follow the manual. `MOVE/CLICK/WHEEL`
 select the events that show the cursor again.
 [MOUSE](https://yu-ris.net/manual/yu-ris/html/system/mouse.html) · [WINDOWINFO](https://yu-ris.net/manual/yu-ris/html/window/windowinfo.html)
 
-**Open.** Exclusive display-mode switching, custom cursor graphics,
-gamepad input, region and drag images, the pressed look of a caption button,
-edge snapping while a caption is dragged, and the full native sizing and
-title-bar message matrix need further verification. The desktop has the
-same image-effect, transition and text-control gaps as the headless pass
-below. It reports the graphics operands it reaches.
+**Observed and derived (481 and 555).** WINDOW A stores a signed low-32-bit
+value; its query returns that value, initially 256. The Win32 alpha byte
+only clamps the upper bound to 255. E stores a signed byte. ACTIVE and
+FULLSCREENBUTTON require exactly 1. WINDOWINFO uses native field priority;
+unsupported fields leave LET unchanged. Main fullscreen state is shared.
+
+**Observed and derived (555).** Custom cursors snapshot CPU BGRA pixels
+with low-16-bit HX/HY hotspots. REGIONID tests nonblack RGB, ignores alpha,
+excludes the last row and rejects a 2000th run. DRAGID tests live CPU RGB
+at the cached logical point with parent offsets. INPUT PAD polls up to 16
+WinMM devices with the native axis thresholds and 32 buttons per device.
+These counters occupy the indexed input table above the keyboard slots.
+
+**Observed and derived (555).** FPS stores a signed 16.16 period. SKIP
+uses its low bit and the native lag gates to defer presentation without
+discarding a dirty frame. DIALOG INPUT opens the ANSI native edit template;
+INPUT presence selects it even when its value is zero. LET receives 1 and
+LETSTR receives the edit bytes independently. A positive INPUTLIMIT limits
+typing, but does not truncate DEFSTR. The 290 template has different widths.
+
+**Open.** Exclusive display-mode switching remains outside the host.
+Nondefault viewport modes and the native menu tree are not exposed here.
+DRAGID currently resolves a scene key again; native object identity across
+CGEND and SWAP needs further work. A cancelled INPUT with LETSTR has an
+uninitialized native string buffer. The host reports that unknown path
+instead of inventing an empty result.
 
 ## Software fades and masks
 
@@ -631,9 +732,9 @@ still need a hardware reference. The ordinary host keeps software mode.
 |---|---|
 | Textures and transforms | The CPU implements snapshots and readback as described above. `MFILE` and unhandled texture operands retain diagnostics. |
 | Image effects | Unidentified resize variants, invalid output dimensions, unsupported masks and missing explicit files retain diagnostics. An existing image that fails decoding stops the render at the caller. |
-| Font effects | Outlines, shadows, `BNO`, gradients, rotation and antialiasing follow the rules above on Windows. Ruby, inline controls and the engine's own text spacing remain open. A 555 engine that the host cannot identify gets the nine-point outline, and the guess is logged. Off Windows a render draws text with fontdue, without outlines or rotation and with a vertical gradient at most. |
+| Font effects | Outlines, shadows, `BNO`, gradients, rotation and antialiasing follow the rules above on Windows. E-ris scripts parse ruby and supply its geometry. A 555 engine that the host cannot identify gets the nine-point outline, and the guess is logged. Off Windows a render draws text with fontdue, without outlines or rotation and with a vertical gradient at most. |
 | Window and input | Headless capture uses the main logical canvas and the VM's scripted replay input. `WINDOW` uses `NO`, `CGID`, `SX` and `SY` for window 0. Other operands and other windows are logged. |
-| Built-in text window | Scripts draw dialogue with `CGACT TEXT`. The renderer does not draw the engine's built-in text window and logs every `TEXT` operand; the samples use `CLEAR` and `OUTPUTMODE`. |
+| Built-in text window | 247/290/481/500 support the native stream, controls, WAIT, binding and glyph consumer. All sample OUTPUTMODE sites select script output. The native startup mode is 1 but has no bound bitmap. Legacy NO binding retains a diagnostic. 555 has no old built-in window. |
 
 The manual covers [CG](https://yu-ris.net/manual/yu-ris/html/cg/cg.html), [CGACT](https://yu-ris.net/manual/yu-ris/html/cg/cgact.html), [CGINFO](https://yu-ris.net/manual/yu-ris/html/cg/cginfo.html), [FONT](https://yu-ris.net/manual/yu-ris/html/font/font.html) and [WINDOW](https://yu-ris.net/manual/yu-ris/html/window/window.html).
 

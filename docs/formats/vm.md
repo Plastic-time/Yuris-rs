@@ -101,6 +101,32 @@ calls on that stack. REA records: Erewhon
 `ev_39cb64dda86fb71b2ceeb5837074a0f82df87a0fcbc3feeae72284f2b940c081` and
 `ev_a1ccb4557c79c6a44789b5f093adcc01b073465c320a1800ab353388ae6fce66`.
 
+**Observed and derived (247, 290, 481, 500, 555).** `TASKINFO SCRIPTPOS`
+saves the next instruction and the IF, GOSUB and LOOP stacks. The signature
+is the eight raw bytes `01 02 03 04 05 06 07 08`. Numeric fields use
+high-nibble-first characters `a` through `p`. LOOP counters save their low
+32 bits and restore them with sign extension. Call script numbers truncate
+to 16 bits. The 247 and 290 arrays hold 16 records; the later arrays hold 64.
+IF records retain the LOOP depth at entry. LOOP records retain the IF depth.
+Call records retain both depths, so restoration must split the global stacks
+at the saved call boundaries.
+
+The 247 envelope saves source line, inline byte cursor and script number.
+The 290 envelope saves source line, inline byte cursor and raw source path.
+The 500 envelope saves TEXTLINE, split instruction index and source path.
+These three envelopes also save two layout-specific state bytes. The 481
+and 555 envelopes save TEXTLINE, instruction index and source path without
+those bytes. Path readers clamp their byte count to 262 and compare ASCII
+case-insensitively. `TASK SCRIPTPOS` restores position fields without clearing
+existing locals or parameter registers. NEXTVOICE is not serialized.
+Malformed encodings and invalid addresses return a VM fault.
+
+`RETURNCODE` supplies TEXTLINE from its descriptor's first DWORD.
+From 290 onward the second DWORD supplies NEXTVOICE. These are signed
+32-bit query results, not a scan for a later voice command. `SYSTEMINFO
+TEXTNUM` reads the selected YSTL record's compiled text count. NO is a
+one-based table position; absent or out-of-range NO returns zero.
+
 **Inferred.** The terminal advances one frame wait by 250 virtual
 milliseconds. This speeds up animation timers in a text session. The VM
 queues a press at the loop wait in a recognised legacy click routine. The
@@ -129,12 +155,14 @@ and `$58` reads the flags through `0x410821` and `0x41080b`.
 the buffers before resuming the producer at `0x402b7c`. Four-leaf's text
 task reads those flags to enter the path that drains its sprite queue.
 
-**Inferred (247).** The text VM gives the renderer task a turn before the
-producer resumes, so the renderer sees the finished buffer once.
-`TEXT CLEAR=1` empties both buffers, then goes to the host like any other
-`TEXT`, which owns its other operands. No native evidence covers `CLEAR`.
-The `_` text expression and script writes to `$57` or `$58` leave the
-buffers alone. No evidence covers those either.
+**Observed and derived (247, 290).** The producer yields after RETURNCODE.
+In script-output mode the text task reads the stream before it resumes.
+In built-in mode the native text consumer advances the stream and waits
+for its controls. Automatic controls precede E in C, R, P order. Explicit
+controls retain their native command order. The 247 CLEAR helper only
+clears an armed stream; the later handler arms it before clearing. `_`
+also writes the legacy stream. Script writes to the read-only text slots
+do not replace that stream.
 
 ### Desktop input and timing
 
@@ -173,6 +201,16 @@ scheduler samples
 input before running a script round. It carries the fractional part of
 the 16.16 frame interval. The installed samples target 60 rounds per
 second. `@1[0]` reads the system tick count. `@1[1]` uses the game clock.
+
+**Observed and derived (481).** Native caption movement records a u32
+`timeGetTime` interval at `0x45bd10` and `0x45bcac`. With the default
+TIMECOUNT switch enabled, that interval is added to the game-clock
+baseline. The host subtracts it from `@1[1]`; elapsed time and system
+uptime keep advancing. The four default switches at `0x5b6708` are all 1.
+The nine complete script sets use only `@1[0]` and `@1[1]` and contain no
+TIMECOUNT assignments. The extended clocks remain unimplemented:
+TIMECOUNT2/3/4 or an `@1[2..4]` read emits one warning per run. Those
+extended reads return zero as an explicit unsupported-host policy.
 
 **Derived (481 and 555).** The desktop maintains separate round and
 monotonic-millisecond deadlines. Each round samples input once and
@@ -258,9 +296,24 @@ is visible in its subtree.
 [YU-RIS VARACT](https://yu-ris.net/manual/yu-ris/html/variable/varact.html)
 
 **Inferred.** Before a conditional scalar declaration runs, reads yield
-the type's zero or empty value. The numeric `MATH RND` generator uses a
-fixed seed for replay. Other supported `MATH` variants use standard
-floating-point operations. [YU-RIS MATH](https://yu-ris.net/manual/yu-ris/html/math/math.html)
+the type's zero or empty value. Other supported `MATH` variants use
+standard floating-point operations.
+[YU-RIS MATH](https://yu-ris.net/manual/yu-ris/html/math/math.html)
+
+**Observed and derived (all nine executables).** `MATH RND` uses MT19937
+with 624 words, a 397-word twist and the `1812433253` seed recurrence.
+Startup passes the low 32 bits of `timeGetTime`. Desktop execution uses
+that seed. Headless replay uses seed 1 as an explicit replay policy.
+Each RND consumes one unsigned 32-bit word, including equal endpoints.
+SET2 defaults to zero. Signed 64-bit endpoints are sorted, and the result
+is `low + word % (high - low + 1)` with native wrapping arithmetic.
+A zero divisor returns a fault instead of invoking undefined native code.
+
+**Observed and derived (555).** `VARINFO STRFIRST` returns the earliest
+index with the smallest string in the inclusive NO..NO2 range. It compares
+unsigned bytes up to NUL. Reversed ranges return NO. Numeric storage leaves
+the destination unchanged. Absent NO2 uses the first native dimension field;
+an index outside allocated storage returns a fault.
 
 `@10` is the read-only double constant π. The floating getter in each
 tested executable loads the same binary64 value (`0x400921fb54442d18`).
@@ -366,11 +419,13 @@ count `@15`. `COM=29` reads the resource-mode flag at `0x459e31`.
 | `CGINFO ONMOUSE`, `ONMOUSE2` | Return -1 for a miss. The terminal synthesises a hit for the selected legacy button. |
 | `CGINFO`, `FONTINFO`, `SOUNDINFO`, `MOVIEINFO`, `YMVINFO`, `TEXTINFO` | Return neutral values outside the supported layer queries. |
 | `FILEINFO` | Check supported file and folder queries against the game data. Other queries return a neutral result. |
-| `SYSTEMINFO TEXTNUM`, `SAVEINFO`, `LOAD`, `SAVE`, `SAVEEND` | Use empty history and save state. |
-| `TASKINFO SCRIPTPOS`, `TEXTLINE`, `NEXTVOICE` | Return an empty saved position, zero text position and zero pending voice lines. |
-| `DIALOG` | Use the first confirmation result. |
+| `SAVEINFO`, `LOAD`, `SAVE`, `SAVEEND` | Use empty save state. |
+| `DIALOG` | Accept confirmation. INPUT writes DEFSTR to LETSTR and 1 to LET; this is a headless replay policy. |
 | `PRODUCT` | Use zero, an empty string or no effect for private subcommands without a confirmed result. |
-| Other `RETURNCODE` and `TEXT` behaviors, `ERROR`, `FILEACT`, `FPS`, `DEBUGLIST`, `INPUT`, `MOUSE`, `SYSTEM`, `MENU`, `MENUACT`, `MENUEND`, `MENUINFO` | Count unsupported presentation, policy and desktop-menu effects. |
+| `ERROR` | Store the low byte of each COM_* flag. The graphics host applies COM_CG to the confirmed absent-IDNO path. Other command-specific diagnostic consumers remain open. |
+| `FPS` | Desktop uses native fixed-point pacing and skip gates. Headless replay retains its virtual clock without physical pacing. |
+| `DEBUGLIST` | Empty native release handler; no effect and no unsupported-command count. |
+| `FILEACT`, `INPUT`, `MOUSE`, `SYSTEM`, `MENU`, `MENUACT`, `MENUEND`, `MENUINFO` | Count unsupported presentation and desktop-menu effects. Desktop input and supported SYSTEM effects use the live host. |
 
 ## Fixed headless answers
 
