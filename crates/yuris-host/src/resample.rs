@@ -871,9 +871,9 @@ fn rotate_rows(
             let sy = (cy << 16) + (x - cx) * s + (y - cy) * c;
             let read = |x, y| bitmap.bitmap.pixel((x, bitmap.source_y(y)));
             let pixel = match rotation {
-                Rotation::LinearIndex if quarter_turn => direct(sx >> 16, sy >> 16),
+                Rotation::LinearIndex if quarter_turn && !dib => direct(sx >> 16, sy >> 16),
                 // The second routine truncates and addresses the linear buffer directly.
-                Rotation::LinearIndex => direct(sx / 65536, sy / 65536),
+                Rotation::LinearIndex if !quarter_turn => direct(sx / 65536, sy / 65536),
                 Rotation::Bilinear if !quarter_turn => {
                     rotate_bilinear(sx, sy, c.abs(), s.abs(), read)
                 }
@@ -1392,7 +1392,7 @@ mod tests {
         assert_eq!(output.pixel((2, 3)), Some([11, 3, 20, 255]));
         let source = image(3, &(1..=12).collect::<Vec<_>>());
         let output = source.rotated(2, 90, 247).unwrap();
-        // Native X=3, Y=1 starts in the three-byte padding of row 1.
+        // Native X=3 is outside the visible source and leaves the blank intact.
         assert_eq!(output.pixel((0, 3)), Some([0, 0, 0, 255]));
     }
 
@@ -1411,6 +1411,18 @@ mod tests {
         let identity = unmarked.rotated(1, 0, 247).unwrap();
         assert_eq!(identity.pixel((0, 0)), Some([87, 49, 193, 255]));
         assert!(!identity.has_alpha());
+    }
+
+    #[test]
+    fn four_leaf_linear_quarter_turn_keeps_pixels_with_an_invalid_source_coordinate() {
+        let source = Bitmap::solid(9, 10, [87, 49, 193, 61]).unwrap();
+        let target = Bitmap::solid(9, 10, [39, 151, 97, 23]).unwrap();
+        let result = source
+            .rotated_with_backing(2, 270, 247, Some(&target))
+            .unwrap();
+        // The first sample has X=-1, even though its byte offset is in range.
+        assert_eq!(result.pixel((0, 9)), Some([39, 151, 97, 23]));
+        assert_eq!(result.pixel((0, 8)), Some([87, 49, 193, 61]));
     }
 
     #[test]
