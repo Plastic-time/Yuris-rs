@@ -4,8 +4,8 @@ use std::io;
 use encoding_rs::SHIFT_JIS;
 use yuris_core::vm::{Site, VisualCommand};
 use yuris_host::{
-    Bitmap, BitmapFade, Blend, Blur5, Layer, Pixels, Rect, ResizeAxes, ResizePass, Scene, Stacking,
-    dimensions,
+    Bitmap, BitmapFade, Blend, Blur5, Layer, PixelEffect, Pixels, Rect, ResizeAxes, ResizeFilter,
+    ResizePass, Scene, Stacking, Texture, dimensions,
 };
 
 use super::Assets;
@@ -13,6 +13,7 @@ use crate::run::product::{self, BlurVariant};
 use crate::run::text_font::FontState;
 
 const FIXED_RESIZE: [&[u8]; 6] = [b"FX", b"FX2", b"FSX", b"FY", b"FY2", b"FSY"];
+const RECTANGLE: [&[u8]; 4] = [b"X", b"Y", b"X2", b"Y2"];
 
 const CACHE_BYTES: usize = 48 * 1024 * 1024;
 const SCENE_BYTES: usize = 768 * 1024 * 1024;
@@ -30,6 +31,7 @@ pub(in crate::run) struct Graphics {
     pub version: u32,
     blur_variant: Option<Option<BlurVariant>>,
     text_cross: Option<Option<bool>>,
+    capture: Option<(String, i64)>,
 }
 
 impl Graphics {
@@ -47,6 +49,7 @@ impl Graphics {
             version: 0,
             blur_variant: None,
             text_cross: None,
+            capture: None,
         })
     }
 
@@ -117,16 +120,53 @@ impl Graphics {
         match cmd.name {
             b"CG" => {
                 self.change(site, cmd, assets)?;
-                used = &[
+                let common: &[&[u8]] = &[
                     b"ID", b"NO", b"IDNO", b"FILE", b"X", b"Y", b"Z", b"A", b"E", b"SX", b"SY",
                     b"MODE", b"LINT", b"LINT2", b"MID", b"TID", b"TIDNO", b"TNO", b"T", b"TA",
-                    b"TEX", b"FID", b"F",
+                    b"MNO",
                 ];
+                let modern: &[&[u8]] = &[
+                    b"TEX",
+                    b"FID",
+                    b"F",
+                    b"DXBUF",
+                    b"DXDRAW",
+                    b"TSX",
+                    b"TSY",
+                    b"MIPMAP",
+                    b"FX",
+                    b"FY",
+                    b"FBX",
+                    b"FBY",
+                    b"FSX",
+                    b"FSY",
+                    b"FRX",
+                    b"FRY",
+                    b"FRZ",
+                    b"FCX",
+                    b"FCY",
+                    b"FSD",
+                    b"FMD",
+                    b"FQU",
+                    b"REMALLOC",
+                ];
+                let version = self.version;
+                self.report_unused(site, cmd, |name| {
+                    common.contains(&name) || (version >= 481 && modern.contains(&name))
+                });
+                return Ok(());
             }
             b"CGEND" => {
                 let id = command_id(cmd)?;
                 let (key, number) = self.layer_key(&id, number(cmd));
                 self.scene.remove(key, number);
+                if self
+                    .capture
+                    .as_ref()
+                    .is_some_and(|(name, id)| self.scene.get(name, *id).is_none())
+                {
+                    self.capture = None;
+                }
                 used = &[b"ID", b"NO", b"IDNO"];
             }
             b"CGACT" => return self.act(site, cmd, assets),
@@ -163,8 +203,12 @@ impl Graphics {
     }
 
     pub fn unused(&mut self, site: Site, cmd: &VisualCommand<'_>, used: &[&[u8]]) {
+        self.report_unused(site, cmd, |name| used.contains(&name));
+    }
+
+    fn report_unused(&mut self, site: Site, cmd: &VisualCommand<'_>, used: impl Fn(&[u8]) -> bool) {
         for item in &cmd.operands {
-            if !used.contains(&item.name) {
+            if !used(item.name) {
                 self.stub(
                     site,
                     format!("{} {}", cmd.name.escape_ascii(), item.name.escape_ascii()),
@@ -173,20 +217,52 @@ impl Graphics {
         }
     }
 
-    fn find_image(&mut self, site: Site, asset: &[u8], assets: &mut Assets) -> io::Result<Bitmap> {
+    fn find_image(
+        &mut self,
+        site: Site,
+        asset: &[u8],
+        assets: &mut Assets,
+    ) -> io::Result<Option<Bitmap>> {
+        let fills_transparent_rgb = matches!(self.version, 290 | 481 | 500 | 555);
+        let empty = || {
+            if fills_transparent_rgb {
+                Ok(Bitmap::with_native_alpha(
+                    yuris_host::surface(1, 1, [128, 128, 128, 0])?,
+                    false,
+                ))
+            } else {
+                Bitmap::solid(1, 1, [0, 0, 0, 255])
+            }
+        };
         if asset.is_empty() {
-            return Bitmap::solid(1, 1, [0, 0, 0, 255]);
+            return empty().map(Some);
         }
         if let Some(cached) = self.cache.get(asset) {
-            return cached
-                .clone()
-                .map_or_else(|| Bitmap::solid(1, 1, [0; 4]), Ok);
+            return Ok(cached.clone());
         }
         let bitmap = match assets.image(asset) {
-            Ok(bitmap) => Some(bitmap),
+            Ok(mut bitmap) => {
+                if fills_transparent_rgb && bitmap.has_alpha() {
+                    for pixel in bitmap
+                        .pixels_mut()?
+                        .pixels_mut()
+                        .filter(|pixel| pixel[3] == 0)
+                    {
+                        pixel.0 = [128, 128, 128, 0];
+                    }
+                }
+                Some(bitmap)
+            }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                self.stub(site, "CG FILE absent");
-                None
+                let path = decode_text(asset)?;
+                if std::path::Path::new(path.as_ref()).extension().is_none()
+                    && fills_transparent_rgb
+                {
+                    Some(empty()?)
+                } else {
+                    self.stub(site, "CG FILE absent");
+                    None
+                }
             }
             Err(error) => {
                 return Err(io::Error::new(
@@ -205,7 +281,7 @@ impl Graphics {
             self.cache_bytes += bytes;
         }
         self.cache.insert(asset.to_vec(), bitmap.clone());
-        bitmap.map_or_else(|| Bitmap::solid(1, 1, [0; 4]), Ok)
+        Ok(bitmap)
     }
 
     fn budget(&self) -> io::Result<()> {
@@ -230,27 +306,30 @@ impl Graphics {
             None
         };
         let clip = [b"SX".as_slice(), b"SY"].map(|key| int(cmd, key));
-        let bitmap = match (file, clip) {
-            // A sized empty file allocates a writable black bitmap.
-            (Some(b""), [Some(width), Some(height)]) if !name.ends_with('/') => {
-                Some(Bitmap::solid(width, height, [0, 0, 0, 255])?)
+        let file_size = if file.is_some() && !name.ends_with('/') {
+            match clip.map(|length| length.filter(|&length| length != -1)) {
+                [None, None] => None,
+                [Some(w), Some(h)] => Some((w, h)),
+                _ => return Err(invalid("CG FILE requires SX and SY together")),
             }
-            (Some(asset), clip) => {
-                if clip.iter().any(Option::is_some) && !name.ends_with('/') {
-                    self.stub(site, "CG FILE with SX or SY");
-                }
-                Some(self.find_image(site, asset, assets)?)
-            }
+        } else {
+            None
+        };
+        let bitmap = match (file, file_size) {
+            (Some(b""), Some((w, h))) => Some(Bitmap::solid(w, h, [0, 0, 0, 255])?),
+            (Some(asset), _) => self.find_image(site, asset, assets)?,
             _ => None,
         };
+        if file.is_some() && bitmap.is_none() {
+            return Ok(());
+        }
         let mask = if let Some(raw_id) = raw(cmd, b"MID").filter(|id| !id.is_empty()) {
-            // 247 keeps the mask as a separate plane. 290 and 500 are unread.
-            if !matches!(self.version, 481 | 555) {
+            if !matches!(self.version, 290 | 481 | 500 | 555) {
                 self.stub(site, "CG MID");
                 None
             } else {
                 let name = id(raw_id)?;
-                let (key, alias) = self.layer_key(&name, None);
+                let (key, alias) = self.layer_key(&name, int(cmd, b"MNO"));
                 self.scene
                     .get(key, alias.unwrap_or_default())
                     .and_then(|layer| layer.bitmap.clone())
@@ -263,26 +342,20 @@ impl Graphics {
                 self.layer_key(&name, int(cmd, b"TIDNO").or_else(|| int(cmd, b"TNO")));
             (!key.is_empty()).then(|| (key.to_owned(), slot.unwrap_or_default()))
         });
-        if matches!(&transition_id, Some(Some((key, _))) if key.ends_with('/')) {
-            self.stub(site, "CG TID naming a layer set");
+        if let Some(Some((key, number))) = &transition_id
+            && key.ends_with('/')
+            && self
+                .scene
+                .get(key, *number)
+                .is_none_or(|layer| layer.bitmap.is_none())
+        {
+            self.stub(site, "CG TID layer set without a bitmap");
         }
         let texture_target = raw(cmd, b"FID").map(id).transpose()?.map(|name| {
             let (key, slot) = self.layer_key(&name, None);
             (!key.is_empty()).then(|| (key.to_owned(), slot.unwrap_or_default()))
         });
-        let texture = int(cmd, b"TEX").unwrap_or_default();
-        if !matches!(self.version, 481 | 555) {
-            for (ignored, name) in [
-                (texture == 1, "CG TEX"),
-                (texture_target.is_some(), "CG FID"),
-                (int(cmd, b"F").is_some_and(|value| value != 0), "CG F"),
-            ] {
-                if ignored {
-                    self.stub(site, name);
-                }
-            }
-        }
-        let mode = int(cmd, b"MODE").and_then(Blend::from_mode);
+        let mode = int(cmd, b"MODE").and_then(|mode| Blend::from_mode(i64::from(mode as i8)));
         if int(cmd, b"MODE").is_some() && mode.is_none() {
             self.stub(site, "CG MODE outside supported blend modes");
         }
@@ -291,11 +364,21 @@ impl Graphics {
         let mut restack = false;
         let same_z_restacks = self.scene.stacking == Stacking::NewestAbove;
         if let Some(layer) = self.scene.get_mut(name, number, create)? {
-            if let Some(bitmap) = bitmap {
-                layer.bitmap = Some(bitmap);
-            }
-            if let (Some(bitmap), Some(mask)) = (&mut layer.bitmap, mask.as_ref()) {
-                bitmap.replace_alpha(mask)?;
+            if bitmap.is_some() || mask.is_some() {
+                let mut image = bitmap.or_else(|| layer.bitmap.clone());
+                if let Some(bitmap) = &mut image {
+                    if let Some(mask) = &mask {
+                        bitmap.replace_alpha(mask)?;
+                    }
+                    if let Some((w, h)) = file_size {
+                        *bitmap = bitmap.on_canvas(Rect::new(0, 0, w, h), [0, 0, 0, 255])?;
+                    }
+                }
+                if file.is_some() {
+                    layer.set_bitmap(image);
+                } else {
+                    layer.bitmap = image;
+                }
             }
             if let Some(key) = transition_id {
                 layer.transition.mask = key;
@@ -305,8 +388,18 @@ impl Graphics {
             if let Some(precision) = int(cmd, b"TA") {
                 layer.transition.precision = precision as i16;
             }
-            if matches!(self.version, 481 | 555) {
-                layer.transition.texture.enabled |= texture == 1;
+            if self.version >= 481 {
+                layer.remalloc =
+                    update(cmd, b"REMALLOC", i64::from(layer.remalloc))?.clamp(0, 1) == 1;
+                if matches!(self.version, 481 | 555)
+                    && int(cmd, b"TEX") == Some(1)
+                    && let Some(bitmap) = &layer.bitmap
+                {
+                    let texture = Texture::upload(bitmap);
+                    layer.transform.center = texture.initial_center();
+                    layer.texture = Some(texture);
+                    layer.transition.texture.enabled = true;
+                }
                 if let Some(target) = texture_target {
                     layer.transition.texture.target = target;
                 }
@@ -314,8 +407,7 @@ impl Graphics {
                     update(cmd, b"F", i64::from(layer.transition.texture.progress))?.clamp(0, 256)
                         as u16;
             }
-            layer.position.0 = update(cmd, b"X", layer.position.0)?;
-            layer.position.1 = update(cmd, b"Y", layer.position.1)?;
+            layer_position(layer, cmd, self.version)?;
             if cmd.operand(b"Z").is_some() {
                 let z = update(cmd, b"Z", layer.z)?;
                 // 481 and 555 insert the layer again even for the same Z.
@@ -334,6 +426,11 @@ impl Graphics {
                 layer.clip.0 = clip[0].or(layer.clip.0);
                 layer.clip.1 = clip[1].or(layer.clip.1);
             }
+            match int(cmd, b"DXBUF") {
+                Some(1) => self.capture = Some((name.to_owned(), number)),
+                Some(0) => self.capture = None,
+                _ => (),
+            }
         }
         if self.version == 247
             && self
@@ -343,16 +440,43 @@ impl Graphics {
         {
             self.stub(
                 site,
-                "CG TID on a transparent, blended or grouped 247 layer",
+                "CG TID on a grouped 247 layer or an unverified row mode",
             );
         }
         if restack {
             self.scene.restack(name, number);
         }
-        if file.is_some() || mask.is_some() {
+        if self.version >= 481 && cmd.operand(b"DXDRAW").is_some() {
+            self.capture_frame(name, number)?;
+        }
+        if file.is_some() || mask.is_some() || int(cmd, b"TEX") == Some(1) {
             self.budget()?;
         }
         Ok(())
+    }
+
+    fn capture_frame(&mut self, id: &str, number: i64) -> io::Result<()> {
+        if self.version == 500 {
+            if let Some(layer) = self.scene.get(id, number)
+                && let Some(image) = self.scene.copy_texture(layer, self.size)?
+                && let Some(layer) = self.scene.get_mut(id, number, false)?
+            {
+                layer.set_bitmap(Some(image.into()));
+            }
+        } else if let Some((target, slot)) = &self.capture {
+            let size = self
+                .scene
+                .get(target, *slot)
+                .and_then(|layer| layer.bitmap.as_ref())
+                .map(Bitmap::size);
+            if size == Some(self.size) {
+                let image = self.scene.texture_frame(&self.root, self.size)?;
+                if let Some(layer) = self.scene.get_mut(target, *slot, false)? {
+                    layer.bitmap = Some(image.into());
+                }
+            }
+        }
+        self.budget()
     }
 
     fn fade_bitmaps(&mut self, site: Site, cmd: &VisualCommand<'_>, op: &[u8]) -> io::Result<()> {
@@ -446,6 +570,7 @@ impl Graphics {
         let (src_id, src_number) = self.layer_key(&src_id, number(cmd));
         let src_number = src_number.unwrap_or_default();
         let dst_id = raw(cmd, b"ID2").map(id).transpose()?;
+        let named_destination = dst_id.is_some();
         let dst_number = int(cmd, b"IDNO2")
             .or_else(|| int(cmd, b"NO2"))
             .unwrap_or(if dst_id.is_some() { 0 } else { src_number });
@@ -460,6 +585,11 @@ impl Graphics {
             b"SIZE3",
             b"SIZE4",
             b"SIZE5",
+            b"ROTATION",
+            b"SAIDO",
+            b"MEIDO",
+            b"AKARUSA",
+            b"MOSAIC",
             b"RESIZE",
             b"RECTPAINT",
             b"RECTPAINT2",
@@ -468,6 +598,10 @@ impl Graphics {
             b"MERGE",
             b"MERGE2",
             b"TEXT",
+            b"GRADATION",
+            b"BLUR6",
+            b"TEXCOPY",
+            b"TEXSSCOPY",
         ];
         let blur = int(cmd, b"BLUR5").filter(|_| matches!(self.version, 481 | 555));
         if blur.is_some_and(|value| !matches!(value, 0 | 1)) {
@@ -477,10 +611,14 @@ impl Graphics {
             .iter()
             .copied()
             .find(|&op| {
-                if op == b"TEXT" {
-                    cmd.operand(op).is_some()
-                } else {
-                    int(cmd, op).is_some_and(|value| value != 0)
+                let present = cmd.operand(op).is_some();
+                match op {
+                    b"GRADATION" => self.version == 555 && present,
+                    b"BLUR6" => matches!(self.version, 481 | 555) && present,
+                    b"SIZE4" | b"SIZE5" => self.version != 247 && present,
+                    b"TEXCOPY" => self.version >= 481 && present,
+                    b"TEXSSCOPY" => matches!(self.version, 481 | 555) && present,
+                    _ => present,
                 }
             })
             .or_else(|| blur.map(|_| b"BLUR5".as_slice()))
@@ -497,15 +635,30 @@ impl Graphics {
             return self.draw_text(site, cmd, assets, src_id, src_number, used);
         }
         let Some(source) = self.scene.get(src_id, src_number).cloned() else {
-            self.stub(site, "CGACT absent source layer");
             return Ok(());
         };
         let destination = self.scene.get(dst_id, dst_number).cloned();
+        if matches!(op, b"TEXCOPY" | b"TEXSSCOPY") {
+            if let Some(mut dest) = destination {
+                if op == b"TEXCOPY" {
+                    if dest.texture.is_some()
+                        && let (Some(src), Some(target)) = (&source.bitmap, &dest.bitmap)
+                    {
+                        dest.texture = Some(Texture::copy_from(src, target.size())?);
+                    }
+                } else if let Some(image) = self.scene.copy_texture(&source, self.canvas(src_id))? {
+                    dest.set_resized_bitmap(image.into(), self.version, true)?;
+                }
+                self.scene.put(dst_id, dst_number, dest)?;
+            }
+            self.unused(site, cmd, &used);
+            return self.budget();
+        }
         if matches!(op, b"SWAP" | b"SWAP2") {
             if let Some(mut destination) = destination {
                 let mut source = source;
                 if op == b"SWAP2" {
-                    std::mem::swap(&mut source.bitmap, &mut destination.bitmap);
+                    source.swap_bitmap(&mut destination);
                     self.scene.put(src_id, src_number, source)?;
                     self.scene.put(dst_id, dst_number, destination)?;
                 } else {
@@ -526,7 +679,6 @@ impl Graphics {
             );
             self.scene.copy_group(src_id, size, canvas)?.into()
         } else {
-            self.stub(site, "CGACT source has no pixels");
             return Ok(());
         };
         let mut result = if op == b"COPY" {
@@ -536,61 +688,99 @@ impl Graphics {
         };
         let (w, h) = bitmap.size();
         let param = |name| int(cmd, name).unwrap_or_default();
-        let region = |default_w, default_h| Rect {
-            left: param(b"X"),
-            top: param(b"Y"),
-            right: int(cmd, b"X2").unwrap_or(default_w),
-            bottom: int(cmd, b"Y2").unwrap_or(default_h),
-        };
+        let area = clamped_region(cmd, w, h);
         match op {
             b"COPY" | b"COPY2" => {
                 used.extend([b"X".as_slice(), b"Y", b"X2", b"Y2"]);
-                let area = region(w, h);
-                if area.left < area.right && area.top < area.bottom {
+                if area.left <= area.right && area.top <= area.bottom {
                     bitmap = bitmap.cropped(area)?;
                 } else {
                     self.stub(site, "CGACT empty copy area");
+                    return Ok(());
                 }
             }
-            b"SIZE2"
-                if param(b"SIZE2") == 1
-                    && matches!(self.version, 481 | 555)
-                    && FIXED_RESIZE.iter().any(|&name| cmd.operand(name).is_some()) =>
-            {
+            b"SIZE" | b"SIZE2" => {
+                if op == b"SIZE2" && param(op) as u8 != 1 {
+                    self.stub(site, "CGACT SIZE2 without an identified resize worker");
+                    return Ok(());
+                }
                 used.extend([b"SX".as_slice(), b"SY", b"X", b"Y", b"X2", b"Y2"]);
-                used.extend(FIXED_RESIZE);
-                let axis = |index: usize, regular: [&[u8]; 3], defaults: [i64; 3]| {
-                    std::array::from_fn(|field| {
-                        int(cmd, FIXED_RESIZE[index + field]).map_or_else(
-                            || {
-                                (int(cmd, regular[field]).unwrap_or(defaults[field]) as i32)
-                                    .wrapping_mul(100)
-                            },
-                            |value| value as i32,
-                        )
-                    })
+                let axes = if self.version >= 481 {
+                    used.extend(FIXED_RESIZE);
+                    resize_axes(cmd, w, h)
+                } else {
+                    integer_resize_axes(cmd, w, h)
                 };
-                let axes = ResizeAxes {
-                    x: axis(0, [b"X", b"X2", b"SX"], [0, w - 1, 0]),
-                    y: axis(3, [b"Y", b"Y2", b"SY"], [0, h - 1, 0]),
-                };
-                bitmap = bitmap.resized_fixed(axes, ResizePass::for_host())?;
-            }
-            b"SIZE" | b"SIZE2" | b"SIZE3" | b"SIZE4" | b"SIZE5" => {
-                used.extend([b"SX".as_slice(), b"SY", b"X", b"Y", b"X2", b"Y2"]);
-                let area = region(w, h);
-                let width = int(cmd, b"SX").unwrap_or(w);
-                let height = int(cmd, b"SY").unwrap_or(h);
-                if width <= 0 || height <= 0 || area.left >= area.right || area.top >= area.bottom {
+                if [axes.x[2], axes.y[2]]
+                    .into_iter()
+                    .any(|length| !(1..=8192).contains(&(length / 100)))
+                {
                     self.stub(site, "CGACT empty resize area");
                     return Ok(());
                 }
-                if matches!(op, b"SIZE3" | b"SIZE4" | b"SIZE5") {
-                    self.stub(site, format!("CGACT {} filter", op.escape_ascii()));
+                bitmap = if op == b"SIZE" {
+                    bitmap.resized_nearest(axes, self.version)?
+                } else if self.version == 500 {
+                    bitmap.resized_fixed_500(axes, ResizePass::for_host())?
+                } else if matches!(self.version, 247 | 290) {
+                    bitmap.resized_legacy(axes, self.version)?
+                } else {
+                    bitmap.resized_fixed(axes, ResizePass::for_host())?
+                };
+            }
+            b"SIZE3" | b"SIZE4" | b"SIZE5" => {
+                used.extend([b"SX".as_slice(), b"SY", b"X", b"Y", b"X2", b"Y2"]);
+                let mut axes = resize_axes(cmd, w, h);
+                if self.version >= 481 {
+                    used.extend(FIXED_RESIZE);
+                } else {
+                    axes = integer_resize_axes(cmd, w, h);
                 }
-                bitmap = bitmap
-                    .cropped(area)?
-                    .resized(width, height, op != b"SIZE")?;
+                if [axes.x[2], axes.y[2]]
+                    .into_iter()
+                    .any(|length| !(1..=8192).contains(&(length / 100)))
+                {
+                    self.stub(site, "CGACT empty resize area");
+                    return Ok(());
+                }
+                let mode = i64::from(param(op) as i8);
+                let filter = match op {
+                    b"SIZE3" if mode == 1 => ResizeFilter::Size3,
+                    b"SIZE4" => ResizeFilter::Size4(mode),
+                    b"SIZE5" if mode == 1 => ResizeFilter::Size5,
+                    _ => {
+                        self.stub(
+                            site,
+                            format!(
+                                "CGACT {} without an identified resize worker",
+                                op.escape_ascii()
+                            ),
+                        );
+                        return Ok(());
+                    }
+                };
+                match bitmap.resampled(axes, filter, self.version) {
+                    Ok(image) => bitmap = image,
+                    Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                        self.stub(site, error.to_string());
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                }
+            }
+            b"ROTATION" => {
+                if RECTANGLE.into_iter().any(|key| cmd.operand(key).is_some()) {
+                    return Err(invalid("CGACT ROTATION requires the whole bitmap"));
+                }
+                used.push(b"SET");
+                match bitmap.rotated(i64::from(param(op) as i8), param(b"SET"), self.version) {
+                    Ok(image) => bitmap = image,
+                    Err(error) if error.kind() == io::ErrorKind::Unsupported => {
+                        self.stub(site, error.to_string());
+                        return Ok(());
+                    }
+                    Err(error) => return Err(error),
+                }
             }
             b"RESIZE" => {
                 used.extend([
@@ -620,19 +810,33 @@ impl Graphics {
                     self.stub(site, "CGACT empty resize area");
                     return Ok(());
                 }
-                bitmap = bitmap.cropped(area)?;
+                bitmap = if matches!(self.version, 481 | 555) {
+                    bitmap.on_canvas(area, [128, 128, 128, 0])?
+                } else {
+                    bitmap.cropped(area)?
+                };
             }
-            b"RECTPAINT" | b"RECTPAINT2" | b"RECTPAINT3" | b"REVERSE" => {
+            b"REVERSE" => {
+                used.extend(RECTANGLE);
+                if area.left > area.right || area.top > area.bottom {
+                    return Ok(());
+                }
+                bitmap = bitmap.cropped(area)?;
+                for pixel in bitmap.pixels_mut()?.pixels_mut() {
+                    pixel.0[..3]
+                        .iter_mut()
+                        .for_each(|channel| *channel = 255 - *channel);
+                }
+            }
+            b"RECTPAINT" | b"RECTPAINT2" | b"RECTPAINT3" => {
                 used.extend([b"SET".as_slice(), b"X", b"Y", b"X2", b"Y2"]);
-                let area = region(w, h).intersect(Rect::new(0, 0, w, h));
                 let set = param(b"SET");
                 let [r, g, b] = rgb(set);
                 let rgba = [r, g, b, (set >> 24) as u8];
                 let change = |old: &mut [u8; 4]| match op {
                     b"RECTPAINT" => old[..3].copy_from_slice(&rgba[..3]),
                     b"RECTPAINT2" => old[3] = set as u8,
-                    b"RECTPAINT3" => *old = rgba,
-                    _ => old[..3].iter_mut().for_each(|c| *c = 255 - *c),
+                    _ => *old = rgba,
                 };
                 let whole = (area.left, area.top, area.right, area.bottom) == (0, 0, w, h);
                 if whole && op == b"RECTPAINT3" {
@@ -648,7 +852,53 @@ impl Graphics {
                             change(&mut pixels.get_pixel_mut(x as u32, y as u32).0);
                         }
                     }
+                    if op == b"RECTPAINT2" && set as u8 != 255
+                        || op == b"RECTPAINT3" && rgba[3] != 255
+                    {
+                        bitmap.mark_alpha();
+                    }
                 }
+            }
+            b"SAIDO" | b"MEIDO" | b"AKARUSA" | b"MOSAIC" | b"BLUR6" | b"GRADATION" => {
+                used.extend(RECTANGLE);
+                used.push(b"SET");
+                let set = param(b"SET") as u32;
+                let effect = match op {
+                    b"GRADATION" => {
+                        used.push(b"SET2");
+                        PixelEffect::Gradation {
+                            start: set as i32,
+                            end: param(b"SET2") as i32,
+                        }
+                    }
+                    b"MEIDO" => {
+                        if set > 0xff_ffff {
+                            return Err(invalid("CGACT MEIDO SET must fit in RGB"));
+                        }
+                        PixelEffect::Meido(rgb(i64::from(set)))
+                    }
+                    _ => {
+                        if set > 256 {
+                            return Err(invalid("CGACT pixel effect SET must be in 0..=256"));
+                        }
+                        let level = set as u16;
+                        match op {
+                            b"SAIDO" => PixelEffect::Saido(level),
+                            b"AKARUSA" => PixelEffect::Akarusa(level),
+                            b"BLUR6" => PixelEffect::Blur6(level),
+                            _ => {
+                                if RECTANGLE.into_iter().any(|key| cmd.operand(key).is_some()) {
+                                    return Err(invalid("CGACT MOSAIC requires the whole bitmap"));
+                                }
+                                PixelEffect::Mosaic {
+                                    size: level,
+                                    bottom_up: matches!(self.version, 247 | 290),
+                                }
+                            }
+                        }
+                    }
+                };
+                bitmap = bitmap.apply_pixel_effect(area, effect)?;
             }
             b"MERGE" | b"MERGE2" => {
                 used.extend([b"X".as_slice(), b"Y"]);
@@ -665,7 +915,7 @@ impl Graphics {
                     );
                     bitmap.draw(
                         &mut out,
-                        (param(b"X"), param(b"Y")),
+                        (i64::from(param(b"X") as i32), i64::from(param(b"Y") as i32)),
                         clip,
                         source.opacity,
                         source.blend,
@@ -704,22 +954,15 @@ impl Graphics {
                         return Ok(());
                     }
                 };
-                // Each endpoint is moved into the source on its own.
-                let endpoint = |name, default: i64, length: i64| {
-                    let value = int(cmd, name).map_or(default, |value| i64::from(value as i32));
-                    value.min(length - 1).max(0)
-                };
-                let area = Rect {
-                    left: endpoint(b"X", 0, w),
-                    top: endpoint(b"Y", 0, h),
-                    right: endpoint(b"X2", w - 1, w) + 1,
-                    bottom: endpoint(b"Y2", h - 1, h) + 1,
-                };
                 bitmap = bitmap.blur5(area, radius, kernel)?;
             }
             _ => (),
         }
-        result.bitmap = Some(bitmap);
+        if matches!(op, b"SIZE" | b"SIZE2" | b"SIZE3" | b"SIZE4" | b"SIZE5") {
+            result.set_resized_bitmap(bitmap, self.version, named_destination)?;
+        } else {
+            result.set_bitmap(Some(bitmap));
+        }
         self.scene.put(dst_id, dst_number, result)?;
         self.budget()?;
         self.unused(site, cmd, &used);
@@ -747,11 +990,9 @@ impl Graphics {
             return Ok(());
         }
         let Some(layer) = self.scene.get_mut(id, number, false)? else {
-            self.stub(site, "CGACT absent source layer");
             return Ok(());
         };
         let Some(bitmap) = &mut layer.bitmap else {
-            self.stub(site, "CGACT source has no pixels");
             return Ok(());
         };
         if self.version == 247 {
@@ -818,8 +1059,15 @@ fn uncovered_byte_mask(layer: &Layer, group: bool) -> bool {
     layer.transition.mask.is_some()
         && (1..256).contains(&layer.transition.progress)
         && (group
-            || layer.blend != Blend::Normal
-            || layer.bitmap.as_ref().is_some_and(Bitmap::has_alpha))
+            || !matches!(
+                layer.blend,
+                Blend::Normal
+                    | Blend::Add
+                    | Blend::Subtract
+                    | Blend::Multiply
+                    | Blend::Screen
+                    | Blend::Lighten
+            ))
 }
 
 pub(in crate::run) fn command_id(cmd: &VisualCommand<'_>) -> io::Result<String> {
@@ -867,6 +1115,94 @@ fn update(cmd: &VisualCommand<'_>, name: &[u8], old: i64) -> io::Result<i64> {
         2 => old.saturating_sub(value),
         _ => return Err(invalid("unsupported graphics property assignment")),
     })
+}
+
+fn layer_position(layer: &mut Layer, cmd: &VisualCommand<'_>, version: u32) -> io::Result<()> {
+    let old = layer.position;
+    layer.position = (update(cmd, b"X", old.0)?, update(cmd, b"Y", old.1)?);
+    if version < 481 {
+        return Ok(());
+    }
+
+    let transform = &mut layer.transform;
+    if layer.position.0 != old.0 {
+        transform.position.0 = layer.position.0.wrapping_mul(100);
+    }
+    if layer.position.1 != old.1 {
+        transform.position.1 = layer.position.1.wrapping_mul(100);
+    }
+    if cmd.operand(b"FX").is_some() {
+        transform.position.0 = update(cmd, b"FX", transform.position.0)?;
+        layer.position.0 = transform.position.0 / 100;
+    }
+    if cmd.operand(b"FY").is_some() {
+        transform.position.1 = update(cmd, b"FY", transform.position.1)?;
+        layer.position.1 = transform.position.1 / 100;
+    }
+    let scale = if version == 500 {
+        [b"FSX", b"FSY"]
+    } else {
+        [b"FBX", b"FBY"]
+    };
+    transform.scale = (
+        update(cmd, scale[0], transform.scale.0)?,
+        update(cmd, scale[1], transform.scale.1)?,
+    );
+    transform.center = (
+        update(cmd, b"FCX", transform.center.0)?,
+        update(cmd, b"FCY", transform.center.1)?,
+    );
+    for (angle, field) in transform.rotation.iter_mut().zip([b"FRX", b"FRY", b"FRZ"]) {
+        if cmd.operand(field).is_some() {
+            *angle = update(cmd, field, *angle as i64)? as f32;
+        }
+    }
+    layer.texture_saturation =
+        update(cmd, b"FSD", i64::from(layer.texture_saturation))?.clamp(0, 256) as u16;
+    layer.texture_modulation =
+        update(cmd, b"FMD", i64::from(layer.texture_modulation))?.clamp(0, 0x100_0000) as u32;
+    if let Some(quality) = int(cmd, b"FQU") {
+        layer.texture_quality = quality as i8;
+    }
+    Ok(())
+}
+
+fn resize_axes(cmd: &VisualCommand<'_>, width: i64, height: i64) -> ResizeAxes {
+    let mut axes = integer_resize_axes(cmd, width, height);
+    for (length, field) in axes.x.iter_mut().chain(axes.y.iter_mut()).zip(FIXED_RESIZE) {
+        if let Some(value) = int(cmd, field) {
+            *length = value as i32;
+        }
+    }
+    axes
+}
+
+fn integer_resize_axes(cmd: &VisualCommand<'_>, width: i64, height: i64) -> ResizeAxes {
+    let axis = |names: [&[u8]; 3], defaults: [i64; 3]| {
+        std::array::from_fn(|i| {
+            (int(cmd, names[i]).unwrap_or(defaults[i]) as i32).wrapping_mul(100)
+        })
+    };
+    ResizeAxes {
+        x: axis([b"X", b"X2", b"SX"], [0, width - 1, 0]),
+        y: axis([b"Y", b"Y2", b"SY"], [0, height - 1, 0]),
+    }
+}
+
+fn clamped_region(cmd: &VisualCommand<'_>, width: i64, height: i64) -> Rect {
+    if width == 0 || height == 0 {
+        return Rect::new(0, 0, 0, 0);
+    }
+    let endpoint = |name, default: i64, length: i64| {
+        let value = int(cmd, name).map_or(default, |value| i64::from(value as i32));
+        value.clamp(0, length - 1)
+    };
+    Rect {
+        left: endpoint(b"X", 0, width),
+        top: endpoint(b"Y", 0, height),
+        right: endpoint(b"X2", width - 1, width) + 1,
+        bottom: endpoint(b"Y2", height - 1, height) + 1,
+    }
 }
 
 fn rgb(color: i64) -> [u8; 3] {
@@ -939,7 +1275,7 @@ mod tests {
 
     #[test]
     fn only_size2_one_takes_the_fixed_path() {
-        for (mode, size) in [(1, (3, 1)), (2, (4, 2)), (-1, (4, 2))] {
+        for (mode, size) in [(1, (3, 1)), (2, (5, 3)), (-1, (5, 3))] {
             let mut bench = Bench::new(481);
             bench.layer("crop").bitmap = Some(Bitmap::solid(5, 3, [9; 4]).unwrap());
             bench
@@ -958,8 +1294,243 @@ mod tests {
             let bitmap = bench.layer("crop").bitmap.as_ref().unwrap();
             assert_eq!(bitmap.size(), size, "{mode}");
             let stubs = bench.stubs();
-            assert_eq!(stubs.contains(&"CGACT FSX"), mode != 1, "{mode} {stubs:?}");
+            assert_eq!(stubs.is_empty(), mode == 1, "{mode} {stubs:?}");
         }
+    }
+
+    #[test]
+    fn c2_size_uses_fixed_operands_and_integer_nearest_steps() {
+        let mut bench = Bench::new(481);
+        let source = Pixels::from_fn(7, 5, |x, y| {
+            yuris_host::Pixel([
+                (3 + 13 * x + 7 * y) as u8,
+                (171 - 9 * x - 11 * y) as u8,
+                (31 + 5 * x + 17 * y) as u8,
+                (91 + 3 * x + 19 * y) as u8,
+            ])
+        });
+        bench.layer("src").bitmap = Some(source.into());
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", "src")],
+                &[
+                    ("SIZE", 1),
+                    ("FX", 175),
+                    ("FX2", 459),
+                    ("FSX", 351),
+                    ("FY", 200),
+                    ("FY2", 339),
+                    ("FSY", 299),
+                    ("SX", 7),
+                    ("SY", 5),
+                ],
+            )
+            .unwrap();
+        let image = bench
+            .layer("src")
+            .bitmap
+            .as_mut()
+            .unwrap()
+            .pixels_mut()
+            .unwrap();
+        assert_eq!(image.dimensions(), (3, 2));
+        assert_eq!(image.get_pixel(0, 0).0, [30, 140, 70, 132]);
+        assert_eq!(image.get_pixel(2, 1).0, [63, 111, 97, 157]);
+        assert!(bench.stubs().is_empty());
+    }
+
+    #[test]
+    fn c2_size2_500_scales_the_fractional_start_with_the_span() {
+        let mut bench = Bench::new(500);
+        let source = Pixels::from_fn(4, 3, |x, y| {
+            yuris_host::Pixel(if (x, y) == (0, 0) {
+                [13, 71, 200, 91]
+            } else {
+                [101, 47, 39, 255]
+            })
+        });
+        bench.layer("src").bitmap = Some(source.into());
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", "src")],
+                &[
+                    ("SIZE2", 1),
+                    ("FX", 25),
+                    ("FX2", 225),
+                    ("FSX", 500),
+                    ("FSY", 300),
+                ],
+            )
+            .unwrap();
+        let image = bench
+            .layer("src")
+            .bitmap
+            .as_mut()
+            .unwrap()
+            .pixels_mut()
+            .unwrap();
+        assert_eq!(image.dimensions(), (5, 3));
+        // 200 * 64 / 400 = 32, sharpened to 8. The first row has Y weight 0.
+        assert_eq!(image.get_pixel(0, 0).0, [15, 70, 194, 96]);
+        assert!(bench.stubs().is_empty());
+    }
+
+    #[test]
+    fn c2_legacy_size_and_size2_count_rows_from_the_bottom() {
+        for version in [247, 290] {
+            for (op, expected) in [
+                ("SIZE", 48),
+                ("SIZE2", if version == 247 { 51 } else { 45 }),
+            ] {
+                let mut bench = Bench::new(version);
+                let source = Pixels::from_fn(5, 3, |x, y| {
+                    yuris_host::Pixel([(17 + 11 * x + 20 * y) as u8, 51, 81, 255])
+                });
+                bench.layer("src").bitmap = Some(source.into());
+                bench
+                    .run(b"CGACT", &[("ID", "src")], &[(op, 1), ("SX", 3), ("SY", 2)])
+                    .unwrap();
+                let pixels = bench
+                    .layer("src")
+                    .bitmap
+                    .as_mut()
+                    .unwrap()
+                    .pixels_mut()
+                    .unwrap();
+                assert_eq!(pixels.dimensions(), (3, 2));
+                assert_eq!(pixels.get_pixel(0, 1).0, [57, 51, 81, 255]);
+                assert_eq!(pixels.get_pixel(1, 0)[0], expected, "{version} {op}");
+            }
+        }
+    }
+
+    #[test]
+    fn c2_copy2_clamps_inclusive_endpoints_independently() {
+        let mut bench = Bench::new(481);
+        let source = Pixels::from_fn(4, 3, |x, y| {
+            yuris_host::Pixel([(11 + 17 * x + 13 * y) as u8, 37, 91, 255])
+        });
+        bench.layer("src").bitmap = Some(source.into());
+        bench.put("dst", 0, [3, 5, 7, 255]);
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", "src"), ("ID2", "dst")],
+                &[("COPY2", 1), ("X", 59), ("X2", 81), ("Y", -7), ("Y2", 1)],
+            )
+            .unwrap();
+        let image = bench
+            .layer("dst")
+            .bitmap
+            .as_mut()
+            .unwrap()
+            .pixels_mut()
+            .unwrap();
+        assert_eq!(image.dimensions(), (1, 2));
+        assert_eq!(image.get_pixel(0, 0).0, [62, 37, 91, 255]);
+        assert_eq!(image.get_pixel(0, 1).0, [75, 37, 91, 255]);
+        assert!(bench.stubs().is_empty());
+    }
+
+    #[test]
+    fn c2_resize_margins_keep_signed_edges_and_native_padding() {
+        let mut bench = Bench::new(481);
+        let image = Pixels::from_fn(5, 3, |x, y| {
+            yuris_host::Pixel([(17 + 11 * x + 7 * y) as u8, 61, 91, 255])
+        });
+        bench.layer("src").bitmap = Some(image.into());
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", "src")],
+                &[("RESIZE", 0), ("X", -2), ("Y", 1), ("X2", 1), ("Y2", -1)],
+            )
+            .unwrap();
+        let bitmap = bench.layer("src").bitmap.as_mut().unwrap();
+        assert!(bitmap.has_alpha());
+        let pixels = bitmap.pixels_mut().unwrap();
+        assert_eq!(pixels.dimensions(), (4, 3));
+        assert_eq!(pixels.get_pixel(0, 0).0, [128, 128, 128, 0]);
+        assert_eq!(pixels.get_pixel(0, 1).0, [39, 61, 91, 255]);
+        assert_eq!(pixels.get_pixel(2, 2).0, [68, 61, 91, 255]);
+        assert_eq!(pixels.get_pixel(3, 2).0, [128, 128, 128, 0]);
+        assert!(bench.stubs().is_empty());
+    }
+
+    #[test]
+    fn c2_saturation_uses_the_crop_and_leaves_the_other_layer_untouched() {
+        let mut bench = Bench::new(481);
+        bench.put("src", 0, [17, 81, 211, 73]);
+        bench.put("dst", 0, [11, 15, 17, 255]);
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", "src"), ("ID2", "dst")],
+                &[("SAIDO", 0), ("SET", 0), ("X", 319)],
+            )
+            .unwrap();
+        assert_eq!(bench.row("src", 0), [[17, 81, 211, 73]; 2]);
+        let result = bench
+            .layer("dst")
+            .bitmap
+            .as_mut()
+            .unwrap()
+            .pixels_mut()
+            .unwrap();
+        assert_eq!(result.dimensions(), (1, 1));
+        assert_eq!(result.get_pixel(0, 0).0, [103, 103, 103, 73]);
+        assert!(bench.stubs().is_empty());
+    }
+
+    #[test]
+    fn c2_gradation_selects_rows_and_uses_raw_signed_slope_endpoints() {
+        let mut bench = Bench::new(555);
+        bench.layer("src").bitmap = Some(Bitmap::solid(4, 3, [17, 81, 211, 141]).unwrap());
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", "src")],
+                &[
+                    ("GRADATION", 1),
+                    ("SET", -1),
+                    ("SET2", 2),
+                    ("X", 2),
+                    ("Y", 1),
+                    ("Y2", 1),
+                ],
+            )
+            .unwrap();
+        let image = bench
+            .layer("src")
+            .bitmap
+            .as_mut()
+            .unwrap()
+            .pixels_mut()
+            .unwrap();
+        assert_eq!(image.dimensions(), (4, 3));
+        assert_eq!(image.get_pixel(0, 0).0, [17, 81, 211, 141]);
+        assert_eq!(image.get_pixel(0, 1).0, [17, 81, 211, 94]);
+        assert_eq!(image.get_pixel(1, 1).0, [17, 81, 211, 47]);
+        assert_eq!(image.get_pixel(2, 1).0, [17, 81, 211, 0]);
+        assert_eq!(image.get_pixel(0, 2).0, [17, 81, 211, 141]);
+        assert!(bench.stubs().is_empty());
+    }
+
+    #[test]
+    fn c2_mosaic_rejects_the_presence_of_even_a_zero_endpoint() {
+        let mut bench = Bench::new(247);
+        bench.put("src", 0, [17, 81, 211, 73]);
+        assert!(
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "src")],
+                    &[("MOSAIC", 1), ("SET", 3), ("X", 0)]
+                )
+                .is_err()
+        );
     }
 
     #[test]
@@ -1127,12 +1698,11 @@ mod tests {
     fn a_mask_copy_is_left_to_the_versions_whose_rules_are_known() {
         for (version, alpha, size, stubs) in [
             (247, 255, 1, &["CG MID"][..]),
-            (290, 255, 1, &["CG MID"]),
-            (500, 255, 1, &["CG MID"]),
+            (290, 90, 1, &[]),
+            (500, 90, 1, &[]),
             (481, 90, 1, &[]),
             (555, 90, 1, &[]),
             (247, 255, 2, &["CG MID"]),
-            (500, 255, 2, &["CG MID"]),
         ] {
             let mut bench = Bench::new(version);
             bench.layer("mask").bitmap = Some(Bitmap::solid(size, 1, [10, 20, 90, 255]).unwrap());
@@ -1154,16 +1724,18 @@ mod tests {
             bench.cg(&[("ID", "a"), ("MID", "")], &[]).unwrap();
             assert!(bench.stubs().is_empty(), "{version}");
         }
-        let mut bench = Bench::new(481);
-        bench.layer("mask").bitmap = Some(Bitmap::solid(2, 1, [0; 4]).unwrap());
-        bench.layer("a").bitmap = Some(Bitmap::solid(1, 1, [0; 4]).unwrap());
-        assert!(bench.cg(&[("ID", "a"), ("MID", "mask")], &[]).is_err());
+        for version in [290, 481, 500, 555] {
+            let mut bench = Bench::new(version);
+            bench.layer("mask").bitmap = Some(Bitmap::solid(2, 1, [0; 4]).unwrap());
+            bench.layer("a").bitmap = Some(Bitmap::solid(1, 1, [0; 4]).unwrap());
+            assert!(bench.cg(&[("ID", "a"), ("MID", "mask")], &[]).is_err());
+        }
     }
 
     #[test]
     fn a_layer_set_used_as_a_transition_mask_is_reported() {
         for (mask, stubs) in [
-            ("set/", &["CG TID naming a layer set"][..]),
+            ("set/", &["CG TID layer set without a bitmap"][..]),
             ("set", &[]),
             ("", &[]),
         ] {
@@ -1175,27 +1747,238 @@ mod tests {
     }
 
     #[test]
-    fn a_size_next_to_an_image_file_is_reported() {
-        let stub = &["CG FILE with SX or SY"][..];
-        for (file, size, stubs) in [
-            ("a.png", &[("SX", 1), ("SY", 1)][..], stub),
-            ("a.png", &[("SX", 1)], stub),
-            ("", &[("SY", 1)], stub),
-            ("", &[("SX", 2), ("SY", 2)], &[]),
-            ("", &[], &[]),
-        ] {
-            let mut bench = Bench::new(481);
-            let image = Bitmap::solid(3, 3, [1, 2, 3, 255]).unwrap();
-            bench.graphics.cache.insert(b"a.png".to_vec(), Some(image));
-            bench.cg(&[("ID", "a"), ("FILE", file)], size).unwrap();
-            assert_eq!(bench.stubs(), stubs, "{file:?} {size:?}");
+    fn c2_tid_reads_a_layer_sets_stored_bitmap() {
+        let mut bench = Bench::new(481);
+        let mask = Pixels::from_fn(2, 1, |x, _| {
+            yuris_host::Pixel(if x == 0 {
+                [13, 255, 251, 91]
+            } else {
+                [245, 55, 183, 89]
+            })
+        });
+        bench.layer("mask/").bitmap = Some(mask.into());
+        bench.put("sprite", 0, [81, 43, 100, 255]);
+        bench.cg(&[("ID", "mask/")], &[("E", 0)]).unwrap();
+        bench
+            .cg(
+                &[("ID", "sprite"), ("TID", "mask/")],
+                &[("TA", 256), ("T", 17)],
+            )
+            .unwrap();
+        let output = bench.graphics.draw().unwrap();
+        assert_eq!(output.get_pixel(0, 0).0, [81, 43, 100, 255]);
+        assert_eq!(output.get_pixel(1, 0).0, [0, 0, 0, 255]);
+        assert!(bench.stubs().is_empty());
+    }
+
+    #[test]
+    fn c2_file_size_copies_overlapping_pixels_to_an_opaque_black_canvas() {
+        let mut bench = Bench::new(481);
+        let image = Pixels::from_fn(5, 3, |x, y| {
+            yuris_host::Pixel([(17 + 11 * x + 7 * y) as u8, 29, 73, 91])
+        });
+        bench
+            .graphics
+            .cache
+            .insert(b"a.png".to_vec(), Some(image.into()));
+        let file = [("ID", "a"), ("FILE", "a.png")];
+        bench.cg(&file, &[("SX", 3), ("SY", 5)]).unwrap();
+        let out = bench
+            .layer("a")
+            .bitmap
+            .as_mut()
+            .unwrap()
+            .pixels_mut()
+            .unwrap();
+        assert_eq!(out.dimensions(), (3, 5));
+        assert_eq!(out.get_pixel(2, 2).0, [53, 29, 73, 91]);
+        assert_eq!(out.get_pixel(2, 3).0, [0, 0, 0, 255]);
+        assert!(bench.stubs().is_empty());
+        for size in [[("SX", 3), ("SY", -1)], [("SX", -1), ("SY", 5)]] {
+            assert!(bench.cg(&file, &size).is_err());
         }
+        bench.cg(&file, &[("SX", -1), ("SY", -1)]).unwrap();
+        assert_eq!(bench.layer("a").bitmap.as_ref().unwrap().size(), (5, 3));
         // A layer set takes the size as its clip.
         let mut bench = Bench::new(481);
         bench
             .cg(&[("ID", "a/"), ("FILE", "")], &[("SX", 1)])
             .unwrap();
         assert!(bench.stubs().is_empty());
+    }
+
+    #[test]
+    fn c2_missing_optional_file_uses_the_same_pixel_as_an_empty_name() {
+        let mut bench = Bench::new(481);
+        let cg = |bench: &mut Bench, file| bench.cg(&[("ID", "a"), ("FILE", file)], &[]);
+        cg(&mut bench, "__yuris_fixture_missing_no_extension").unwrap();
+        assert_eq!(bench.layer("a").bitmap.as_ref().unwrap().size(), (1, 1));
+        assert_eq!(
+            bench.graphics.draw().unwrap().get_pixel(0, 0).0,
+            [128, 128, 128, 255]
+        );
+        assert!(!bench.layer("a").bitmap.as_ref().unwrap().has_alpha());
+        assert_eq!(
+            bench
+                .layer("a")
+                .bitmap
+                .as_mut()
+                .unwrap()
+                .pixels_mut()
+                .unwrap()
+                .get_pixel(0, 0)
+                .0,
+            [128, 128, 128, 0]
+        );
+        assert!(bench.stubs().is_empty());
+        cg(&mut bench, "__yuris_fixture_missing_explicit.png").unwrap();
+        assert_eq!(bench.stubs(), ["CG FILE absent"]);
+    }
+
+    #[test]
+    fn c2_copy_from_a_missing_node_or_no_bitmap_does_not_change_the_destination() {
+        let mut bench = Bench::new(481);
+        bench.put("dst", 0, [3, 5, 7, 255]);
+        bench.layer("no-pixels");
+        for source in ["missing", "no-pixels"] {
+            bench
+                .run(b"CGACT", &[("ID", source), ("ID2", "dst")], &[("COPY2", 1)])
+                .unwrap();
+            assert_eq!(bench.row("dst", 0), [[3, 5, 7, 255]; 2]);
+            assert!(bench.stubs().is_empty());
+        }
+    }
+
+    #[test]
+    fn c2_fixed_layer_position_updates_integer_coordinates() {
+        for version in [481, 500, 555] {
+            let mut bench = Bench::new(version);
+            bench.put("a", 0, [9, 19, 29, 255]);
+            bench
+                .cg(
+                    &[("ID", "a")],
+                    &[("X", 7), ("Y", 3), ("FX", -193), ("FY", 277)],
+                )
+                .unwrap();
+            assert_eq!(bench.layer("a").position, (-1, 2), "{version}");
+            assert!(bench.stubs().is_empty());
+        }
+    }
+
+    #[test]
+    fn c2_texcopy_refreshes_the_uploaded_pixels_without_touching_the_cpu_bitmap() {
+        let mut bench = Bench::new(555);
+        let old = [113, 47, 17, 255];
+        let new = [19, 103, 79, 255];
+        bench.put("a", 0, old);
+        bench.put("b", 0, new);
+        bench.cg(&[("ID", "b")], &[("E", 0)]).unwrap();
+        bench
+            .run(b"CGACT", &[("ID", "b"), ("ID2", "a")], &[("TEXCOPY", 0)])
+            .unwrap();
+        assert!(bench.layer("a").texture.is_none());
+        bench.cg(&[("ID", "a")], &[("TEX", 1)]).unwrap();
+        assert_eq!(bench.graphics.draw().unwrap().get_pixel(0, 0).0, old);
+        bench
+            .run(b"CGACT", &[("ID", "b"), ("ID2", "a")], &[("TEXCOPY", 0)])
+            .unwrap();
+        assert_eq!(bench.row("a", 0), [old; 2]);
+        assert_eq!(bench.graphics.draw().unwrap().get_pixel(0, 0).0, new);
+        bench.cg(&[("ID", "a")], &[("TEX", 0)]).unwrap();
+        assert_eq!(bench.graphics.draw().unwrap().get_pixel(0, 0).0, new);
+        bench.cg(&[("ID", "a")], &[("TEX", 1)]).unwrap();
+        assert_eq!(bench.graphics.draw().unwrap().get_pixel(0, 0).0, old);
+        assert!(bench.stubs().is_empty());
+    }
+
+    #[test]
+    fn c2_cg_mode_minimum_and_difference_apply_the_native_alpha_shift() {
+        for (mode, expected) in [(7, [160, 62, 64, 255]), (8, [178, 86, 62, 255])] {
+            let mut bench = Bench::new(555);
+            bench.put("below", 0, [221, 62, 83, 255]);
+            bench.put("above", 0, [91, 177, 43, 137]);
+            bench
+                .cg(&[("ID", "above")], &[("Z", 1), ("A", 223), ("MODE", mode)])
+                .unwrap();
+            assert_eq!(bench.graphics.draw().unwrap().get_pixel(0, 0).0, expected);
+            assert!(bench.stubs().is_empty());
+        }
+    }
+
+    #[test]
+    fn c2_texture_readbacks_use_the_bound_target_and_the_requested_source() {
+        let mut bench = Bench::new(555);
+        let color = [37, 109, 203, 255];
+        bench.layer("capture").bitmap = Some(Bitmap::solid(64, 48, [0; 4]).unwrap());
+        bench
+            .cg(&[("ID", "capture")], &[("DXBUF", 1), ("E", 0)])
+            .unwrap();
+        bench.layer("a").bitmap = Some(Bitmap::solid(7, 5, color).unwrap());
+        bench.put("b", 0, [199, 99, 11, 255]);
+        bench
+            .cg(&[("ID", "a")], &[("X", 3), ("Y", 5), ("TEX", 1)])
+            .unwrap();
+        bench.cg(&[("ID", "b")], &[("DXDRAW", 0)]).unwrap();
+        assert_eq!(bench.row("b", 0), [[199, 99, 11, 255]; 2]);
+        let read = |bench: &mut Bench, id| {
+            let pixels = bench
+                .layer(id)
+                .bitmap
+                .as_mut()
+                .unwrap()
+                .pixels_mut()
+                .unwrap();
+            (
+                pixels.dimensions(),
+                pixels.get_pixel(4, 6).0,
+                pixels.get_pixel(0, 0).0,
+            )
+        };
+        assert_eq!(read(&mut bench, "capture"), ((64, 48), color, [0; 4]));
+        bench
+            .run(b"CGACT", &[("ID", "a"), ("ID2", "b")], &[("TEXSSCOPY", 0)])
+            .unwrap();
+        assert_eq!(read(&mut bench, "b"), ((64, 48), color, [0; 4]));
+        assert!(bench.stubs().is_empty());
+    }
+
+    #[test]
+    fn c2_remalloc_keeps_the_old_backing_only_for_a_two_axis_shrink() {
+        for (width, height, retained) in [(3, 2, true), (3, 5, false), (7, 2, false)] {
+            let mut bench = Bench::new(555);
+            let [w, h] = [7, 5];
+            bench.layer("dst").bitmap =
+                Some(yuris_host::surface(w, h, [81, 39, 37, 255]).unwrap().into());
+            bench.layer("src").bitmap = Some(Bitmap::solid(8, 6, [113, 47, 17, 255]).unwrap());
+            bench.cg(&[("ID", "dst")], &[("REMALLOC", 1)]).unwrap();
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "src"), ("ID2", "dst")],
+                    &[("SIZE", 1), ("SX", width), ("SY", height)],
+                )
+                .unwrap();
+            let out = bench
+                .layer("dst")
+                .bitmap
+                .as_mut()
+                .unwrap()
+                .pixels_mut()
+                .unwrap();
+            assert_eq!(out.dimensions(), (width as u32, height as u32));
+            assert_eq!(out.get_pixel(1, 0).0, [113, 47, 17, 255]);
+            assert_eq!(
+                out.as_raw().len(),
+                4 * if retained { w * h } else { width * height } as usize
+            );
+            if retained {
+                assert_eq!(
+                    &out.as_raw()[4 * (width * height) as usize..][..4],
+                    [81, 39, 37, 255]
+                );
+            }
+            assert!(bench.stubs().is_empty());
+        }
     }
 
     const VERSIONS: [u32; 5] = [247, 290, 481, 500, 555];
@@ -1255,11 +2038,12 @@ mod tests {
             assert_eq!(set(&mut bench, &[], &[("TA", 64)]).precision, 64);
 
             let textured = matches!(version, 481 | 555);
-            let only = |value| if textured { value } else { None };
+            let has_fade = matches!(version, 481 | 500 | 555);
+            let only = |value| if has_fade { value } else { None };
             let fade = set(&mut bench, &[("FID", "N")], &[("TEX", 1), ("F", 300)]).texture;
             assert_eq!(fade.enabled, textured);
             assert_eq!(fade.target, only(key("n", 0)));
-            assert_eq!(fade.progress, if textured { 256 } else { 0 });
+            assert_eq!(fade.progress, if has_fade { 256 } else { 0 });
             // TEX=0 leaves a textured layer as it is.
             let fade = set(&mut bench, &[], &[("TEX", 0), ("F", -1)]).texture;
             assert_eq!((fade.enabled, fade.progress), (textured, 0));
@@ -1268,8 +2052,8 @@ mod tests {
     }
 
     #[test]
-    fn mid_copies_the_mask_at_command_time() {
-        for version in [481, 555] {
+    fn c2_mid_copies_the_mask_at_command_time() {
+        for version in [290, 481, 500, 555] {
             let mut bench = Bench::new(version);
             bench.put("m", 0, [10, 20, 90, 255]);
             bench.put("a", 0, [1, 2, 3, 255]);
@@ -1588,10 +2372,11 @@ mod tests {
                 .map(|name| name.to_string())
                 .collect::<Vec<_>>()
         };
-        let stub = ["CG TID on a transparent, blended or grouped 247 layer"];
+        let stub = ["CG TID on a grouped 247 layer or an unverified row mode"];
         assert!(report(247, 255, "image", 0, 128).is_empty());
-        assert_eq!(report(247, 128, "image", 0, 128), stub);
-        assert_eq!(report(247, 255, "image", 1, 128), stub);
+        assert!(report(247, 128, "image", 0, 128).is_empty());
+        assert!(report(247, 255, "image", 1, 128).is_empty());
+        assert_eq!(report(247, 255, "image", 4, 128), stub);
         assert_eq!(report(247, 255, "set/", 0, 128), stub);
         assert!(report(247, 128, "image", 0, 256).is_empty());
         assert!(report(247, 128, "image", 0, 0).is_empty());
