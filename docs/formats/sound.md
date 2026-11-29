@@ -276,6 +276,15 @@ without seeking the physical ring cursor. **Derived.** The virtual cursor
 keeps its fractional source frames across these boundaries. A real seek
 starts a new physical position and clears that fraction.
 
+**Observed (247, 290, 481, 500, 555).** The frequency request is
+`rate + trunc0(wrap_i32((pitch - 256) * trunc0(rate / 2)) / 256)`,
+with a wrapping i32 addition. The helper substitutes 256 for a pitch outside
+0..512 without changing its stored query value. The two divisions truncate
+toward zero separately. For rate 44100 and pitch 257, the request is 44186 Hz.
+The corresponding helpers are `0x40f1c4`, `0x40e9b8`, `0x4239fc`,
+`0x4187c0` and `0x41d84c`. The virtual cursor uses this requested frequency;
+DirectSound failure handling and output resampling belong to the next stage.
+
 ## Files, configuration and decoding
 
 **Observed.** 247 has no four sound-extension bytes in YSCF. It tries the
