@@ -533,6 +533,11 @@ mod tests {
                 let part = picture.cropped(rect).unwrap();
                 assert_eq!(part.has_alpha(), picture.has_alpha(), "{alpha}");
             }
+            // The mark also outlives a mask whose values are all 255.
+            let mut marked = picture.clone();
+            marked.mark_alpha();
+            assert!(marked.cropped(Rect::new(0, 0, 1, 1)).unwrap().has_alpha());
+            assert!(marked.resized(3, 3, false).unwrap().has_alpha());
         }
     }
 
