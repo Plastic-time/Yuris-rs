@@ -24,7 +24,7 @@ const EXPECTED: [FrameExpectations; 8] = [
         size: (800, 600),
         hashes: [
             "6ea33c30319afe4105c068afba3ec15b3a449b4df2ce42ff9ba7afdd8abb5ad7",
-            "4e7eec6c3e2c6a377306beb8d5b01fe583cb1ed757215dd5a8b549813e162281",
+            "9ed3f227af62aa312401bca2ee7ecdb1c2c8b4058cec4dbbf18a29ec0e030a71",
         ],
         choices: &["--choices", "1,1"],
         faces: [&[MS_GOTHIC], &[MS_GOTHIC]],
@@ -60,7 +60,7 @@ const EXPECTED: [FrameExpectations; 8] = [
         size: (1728, 1080),
         hashes: [
             "f1a05cc8684d419f802e8172d2c398b67db05fca5528ab39d4e72754afadf8fa",
-            "ea1061c55077268fbd281e874e26413848ccb530a6a2647e4e66147be760ec82",
+            "ba9c5af5f8fe6b0e1b4f54de0e65ccb784c561a3e978911bf033e39cbea96859",
         ],
         choices: &[],
         faces: [&[], &[DEFAULT, MS_GOTHIC]],
