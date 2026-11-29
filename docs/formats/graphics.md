@@ -382,7 +382,7 @@ source returns success in Four-leaf (`0x417c3a–0x417c49`), Erewhon
 | `ROTATION` | A signed SET remainder modulo 360 reaches the image kernel. The target keeps its source size. The Neko-nin transfer is at `0x43507b–0x435089`. Rotation mode 2 has untouched spans. Fresh software buffers start those spans at zero. |
 | `SAIDO`, `MEIDO`, `AKARUSA` | Erewhon `0x436494` adjusts each channel's distance from the RGB mean, using a common gain when a channel would clip. `0x435704` uses three headroom curves. `0x431378` adds `SET−128` with saturation. |
 | `MOSAIC`, `BLUR6` | The mosaic grid is centered on the bitmap. It averages each RGB cell and keeps each pixel's own alpha. Four-leaf and Eroge build the grid from bottom-up rows. Erewhon `0x434434` runs two clipped blur passes. It filters the alpha plane and clears RGB when the bitmap has alpha. Otherwise it filters RGB. |
-| `GRADATION` | Neko-nin `0x42df7c` writes an alpha slope across whole rows from the two signed SET endpoints. The Y endpoints choose the rows. The crop restriction with a separate ID2 can exceed the native scratch allocation. The host keeps a full-size output. |
+| `GRADATION` | Neko-nin `0x42df7c` writes an alpha slope across whole rows from the two signed SET endpoints. The Y endpoints choose the rows. With a named ID2, the worker marks both alpha flags and writes linear source rows. The result has the crop dimensions and retains the corresponding prefix of that buffer. |
 
 **Observed (247/290/481/500/555).** The resize commands share one byte
 selector. For `SIZE2` the selector is `0x14 + value`. Four-leaf
@@ -451,10 +451,11 @@ reuse each sprite tile's normalized UVs and sample the bound tile at its
 own physical dimensions.
 
 **Open.** GPU triangle edges, sampler precision and framebuffer rounding
-still need a hardware reference. The ordinary host keeps software mode. The 290 and 481 color workers can start
-the alpha read at the beginning of the source row when the RGB crop starts
-further right. The host crops all four channels together. The sampled scripts
-use full-width effects.
+still need a hardware reference. The ordinary host keeps software mode. Eroge and Erewhon read alpha at the beginning of the source row for
+cropped SAIDO and AKARUSA. MEIDO reads alpha at the RGB crop's X.
+The 481 and 555 BLUR6 worker starts its continuous window with the available
+pixels, including source-row taps outside a short crop. The host bounds
+its reads and writes to the backing images.
 
 ## Stubs and open checks
 

@@ -912,7 +912,22 @@ impl Graphics {
                         }
                     }
                 };
-                bitmap = bitmap.apply_pixel_effect(area, effect)?;
+                bitmap = bitmap.apply_native_pixel_effect(
+                    area,
+                    effect,
+                    self.version,
+                    named_destination,
+                )?;
+                if op == b"GRADATION"
+                    && named_destination
+                    && let Some(original) = self.scene.get_mut(src_id, src_number, false)?
+                    && let Some(original) = original.bitmap.as_mut()
+                {
+                    if matches!(original, Bitmap::Solid { .. }) {
+                        original.pixels_mut()?;
+                    }
+                    original.mark_alpha();
+                }
             }
             b"MERGE" | b"MERGE2" => {
                 used.extend([b"X".as_slice(), b"Y"]);
@@ -2021,6 +2036,36 @@ mod tests {
         assert_eq!(result.dimensions(), (1, 1));
         assert_eq!(result.get_pixel(0, 0).0, [103, 103, 103, 73]);
         assert!(bench.stubs().is_empty());
+    }
+
+    #[test]
+    fn a_named_555_gradation_crops_metadata_and_marks_both_layers() {
+        let mut bench = Bench::new(555);
+        let source = Pixels::from_fn(5, 2, |x, y| {
+            yuris_host::Pixel([(19 + 5 * y + x) as u8, 37, 111, 200])
+        });
+        bench.layer("src").bitmap = Some(Bitmap::with_native_alpha(source, false));
+        bench.put("dst", 0, [208, 59, 47, 255]);
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", "src"), ("ID2", "dst")],
+                &[
+                    ("GRADATION", 1),
+                    ("SET", 0),
+                    ("SET2", 4),
+                    ("X", 1),
+                    ("X2", 3),
+                ],
+            )
+            .unwrap();
+        let source = bench.layer("src").bitmap.as_ref().unwrap();
+        assert!(source.has_alpha());
+        assert_eq!(texel(source, 3, 0), [22, 37, 111, 200]);
+        let destination = bench.layer("dst").bitmap.as_ref().unwrap();
+        assert_eq!(destination.size(), (3, 2));
+        assert!(destination.has_alpha());
+        assert_eq!(texel(destination, 0, 1), [22, 37, 111, 50]);
     }
 
     #[test]
