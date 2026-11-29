@@ -109,7 +109,8 @@ impl Bitmap {
         let mut output = surface(
             width,
             height,
-            [0, 0, 0, if dib && !alpha { 255 } else { 0 }],
+            // A cleared inverse alpha plane is opaque.
+            [0, 0, 0, if dib { 255 } else { 0 }],
         )?;
         if w == 0 || h == 0 {
             return Ok(output.into());

@@ -41,7 +41,8 @@ impl Bitmap {
             bottom_up: version < 300,
         };
         let alpha = self.has_alpha();
-        let blank = [0, 0, 0, if version == 247 && !alpha { 255 } else { 0 }];
+        // A cleared inverse alpha plane is opaque.
+        let blank = [0, 0, 0, if version == 247 { 255 } else { 0 }];
         let retained = match filter {
             ResizeFilter::Size4(1..=3) if matches!(version, 290 | 500) => retained,
             ResizeFilter::Size5 if version == 290 => retained,
