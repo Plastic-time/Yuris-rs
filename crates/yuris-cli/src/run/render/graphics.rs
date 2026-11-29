@@ -759,6 +759,7 @@ impl Graphics {
         }
         let set = int(cmd, b"SET").unwrap_or(0) as i32;
         let mut cross = false;
+        let mut guessed = false;
         if self.version == 555 && set != 0 && set < 11 {
             let profile = match self.text_cross {
                 Some(profile) => profile,
@@ -768,13 +769,16 @@ impl Graphics {
                     profile
                 }
             };
-            let Some(profile) = profile else {
-                self.stub(site, "CGACT TEXT without an identified 555 outline worker");
-                return Ok(());
-            };
-            cross = profile;
+            cross = profile.unwrap_or_default();
+            guessed = profile.is_none();
         }
         self.fonts.draw(bitmap, cmd, cross)?;
+        if guessed {
+            self.stub(
+                site,
+                "CGACT TEXT outline guessed for an unidentified 555 engine",
+            );
+        }
         self.budget()
     }
 
@@ -1428,6 +1432,35 @@ mod tests {
             assert_eq!(pixels.get_pixel(2, 2).0, pixel, "{version} {variant:?}");
             assert!(bench.stubs().is_empty());
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_unidentified_555_engine_draws_the_nine_point_outline_and_reports_it() {
+        let draw = |profile, set| {
+            let mut bench = Bench::new(555);
+            bench.graphics.text_cross = Some(profile);
+            bench.layer("ink").bitmap = Some(Bitmap::solid(48, 40, [0; 4]).unwrap());
+            bench.run(b"FONT", &[], &[("DRAWMODE", 1)]).unwrap();
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "ink"), ("SETSTR", "A")],
+                    &[("TEXT", 1), ("SET", set), ("X", 8), ("Y", 8)],
+                )
+                .unwrap();
+            let stubs: Vec<_> = bench.stubs().into_iter().map(str::to_owned).collect();
+            let bitmap = bench.layer("ink").bitmap.as_mut().unwrap();
+            (bitmap.pixels_mut().unwrap().clone(), stubs)
+        };
+        let stub = ["CGACT TEXT outline guessed for an unidentified 555 engine"];
+        for (set, guessed) in [(0, false), (1, true), (10, true), (-1, true), (11, false)] {
+            let (pixels, stubs) = draw(None, set);
+            assert!(pixels == draw(Some(false), set).0, "{set}");
+            assert_eq!(stubs, &stub[..usize::from(guessed)], "{set}");
+        }
+        assert!(draw(None, 1).0 != draw(Some(true), 1).0);
+        assert!(draw(Some(true), 1).1.is_empty());
     }
 
     #[test]
