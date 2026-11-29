@@ -1,6 +1,4 @@
-<p align="center">
-  <img src="docs/images/banner.svg" alt="yuris-rs" width="100%">
-</p>
+<h1 align="center">yuris-rs</h1>
 
 <p align="center">
   <a href="https://github.com/Plastic-time/yuris-rs/actions/workflows/ci.yml"><img src="https://github.com/Plastic-time/yuris-rs/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -11,6 +9,23 @@
 <p align="center"><a href="README.md">English</a> | 简体中文</p>
 
 **yuris-rs** 用 Rust 重写 YU-RIS 视觉小说引擎。它读原版游戏的封包和编译好的脚本，用自己的虚拟机运行，画面也自己画。
+
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="docs/images/neko-nin.webp" alt="用 yuris-rs 运行的猫忍えくすはーと" width="100%"><br><sub>猫忍えくすはーと · YSTB 555</sub></td>
+    <td align="center" width="50%"><img src="docs/images/drapri.webp" alt="用 yuris-rs 运行的竜姫ぐーたらいふ" width="100%"><br><sub>竜姫ぐーたらいふ · YSTB 555</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><img src="docs/images/erewhon.webp" alt="用 yuris-rs 运行的Erewhon" width="100%"><br><sub>Erewhon · YSTB 481</sub></td>
+    <td align="center" width="50%"><img src="docs/images/sacrifice-villains.webp" alt="用 yuris-rs 运行的SACRIFICE VILLAINS" width="100%"><br><sub>SACRIFICE VILLAINS · YSTB 555</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><img src="docs/images/fraternite-hd.webp" alt="用 yuris-rs 运行的フラテルニテ HDリマスター" width="100%"><br><sub>フラテルニテ HDリマスター · YSTB 481</sub></td>
+    <td align="center" width="50%"><img src="docs/images/four-leaf.webp" alt="用 yuris-rs 运行的Four-leaf" width="100%"><br><sub>Four-leaf · YSTB 247</sub></td>
+  </tr>
+</table>
+
+<p align="center"><sub>以上画面由 yuris-rs 渲染，图像版权归各权利人所有。</sub></p>
 
 仓库里只有引擎代码，不带任何游戏数据。请用你自己拥有的游戏。
 
@@ -100,7 +115,7 @@ cargo run --release --bin yuris -- render "游戏目录" --at title --out title.
 
 ## 参与
 
-最缺的是别的作品的反馈：你手上有 YU-RIS 游戏的话，跑一下，[开个 issue](https://github.com/Plastic-time/yuris-rs/issues/new/choose) 说说走到哪一步。请不要上传游戏文件、截图或下载链接。改代码见 [CONTRIBUTING.md](CONTRIBUTING.md)。
+最缺的是别的作品的反馈：你手上有 YU-RIS 游戏的话，跑一下，[开个 issue](https://github.com/Plastic-time/yuris-rs/issues/new/choose) 说说走到哪一步。可以附截图，别放露骨的。请不要上传游戏文件或下载链接。改代码见 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 觉得有用就点个 Star，方便别人找到它。
 

@@ -1,6 +1,4 @@
-<p align="center">
-  <img src="docs/images/banner.svg" alt="yuris-rs" width="100%">
-</p>
+<h1 align="center">yuris-rs</h1>
 
 <p align="center">
   <a href="https://github.com/Plastic-time/yuris-rs/actions/workflows/ci.yml"><img src="https://github.com/Plastic-time/yuris-rs/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
@@ -13,6 +11,23 @@
 **yuris-rs** reimplements the YU-RIS visual novel engine in Rust. It reads the
 original archives and compiled scripts, runs them in its own virtual machine and
 draws the result itself.
+
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="docs/images/neko-nin.webp" alt="猫忍えくすはーと running in yuris-rs" width="100%"><br><sub>猫忍えくすはーと · YSTB 555</sub></td>
+    <td align="center" width="50%"><img src="docs/images/drapri.webp" alt="竜姫ぐーたらいふ running in yuris-rs" width="100%"><br><sub>竜姫ぐーたらいふ · YSTB 555</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><img src="docs/images/erewhon.webp" alt="Erewhon running in yuris-rs" width="100%"><br><sub>Erewhon · YSTB 481</sub></td>
+    <td align="center" width="50%"><img src="docs/images/sacrifice-villains.webp" alt="SACRIFICE VILLAINS running in yuris-rs" width="100%"><br><sub>SACRIFICE VILLAINS · YSTB 555</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><img src="docs/images/fraternite-hd.webp" alt="フラテルニテ HDリマスター running in yuris-rs" width="100%"><br><sub>フラテルニテ HDリマスター · YSTB 481</sub></td>
+    <td align="center" width="50%"><img src="docs/images/four-leaf.webp" alt="Four-leaf running in yuris-rs" width="100%"><br><sub>Four-leaf · YSTB 247</sub></td>
+  </tr>
+</table>
+
+<p align="center"><sub>Rendered by yuris-rs. The images belong to their respective owners.</sub></p>
 
 The repository contains engine code only. It ships no game data. Point it at a
 copy of the game you own.
@@ -115,8 +130,8 @@ is marked as observed, derived or inferred, with the versions it was checked on.
 
 Reports from other games help most. If you own a YU-RIS game, run it and
 [open an issue](https://github.com/Plastic-time/yuris-rs/issues/new/choose) that
-says how far it gets. Please do not upload game files, screenshots or download
-links. For code, see [CONTRIBUTING.md](CONTRIBUTING.md).
+says how far it gets. Screenshots help, but please no explicit
+ones. Do not upload game files or download links. For code, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
 If this is useful to you, a star helps other people find it.
 

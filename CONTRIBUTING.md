@@ -16,8 +16,9 @@ regressions read local copies and skip themselves when `YURIS_SAMPLES` and
 
 ## Please keep out of the repository
 
-Game files, extracted assets, decrypted scripts, dialogue, screenshots and
-download links. This applies to issues and pull requests too.
+Game files, extracted assets, decrypted scripts and download links. This
+applies to issues and pull requests too. Screenshots of yuris-rs running are
+fine if they are not explicit.
 
 ## Pull requests
 

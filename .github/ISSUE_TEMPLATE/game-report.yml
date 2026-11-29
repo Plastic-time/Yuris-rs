@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Do not attach game files, extracted images, scripts or links to downloads.
+        Do not attach game files, extracted images, scripts or links to downloads. Screenshots of yuris-rs are fine if they are not explicit.
   - type: input
     id: game
     attributes:
