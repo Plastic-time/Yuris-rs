@@ -238,6 +238,13 @@ rounding branches use different row kernels. Advanced table rows agree
 across Eroge, Erewhon, euphoria, Neko-nin, Drapri and Sacrifice after
 normalizing relocated addresses.
 
+**Observed (247/290/481/500/555).** The unmarked Add row in the BGRA
+builds scales source bytes before saturated addition in each two-pixel
+block. The last pixel takes the saturated difference first, then scales
+it (`0x4011b4` in all tested BGRA builds). Four-leaf's unmarked Add at
+`0x406e90` uses the latter order for the entire BGR row. These branches
+were checked with the executables' native CPU and table initialization.
+
 **Open.** The first packed Normal pixel reads low bits left by an earlier
 instruction in MM3. Erewhon and the three 555 builds use the read at
 `0x402476`. Four-leaf's corresponding worker starts at `0x4018f4`.

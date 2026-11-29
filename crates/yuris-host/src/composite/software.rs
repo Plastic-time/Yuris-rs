@@ -205,7 +205,16 @@ fn paint_bgra(
             }
         }
         Blend::Add if !row.source_alpha => {
-            *target = std::array::from_fn(|i| (dst[i] + step(src[i], opacity)).min(255) as u8);
+            // Add and Screen both take pairs from the start of the row.
+            // The last Add pixel scales the already saturated difference.
+            *target = if screen_low.is_some() {
+                std::array::from_fn(|i| (dst[i] + step(src[i], opacity)).min(255) as u8)
+            } else {
+                std::array::from_fn(|i| {
+                    let delta = src[i].min(255 - dst[i]);
+                    (dst[i] + step(delta, opacity)) as u8
+                })
+            };
         }
         Blend::Add => {
             let weight = if matches!(row.version, 481 | 555) {
@@ -524,7 +533,17 @@ mod tests {
         for version in [290, 481, 500, 555] {
             assert_eq!(
                 pixels(1, src, dst, version, Blend::Add, 173, false),
-                [[255, 136, 177, 255]]
+                [[237, 136, 177, 239]],
+                "{version}"
+            );
+            assert_eq!(
+                pixels(3, src, dst, version, Blend::Add, 173, false),
+                [
+                    [255, 136, 177, 255],
+                    [255, 136, 177, 255],
+                    [237, 136, 177, 239]
+                ],
+                "{version}"
             );
             assert_eq!(
                 pixels(1, src, dst, version, Blend::Add, 256, false),
@@ -541,6 +560,10 @@ mod tests {
                 [partial]
             );
         }
+        assert_eq!(
+            pixels(3, src, dst, 247, Blend::Add, 173, false),
+            [[237, 136, 177, 207]; 3]
+        );
     }
 
     #[test]
