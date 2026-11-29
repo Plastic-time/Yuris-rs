@@ -159,7 +159,8 @@ impl Fixture {
                 .arg(&png);
         }
         let output = command.output().unwrap();
-        let pixels = render.then(|| yuris_host::decode(&fs::read(png).unwrap()).unwrap());
+        let pixels = (render && output.status.success())
+            .then(|| yuris_host::decode(&fs::read(png).unwrap()).unwrap());
         (output, pixels)
     }
 }
@@ -1328,4 +1329,186 @@ fn a_text_expression_holds_at_most_1024_bytes_except_in_247() {
             }
         }
     }
+}
+
+#[test]
+fn a_position_of_another_task_holds_that_tasks_metadata() {
+    for version in [500, 481, 555] {
+        let mut vm = Fixture::default();
+        vm.task("o", Some("other"), false, &[]);
+        vm.return_code(1, 2);
+        vm.emit("WAIT", &[]);
+        vm.save_position("o");
+        vm.task("SYSTEM", None, true, &[("E", 1)]);
+        vm.emit("_", &[("", string("skipped"))]);
+        vm.label("other");
+        vm.return_code(7, 8);
+        vm.emit("WAIT", &[("TIME", integer(2000))]);
+        vm.print_task("SYSTEM", &["TEXTLINE", "NEXTVOICE"]);
+        vm.emit("END", &[]);
+        // NEXTVOICE is not part of a position.
+        assert_eq!(vm.run_version(version, false).0, "7\n2\n", "{version}");
+    }
+}
+
+#[test]
+fn an_empty_position_changes_nothing() {
+    for version in [247, 290, 500, 481, 555] {
+        let mut vm = Fixture::default();
+        vm.emit(
+            "STR",
+            &[("SET", reference(b'$', 1001)), ("SET", string(""))],
+        );
+        vm.task("o", Some("other"), false, &[("E", 0)]);
+        vm.task("o", None, true, &[("E", 1)]);
+        vm.emit("WAIT", &[]);
+        vm.emit("END", &[]);
+        vm.label("other");
+        vm.emit("_", &[("", string("ran"))]);
+        assert_eq!(vm.run_version(version, false).0, "ran\n", "{version}");
+    }
+}
+
+#[test]
+fn a_label_with_a_position_creates_the_task_there() {
+    for version in [247, 290, 500, 481, 555] {
+        let mut vm = Fixture::default();
+        vm.task("o", Some("other"), false, &[("E", 0)]);
+        vm.save_position("o");
+        vm.task("new", Some("label"), true, &[("Z", 6)]);
+        vm.print_task("new", &["E", "A", "Z"]);
+        vm.emit("WAIT", &[]);
+        vm.emit("END", &[]);
+        vm.label("label");
+        vm.emit("_", &[("", string("label"))]);
+        vm.emit("END", &[]);
+        vm.label("other");
+        vm.emit("_", &[("", string("saved"))]);
+        let text = vm.run_version(version, false).0;
+        assert_eq!(text, "1\n1\n6\nsaved\n", "{version}");
+    }
+}
+
+#[test]
+fn a_label_keeps_the_text_metadata_of_the_task() {
+    for version in [500, 481, 555] {
+        for other in [false, true] {
+            let mut vm = Fixture::default();
+            let id = if other { "o" } else { "SYSTEM" };
+            if other {
+                vm.task("o", Some("text"), false, &[]);
+                vm.emit("WAIT", &[("TIME", integer(2000))]);
+                vm.task("o", Some("moved"), false, &[]);
+                vm.emit("WAIT", &[("TIME", integer(9000))]);
+                vm.emit("END", &[]);
+            }
+            vm.label("text");
+            vm.return_code(7, 8);
+            if other {
+                vm.emit("WAIT", &[("TIME", integer(5000))]);
+            }
+            vm.task(id, Some("moved"), false, &[]);
+            vm.emit("END", &[]);
+            vm.label("moved");
+            vm.print_task(id, &["TEXTLINE", "NEXTVOICE"]);
+            let text = vm.run_version(version, false).0;
+            assert_eq!(text, "7\n8\n", "{version} {other}");
+        }
+    }
+}
+
+#[test]
+fn text_queries_need_a_string_destination() {
+    for version in [500, 481, 555] {
+        for (fields, expected) in [
+            (&["FILE"][..], "19\n"),
+            (&["FILE0"], "19\n"),
+            (&["SCRIPTPOS"], "19\n"),
+            // An integer destination keeps FILENO0.
+            (&["FILENO0", "SCRIPTPOS"], "1\n"),
+        ] {
+            let mut vm = Fixture::default();
+            vm.emit("LET", &[("SET", output()), ("SET", integer(19))]);
+            let mut query: Vec<_> = fields.iter().map(|&f| (f, integer(1))).collect();
+            query.push(("LET", output()));
+            vm.emit("TASKINFO", &query);
+            vm.emit("_", &[("", output())]);
+            let text = vm.run_version(version, false).0;
+            assert_eq!(text, expected, "{version} {fields:?}");
+        }
+    }
+}
+
+#[test]
+fn rnd_over_the_whole_integer_range_is_an_error() {
+    let mut vm = Fixture::default();
+    let range = [
+        ("SET", integer(i64::MIN)),
+        ("SET2", integer(i64::MAX)),
+        ("RND", integer(1)),
+        ("LET", output()),
+    ];
+    vm.emit("MATH", &range);
+    let (output, _) = vm.execute_version(555, false);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("MATH RND zero divisor"), "{stderr}");
+}
+
+/// Compares by configuring the task whose name the register holds.
+fn assert_word_text(mut vm: Fixture, slot: u16, expected: &'static str) {
+    vm.task(expected, Some("name"), false, &[("E", 0)]);
+    vm.emit("TASK", &[("ID", reference(b'$', slot)), ("E", integer(0))]);
+    vm.emit("WAIT", &[]);
+    vm.emit("WAIT", &[("TIME", integer(5000))]);
+    vm.label("name");
+    let (output, _) = vm.execute_version(481, true);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
+}
+
+#[test]
+fn a_drawn_text_expression_enters_the_word_buffer_normalized() {
+    let mut vm = Fixture::default();
+    vm.emit("_", &[("", string("a\tb"))]);
+    assert_word_text(vm, 122, "a b");
+}
+
+#[test]
+fn text_clear_needs_no_finished_line_outside_247() {
+    let mut vm = Fixture::default();
+    vm.emit("TEXT", &[("RETURN", integer(1))]);
+    vm.emit("TEXT", &[("CLEAR", integer(1))]);
+    vm.emit("TEXT", &[("PAGE", integer(1))]);
+    assert_word_text(vm, 123, "P");
+}
+
+#[test]
+fn text_clear_in_247_empties_only_a_line_finished_in_script_mode() {
+    for (mode, expected) in [(0, ""), (1, "CRPE\n")] {
+        let mut vm = Fixture::default();
+        vm.emit("TEXT", &[("OUTPUTMODE", integer(mode))]);
+        vm.task("o", Some("other"), false, &[]);
+        vm.emit("RETURNCODE", &[]);
+        vm.emit("END", &[]);
+        vm.label("other");
+        vm.emit("TEXT", &[("CLEAR", integer(1))]);
+        vm.emit("_", &[("", reference(b'$', 58))]);
+        vm.emit("END", &[]);
+        assert_eq!(vm.run_version(247, false).0, expected, "{mode}");
+    }
+}
+
+#[test]
+fn text_return_comes_before_click_in_247() {
+    let mut vm = Fixture::default();
+    vm.emit(
+        "TEXT",
+        &[
+            ("OUTPUTMODE", integer(1)),
+            ("CLICK", integer(1)),
+            ("RETURN", integer(1)),
+        ],
+    );
+    vm.emit("_", &[("", reference(b'$', 58))]);
+    assert_eq!(vm.run_version(247, false).0, "RC\n");
 }
