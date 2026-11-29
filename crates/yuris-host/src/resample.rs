@@ -345,10 +345,10 @@ fn fixed_quad(bitmap: &NativeRows<'_>, output: &mut Pixels, axes: ResizeAxes, er
         }
     };
     for dy in y.visible(height) {
-        let mut rows = [sub_sample(&y, 2 * dy), sub_sample(&y, 2 * dy + 1)];
-        if !erewhon && (y.base + (rows[1] >> 8)) * width + x.base > (height - 1) * width {
-            rows[1] = rows[0];
-        }
+        // 555 writes the lower row of each pair past the buffer that its
+        // average reads, so the upper row counts twice (Drapri 0x42024a).
+        let lower = if erewhon { 2 * dy + 1 } else { 2 * dy };
+        let rows = [sub_sample(&y, 2 * dy), sub_sample(&y, lower)];
         for dx in visible_x.clone() {
             let columns = [2 * dx, 2 * dx + 1].map(|i| {
                 let q = sub_sample(&x, i);
@@ -726,11 +726,12 @@ mod tests {
         // 481 uses q=[0,170,341,512], and sharpens the first two X values.
         // 555 uses q=[0,256,512,768], and preserves their fractions.
         assert_eq!(get(481), [54, 112, 127, 203]);
-        assert_eq!(get(555), [63, 99, 120, 130]);
+        // It averages only the upper row of each pair, (10+60+1)/2 first.
+        assert_eq!(get(555), [35, 72, 153, 179]);
     }
 
     #[test]
-    fn fixed_quad_moves_the_481_fraction_and_repeats_a_drapri_row_at_the_bottom() {
+    fn fixed_quad_moves_the_481_fraction_and_keeps_the_upper_drapri_row() {
         let bigger = FixedGrid::new([325, 725, 500], true);
         let smaller = FixedGrid::new([325, 825, 351], true);
         assert_eq!((bigger.base, bigger.q(1, 1, 1000)), (3, 177));
@@ -746,8 +747,7 @@ mod tests {
             y: [0, 200, 200],
         };
         let drapri = source.resampled(axes, ResizeFilter::Size4(1), 555).unwrap();
-        // At destination row 1 the second Y tap would address row 3 of a
-        // three-row image. Both taps use row 2, giving (100+205+1)/2.
+        // Destination row 1 reads row 2, giving (100+205+1)/2.
         assert_eq!(drapri.pixel((0, 1)), Some([153, 3, 20, 255]));
     }
 
