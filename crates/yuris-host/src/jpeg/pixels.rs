@@ -1,0 +1,207 @@
+const FRACTION_BITS: u32 = 13;
+const COLUMN_BITS: u32 = 2;
+
+pub(super) fn inverse_dct(block: &[i16; 64], quantization: &[u16; 64], packed: bool) -> [u8; 64] {
+    let mut intermediate = [[0; 8]; 8];
+    // The packed worker tests the whole block before taking its DC shortcut.
+    let packed_dc_only = packed && block[8..].iter().all(|&coefficient| coefficient == 0);
+    for x in 0..8 {
+        let column = std::array::from_fn(|y| {
+            let index = y * 8 + x;
+            word(
+                i64::from(block[index]) * i64::from(quantization[index]),
+                packed,
+            )
+        });
+        if packed_dc_only || (!packed && column[1..].iter().all(|&coefficient| coefficient == 0)) {
+            for row in &mut intermediate {
+                row[x] = word(column[0] << COLUMN_BITS, packed);
+            }
+        } else {
+            for (row, value) in intermediate.iter_mut().zip(inverse_1d(column, packed)) {
+                let value = descale_product(value, FRACTION_BITS - COLUMN_BITS);
+                row[x] = if packed {
+                    value.clamp(-32_768, 32_767)
+                } else {
+                    value
+                };
+            }
+        }
+    }
+
+    let mut output = [0; 64];
+    for (row, pixels) in intermediate.into_iter().zip(output.as_chunks_mut::<8>().0) {
+        if !packed && row[1..].iter().all(|&coefficient| coefficient == 0) {
+            pixels.fill(range_limit(
+                descale_product(row[0], COLUMN_BITS + 3),
+                packed,
+            ));
+        } else {
+            for (sample, value) in pixels.iter_mut().zip(inverse_1d(row, packed)) {
+                *sample = range_limit(
+                    descale_product(value, FRACTION_BITS + COLUMN_BITS + 3),
+                    packed,
+                );
+            }
+        }
+    }
+    output
+}
+
+fn inverse_1d([dc, one, two, three, four, five, six, seven]: [i64; 8], packed: bool) -> [i64; 8] {
+    // Both passes use the same even/odd factorization and Q13 weights.
+    let rotation = (two + six) * 4_433;
+    let even_two = rotation + two * 6_270;
+    let even_six = rotation - six * 15_137;
+    let dc_sum = word(dc + four, packed) << FRACTION_BITS;
+    let dc_difference = word(dc - four, packed) << FRACTION_BITS;
+    let even = [
+        dc_sum + even_two,
+        dc_difference + even_six,
+        dc_difference - even_six,
+        dc_sum - even_two,
+    ];
+
+    let three_seven = word(three + seven, packed);
+    let one_five = word(one + five, packed);
+    let left = one_five * 9_633 - three_seven * 6_436;
+    let right = three_seven * 9_633 + one_five * 6_437;
+    let odd = [
+        one * 4_926 - seven * 7_373 + right,
+        three * 4_177 - five * 20_995 + left,
+        -five * 4_176 - three * 20_995 + right,
+        -seven * 4_927 - one * 7_373 + left,
+    ];
+
+    let mut result = [0; 8];
+    for index in 0..4 {
+        result[index] = even[index] + odd[index];
+        result[7 - index] = even[index] - odd[index];
+    }
+    result
+}
+
+fn word(value: i64, packed: bool) -> i64 {
+    // PMULLW and PADDW keep the low signed word before the next multiply.
+    if packed {
+        i64::from(value as i16)
+    } else {
+        value
+    }
+}
+
+fn descale_product(value: i64, bits: u32) -> i64 {
+    i64::from((value + (1 << (bits - 1))) as i32 >> bits)
+}
+
+fn descale(value: i64, bits: u32) -> i64 {
+    (value + (1 << (bits - 1))) >> bits
+}
+
+fn range_limit(value: i64, packed: bool) -> u8 {
+    if packed {
+        // The packed worker narrows to a signed byte, then adds the level shift.
+        return (value + 128).clamp(0, 255) as u8;
+    }
+    // The 8-bit decoder indexes its post-IDCT range table with ten bits.
+    let signed_index = ((value + 512) & 1023) - 512;
+    (signed_index + 128).clamp(0, 255) as u8
+}
+
+pub(super) struct Plane<'a> {
+    pub(super) samples: &'a [u8],
+    // Interpolation stops at the visible edges, inside the padded stride.
+    pub(super) width: usize,
+    pub(super) height: usize,
+    pub(super) stride: usize,
+    pub(super) h: usize,
+    pub(super) v: usize,
+}
+
+impl Plane<'_> {
+    fn at(&self, x: usize, y: usize) -> u16 {
+        let x = x.min(self.width - 1);
+        let y = y.min(self.height - 1);
+        u16::from(self.samples[y * self.stride + x])
+    }
+}
+
+pub(super) fn sample(plane: &Plane<'_>, max_h: usize, max_v: usize, x: usize, y: usize) -> u8 {
+    let h_expand = max_h / plane.h;
+    let v_expand = max_v / plane.v;
+    let column = x / h_expand;
+    let row = y / v_expand;
+    let center = plane.at(column, row);
+    if h_expand != 2 || plane.width <= 2 || v_expand > 2 {
+        return center as u8;
+    }
+
+    let left = x.is_multiple_of(2);
+    let adjacent_column = if left {
+        column.saturating_sub(1)
+    } else {
+        column + 1
+    };
+    let neighbor = plane.at(adjacent_column, row);
+    if v_expand == 1 {
+        let rounding = if left { 1 } else { 2 };
+        return ((3 * center + neighbor + rounding) >> 2) as u8;
+    }
+
+    let adjacent_row = if y.is_multiple_of(2) {
+        row.saturating_sub(1)
+    } else {
+        row + 1
+    };
+    let col_sum = 3 * center + plane.at(column, adjacent_row);
+    let adjacent_sum = 3 * neighbor + plane.at(adjacent_column, adjacent_row);
+    let rounding = if left { 8 } else { 7 };
+    ((3 * col_sum + adjacent_sum + rounding) >> 4) as u8
+}
+
+#[derive(Clone, Copy)]
+pub(super) enum ColorSpace {
+    Gray,
+    Rgb,
+    YCbCr,
+    Cmyk,
+    Ycck,
+}
+
+pub(super) fn rgba([a, b, c, d]: [u8; 4], space: ColorSpace) -> [u8; 4] {
+    let [r, g, b] = match space {
+        ColorSpace::Gray => [a; 3],
+        ColorSpace::Rgb => [a, b, c],
+        ColorSpace::YCbCr => ycc_to_rgb(a, b, c),
+        ColorSpace::Cmyk | ColorSpace::Ycck => {
+            let [cyan, magenta, yellow, black] = raw_cmyk([a, b, c, d], space);
+            [cyan, magenta, yellow].map(|sample| multiply(sample, black))
+        }
+    };
+    [r, g, b, 255]
+}
+
+pub(super) fn raw_cmyk([a, b, c, d]: [u8; 4], space: ColorSpace) -> [u8; 4] {
+    if matches!(space, ColorSpace::Ycck) {
+        let [r, g, b] = ycc_to_rgb(a, b, c);
+        [255 - r, 255 - g, 255 - b, d]
+    } else {
+        [a, b, c, d]
+    }
+}
+
+fn ycc_to_rgb(y: u8, cb: u8, cr: u8) -> [u8; 3] {
+    let y = i64::from(y);
+    let cb = i64::from(cb) - 128;
+    let cr = i64::from(cr) - 128;
+    let color = [
+        y + descale(cr * 91_881, 16),
+        y + descale(-cb * 22_554 - cr * 46_802, 16),
+        y + descale(cb * 116_130, 16),
+    ];
+    color.map(|sample| sample.clamp(0, 255) as u8)
+}
+
+fn multiply(sample: u8, black: u8) -> u8 {
+    ((u16::from(sample) * u16::from(black) + 127) / 255) as u8
+}

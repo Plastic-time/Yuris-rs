@@ -243,7 +243,7 @@ impl Graphics {
         if let Some(cached) = self.cache.get(asset) {
             return Ok(cached.clone());
         }
-        let bitmap = match assets.image(asset) {
+        let bitmap = match assets.image(asset, self.version) {
             Ok(mut bitmap) => {
                 let alpha = bitmap.has_alpha();
                 if fills_transparent_rgb && alpha {

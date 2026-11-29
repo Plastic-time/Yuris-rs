@@ -6,14 +6,15 @@ mod composite;
 mod effects;
 mod fixed_resize;
 mod font;
+mod jpeg;
 mod resample;
 mod scene;
 mod texture;
 mod transition;
 
 pub use bitmap::{
-    MAX_FILE_BYTES, Pixel, Pixels, crop, decode, dimensions, image_extension, image_signature,
-    resize, save_png, surface,
+    MAX_FILE_BYTES, Pixel, Pixels, crop, decode, decode_asset, dimensions, image_extension,
+    image_signature, resize, save_png, surface,
 };
 pub use blur::Blur5;
 pub use composite::{Blend, Rect, SoftwareBlend, blit, blit_native, merge_native};

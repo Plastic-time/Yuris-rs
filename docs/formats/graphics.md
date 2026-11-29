@@ -22,6 +22,10 @@
 
 **Derived.** Decoding uses the signature, including when an asset was loaded with an explicit extension. The search order for an extensionless `CG FILE` request is PNG, BMP, JPG, GIF, WebP, then JPEG. The first four match the manual. The WebP slot covers extensionless requests in SACRIFICE VILLAINS. Each selected file is limited to 64 MiB. A checked `width × height × 4` must fit in 64 MiB and both sides must be at most 8192 before allocating output pixels. This accommodates the largest observed bitmap, 48,000,000 bytes decoded. PNG uses the `image` PNG decoder. YPF compression still uses the core's inflater.
 
+**Observed and derived.** JPEG uses the engine's integer ISLOW IDCT, interpolated 2:1 chroma upsampling and fixed-point YCbCr conversion. The decoder handles sequential and progressive Huffman scans, restart intervals, grayscale, RGB and Adobe CMYK/YCCK. Four-leaf's scalar IDCT uses a ten-bit range-table index (`0x45f6cf`). The newer packed worker narrows with signed saturation before the level shift (Erewhon `0x4a4319–0x4a4423`). A game JPEG with four components takes the first `width` bytes of the CMYK scanline and copies each byte to RGB (Four-leaf `0x415cb4`, Erewhon `0x40f204`, Drapri `0x41a409`). The general image decoder returns converted RGB for CMYK inputs.
+
+**Checked.** Isolated emulation compared 250,000 IDCT, upsampling and color conversion cases across nine executable builds. The host also matched the projected game output for 71 complete JPEGs per build, including 35 progressive and six CMYK/YCCK cases. All 114 JPEGs from the nine sample installations matched libjpeg ISLOW. The JPEG regression fixtures are generated from numeric inputs.
+
 ## Layers and composition
 
 | Evidence | Behavior |
@@ -590,5 +594,5 @@ The manual covers [CG](https://yu-ris.net/manual/yu-ris/html/cg/cg.html), [CGACT
 | `weezl` | 0.1.12 | MIT OR Apache-2.0 | GIF LZW coding |
 | `windows-link` | 0.2.1 | MIT OR Apache-2.0 | Windows linking |
 | `zlib-rs` | 0.6.9 | Zlib | Optional flate2 backend retained in the lockfile |
-| `zune-core` | 0.5.3 | MIT OR Apache-2.0 OR Zlib | JPEG codec buffers and options |
-| `zune-jpeg` | 0.5.15 | MIT OR Apache-2.0 OR Zlib | JPEG decoding |
+| `zune-core` | 0.5.3 | MIT OR Apache-2.0 OR Zlib | JPEG test feature dependencies |
+| `zune-jpeg` | 0.5.15 | MIT OR Apache-2.0 OR Zlib | JPEG test feature dependency |

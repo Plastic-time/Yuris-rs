@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 
 use encoding_rs::SHIFT_JIS;
 use yuris_core::ypf::Archive;
-use yuris_host::{Bitmap, MAX_FILE_BYTES, decode, image_extension};
+use yuris_host::{Bitmap, MAX_FILE_BYTES, decode_asset, image_extension};
 
 const MAX_ARCHIVES: usize = 128;
 const MAX_MEMBERS: usize = 250_000;
@@ -166,7 +166,7 @@ impl Assets {
         Ok(data)
     }
 
-    pub(super) fn image(&mut self, raw: &[u8]) -> io::Result<Bitmap> {
+    pub(super) fn image(&mut self, raw: &[u8], version: u32) -> io::Result<Bitmap> {
         let path = name(raw).ok_or_else(|| invalid("invalid image asset path"))?;
         // CG documents this extension order. The WebP extension is used by
         // the newer YPF 500 game even though its script omits the extension.
@@ -181,13 +181,13 @@ impl Assets {
             ] {
                 let candidate = [raw, ext].concat();
                 match self.read(&candidate, MAX_FILE_BYTES) {
-                    Ok(data) => return decode(&data).map(Bitmap::from),
+                    Ok(data) => return decode_asset(&data, version),
                     Err(error) if error.kind() == io::ErrorKind::NotFound => (),
                     Err(error) => return Err(error),
                 }
             }
         }
-        decode(&self.read(raw, MAX_FILE_BYTES)?).map(Bitmap::from)
+        decode_asset(&self.read(raw, MAX_FILE_BYTES)?, version)
     }
 
     pub(super) fn list(&mut self, raw: &[u8]) -> io::Result<Vec<Vec<u8>>> {

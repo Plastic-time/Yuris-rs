@@ -4,6 +4,8 @@ use std::path::Path;
 use image::imageops::{self, FilterType};
 use image::{DynamicImage, ImageDecoder, ImageFormat, ImageReader, Limits};
 
+use crate::Bitmap;
+
 pub use image::{Rgba as Pixel, RgbaImage as Pixels};
 
 const MAX_SIDE: u32 = 8192;
@@ -90,6 +92,15 @@ fn out_of_bounds(width: i64, height: i64) -> io::Error {
 }
 
 pub fn decode(bytes: &[u8]) -> io::Result<Pixels> {
+    decode_pixels(bytes, None)
+}
+
+/// Decodes a game asset using the engine's scanline layout.
+pub fn decode_asset(bytes: &[u8], version: u32) -> io::Result<Bitmap> {
+    decode_pixels(bytes, Some(version)).map(Bitmap::from)
+}
+
+fn decode_pixels(bytes: &[u8], version: Option<u32>) -> io::Result<Pixels> {
     if bytes.len() > MAX_FILE_BYTES {
         return Err(io::Error::new(
             io::ErrorKind::InvalidData,
@@ -98,6 +109,9 @@ pub fn decode(bytes: &[u8]) -> io::Result<Pixels> {
     }
     let format = format(bytes)
         .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "unknown image signature"))?;
+    if format == ImageFormat::Jpeg {
+        return crate::jpeg::decode(bytes, version);
+    }
     let mut reader = ImageReader::with_format(Cursor::new(bytes), format);
     let mut limits = Limits::default();
     limits.max_image_width = Some(MAX_SIDE);
