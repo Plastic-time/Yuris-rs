@@ -12,6 +12,8 @@ struct Fixture {
     assignments: Vec<(usize, u8)>,
     // None keeps the original frame-1 capture default.
     capture_frame: Option<usize>,
+    // Captures at this line instead of a frame.
+    capture_line: Option<usize>,
 }
 
 impl Fixture {
@@ -154,7 +156,10 @@ impl Fixture {
         if render {
             command
                 .arg("--at")
-                .arg(format!("frame:{}", self.capture_frame.unwrap_or(1)))
+                .arg(match self.capture_line {
+                    Some(line) => format!("line:{line}"),
+                    None => format!("frame:{}", self.capture_frame.unwrap_or(1)),
+                })
                 .arg("--out")
                 .arg(&png);
         }
@@ -1511,4 +1516,57 @@ fn text_return_comes_before_click_in_247() {
     );
     vm.emit("_", &[("", reference(b'$', 58))]);
     assert_eq!(vm.run_version(247, false).0, "RC\n");
+}
+
+/// One built-in line whose window has no layer, then a second line.
+fn unbound_text_window(bind: bool) -> Fixture {
+    let mut vm = Fixture::default();
+    vm.emit("TEXT", &[("OUTPUTMODE", integer(1))]);
+    if bind {
+        vm.task("o", Some("bind"), false, &[]);
+    }
+    vm.emit("WORD", &[("", b"a".to_vec())]);
+    vm.args.last_mut().unwrap().1 = 0;
+    vm.return_code(7, 0);
+    vm.emit("WORD", &[("", b"b".to_vec())]);
+    vm.args.last_mut().unwrap().1 = 0;
+    vm.return_code(8, 0);
+    vm.emit("END", &[]);
+    vm.label("bind");
+    vm.emit("WAIT", &[("TIME", integer(2000))]);
+    let window = [
+        ("ID", string("w")),
+        ("FILE", string("")),
+        ("SX", integer(8)),
+        ("SY", integer(8)),
+    ];
+    vm.emit("CG", &window);
+    vm.emit("TEXT", &[("ID", string("w"))]);
+    vm.emit("WAIT", &[("TIME", integer(5000))]);
+    vm
+}
+
+#[test]
+fn a_replay_that_can_never_reach_its_line_stops_with_an_error() {
+    for target in [None, Some(2)] {
+        let mut vm = unbound_text_window(false);
+        // A frame target is reached while the text waits.
+        vm.capture_line = target;
+        vm.capture_frame = Some(5);
+        let (output, _) = vm.execute_version(481, true);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        let stuck = stderr.contains("text window has no layer to draw on");
+        assert_eq!(stuck, target.is_some(), "{stderr}");
+        assert_eq!(output.status.success(), target.is_none(), "{stderr}");
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn another_task_can_still_bind_the_text_window() {
+    let mut vm = unbound_text_window(true);
+    vm.capture_line = Some(2);
+    let (output, _) = vm.execute_version(481, true);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(output.status.success(), "{stderr}");
 }

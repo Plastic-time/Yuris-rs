@@ -112,9 +112,15 @@ pub trait Host {
         Ok(())
     }
 
-    /// Advance the built-in text consumer: ready, frame wait, or click wait.
+    /// Advance the built-in text consumer: ready, frame wait, click wait, or
+    /// no layer to draw on.
     fn native_text_frame(&mut self, _clock_ms: i64, _clicked: bool, _skip: bool) -> io::Result<u8> {
         Ok(0)
+    }
+
+    /// Every task waits for text that has no layer to draw on. Headless only.
+    fn text_stuck(&mut self) -> io::Result<()> {
+        Ok(())
     }
 
     /// The script set TIMECOUNT2, 3 or 4, or read @1[2..4]. Called once.
@@ -2124,6 +2130,7 @@ impl<'a> State<'a> {
         if !self.scheduler.text_wait_due(self.now()) {
             return Ok(());
         }
+        let only_text = self.live.is_none() && self.scheduler.only_text_waits();
         let clicked = if let Some(live) = &self.live {
             let fresh = self.text_input_frame != Some(live.frame);
             self.text_input_frame = Some(live.frame);
@@ -2154,6 +2161,9 @@ impl<'a> State<'a> {
         }
         if step == 0 {
             self.scheduler.release_text(self.now());
+        }
+        if step == 3 && only_text {
+            host.text_stuck().map_err(Fault::Host)?;
         }
         Ok(())
     }

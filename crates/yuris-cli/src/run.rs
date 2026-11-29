@@ -289,11 +289,20 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
                 let advance = !capture.line_ready() && capture.graphics.text_window.waiting();
                 capture
                     .graphics
-                    .native_text_frame(clock_ms, advance || clicked, false)
+                    .native_text_frame(clock_ms, advance || clicked, skip)
             }
             #[cfg(windows)]
             Some(Display::Desktop(play)) => play.native_text_frame(clock_ms, clicked, skip),
             None => Ok(0),
+        }
+    }
+
+    fn text_stuck(&mut self) -> io::Result<()> {
+        match &self.display {
+            Some(Display::Capture(capture)) if !capture.counts_frames() => Err(io::Error::other(
+                "the text window has no layer to draw on, so the target cannot be reached",
+            )),
+            _ => Ok(()),
         }
     }
 

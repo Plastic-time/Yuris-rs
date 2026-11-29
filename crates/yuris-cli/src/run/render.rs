@@ -210,6 +210,10 @@ impl Capture {
         true
     }
 
+    pub(super) fn counts_frames(&self) -> bool {
+        matches!(self.options.target, Target::Frame(_))
+    }
+
     pub(super) fn line_ready(&self) -> bool {
         matches!(self.options.target, Target::Line(line) if self.words >= line.get())
     }

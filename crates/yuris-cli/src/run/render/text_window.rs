@@ -260,7 +260,8 @@ impl TextWindow {
         }
     }
 
-    /// 0 is ready, 1 waits a frame, and 2 waits for a click.
+    /// 0 is ready, 1 waits a frame, 2 waits for a click, and 3 waits for a
+    /// layer to draw on.
     pub(in crate::run) fn step(
         &mut self,
         scene: &mut Scene,
@@ -282,13 +283,13 @@ impl TextWindow {
             return Ok(0);
         }
         let Some((name, number)) = &self.target else {
-            return Ok(1);
+            return Ok(3);
         };
         let Some(layer) = scene.get_mut(name, *number, false)? else {
-            return Ok(1);
+            return Ok(3);
         };
         let Some(bitmap) = &mut layer.bitmap else {
-            return Ok(1);
+            return Ok(3);
         };
         if self.version == 247 {
             bitmap.open_alpha()?;
@@ -653,7 +654,7 @@ mod tests {
             window
                 .step(&mut scene, &mut fonts, 1, false, false)
                 .unwrap(),
-            1
+            3
         );
         assert_eq!(scene.layers().count(), 0);
     }

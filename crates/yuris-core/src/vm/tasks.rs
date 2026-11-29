@@ -74,6 +74,12 @@ impl<'a> Scheduler<'a> {
             .any(|c| c.task.enabled && c.task.active)
     }
 
+    pub(super) fn only_text_waits(&self) -> bool {
+        self.contexts
+            .iter()
+            .all(|c| !c.task.enabled || !c.task.active || c.task.text_wait)
+    }
+
     /// When the virtual clock next visits a task that waits for text, unless
     /// another task runs earlier. A task that is due has been visited already
     /// and is visited again in the next frame.
