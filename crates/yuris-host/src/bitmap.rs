@@ -364,6 +364,23 @@ mod tests {
         shifted[10] = 58;
         let bitmap = decode_asset(&shifted, 555).unwrap();
         assert_eq!(bitmap.pixel((0, 1)), Some([40, 30, 20, 0]));
+        // The masks of BI_BITFIELDS and BI_ALPHABITFIELDS are not applied.
+        for compression in [3, 6] {
+            let mut masked = bmp;
+            masked[30] = compression;
+            let bitmap = decode_asset(&masked, 555).unwrap();
+            assert_eq!(bitmap.pixel((0, 1)), Some([40, 30, 20, 0]));
+        }
+        // The alpha mark does not depend on the stored bytes.
+        let mut filled = bmp;
+        for alpha in filled[54..].iter_mut().skip(3).step_by(4) {
+            *alpha = 255;
+        }
+        assert!(decode_asset(&filled, 555).unwrap().has_alpha());
+        // A shorter OS/2 header is read by the general decoder or not at all.
+        let mut short = bmp;
+        short[14] = 12;
+        assert!(decode_asset(&short, 555).is_err());
         // Offset, planes, compression and depth outside the reader's range.
         for (at, value) in [(10, 53), (26, 2), (30, 1), (28, 16)] {
             let mut invalid = bmp;

@@ -176,6 +176,17 @@ fn inverse_dct_keeps_the_version_specific_overflow_clipping() {
 }
 
 #[test]
+fn packed_inverse_dct_shortcuts_only_a_block_of_one_row() {
+    let mut block = [0; 64];
+    (block[0], block[1]) = (9000, 1);
+    let quantizers = [1; 64];
+    // The shortcut wraps the scaled DC word, and the general pass saturates it.
+    assert_eq!(inverse_dct(&block, &quantizers, true), [0; 64]);
+    block[8] = 1;
+    assert_eq!(inverse_dct(&block, &quantizers, true), [255; 64]);
+}
+
+#[test]
 fn decodes_color_with_islow_rounding() {
     let mut state = 0xcabf_03f5u32;
     let samples: Vec<_> = (0..19 * 13 * 3)
@@ -308,6 +319,359 @@ fn bytes_between_segments_and_a_missing_end_marker_are_skipped() {
     assert_eq!(asset(&spaced, 555), expected);
     // An unfinished scan is still an error.
     assert!(crate::decode_asset(&body[..body.len() - 8], 555).is_err());
+}
+
+/// Segments of a one-color file, its scan headers and one-bit entropy bytes.
+fn assemble(tables: &[(u8, &[u8])], frame: (u8, &[u8]), scans: &[&[u8]]) -> Vec<u8> {
+    let mut out = vec![0xff, 0xd8];
+    for (tag, data) in tables {
+        segment(&mut out, *tag, data);
+    }
+    segment(&mut out, frame.0, frame.1);
+    for scan in scans {
+        segment(&mut out, 0xda, scan);
+        out.extend([0; 8]);
+    }
+    out.extend([0xff, 0xd9]);
+    out
+}
+
+#[test]
+fn malformed_headers_are_rejected_by_their_own_rule() {
+    let quantizer = |value, index| {
+        let mut data = [1; 65];
+        data[0] = index;
+        data[64] = value;
+        data
+    };
+    let code = |class, counts: &[u8], symbols: &[u8]| {
+        let mut data = vec![class];
+        data.extend(counts);
+        data.resize(17, 0);
+        data.extend(symbols);
+        data
+    };
+    let good = [quantizer(1, 0), quantizer(1, 1)];
+    let (dc, ac) = (code(0, &[1], &[0]), code(16, &[1], &[0]));
+    let tables: Vec<(u8, &[u8])> =
+        vec![(0xdb, &good[0]), (0xdb, &good[1]), (0xc4, &dc), (0xc4, &ac)];
+    let gray: &[u8] = &[8, 0, 8, 0, 8, 1, 1, 17, 0];
+    let color = |factors: [u8; 3], ids: [u8; 3]| {
+        let mut frame = vec![8, 0, 16, 0, 16, 3];
+        for (factor, id) in factors.into_iter().zip(ids) {
+            frame.extend([id, factor, 0]);
+        }
+        frame
+    };
+    let one: &[u8] = &[1, 1, 0, 0, 63, 0];
+    let file = |frame: (u8, &[u8]), scans: &[&[u8]]| assemble(&tables, frame, scans);
+    let rejected = |jpeg: Vec<u8>, text: &str| {
+        let error = crate::decode_asset(&jpeg, 555).err().expect(text);
+        assert!(error.to_string().contains(text), "{error} / {text}");
+    };
+    let with = |tag, data: &[u8]| {
+        let mut all = tables.clone();
+        all.push((tag, data));
+        assemble(&all, (0xc0, gray), &[one])
+    };
+    assert!(crate::decode_asset(&file((0xc0, gray), &[one]), 555).is_ok());
+    assert!(crate::decode_asset(&file((0xc1, gray), &[one]), 555).is_ok());
+    rejected(with(0xdb, &quantizer(0, 0)), "zero quantizer");
+    rejected(with(0xdb, &quantizer(1, 4)), "quantization table");
+    rejected(with(0xdb, &quantizer(1, 32)), "quantization table");
+    rejected(with(0xc4, &code(4, &[1], &[0])), "table selector");
+    rejected(with(0xc4, &code(32, &[1], &[0])), "table selector");
+    rejected(with(0xc4, &code(0, &[], &[])), "symbol count");
+    // Two one-bit codes would use the all-ones code.
+    let full = code(0, &[2], &[0, 1]);
+    rejected(with(0xc4, &full), "overfull");
+    let over = code(0, &[0, 5], &[0, 1, 2, 3, 4]);
+    rejected(with(0xc4, &over), "overfull");
+
+    rejected(file((0xc3, gray), &[one]), "unsupported marker");
+    rejected(file((0xc9, gray), &[one]), "unsupported marker");
+    rejected(
+        file((0xc0, &[12, 0, 8, 0, 8, 1, 1, 17, 0]), &[one]),
+        "eight-bit",
+    );
+    rejected(
+        file((0xc0, &[8, 0, 8, 0, 8, 2, 1, 17, 0, 2, 17, 0]), &[one]),
+        "component list",
+    );
+    rejected(
+        file((0xc0, &[8, 0, 8, 0, 8, 1, 1, 17, 4]), &[one]),
+        "sampling factors",
+    );
+    rejected(
+        file((0xc0, &[8, 0, 8, 0, 8, 1, 1, 81, 0]), &[one]),
+        "sampling factors",
+    );
+    rejected(
+        file((0xc0, &[8, 0, 8, 0, 8, 1, 1, 16, 0]), &[one]),
+        "sampling factors",
+    );
+    rejected(
+        file((0xc0, &color([17; 3], [1, 2, 1])), &[one]),
+        "component IDs",
+    );
+    rejected(
+        file((0xc0, &color([49, 33, 17], [1, 2, 3])), &[one]),
+        "MCU sampling",
+    );
+    rejected(
+        file((0xc0, &color([19, 18, 17], [1, 2, 3])), &[one]),
+        "MCU sampling",
+    );
+    let large = [8, 32, 0, 32, 0, 1, 1, 17, 0];
+    rejected(file((0xc0, &large), &[one]), "dimensions");
+    let mut twice = file((0xc0, gray), &[one]);
+    twice.truncate(twice.len() - 2);
+    segment(&mut twice, 0xc0, gray);
+    rejected(twice, "multiple frame");
+
+    for scan in [
+        &[1, 1, 0, 0, 62, 0],
+        &[1, 1, 0, 1, 63, 0],
+        &[1, 1, 0, 0, 63, 1],
+    ] as [&[u8]; 3]
+    {
+        rejected(file((0xc0, gray), &[scan]), "spectral selection");
+    }
+    for scan in [
+        &[1, 1, 0, 0, 1, 0],
+        &[1, 1, 0, 2, 1, 0],
+        &[1, 1, 0, 1, 64, 0],
+        &[1, 1, 0, 0, 0, 14],
+        &[1, 1, 0, 0, 0, 0x20],
+    ] as [&[u8]; 5]
+    {
+        rejected(file((0xc2, gray), &[scan]), "spectral selection");
+    }
+    let frame = color([17; 3], [1, 2, 3]);
+    let dc_scan: &[u8] = &[3, 1, 0, 2, 0, 3, 0, 0, 0, 0];
+    let ac_scan: &[u8] = &[3, 1, 0, 2, 0, 3, 0, 1, 63, 0];
+    rejected(
+        file((0xc2, &frame), &[dc_scan, ac_scan]),
+        "spectral selection",
+    );
+    rejected(
+        file((0xc0, gray), &[&[2, 1, 0, 1, 0, 0, 63, 0]]),
+        "component count",
+    );
+    rejected(
+        file((0xc0, gray), &[&[1, 2, 0, 0, 63, 0]]),
+        "unknown component",
+    );
+    rejected(
+        file((0xc0, gray), &[&[1, 1, 64, 0, 63, 0]]),
+        "invalid Huffman table",
+    );
+    rejected(
+        file((0xc0, gray), &[&[1, 1, 16, 0, 63, 0]]),
+        "no Huffman table",
+    );
+    rejected(
+        file((0xc0, gray), &[&[1, 1, 1, 0, 63, 0]]),
+        "no Huffman table",
+    );
+    rejected(
+        file((0xc0, &[8, 0, 8, 0, 8, 1, 1, 17, 2]), &[one]),
+        "no quantization table",
+    );
+    rejected(file((0xc0, gray), &[one, one]), "repeats or refines");
+    let refine: &[u8] = &[1, 1, 0, 0, 0, 0x10];
+    rejected(file((0xc2, gray), &[refine]), "repeats or refines");
+    let first: &[u8] = &[1, 1, 0, 0, 0, 2];
+    rejected(file((0xc2, gray), &[first, refine]), "repeats or refines");
+    rejected(
+        file((0xc2, gray), &[&[1, 1, 0, 1, 63, 0]]),
+        "missing a DC scan",
+    );
+    rejected(file((0xc0, &frame), &[one]), "missing a DC scan");
+}
+
+/// DC and AC codes of [`coded`], four bits each.
+const DC: [u8; 13] = [0, 1, 2, 3, 4, 5, 6, 7, 8, 9, 15, 16, 17];
+const AC: [u8; 8] = [0, 1, 2, 0x10, 0x20, 0xf0, 0x81, 0xf1];
+
+#[derive(Clone, Copy)]
+enum Code {
+    /// A DC category with its extra bits.
+    Dc(u8, i32),
+    /// An AC symbol with its extra bits.
+    Ac(u8, i32),
+    Bit(i32),
+    Restart(u8),
+    Table(u8),
+}
+use Code::{Ac, Bit, Dc, Restart, Table};
+
+/// A file whose scans are headers followed by the listed codes.
+fn coded(kind: u8, frame: &[u8], extra: &[(u8, &[u8])], scans: &[(&[u8], &[Code])]) -> Vec<u8> {
+    let mut out = vec![0xff, 0xd8];
+    let quantization = |value| {
+        let mut data = [value; 65];
+        data[0] = 0;
+        data
+    };
+    segment(&mut out, 0xdb, &quantization(16));
+    for (class, symbols) in [(0, &DC[..]), (16, &AC[..])] {
+        let mut huffman = vec![class, 0, 0, 0, symbols.len() as u8];
+        huffman.extend([0; 12]);
+        huffman.extend(symbols);
+        segment(&mut out, 0xc4, &huffman);
+    }
+    for (tag, data) in extra {
+        segment(&mut out, *tag, data);
+    }
+    segment(&mut out, kind, frame);
+    for (header, codes) in scans {
+        if let [Table(value)] = codes {
+            segment(&mut out, 0xdb, &quantization(*value));
+            continue;
+        }
+        segment(&mut out, 0xda, header);
+        let mut bits = Vec::new();
+        for &code in *codes {
+            match code {
+                Dc(size, extra) => {
+                    let at = DC.iter().position(|&dc| dc == size).unwrap();
+                    emit_bits(&mut bits, at as i32, 4);
+                    emit_bits(&mut bits, extra, size.into());
+                }
+                Ac(symbol, extra) => {
+                    let at = AC.iter().position(|&ac| ac == symbol).unwrap();
+                    emit_bits(&mut bits, at as i32, 4);
+                    let width = match symbol {
+                        0xf0 => 0,
+                        _ if symbol & 15 == 0 => symbol >> 4,
+                        _ => symbol & 15,
+                    };
+                    emit_bits(&mut bits, extra, width.into());
+                }
+                Bit(value) => emit_bits(&mut bits, value, 1),
+                Restart(tag) => {
+                    emit_entropy(&mut out, std::mem::take(&mut bits));
+                    out.extend([0xff, tag]);
+                }
+                Table(_) => {}
+            }
+        }
+        emit_entropy(&mut out, bits);
+    }
+    out.extend([0xff, 0xd9]);
+    out
+}
+
+#[test]
+fn entropy_codes_follow_their_own_rules() {
+    let gray: &[u8] = &[8, 0, 8, 0, 8, 1, 1, 17, 0];
+    let one: &[u8] = &[1, 1, 0, 0, 63, 0];
+    let (dc, dc1): (&[u8], &[u8]) = (&[1, 1, 0, 0, 0, 0], &[1, 1, 0, 0, 0, 1]);
+    let (dc2, fine1): (&[u8], &[u8]) = (&[1, 1, 0, 0, 0, 2], &[1, 1, 0, 0, 0, 0x21]);
+    let (ac, at17): (&[u8], &[u8]) = (&[1, 1, 0, 1, 63, 0], &[1, 1, 0, 17, 17, 0]);
+    let fine0: &[u8] = &[1, 1, 0, 0, 0, 0x10];
+    let pixels = |jpeg: Vec<u8>| asset(&jpeg, 555);
+    let rejected = |jpeg: Vec<u8>, text: &str| {
+        let error = crate::decode_asset(&jpeg, 555).err().expect(text);
+        assert!(error.to_string().contains(text), "{error} / {text}");
+    };
+    let single = |codes: &[Code]| coded(0xc0, gray, &[], &[(one, codes)]);
+    let staged = |scans: &[(&[u8], &[Code])]| coded(0xc2, gray, &[], scans);
+
+    // A run of sixteen zeros, then a coefficient, in one scan or on its own.
+    let start: (&[u8], &[Code]) = (dc, &[Dc(5, 20)]);
+    let long = staged(&[start, (ac, &[Ac(0xf0, 0), Ac(1, 1), Ac(0, 0)])]);
+    let short = staged(&[start, (at17, &[Ac(1, 1)])]);
+    assert_eq!(pixels(long), pixels(short));
+    let zeros = [Ac(0xf0, 0); 4];
+    let line = [&[Dc(0, 0)], &zeros[..]].concat();
+    rejected(single(&line), "zero run exceeds");
+    let line = [&[Dc(0, 0)], &zeros[1..], &[Ac(0xf1, 1)]].concat();
+    rejected(single(&line), "run exceeds spectral");
+    rejected(single(&[Dc(0, 0), Ac(0x10, 0)]), "progressive code");
+    rejected(single(&[Dc(17, 0), Ac(0, 0)]), "magnitude");
+    rejected(single(&[Dc(16, 0xffff), Ac(0, 0)]), "signed 16-bit");
+    rejected(staged(&[start, (ac, &[Ac(0x10, 1)])]), "past the end");
+    rejected(staged(&[(ac, &[Ac(0, 0)])]), "missing a DC scan");
+
+    // The same DC value in one, two and three passes.
+    let whole = pixels(staged(&[(dc, &[Dc(3, 7)])]));
+    let twice = staged(&[(dc1, &[Dc(2, 3)]), (fine0, &[Bit(1)])]);
+    assert_eq!(pixels(twice), whole);
+    let thrice = staged(&[(dc2, &[Dc(1, 1)]), (fine1, &[Bit(1)]), (fine0, &[Bit(1)])]);
+    assert_eq!(pixels(thrice), whole);
+
+    // A component keeps the quantization table of its first scan.
+    let scans = [(dc, &[Dc(5, 20)][..]), (ac, &[Ac(1, 1), Ac(0, 0)])];
+    let kept = staged(&[scans[0], (&[], &[Table(99)]), scans[1]]);
+    assert_eq!(pixels(kept), pixels(staged(&scans)));
+
+    // Restart markers count to seven and start over.
+    let tag = |n: u8| 0xd0 + n % 8;
+    let codes: Vec<Code> = (0..10)
+        .flat_map(|n| [Dc(0, 0), Ac(0, 0), Restart(tag(n))])
+        .take(29)
+        .collect();
+    let wide = [8, 0, 8, 0, 80, 1, 1, 17, 0];
+    let file = coded(0xc0, &wide, &[(0xdd, &[0, 1])], &[(one, &codes)]);
+    assert!(crate::decode_asset(&file, 555).is_ok());
+}
+
+#[test]
+fn chroma_with_a_quarter_of_the_rows_is_repeated() {
+    // Luma 2x4 and chroma 1x1, two MCUs whose Cr differs.
+    let frame = [8, 0, 32, 0, 32, 3, 1, 0x24, 0, 2, 17, 0, 3, 17, 0];
+    let mut codes = Vec::new();
+    for cr in [0, 32] {
+        codes.extend([Dc(0, 0), Ac(0, 0)].repeat(9));
+        codes.extend([if cr == 0 { Dc(0, 0) } else { Dc(6, cr) }, Ac(0, 0)]);
+    }
+    let scan: &[u8] = &[3, 1, 0, 2, 0, 3, 0, 0, 63, 0];
+    let jpeg = coded(0xc0, &frame, &[], &[(scan, &codes)]);
+    let bitmap = crate::decode_asset(&jpeg, 555).unwrap();
+    for (x, red) in [(0, 128), (15, 128), (16, 218), (31, 218)] {
+        assert_eq!(bitmap.pixel((x, 0)).unwrap()[0], red, "{x}");
+    }
+}
+
+#[test]
+fn the_last_row_interpolates_within_a_full_chroma_plane() {
+    let frame = [8, 0, 16, 0, 16, 3, 1, 0x22, 0, 2, 17, 0, 3, 17, 0];
+    let mut codes = [Dc(0, 0), Ac(0, 0)].repeat(5);
+    codes.extend([Dc(6, 32), Ac(0, 0)]);
+    let scan: &[u8] = &[3, 1, 0, 2, 0, 3, 0, 0, 63, 0];
+    let jpeg = coded(0xc0, &frame, &[], &[(scan, &codes)]);
+    let bitmap = crate::decode_asset(&jpeg, 555).unwrap();
+    for y in [0, 15] {
+        assert_eq!(bitmap.pixel((15, y)).unwrap()[0], 218);
+    }
+}
+
+#[test]
+fn every_version_reads_cmyk_scanlines_and_unknown_transforms_as_ycck() {
+    let frame = [8, 0, 8, 0, 16, 4, 1, 17, 0, 2, 17, 0, 3, 17, 0, 4, 17, 0];
+    let codes: Vec<Code> = [13, 24, 28, 24, 16, 17, 18, 19]
+        .into_iter()
+        .flat_map(|value| [Dc(5, value), Ac(0, 0)])
+        .collect();
+    let scan: &[u8] = &[4, 1, 0, 2, 0, 3, 0, 4, 0, 0, 63, 0];
+    let file = |marker: &[u8]| coded(0xc0, &frame, &[(0xee, marker)], &[(scan, &codes)]);
+    let adobe = |transform: u8| file(&[&b"Adobe\0\x64\0\0\0\0"[..], &[transform]].concat());
+    assert_ne!(asset(&adobe(0), 555), asset(&adobe(2), 555));
+    assert_eq!(asset(&adobe(1), 555), asset(&adobe(2), 555));
+    for version in [247, 290, 481, 500] {
+        assert_eq!(asset(&adobe(0), version), asset(&adobe(0), 555));
+    }
+    // A short Adobe segment says nothing about the transform.
+    assert_eq!(asset(&file(b"Adobe"), 555), asset(&adobe(0), 555));
+    // The first four pixels of a row are the first pixel's four samples.
+    let bitmap = crate::decode_asset(&adobe(0), 555).unwrap();
+    let row: Vec<_> = (0..16).map(|x| bitmap.pixel((x, 0)).unwrap()[0]).collect();
+    assert_eq!(row, [92, 176, 184, 176].repeat(4));
+    // The general decoder converts the same samples to RGB.
+    let rgb = crate::decode(&adobe(0)).unwrap();
+    assert_eq!(rgb.get_pixel(0, 0).0, [63, 121, 127, 255]);
 }
 
 #[test]

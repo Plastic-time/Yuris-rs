@@ -305,6 +305,10 @@ mod tests {
         assert_eq!(rgba(&[(srgb, &[0]), (gama, &upper)]), [101, 101, 101, 9]);
         assert_eq!(rgba(&[(srgb, &[0]), (gama, &below)]), [100, 100, 100, 9]);
         assert_eq!(rgba(&[(srgb, &[0]), (gama, &above)]), [100, 100, 100, 9]);
+        // Products 1.023 and 0.97 lie inside the threshold, 1.056 outside.
+        for (raw, value) in [(46_500u32, 100), (44_100, 100), (48_000, 105)] {
+            assert_eq!(gray(&[(gama, &raw.to_be_bytes())]), value);
+        }
         let mut broken = raw_png(8, 0, &[100], &[(gama, &low)]);
         broken[33 + 8 + 4] ^= 1;
         assert_eq!(first(&broken, 555)[0], 100);
@@ -316,6 +320,23 @@ mod tests {
         assert_eq!(wide(&[(gama, &high), (sbit, &[8]), (sbit, &[10])]), 21);
         assert_eq!(wide(&[(gama, &high), (sbit, &[10])]), 23);
         assert_eq!(wide(&[(gama, &high), (sbit, &[8, 8, 8])]), 24);
+    }
+
+    #[test]
+    fn sixteen_bit_samples_drop_their_low_byte() {
+        let high = 100_000u32.to_be_bytes();
+        let row: Vec<u8> = [352u16, 0x7fff, 0xfeff, 0x01ff]
+            .into_iter()
+            .flat_map(u16::to_be_bytes)
+            .collect();
+        let plain = first(&raw_png(16, 6, &row, &[]), 555);
+        assert_eq!(plain, [1, 0x7f, 0xfe, 1]);
+        // RGB takes the widest of its three significant bit counts.
+        let rgb = |chunks: &[([u8; 4], &[u8])]| first(&raw_png(16, 2, &row[..6], chunks), 555)[0];
+        let gama: ([u8; 4], &[u8]) = (*b"gAMA", &high);
+        assert_eq!(rgb(&[gama, (*b"sBIT", &[8, 8, 8])]), 21);
+        assert_eq!(rgb(&[gama, (*b"sBIT", &[8, 10, 8])]), 23);
+        assert_eq!(rgb(&[gama, (*b"sBIT", &[8])]), 24);
     }
 
     #[test]
