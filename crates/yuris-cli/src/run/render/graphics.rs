@@ -565,6 +565,7 @@ impl Graphics {
             b"SIZE4",
             b"SIZE5",
             b"ROTATION",
+            b"ROTATION2",
             b"SAIDO",
             b"MEIDO",
             b"AKARUSA",
@@ -595,6 +596,8 @@ impl Graphics {
                     b"GRADATION" => self.version == 555 && present,
                     b"BLUR6" => matches!(self.version, 481 | 555) && present,
                     b"SIZE4" | b"SIZE5" => self.version != 247 && present,
+                    b"ROTATION2" => self.version == 555 && present,
+                    b"RECTPAINT2" | b"RECTPAINT3" => self.version != 247 && present,
                     b"TEXCOPY" => self.version >= 481 && present,
                     b"TEXSSCOPY" => matches!(self.version, 481 | 555) && present,
                     _ => present,
@@ -602,14 +605,17 @@ impl Graphics {
             })
             .or_else(|| blur.map(|_| b"BLUR5".as_slice()))
         else {
-            self.unused(
-                site,
-                cmd,
-                &[b"ID", b"ID2", b"NO", b"NO2", b"IDNO", b"IDNO2"],
-            );
+            let mut used: Vec<&[u8]> = vec![b"ID", b"ID2", b"NO", b"NO2", b"IDNO", b"IDNO2"];
+            if self.version == 481 && cmd.operand(b"ROTATION2").is_some() {
+                used.extend([b"ROTATION2".as_slice(), b"SET"]);
+            }
+            self.unused(site, cmd, &used);
             return Ok(());
         };
         let mut used: Vec<&[u8]> = vec![op, b"ID", b"ID2", b"NO", b"NO2", b"IDNO", b"IDNO2"];
+        if self.version == 481 {
+            used.push(b"ROTATION2");
+        }
         if op == b"TEXT" {
             return self.draw_text(site, cmd, assets, src_id, src_number, used);
         }
@@ -680,11 +686,7 @@ impl Graphics {
                     return Ok(());
                 }
             }
-            b"SIZE" | b"SIZE2" => {
-                if op == b"SIZE2" && param(op) as u8 != 1 {
-                    self.stub(site, "CGACT SIZE2 without an identified resize worker");
-                    return Ok(());
-                }
+            b"SIZE" | b"SIZE2" | b"SIZE3" | b"SIZE4" | b"SIZE5" => {
                 used.extend([b"SX".as_slice(), b"SY", b"X", b"Y", b"X2", b"Y2"]);
                 let axes = if self.version >= 481 {
                     used.extend(FIXED_RESIZE);
@@ -692,55 +694,46 @@ impl Graphics {
                 } else {
                     integer_resize_axes(cmd, w, h, self.version == 247)
                 };
-                if [axes.x[2], axes.y[2]]
-                    .into_iter()
-                    .any(|length| !(1..=8192).contains(&(length / 100)))
-                {
+                let size = (i64::from(axes.x[2] / 100), i64::from(axes.y[2] / 100));
+                if !(1..=8192).contains(&size.0) || !(1..=8192).contains(&size.1) {
                     self.stub(site, "CGACT empty resize area");
                     return Ok(());
                 }
-                bitmap = if op == b"SIZE" {
-                    bitmap.resized_nearest(axes, self.version)?
-                } else if self.version == 500 {
-                    bitmap.resized_fixed_500(axes, ResizePass::for_host())?
-                } else if matches!(self.version, 247 | 290) {
-                    bitmap.resized_legacy(axes, self.version, ResizePass::for_host())?
-                } else {
-                    bitmap.resized_fixed(axes, ResizePass::for_host())?
+                // The commands share one byte-sized worker selector. The
+                // latter four add their SET-independent mode byte to a base.
+                let value = param(op) as u8;
+                let mode = match op {
+                    b"SIZE" => 0x0a,
+                    b"SIZE2" => value.wrapping_add(0x14),
+                    b"SIZE3" => value.wrapping_add(0x1e),
+                    b"SIZE4" => value.wrapping_add(0x28),
+                    _ => value.wrapping_add(0x32),
                 };
-            }
-            b"SIZE3" | b"SIZE4" | b"SIZE5" => {
-                used.extend([b"SX".as_slice(), b"SY", b"X", b"Y", b"X2", b"Y2"]);
-                let mut axes = resize_axes(cmd, w, h);
-                if self.version >= 481 {
-                    used.extend(FIXED_RESIZE);
-                } else {
-                    axes = integer_resize_axes(cmd, w, h, self.version == 247);
-                }
-                if [axes.x[2], axes.y[2]]
-                    .into_iter()
-                    .any(|length| !(1..=8192).contains(&(length / 100)))
-                {
-                    self.stub(site, "CGACT empty resize area");
-                    return Ok(());
-                }
-                let mode = i64::from(param(op) as i8);
-                let filter = match op {
-                    b"SIZE3" if mode == 1 => ResizeFilter::Size3,
-                    b"SIZE4" => ResizeFilter::Size4(mode),
-                    b"SIZE5" if mode == 1 => ResizeFilter::Size5,
+                let backing = result.resize_backing(size, named_destination);
+                let pass = ResizePass::for_host();
+                let output = match mode {
+                    0x0a => bitmap.resized_nearest(axes, self.version),
+                    0x15 => match self.version {
+                        500 => bitmap.resized_fixed_500(axes, pass),
+                        247 | 290 => bitmap.resized_legacy(axes, self.version, pass),
+                        _ => bitmap.resized_fixed(axes, pass),
+                    },
                     _ => {
-                        self.stub(
-                            site,
-                            format!(
-                                "CGACT {} without an identified resize worker",
-                                op.escape_ascii()
-                            ),
-                        );
-                        return Ok(());
+                        let filter = match mode {
+                            0x16 if self.version == 247 => ResizeFilter::Size2Alt,
+                            0x1f => ResizeFilter::Size3,
+                            0x20 if self.version == 247 => ResizeFilter::Size3Alt,
+                            0x29 if self.version != 247 => ResizeFilter::Size4(1),
+                            0x2a..=0x2c if matches!(self.version, 290 | 500) => {
+                                ResizeFilter::Size4(i64::from(mode - 0x28))
+                            }
+                            0x33 if self.version != 247 => ResizeFilter::Size5,
+                            _ => ResizeFilter::Unwritten,
+                        };
+                        bitmap.resampled_with_backing(axes, filter, self.version, backing)
                     }
                 };
-                match bitmap.resampled(axes, filter, self.version) {
+                match output {
                     Ok(image) => bitmap = image,
                     Err(error) if error.kind() == io::ErrorKind::Unsupported => {
                         self.stub(site, error.to_string());
@@ -748,13 +741,36 @@ impl Graphics {
                     }
                     Err(error) => return Err(error),
                 }
+                if self.version == 247
+                    && bitmap.has_alpha()
+                    && backing.is_some_and(|old| !old.has_alpha())
+                {
+                    // The DIB row worker writes RGB before finding that
+                    // the reused destination has no inverse-alpha plane.
+                    for pixel in bitmap.pixels_mut()?.pixels_mut() {
+                        pixel[3] = 255;
+                    }
+                    bitmap.set_alpha(false);
+                }
             }
-            b"ROTATION" => {
+            b"ROTATION" | b"ROTATION2" => {
                 if RECTANGLE.into_iter().any(|key| cmd.operand(key).is_some()) {
                     return Err(invalid("CGACT ROTATION requires the whole bitmap"));
                 }
                 used.push(b"SET");
-                match bitmap.rotated(i64::from(param(op) as i8), param(b"SET"), self.version) {
+                let backing = result.bitmap.as_ref().filter(|_| named_destination);
+                let angle = param(b"SET");
+                let output = if op == b"ROTATION2" {
+                    bitmap.rotated_bilinear(angle, self.version, backing)
+                } else {
+                    bitmap.rotated_with_backing(
+                        i64::from(param(op) as i8),
+                        angle,
+                        self.version,
+                        backing,
+                    )
+                };
+                match output {
                     Ok(image) => bitmap = image,
                     Err(error) if error.kind() == io::ErrorKind::Unsupported => {
                         self.stub(site, error.to_string());
@@ -1286,27 +1302,38 @@ mod tests {
     }
 
     #[test]
-    fn only_size2_one_takes_the_fixed_path() {
-        for (mode, size) in [(1, (3, 1)), (2, (5, 3)), (-1, (5, 3))] {
-            let mut bench = Bench::new(481);
-            bench.layer("crop").bitmap = Some(Bitmap::solid(5, 3, [9; 4]).unwrap());
-            bench
-                .run(
-                    b"CGACT",
-                    &[("ID", "crop")],
-                    &[
-                        ("SIZE2", mode),
-                        ("FSX", 301),
-                        ("FSY", 100),
-                        ("SX", 4),
-                        ("SY", 2),
-                    ],
-                )
-                .unwrap();
-            let bitmap = bench.layer("crop").bitmap.as_ref().unwrap();
-            assert_eq!(bitmap.size(), size, "{mode}");
-            let stubs = bench.stubs();
-            assert_eq!(stubs.is_empty(), mode == 1, "{mode} {stubs:?}");
+    fn size2_without_a_worker_keeps_the_named_destination_bytes() {
+        for version in [247, 290, 481, 500, 555] {
+            for mode in [0, -1, 2] {
+                if version == 247 && mode == 2 {
+                    continue;
+                }
+                let mut bench = Bench::new(version);
+                bench.layer("src").bitmap = Some(Bitmap::solid(5, 3, [29, 145, 11, 255]).unwrap());
+                let retained = [109, 51, 173, 255];
+                bench.layer("dest").bitmap = Some(Bitmap::solid(3, 1, retained).unwrap());
+                bench
+                    .run(
+                        b"CGACT",
+                        &[("ID", "src"), ("ID2", "dest")],
+                        &[("SIZE2", mode), ("SX", 3), ("SY", 1)],
+                    )
+                    .unwrap();
+                let bitmap = bench.layer("dest").bitmap.as_ref().unwrap();
+                assert_eq!(bitmap.size(), (3, 1));
+                for x in 0..3 {
+                    assert_eq!(texel(bitmap, x, 0), retained, "{version} {mode}");
+                }
+                assert!(bench.stubs().is_empty());
+                bench
+                    .run(
+                        b"CGACT",
+                        &[("ID", "src")],
+                        &[("SIZE2", mode), ("SX", 3), ("SY", 1)],
+                    )
+                    .unwrap();
+                assert_eq!(bench.layer("src").bitmap.as_ref().unwrap().size(), (3, 1));
+            }
         }
     }
 
@@ -1387,6 +1414,116 @@ mod tests {
         // 200 * 64 / 400 = 32, sharpened to 8. The first row has Y weight 0.
         assert_eq!(image.get_pixel(0, 0).0, [15, 70, 194, 96]);
         assert!(bench.stubs().is_empty());
+    }
+
+    #[test]
+    fn four_leaf_option_two_selects_its_two_resize_workers() {
+        for (op, x, expected) in [("SIZE2", 1, 80), ("SIZE3", 0, 14)] {
+            let mut bench = Bench::new(247);
+            let reds = [
+                2, 8, 10, 20, 21, 32, 45, 68, 50, 60, 100, 160, 84, 96, 110, 170,
+            ];
+            bench.layer("s").bitmap = Some(
+                Pixels::from_fn(4, 4, |x, y| {
+                    yuris_host::Pixel([reds[(4 * y + x) as usize], 3, 20, 255])
+                })
+                .into(),
+            );
+            bench
+                .run(b"CGACT", &[("ID", "s")], &[(op, 2), ("SX", 2), ("SY", 2)])
+                .unwrap();
+            let bitmap = bench.layer("s").bitmap.as_ref().unwrap();
+            assert_eq!(bitmap.size(), (2, 2));
+            assert_eq!(texel(bitmap, x, 0), [expected, 3, 20, 255]);
+            assert!(bench.stubs().is_empty());
+        }
+    }
+
+    #[test]
+    fn four_leaf_named_resize_keeps_the_existing_dib_alpha_allocation() {
+        for (source_alpha, target_alpha, named, expected_alpha) in [
+            (true, false, true, false),
+            (true, true, true, true),
+            (false, true, true, false),
+            (true, false, false, true),
+        ] {
+            let mut bench = Bench::new(247);
+            let mut source = yuris_host::surface(3, 2, [31, 101, 93, 255]).unwrap();
+            if source_alpha {
+                for pixel in source.pixels_mut() {
+                    pixel[3] = 137;
+                }
+            }
+            bench.layer("src").bitmap = Some(Bitmap::with_native_alpha(source, source_alpha));
+            bench.layer("dst").bitmap = Some(
+                Bitmap::solid(3, 2, [97, 67, 83, if target_alpha { 67 } else { 255 }]).unwrap(),
+            );
+            let layers: &[(&str, &str)] = if named {
+                &[("ID", "src"), ("ID2", "dst")]
+            } else {
+                &[("ID", "src")]
+            };
+            bench
+                .run(b"CGACT", layers, &[("SIZE", 1), ("SX", 3), ("SY", 2)])
+                .unwrap();
+            let bitmap = bench
+                .layer(if named { "dst" } else { "src" })
+                .bitmap
+                .as_ref()
+                .unwrap();
+            assert_eq!(bitmap.has_alpha(), expected_alpha);
+            assert_eq!(
+                texel(bitmap, 1, 1),
+                [31, 101, 93, if expected_alpha { 137 } else { 255 }]
+            );
+        }
+    }
+
+    #[test]
+    fn a_resize_without_id2_never_reuses_the_input_buffers_capacity() {
+        for version in [481, 500, 555] {
+            let mut bench = Bench::new(version);
+            bench.layer("picture").bitmap = Some(
+                yuris_host::surface(7, 5, [57, 97, 131, 255])
+                    .unwrap()
+                    .into(),
+            );
+            bench.cg(&[("ID", "picture")], &[("REMALLOC", 1)]).unwrap();
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "picture")],
+                    &[("SIZE", 1), ("SX", 3), ("SY", 2)],
+                )
+                .unwrap();
+            let pixels = bench
+                .layer("picture")
+                .bitmap
+                .as_mut()
+                .unwrap()
+                .pixels_mut()
+                .unwrap();
+            assert_eq!(pixels.dimensions(), (3, 2));
+            assert_eq!(pixels.as_raw().len(), 24, "{version}");
+        }
+    }
+
+    #[test]
+    fn rotation2_has_a_555_worker_and_is_ignored_by_481() {
+        for (version, expected) in [(481, [203, 43, 113, 255]), (555, [21, 53, 91, 255])] {
+            let mut bench = Bench::new(version);
+            bench.put("a", 0, [21, 53, 91, 255]);
+            bench.put("b", 0, [203, 43, 113, 255]);
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "a"), ("ID2", "b")],
+                    &[("ROTATION2", 1), ("SET", 0)],
+                )
+                .unwrap();
+            assert_eq!(bench.row("b", 0), [expected; 2]);
+            assert!(bench.stubs().is_empty(), "{version}");
+        }
     }
 
     #[test]

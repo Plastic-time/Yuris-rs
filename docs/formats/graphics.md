@@ -384,6 +384,26 @@ source returns success in Four-leaf (`0x417c3a–0x417c49`), Erewhon
 | `MOSAIC`, `BLUR6` | The mosaic grid is centered on the bitmap. It averages each RGB cell and keeps each pixel's own alpha. Four-leaf and Eroge build the grid from bottom-up rows. Erewhon `0x434434` runs two clipped blur passes. It filters the alpha plane and clears RGB when the bitmap has alpha. Otherwise it filters RGB. |
 | `GRADATION` | Neko-nin `0x42df7c` writes an alpha slope across whole rows from the two signed SET endpoints. The Y endpoints choose the rows. The crop restriction with a separate ID2 can exceed the native scratch allocation. The host keeps a full-size output. |
 
+**Observed (247/290/481/500/555).** The resize commands share one byte
+selector. For `SIZE2` the selector is `0x14 + value`. Four-leaf
+`0x41c738` interpolates horizontally for selector 0x16. Its 0x20 worker at
+`0x41c450` averages two diagonal samples. The other builds let an
+unassigned worker go through the size and storage update with no interior
+writes. Eroge 0x33 clears the margins and keeps the reused interior.
+For a new buffer the host initializes the unwritten bytes to zero.
+
+**Observed (247).** Four-leaf `0x41bf9d–0x41bfc6` reuses a named DIB
+only when both dimensions agree. It clears the target alpha plane when
+the source lacks one (`0x41c41c`). When the source has a plane and the reused
+target lacks it (`0x41c247`), RGB is written before the worker exits. The
+target retains its absent alpha plane. An unnamed resize uses new storage.
+
+**Observed (481 and 555).** Erewhon's CGACT skips the ROTATION2 field at
+`0x42cdaf–0x42cdbe`. The Neko-nin 555 dispatcher enters `0x437218` and uses
+the bilinear worker at `0x43751c`. The rotated neighbor positions use the
+absolute fixed sine and cosine steps. Named rotation destinations can
+reuse equal-area storage. Unwritten mode-2 spans retain that storage.
+
 **Observed and derived.** `CG REMALLOC` is a 0–1 state in 481, 500 and 555.
 The native resize branch can retain the destination backing when both
 dimensions shrink. Erewhon compares dimensions at `0x437481–0x4374ab`.

@@ -280,6 +280,13 @@ impl Default for Layer {
 }
 
 impl Layer {
+    pub fn resize_backing(&self, size: (i64, i64), named_destination: bool) -> Option<&Bitmap> {
+        self.bitmap.as_ref().filter(|bitmap| {
+            let old = bitmap.size();
+            named_destination && (size == old || self.remalloc && size.0 < old.0 && size.1 < old.1)
+        })
+    }
+
     pub fn set_resized_bitmap(
         &mut self,
         mut bitmap: Bitmap,
@@ -287,14 +294,11 @@ impl Layer {
         named_destination: bool,
     ) -> io::Result<()> {
         let size = bitmap.size();
-        let old = self.bitmap.as_ref().filter(|_| named_destination);
-        let shrink =
-            self.remalloc && old.is_some_and(|old| size.0 < old.size().0 && size.1 < old.size().1);
-        let same = old.is_some_and(|old| size == old.size());
+        let old = self.resize_backing(size, named_destination);
+        let shrink = old.is_some_and(|old| size != old.size());
         // These versions copy the flag only when they allocate a new buffer.
         if let Some(old) = old
             && keep_flag
-            && (shrink || same)
         {
             let flag = old.has_alpha();
             if bitmap.has_alpha() != flag {

@@ -80,6 +80,20 @@ impl Bitmap {
         version: u32,
         pass: ResizePass,
     ) -> io::Result<Self> {
+        self.resize_legacy(axes, version, pass, false)
+    }
+
+    pub(crate) fn resized_legacy_horizontal(&self, axes: ResizeAxes) -> io::Result<Self> {
+        self.resize_legacy(axes, 247, ResizePass::Scalar, true)
+    }
+
+    fn resize_legacy(
+        &self,
+        axes: ResizeAxes,
+        version: u32,
+        pass: ResizePass,
+        horizontal_only: bool,
+    ) -> io::Result<Self> {
         let x = axes.x.map(|value| i64::from(value / 100));
         let y = axes.y.map(|value| i64::from(value / 100));
         let (w, h) = self.size();
@@ -121,9 +135,15 @@ impl Bitmap {
                     if dib && channel == 3 && !alpha {
                         return 255;
                     }
-                    let corners = [p, p + stride, p + pitch, p + pitch + stride]
-                        .map(|pos| u32::from(read(pos, channel)));
-                    interpolate(corners, fx, fy, pass)
+                    if horizontal_only {
+                        let left = u32::from(read(p, channel));
+                        let right = u32::from(read(p + stride, channel));
+                        (((256 - fx) * left + fx * right) >> 8) as u8
+                    } else {
+                        let corners = [p, p + stride, p + pitch, p + pitch + stride]
+                            .map(|pos| u32::from(read(pos, channel)));
+                        interpolate(corners, fx, fy, pass)
+                    }
                 });
                 output.put_pixel(dx, height as u32 - 1 - dy, Pixel(color));
             }
