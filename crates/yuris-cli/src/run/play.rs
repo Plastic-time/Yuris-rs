@@ -423,7 +423,8 @@ impl Play {
                 }
             }
         }
-        if self.accept_pad {
+        // Only 481 and 555 import joyGetPosEx.
+        if self.accept_pad && matches!(self.graphics.version, 481 | 555) {
             let pad = self.gamepads.poll();
             keys[0x180..0x180 + pad.len()].copy_from_slice(&pad);
         }
@@ -610,8 +611,9 @@ impl Play {
                     int(command, b"HY").unwrap_or(0) as u16,
                 );
                 if let Some(view) = &self.views[0] {
-                    view.native
-                        .set_cursor_image(pixels.dimensions(), hotspot, pixels.as_raw())?;
+                    let size = pixels.dimensions();
+                    let set = view.native.set_cursor_image(size, hotspot, pixels.as_raw());
+                    warn("MOUSE ID", set);
                 }
             }
         }
@@ -776,7 +778,8 @@ impl Play {
             } else {
                 main.ok_or_else(|| io::Error::other("missing main window"))?
             };
-            target.set_region_image(pixels.dimensions(), pixels.as_raw())?;
+            let set = target.set_region_image(pixels.dimensions(), pixels.as_raw());
+            warn("WINDOW REGIONID", set);
         }
         if raw(command, b"MENUID").is_some() && empty_menu {
             view.native.clear_menu()?;
@@ -1101,6 +1104,13 @@ impl Play {
         for (name, (site, count)) in self.graphics.stubs {
             eprintln!("stubbed {name}: {count} (first at {site})");
         }
+    }
+}
+
+/// The engine shows a message and goes on (Drapri 0x449c22).
+fn warn(command: &str, result: io::Result<()>) {
+    if let Err(error) = result {
+        eprintln!("warning: {command}: {error}");
     }
 }
 
@@ -1611,6 +1621,7 @@ mod tests {
         yuris_desktop::testing::on_hidden_desktop(move || {
             yuris_desktop::testing::use_hidden_desktop();
             let mut play = Play::new(Options::default(), (320, 200), b"PAD merge", false).unwrap();
+            play.graphics.version = 555;
             yuris_desktop::testing::set_active(&play.views[0].as_ref().unwrap().native, false);
             let _pads = yuris_desktop::testing::fix_gamepads(
                 &mut play.gamepads,
@@ -1635,6 +1646,57 @@ mod tests {
                     .into_iter()
                     .any(|down| down)
             );
+        });
+    }
+
+    #[test]
+    fn only_the_engines_that_import_joygetposex_poll_the_pad() {
+        yuris_desktop::testing::on_hidden_desktop(move || {
+            yuris_desktop::testing::use_hidden_desktop();
+            let mut play = Play::new(Options::default(), (320, 200), b"PAD", false).unwrap();
+            let _pads = yuris_desktop::testing::fix_gamepads(
+                &mut play.gamepads,
+                &[(0x8000, 0x8000, 0x8000_0001)],
+            );
+            run(&mut play, b"INPUT", &[("PAD", 1)]).unwrap();
+            for version in [247, 290, 500, 481, 555] {
+                play.graphics.version = version;
+                let frame = play.next_frame().unwrap().unwrap();
+                let polled = frame.keys[0x180..].iter().any(|&down| down);
+                assert_eq!(polled, matches!(version, 481 | 555), "{version}");
+            }
+        });
+    }
+
+    #[test]
+    fn a_region_the_system_rejects_does_not_end_the_session() {
+        yuris_desktop::testing::on_hidden_desktop(move || {
+            yuris_desktop::testing::use_hidden_desktop();
+            let mut play = Play::new(Options::default(), (320, 200), b"Region", false).unwrap();
+            // A checkerboard needs more rectangles than a region may have.
+            let mut bitmap = yuris_host::Bitmap::solid(128, 64, [255; 4]).unwrap();
+            for (x, y, pixel) in bitmap.pixels_mut().unwrap().enumerate_pixels_mut() {
+                if (x + y) % 2 == 0 {
+                    pixel.0 = [0, 0, 0, 255];
+                }
+            }
+            let layer = play.graphics.scene.get_mut("region", 0, true).unwrap();
+            layer.unwrap().bitmap = Some(bitmap);
+            let site = Site {
+                script: 0,
+                offset: 0,
+                line: 0,
+                opcode: 0,
+            };
+            let command = VisualCommand {
+                name: b"WINDOW",
+                operands: vec![VisualOperand::new(
+                    b"REGIONID",
+                    VisualResult::Text(b"region".to_vec()),
+                )],
+            };
+            let mut assets = Assets::new(&std::env::temp_dir()).unwrap();
+            play.visual(site, &command, &mut assets).unwrap();
         });
     }
 
