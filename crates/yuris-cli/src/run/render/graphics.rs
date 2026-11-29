@@ -130,7 +130,11 @@ impl Graphics {
                 used = &[b"ID", b"NO", b"IDNO"];
             }
             b"CGACT" => return self.act(site, cmd, assets),
-            b"FONT" => used = self.fonts.command(cmd)?,
+            b"FONT" => {
+                let used = self.fonts.command(cmd)?;
+                self.unused(site, cmd, &used);
+                return Ok(());
+            }
             b"WINDOW" => {
                 if int(cmd, b"NO").unwrap_or_default() != 0 {
                     self.stub(site, "WINDOW NO other than 0");

@@ -158,11 +158,8 @@ impl FontState {
             .ok_or_else(|| invalid("font BNO must be in 0..=7"))
     }
 
-    pub(super) fn command(
-        &mut self,
-        cmd: &VisualCommand<'_>,
-    ) -> io::Result<&'static [&'static [u8]]> {
-        let properties = self.properties();
+    pub(super) fn command(&mut self, cmd: &VisualCommand<'_>) -> io::Result<Vec<&'static [u8]>> {
+        let mut used = self.properties().to_vec();
         let bank = self.bank(cmd)?;
         let old = &self.banks[0];
         let mut next = self.banks[bank].clone();
@@ -196,31 +193,32 @@ impl FontState {
                 }
             }
         }
-        for &property in properties {
+        for &property in self.properties() {
             let Some(operand) = cmd.operand(property) else {
                 continue;
             };
             if matches!(property, b"NO" | b"NAME" | b"BNO") {
                 continue;
             }
-            let value = operand
-                .integer()
-                .ok_or_else(|| invalid("font property requires an integer"))?;
+            let Some(value) = operand.integer() else {
+                used.retain(|&name| name != property);
+                continue;
+            };
             let set = |previous, max| assign(previous, value, operand.assignment, max);
             match property {
                 b"SIZE" => {
-                    let size = set(old.size.0, 256)?;
+                    let size = set(old.size.0, 256);
                     next.size = (size, size);
                 }
-                b"SX" => next.size.0 = set(old.size.0, 256)?,
-                b"SY" => next.size.1 = set(old.size.1, 256)?,
-                b"COLOR" => next.color = set(old.color, 0xffffff)?,
-                b"COLOR2" => next.color2 = set(self.base_color2, 0xffffff)?,
-                b"GRADATION" => next.grade = set(i32::from(old.grade), 8)? as i8,
-                b"ROTATION" => next.rotation = set(i32::from(old.rotation), 8)? as i8,
+                b"SX" => next.size.0 = set(old.size.0, 256),
+                b"SY" => next.size.1 = set(old.size.1, 256),
+                b"COLOR" => next.color = set(old.color, 0xffffff),
+                b"COLOR2" => next.color2 = set(self.base_color2, 0xffffff),
+                b"GRADATION" => next.grade = set(i32::from(old.grade), 8) as i8,
+                b"ROTATION" => next.rotation = set(i32::from(old.rotation), 8) as i8,
                 b"ANTIALIASING" => next.aa = value as i8,
-                b"DRAWMODE" => next.draw_mode = set(i32::from(old.draw_mode), 1)? as i8,
-                b"BOLD" => next.bold = set(old.bold, 1)?,
+                b"DRAWMODE" => next.draw_mode = set(i32::from(old.draw_mode), 1) as i8,
+                b"BOLD" => next.bold = set(old.bold, 1),
                 _ => unreachable!(),
             }
         }
@@ -240,7 +238,7 @@ impl FontState {
             self.base_color2 = next.color2;
         }
         self.banks[bank] = next;
-        Ok(properties)
+        Ok(used)
     }
 
     fn face(&mut self, version: TextVersion, bank: usize) -> io::Result<(String, i8)> {
@@ -475,19 +473,18 @@ fn matching_pitch(catalog: &[FontEntry], face: &str, default: i8) -> i8 {
         .map_or(default, |entry| entry.pitch)
 }
 
-fn assign(previous: i32, value: i64, assignment: u8, maximum: i64) -> io::Result<i32> {
-    let previous = i64::from(previous);
+fn assign(previous: i32, value: i64, assignment: u8, maximum: i64) -> i32 {
+    let base = i64::from(previous);
     let value = match assignment {
-        0 => return Ok(value as i32),
-        1 => previous.saturating_add(value),
-        2 => previous.saturating_sub(value),
-        3 => previous.saturating_mul(value),
-        4 => previous
-            .checked_div(value)
-            .ok_or_else(|| invalid("font property division by zero"))?,
-        _ => return Err(invalid("unsupported font property assignment")),
+        0 => value,
+        // An addition is not limited from below, nor a subtraction from above.
+        1 => base.wrapping_add(value).min(maximum),
+        2 => base.wrapping_sub(value).max(0),
+        3 => base.wrapping_mul(value).clamp(0, maximum),
+        4 if value != 0 => base.wrapping_div(value).clamp(0, maximum),
+        _ => base,
     };
-    Ok(value.clamp(0, maximum) as i32)
+    value as i32
 }
 
 fn invalid(message: &'static str) -> io::Error {
@@ -605,6 +602,56 @@ mod tests {
                 assert!(matches!(name, VisualResult::Text(name) if name.is_empty()));
             }
         }
+    }
+
+    #[test]
+    fn font_compound_assignments_start_from_the_base_bank_and_keep_native_limits() {
+        for (assignment, value, size) in [
+            (1, 15, 35),
+            (1, 300, 256),
+            (1, -30, -10),
+            (2, 5, 15),
+            (2, 30, 0),
+            (2, -300, 320),
+            (3, 3, 60),
+            (3, 20, 256),
+            (3, -1, 0),
+            (4, 3, 6),
+            (4, -1, 0),
+            (4, 0, 20),
+            (5, 7, 20),
+            (0, 300, 300),
+        ] {
+            let mut fonts = FontState::new(BTreeMap::new());
+            fonts.script_version(481);
+            // Bank 3 has a size of its own; the operators read bank 0.
+            fonts.banks[3].size.0 = 99;
+            let mut change = command(b"FONT", &[(b"BNO", 3), (b"SX", value)]);
+            change.operands[1].assignment = assignment;
+            fonts.command(&change).unwrap();
+            assert_eq!(fonts.banks[3].size.0, size, "operator {assignment} {value}");
+            assert_eq!(fonts.banks[0].size.0, 20);
+        }
+
+        let mut fonts = FontState::new(BTreeMap::new());
+        fonts.script_version(481);
+        fonts.command(&command(b"FONT", &[(b"COLOR2", 0)])).unwrap();
+        let mut change = command(b"FONT", &[(b"COLOR2", -1)]);
+        change.operands[0].assignment = 1;
+        fonts.command(&change).unwrap();
+        assert_eq!(fonts.banks[0].color2, -1);
+    }
+
+    #[test]
+    fn font_skips_and_reports_text_in_a_numeric_property() {
+        let mut fonts = FontState::new(BTreeMap::new());
+        fonts.script_version(481);
+        let mut change = command(b"FONT", &[(b"SY", 31)]);
+        let text = VisualResult::Text(b"12".to_vec());
+        change.operands.push(VisualOperand::new(b"SX", text));
+        let used = fonts.command(&change).unwrap();
+        assert!(used.contains(&b"SY".as_slice()) && !used.contains(&b"SX".as_slice()));
+        assert_eq!(fonts.banks[0].size, (20, 31));
     }
 
     #[test]
