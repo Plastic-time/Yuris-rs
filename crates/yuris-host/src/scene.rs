@@ -783,7 +783,7 @@ fn draw_layer(
             layer,
             bitmap,
             mask,
-            (scene.byte_masks, dib_mask),
+            (scene.version, scene.byte_masks, dib_mask),
             out,
             origin,
             bounds,

@@ -161,7 +161,7 @@ pub(crate) fn draw_transition(
     layer: &Layer,
     source: &Bitmap,
     mask: &Bitmap,
-    (byte_masks, dib_mask): (bool, Option<&Bitmap>),
+    (version, byte_masks, dib_mask): (u32, bool, Option<&Bitmap>),
     out: &mut Pixels,
     origin: (i64, i64),
     clip: Rect,
@@ -201,6 +201,24 @@ pub(crate) fn draw_transition(
             }
             let weight = weights[usize::from(level[2])];
             if weight <= 1 {
+                continue;
+            }
+            if version != 0
+                && (transparent
+                    || layer.blend != Blend::Normal
+                    || layer.opacity != 256
+                    || layer.transition.precision == 256)
+            {
+                let alpha = if transparent {
+                    i32::from(src[3]) + i32::from(layer.blend != Blend::Normal)
+                } else {
+                    256
+                };
+                for (i, d) in dst.0[..3].iter_mut().enumerate() {
+                    let blended = layer.blend.channel(u32::from(src[i]), u32::from(*d)) as i32;
+                    let current = i32::from(*d);
+                    *d = (current + (((blended - current) * alpha * weight) >> 16)) as u8;
+                }
                 continue;
             }
             if dst[3] == 255 && layer.blend == Blend::Normal {
@@ -1003,7 +1021,16 @@ mod tests {
         // With TA=0 and T=1, the marked Normal row skips its weight of 1.
         layer.transition.progress = 1;
         layer.transition.precision = 0;
-        draw_transition(&layer, &source, &mask, (true, None), &mut out, (0, 0), area).unwrap();
+        draw_transition(
+            &layer,
+            &source,
+            &mask,
+            (247, true, None),
+            &mut out,
+            (0, 0),
+            area,
+        )
+        .unwrap();
         assert_eq!(out.get_pixel(0, 0).0, [1, 71, 73, 137]);
 
         // Multiply uses all 256 weight steps. Only Normal Alpha caps at 255.
@@ -1012,7 +1039,16 @@ mod tests {
         layer.transition.precision = 2;
         let source = Bitmap::solid(1, 1, [59, 43, 109, 255]).unwrap();
         let mut out = surface(1, 1, [143, 157, 211, 137]).unwrap();
-        draw_transition(&layer, &source, &mask, (true, None), &mut out, (0, 0), area).unwrap();
+        draw_transition(
+            &layer,
+            &source,
+            &mask,
+            (247, true, None),
+            &mut out,
+            (0, 0),
+            area,
+        )
+        .unwrap();
         assert_eq!(out.get_pixel(0, 0).0, [33, 26, 90, 137]);
     }
 
@@ -1341,7 +1377,7 @@ mod tests {
                 layer,
                 &source,
                 &tid,
-                (true, use_mid.then_some(&mid)),
+                (247, true, use_mid.then_some(&mid)),
                 &mut out,
                 (0, 0),
                 clip,
@@ -1366,7 +1402,16 @@ mod tests {
         layer.opacity = opacity;
         layer.transition.progress = progress;
         layer.transition.precision = precision;
-        draw_transition(layer, source, &mask, (true, None), &mut out, (0, 0), bitmap).unwrap();
+        draw_transition(
+            layer,
+            source,
+            &mask,
+            (247, true, None),
+            &mut out,
+            (0, 0),
+            bitmap,
+        )
+        .unwrap();
         out.get_pixel(0, 0).0
     }
 
@@ -1380,6 +1425,61 @@ mod tests {
         // Weights stay between 0 and 256.
         assert_eq!(table(255, 128)[255], 256);
         assert_eq!(table(1, 128)[0], 0);
+    }
+
+    #[test]
+    fn native_tid_scalar_uses_its_own_weights_and_preserves_target_alpha() {
+        let mut layer = Layer::default();
+        for (blend, marked, progress, precision, src, dst, mask, expected) in [
+            (
+                Blend::Add,
+                false,
+                64,
+                1,
+                [51, 149, 106, 127],
+                [2, 0, 128, 15],
+                [2, 254, 254, 127],
+                [14, 37, 154, 15],
+            ),
+            (
+                Blend::Multiply,
+                true,
+                1,
+                0,
+                [2, 67, 127, 255],
+                [255, 166, 254, 128],
+                [19, 102, 90, 130],
+                [253, 165, 253, 128],
+            ),
+            (
+                Blend::Normal,
+                true,
+                1,
+                0,
+                [50, 82, 255, 209],
+                [2, 255, 0, 2],
+                [45, 1, 159, 220],
+                [2, 253, 1, 2],
+            ),
+        ] {
+            layer.blend = blend;
+            layer.transition.progress = progress;
+            layer.transition.precision = precision;
+            let source = Bitmap::with_native_alpha(surface(1, 1, src).unwrap(), marked);
+            let mask = Bitmap::solid(1, 1, mask).unwrap();
+            let mut out = surface(1, 1, dst).unwrap();
+            draw_transition(
+                &layer,
+                &source,
+                &mask,
+                (555, false, None),
+                &mut out,
+                (0, 0),
+                Rect::new(0, 0, 1, 1),
+            )
+            .unwrap();
+            assert_eq!(out.get_pixel(0, 0).0, expected, "{blend:?}");
+        }
     }
 
     #[test]
