@@ -241,7 +241,7 @@ impl Drop for ClientBuffer {
 }
 
 /// Sent by the shell to open the system menu. The SDK does not name it.
-#[cfg(test)]
+#[cfg(any(test, feature = "testing"))]
 const WM_POPUPSYSTEMMENU: u32 = 0x313;
 
 #[derive(Default)]
@@ -277,7 +277,7 @@ struct Events {
     client_paints: Cell<u32>,
     #[cfg(test)]
     erase_requests: Cell<u32>,
-    #[cfg(test)]
+    #[cfg(any(test, feature = "testing"))]
     modal_defaults: Cell<Option<u32>>,
     #[cfg(any(test, feature = "testing"))]
     active_override: Cell<Option<bool>>,
@@ -1318,7 +1318,7 @@ unsafe extern "system" fn window_proc(
             }
             // A regression must report entry to the native modal loop instead
             // of letting DefWindowProc block the test thread.
-            #[cfg(test)]
+            #[cfg(any(test, feature = "testing"))]
             if let Some(count) = events.modal_defaults.get()
                 && (matches!(msg, WM_SYSKEYDOWN | WM_SYSKEYUP | WM_NCLBUTTONDOWN)
                     || matches!(msg, WM_NCRBUTTONDOWN..=WM_NCRBUTTONDBLCLK)
@@ -1333,6 +1333,7 @@ unsafe extern "system" fn window_proc(
                             SC_KEYMENU
                                 | SC_MOUSEMENU
                                 | SC_MONITORPOWER
+                                | SC_SCREENSAVE
                                 | SC_MOVE
                                 | SC_SIZE
                                 | SC_MINIMIZE
@@ -1506,6 +1507,14 @@ pub mod testing {
     pub(super) unsafe fn input_ready(dialog: HWND, edit: HWND) {
         if let Some(answer) = INPUT_ANSWER.with(|answer| answer.borrow_mut().take()) {
             unsafe {
+                let close = GetMenuState(GetSystemMenu(dialog, 0), SC_CLOSE, MF_BYCOMMAND);
+                assert_eq!(close & (MF_DISABLED | MF_GRAYED), MF_DISABLED | MF_GRAYED);
+                let focus = windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus();
+                assert_eq!(focus, edit);
+                // Only the button closes it.
+                SendMessageW(dialog, WM_COMMAND, 2, 0);
+                let state = GetWindowLongPtrW(dialog, GWLP_USERDATA) as *const InputDialog;
+                assert!((*state).text.is_none());
                 if let Some(text) = answer {
                     SendMessageW(edit, EM_SETSEL, 0, -1);
                     SendMessageW(edit, WM_CLEAR, 0, 0);
@@ -1600,6 +1609,62 @@ pub mod testing {
     pub fn send_mouse_move(window: &Window) {
         unsafe {
             SendMessageW(window.handle, WM_MOUSEMOVE, 0, 0);
+        }
+    }
+
+    pub fn press_left(window: &Window) {
+        unsafe {
+            SendMessageW(window.handle, WM_LBUTTONDOWN, 0, 0);
+        }
+    }
+
+    pub fn release_left(window: &Window) {
+        unsafe {
+            SendMessageW(window.handle, WM_LBUTTONUP, 0, 0);
+        }
+    }
+
+    /// What GetKeyboardState reports on this thread until the next call.
+    pub fn hold_keys(keys: &[u8]) {
+        let mut state = [0; 256];
+        for &key in keys {
+            state[usize::from(key)] = 0x80;
+        }
+        unsafe {
+            ok(windows_sys::Win32::UI::Input::KeyboardAndMouse::SetKeyboardState(state.as_ptr()))
+                .unwrap();
+        }
+    }
+
+    /// Counts the modal move loops instead of entering them.
+    pub fn count_modal_loops(window: &Window) {
+        window.events.modal_defaults.set(Some(0));
+    }
+
+    pub fn modal_loops(window: &Window) -> u32 {
+        window.events.modal_defaults.get().unwrap()
+    }
+
+    pub fn press_caption_before(window: &Window, millis: u32) {
+        let pressed = unsafe { timeGetTime() }.wrapping_sub(millis);
+        window.events.caption_started.set(Some(pressed));
+    }
+
+    /// The client size after the right edge has been dragged to `width`.
+    pub fn size_by_right_edge(window: &Window, width: i32) -> (i32, i32) {
+        unsafe {
+            let style = GetWindowLongW(window.handle, GWL_STYLE) as u32;
+            let extended = GetWindowLongW(window.handle, GWL_EXSTYLE) as u32;
+            let mut rect = RECT {
+                right: width,
+                bottom: 100,
+                ..RECT::default()
+            };
+            ok(AdjustWindowRectEx(&mut rect, style, 0, extended)).unwrap();
+            let height = rect.bottom - rect.top;
+            let at = (&raw mut rect) as LPARAM;
+            SendMessageW(window.handle, WM_SIZING, WMSZ_RIGHT as usize, at);
+            (width, rect.bottom - rect.top - height + 100)
         }
     }
 
@@ -1875,6 +1940,20 @@ mod tests {
                     Some(before + 1),
                     "{command}"
                 );
+            }
+        });
+    }
+
+    #[test]
+    fn the_screensaver_starts_unless_the_script_blocks_it() {
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let window = Window::open("YU-RIS screensaver", (320, 200)).unwrap();
+            window.events.modal_defaults.set(Some(0));
+            for (allow, calls) in [(false, 0), (true, 1), (false, 1)] {
+                window.allow_screensaver(allow);
+                unsafe { SendMessageW(window.handle, WM_SYSCOMMAND, SC_SCREENSAVE as usize, 0) };
+                assert_eq!(window.events.modal_defaults.get(), Some(calls), "{allow}");
             }
         });
     }
@@ -2182,6 +2261,7 @@ mod tests {
             };
             let modern = bytes(555);
             let legacy = bytes(290);
+            assert_eq!(bytes(247), modern);
             assert_eq!(modern.len(), 156);
             assert_eq!(legacy.len(), 156);
             let differences: Vec<_> = modern
@@ -2357,6 +2437,24 @@ mod tests {
                     SendMessageW(window.handle, WM_LBUTTONUP, 0, 0);
                 }
             }
+            // Windows sees neither message of a drag: nothing captures the
+            // mouse. A double click is an ordinary one.
+            window.set_logical_cursor((0, 0));
+            let capture = || unsafe {
+                windows_sys::Win32::UI::Input::KeyboardAndMouse::GetCapture() == window.handle
+            };
+            testing::press_left(&window);
+            assert!(!capture());
+            window.start_client_drag();
+            assert!(messages());
+            unsafe {
+                SendMessageW(window.handle, WM_LBUTTONDBLCLK, 0, packed(250, 150));
+            }
+            assert!(capture());
+            window.start_client_drag();
+            assert!(messages());
+            assert_eq!(window.events.modal_defaults.get(), Some(3));
+            testing::release_left(&window);
             let mask = DragMask::new((2, 2), (1, 0), &rgba).unwrap();
             assert!(!mask.contains((0, 0)));
             assert!(mask.contains((1, 0)));

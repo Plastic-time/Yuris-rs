@@ -1983,7 +1983,7 @@ mod tests {
                 .get_mut("group/", 0, true)
                 .unwrap()
                 .unwrap();
-            group.position = (1, 0);
+            group.position = (1, 1);
             let mask = play
                 .graphics
                 .scene
@@ -2011,18 +2011,24 @@ mod tests {
                 &mut Assets::new(&std::env::temp_dir()).unwrap(),
             )
             .unwrap();
-            assert!(yuris_desktop::testing::drag_hit(
-                &play.views[0].as_ref().unwrap().native,
-                (2, 0)
-            ));
-            assert!(!yuris_desktop::testing::drag_hit(
-                &play.views[0].as_ref().unwrap().native,
-                (1, 0)
-            ));
-            assert!(!yuris_desktop::testing::drag_hit(
-                &play.views[0].as_ref().unwrap().native,
-                (3, 0)
-            ));
+            let native = &play.views[0].as_ref().unwrap().native;
+            assert!(yuris_desktop::testing::drag_hit(native, (2, 1)));
+            for miss in [(1, 1), (3, 1), (2, 0), (2, 2)] {
+                assert!(!yuris_desktop::testing::drag_hit(native, miss), "{miss:?}");
+            }
+            // A press where the last round saw the mouse drags the window.
+            yuris_desktop::testing::count_modal_loops(native);
+            native.set_mouse_position((2, 1)).unwrap();
+            play.next_frame().unwrap().unwrap();
+            let native = &play.views[0].as_ref().unwrap().native;
+            yuris_desktop::testing::press_left(native);
+            assert_eq!(yuris_desktop::testing::modal_loops(native), 0);
+            for _ in 0..2 {
+                play.next_frame().unwrap().unwrap();
+            }
+            let native = &play.views[0].as_ref().unwrap().native;
+            assert_eq!(yuris_desktop::testing::modal_loops(native), 1);
+            yuris_desktop::testing::release_left(native);
             play.graphics
                 .scene
                 .get_mut("group/mask", 0, false)
@@ -2033,9 +2039,142 @@ mod tests {
             play.next_frame().unwrap().unwrap();
             assert!(!yuris_desktop::testing::drag_hit(
                 &play.views[0].as_ref().unwrap().native,
-                (2, 0)
+                (2, 1)
             ));
             assert!(play.graphics.stubs.is_empty());
+        });
+    }
+
+    #[test]
+    fn mouse_buttons_count_inside_the_client_or_while_captured() {
+        yuris_desktop::testing::on_hidden_desktop(move || {
+            let mut play = Play::new(Options::default(), (320, 200), b"Buttons", true).unwrap();
+            yuris_desktop::testing::set_active(&play.views[0].as_ref().unwrap().native, true);
+            let round = |play: &mut Play, at, press| {
+                let native = &play.views[0].as_ref().unwrap().native;
+                native.set_mouse_position(at).unwrap();
+                if press {
+                    yuris_desktop::testing::press_left(native);
+                }
+                let frame = play.next_frame().unwrap().unwrap();
+                (frame.keys[1], frame.mouse_pressed)
+            };
+            let (inside, outside) = ((10, 10), (-10, 10));
+            yuris_desktop::testing::hold_keys(&[1]);
+            assert_eq!(round(&mut play, inside, false), (true, None));
+            assert_eq!(round(&mut play, outside, false), (false, None));
+            yuris_desktop::testing::hold_keys(&[]);
+            assert_eq!(round(&mut play, inside, false), (false, None));
+            // A captured button stays down outside, but only a press inside
+            // the canvas is a new one.
+            assert_eq!(round(&mut play, inside, true), (true, Some(1)));
+            assert_eq!(round(&mut play, outside, false), (true, None));
+            assert_eq!(round(&mut play, outside, true), (true, None));
+        });
+    }
+
+    #[test]
+    fn a_hidden_window_has_no_cursor_and_mode_1_shows_it_again_outside() {
+        yuris_desktop::testing::on_hidden_desktop(move || {
+            let mut play = play_on_hidden_desktop(555, "YU-RIS cursor rounds");
+            let round = |play: &mut Play, at| {
+                let native = &play.views[0].as_ref().unwrap().native;
+                native.set_mouse_position(at).unwrap();
+                play.next_frame().unwrap().unwrap().cursors[0].2
+            };
+            assert!(round(&mut play, (10, 10)));
+            play.pointer.hidden = true;
+            play.pointer.mode = 1;
+            play.pointer.timeout_ms = u32::MAX;
+            assert!(round(&mut play, (10, 10)));
+            assert!(play.pointer.hidden);
+            assert!(!round(&mut play, (-10, 10)));
+            assert!(!play.pointer.hidden);
+            run(&mut play, b"WINDOW", &[("E", 0)]).unwrap();
+            assert!(!round(&mut play, (10, 10)));
+        });
+    }
+
+    #[test]
+    fn window_operands_reach_the_native_window() {
+        yuris_desktop::testing::on_hidden_desktop(move || {
+            let mut play = play_on_hidden_desktop(555, "YU-RIS operands");
+            for (mode, stored) in [(0, 0), (256, 0), (1, 1), (255, -1)] {
+                run(&mut play, b"WINDOW", &[("MINMODE", mode)]).unwrap();
+                assert_eq!(play.views[0].as_ref().unwrap().min_mode, stored, "{mode}");
+            }
+            run(&mut play, b"WINDOW", &[("SX", 300), ("SY", 100)]).unwrap();
+            let native = &play.views[0].as_ref().unwrap().native;
+            let sized = yuris_desktop::testing::size_by_right_edge(native, 600);
+            assert_eq!(sized, (600, 200));
+            let caption = |play: &mut Play, text: &[u8]| {
+                let command = VisualCommand {
+                    name: b"WINDOW",
+                    operands: vec![VisualOperand::new(
+                        b"CAPTION",
+                        VisualResult::Text(text.to_vec()),
+                    )],
+                };
+                play.window(
+                    Site {
+                        script: 0,
+                        offset: 0,
+                        line: 0,
+                        opcode: 0,
+                    },
+                    &command,
+                )
+                .unwrap();
+                play.views[0].as_ref().unwrap().native.visible()
+            };
+            // CAPTION shows a window again unless E hid it.
+            run(&mut play, b"WINDOW", &[("E", 0)]).unwrap();
+            assert!(!caption(&mut play, b"hidden"));
+            run(&mut play, b"WINDOW", &[("E", 1)]).unwrap();
+            play.views[0].as_ref().unwrap().native.show(false);
+            assert!(caption(&mut play, b"shown"));
+            let native = &play.views[0].as_ref().unwrap().native;
+            play.run_in_background = false;
+            yuris_desktop::testing::press_caption_before(native, 5000);
+            assert!((5000..8000).contains(&play.take_caption_pause_ms()));
+            assert_eq!(play.take_caption_pause_ms(), 0);
+        });
+    }
+
+    #[test]
+    fn onmouse_outside_the_window_needs_both_coordinates() {
+        yuris_desktop::testing::on_hidden_desktop(move || {
+            let mut play = Play::new(Options::default(), (320, 200), b"Hit", false).unwrap();
+            let layer = play.graphics.scene.get_mut("hit", 0, true);
+            let layer = layer.unwrap().unwrap();
+            layer.bitmap = Some(yuris_host::Bitmap::solid(2, 2, [1, 2, 3, 255]).unwrap());
+            let hit = |play: &Play, operands: &[&'static str]| {
+                let mut all = vec![VisualOperand::new(
+                    b"ID",
+                    VisualResult::Text(b"hit".to_vec()),
+                )];
+                for name in operands {
+                    all.push(VisualOperand::new(
+                        name.as_bytes(),
+                        VisualResult::Integer(0),
+                    ));
+                }
+                let command = VisualCommand {
+                    name: b"CGINFO",
+                    operands: all,
+                };
+                match play.hit(&command).unwrap() {
+                    VisualResult::Integer(value) => value,
+                    _ => unreachable!(),
+                }
+            };
+            play.cursors[0] = (1, 1, false);
+            for operands in [[].as_slice(), &["SET"], &["SET2"]] {
+                assert_eq!(hit(&play, operands), -1, "{operands:?}");
+            }
+            assert_eq!(hit(&play, &["SET", "SET2"]), 0x10203);
+            play.cursors[0].2 = true;
+            assert_eq!(hit(&play, &[]), 0x10203);
         });
     }
 }

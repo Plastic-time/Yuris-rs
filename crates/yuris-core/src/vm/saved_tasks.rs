@@ -395,6 +395,31 @@ mod tests {
     }
 
     #[test]
+    fn a_saved_path_ends_at_its_first_nul() {
+        let commands = commands();
+        let scripts = HashMap::from([(37, end_script(481, 3, &commands))]);
+        let labels = Labels {
+            buckets: [0; 256],
+            labels: Vec::new(),
+        };
+        let variables = Variables {
+            variables: Vec::new(),
+        };
+        let index = ScriptIndex {
+            scripts: vec![entry(37, b"inner.ks\0index")],
+        };
+        let program = Program {
+            scripts: &scripts,
+            commands: &commands,
+            labels: &labels,
+            variables: &variables,
+            script_index: Some(&index),
+        };
+        let wire = b"\x01\x02\x03\x04\x05\x06\x07\x08aaaaaabcdefghiaaaaaaabaaaaaaaninner.KS\0game";
+        program.restore_task(481, wire).unwrap();
+    }
+
+    #[test]
     fn a_position_after_the_last_instruction_can_be_restored() {
         for version in [247, 290, 500, 481, 555] {
             let commands = commands();
@@ -427,6 +452,11 @@ mod tests {
                     .unwrap();
                 let restored = program.restore_task(version, saved.get()).unwrap();
                 assert_eq!((restored.pc.script, restored.pc.index), (37, last));
+                let position = Position::parse(version, saved.get()).unwrap();
+                let header = &scripts[&37].header;
+                if last == 3 && header.is_inline() {
+                    assert_eq!(position.instruction, header.instruction_bytes);
+                }
             }
             let pc = Pc {
                 script: 37,

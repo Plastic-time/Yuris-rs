@@ -184,6 +184,23 @@ mod tests {
     }
 
     #[test]
+    fn the_client_area_includes_the_bars_on_all_four_sides() {
+        let viewport = Viewport {
+            x: 100,
+            y: 50,
+            width: 800,
+            height: 600,
+        };
+        let inside = |x, y| viewport.contains_client((x, y), (800, 600));
+        for (x, expected) in [(-101, false), (-100, true), (899, true), (900, false)] {
+            assert_eq!(inside(x, 10), expected, "x {x}");
+        }
+        for (y, expected) in [(-51, false), (-50, true), (649, true), (650, false)] {
+            assert_eq!(inside(10, y), expected, "y {y}");
+        }
+    }
+
+    #[test]
     fn viewport_fit_divides_before_centering_without_resize_rounding() {
         assert_eq!(
             Viewport::fit((800, 600), (1001, 704)),
@@ -298,6 +315,19 @@ mod tests {
                 clock.due - now,
                 Duration::from_millis(if elapsed < 275 { elapsed - 25 } else { 0 })
             );
+            // The next frame is on time and drawn.
+            clock.next(clock.due);
+            assert!(!clock.skips_frame(), "{skip} {elapsed}");
         }
+    }
+
+    #[test]
+    fn rebasing_starts_the_next_period_from_the_given_time() {
+        let start = Instant::now();
+        let mut clock = FrameClock::new(start);
+        clock.set_rate(40).unwrap();
+        let resumed = start + Duration::from_secs(5);
+        clock.rebase(resumed);
+        assert_eq!(clock.next(resumed), resumed + Duration::from_millis(25));
     }
 }

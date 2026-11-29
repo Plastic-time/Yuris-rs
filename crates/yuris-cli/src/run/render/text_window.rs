@@ -667,6 +667,121 @@ mod tests {
         assert!(window.word(b"B", &fonts).is_err());
     }
 
+    #[test]
+    fn the_text_and_the_flags_have_separate_limits() {
+        let (mut window, fonts, _) = setup(481);
+        let double = [0x82, 0xa0].repeat(LIMIT / 2);
+        window.word(&double, &fonts).unwrap();
+        assert!(window.word(b"B", &fonts).is_err());
+        // A control takes a flag but no text.
+        let (mut window, fonts, _) = setup(481);
+        window.push(b'R', fonts.builtin_style()).unwrap();
+        assert!(window.word(&vec![b'A'; LIMIT], &fonts).is_err());
+        window.word(&vec![b'A'; LIMIT - 1], &fonts).unwrap();
+    }
+
+    #[test]
+    fn only_an_automatic_return_keeps_the_font_size() {
+        let (mut window, fonts, _) = setup(481);
+        window.state = Some(NativeTextState::new(1, 1, 1, 1));
+        window.finish(&fonts).unwrap();
+        let size = fonts.builtin_style().size;
+        let saved: Vec<_> = window
+            .entries
+            .iter()
+            .map(|entry| (entry.flag, entry.style.size))
+            .collect();
+        let empty = (0, 0);
+        assert_ne!(size, empty);
+        assert_eq!(
+            saved,
+            [(b'C', empty), (b'R', size), (b'P', empty), (b'E', empty)]
+        );
+    }
+
+    #[test]
+    fn leaving_the_builtin_mode_ends_the_wait_even_without_a_clear() {
+        for version in [247, 481] {
+            let (mut window, mut fonts, mut scene) = setup(version);
+            text(&mut window, &fonts, &scene, &[(b"CLICK", 1)]);
+            window.state = Some(NativeTextState::new(0, 0, 0, 0));
+            assert!(window.pending);
+            let step = window.step(&mut scene, &mut fonts, 0, false, false);
+            assert_eq!(step.unwrap(), 0);
+            assert!(!window.pending);
+            // Nothing armed the clear, so the stream itself stays.
+            assert_eq!(window.entries.len(), 1);
+        }
+    }
+
+    #[test]
+    fn skip_passes_a_click_wait_and_goes_on_in_the_same_frame() {
+        let (mut window, mut fonts, mut scene) = setup(481);
+        text(&mut window, &fonts, &scene, &[(b"CLICK", 1)]);
+        let step = window.step(&mut scene, &mut fonts, 0, false, false);
+        assert_eq!(step.unwrap(), 2);
+        text(&mut window, &fonts, &scene, &[(b"RETURN", 1)]);
+        window.finish(&fonts).unwrap();
+        let step = window.step(&mut scene, &mut fonts, 1, false, true);
+        assert_eq!(step.unwrap(), 0);
+        assert_eq!(window.pen, (0, 20));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fast_output_ends_at_a_click_wait_and_at_the_end_of_the_stream() {
+        for click in [false, true] {
+            let (mut window, mut fonts, mut scene) = setup(481);
+            fonts
+                .command(&command(b"FONT", &[(b"SX", 17), (b"ANTIALIASING", 0)]))
+                .unwrap();
+            text(&mut window, &fonts, &scene, &[(b"WAIT", 26)]);
+            window.word(b"MM", &fonts).unwrap();
+            let mut frame = |window: &mut TextWindow, clock, click| {
+                let step = window.step(&mut scene, &mut fonts, clock, click, false);
+                (step.unwrap(), window.pen.0)
+            };
+            let fonts = FontState::new(BTreeMap::new());
+            if click {
+                window.push(b'C', fonts.builtin_style()).unwrap();
+            } else {
+                window.finish(&fonts).unwrap();
+            }
+            window.pending = true;
+            // The first frame draws one glyph and takes the click.
+            assert_eq!(frame(&mut window, 0, true), (1, 8));
+            assert_eq!(frame(&mut window, 1, false).1, 16);
+            window.word(b"MM", &fonts).unwrap();
+            window.pending = true;
+            if click {
+                assert_eq!(frame(&mut window, 2, true), (1, 16));
+            }
+            // Slow again: the delay holds the second glyph back.
+            let first = frame(&mut window, 3, false).1;
+            assert_eq!(frame(&mut window, 4, false), (1, first), "{click}");
+            assert!(first < 32, "{click}");
+        }
+    }
+
+    #[test]
+    fn only_247_measures_the_line_with_the_glyph_height() {
+        for (version, pen) in [
+            (247, (0, 33)),
+            (481, (51, 7)),
+            (500, (51, 7)),
+            (290, (51, 7)),
+        ] {
+            let (mut window, fonts, _) = setup(version);
+            let mut glyph = entry(&fonts, 8, b'2');
+            glyph.style.size = (8, 26);
+            window.entries = vec![glyph, entry(&fonts, 8, b'E')];
+            window.text = b"\x82\xa0".to_vec();
+            window.pen = (51, 7);
+            assert_eq!(window.placement((83, 79), glyph), Placement::Draw);
+            assert_eq!(window.pen, pen, "{version}");
+        }
+    }
+
     fn entry(fonts: &FontState, size: i16, flag: u8) -> Entry {
         let mut style = fonts.builtin_style();
         style.size = (size, size);

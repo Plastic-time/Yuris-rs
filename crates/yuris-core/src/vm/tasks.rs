@@ -277,6 +277,52 @@ mod tests {
             assert_eq!(scheduler.next(next).unwrap().task.name.get(), expected);
         }
     }
+
+    #[test]
+    fn the_text_visit_comes_before_every_later_runnable_task() {
+        let visit = |tasks: &[(bool, bool, bool, i64)], clock| {
+            let mut scheduler = Scheduler::default();
+            for (index, &(enabled, active, waiting, millis)) in tasks.iter().enumerate() {
+                let name = [b"a".as_slice(), b"b", b"c"][index];
+                let mut context = text_wait_context(name, index as i64, waiting);
+                context.task.enabled = enabled;
+                context.task.active = active;
+                context.wake.millis = millis;
+                scheduler.start(context).unwrap();
+            }
+            scheduler.text_visit(clock, 16)
+        };
+        let waits = (true, true, true, 50);
+        assert_eq!(visit(&[], 0), None);
+        assert_eq!(visit(&[waits], 49), Some(50));
+        assert_eq!(visit(&[waits], 50), Some(66));
+        assert_eq!(visit(&[waits, (true, true, true, 40)], 30), Some(40));
+        for (millis, expected) in [(49, None), (50, Some(50)), (51, Some(50))] {
+            assert_eq!(visit(&[waits, (true, true, false, millis)], 0), expected);
+        }
+        for (enabled, active) in [(false, true), (true, false)] {
+            assert_eq!(visit(&[(enabled, active, true, 50)], 0), None);
+            let paused = (enabled, active, false, 10);
+            assert_eq!(visit(&[waits, paused], 0), Some(50));
+        }
+    }
+
+    #[test]
+    fn priority_operators_work_in_32_bits() {
+        let mut task = Task::new(Bytes::Borrowed(b""));
+        for (old, operator, value, expected) in [
+            (-5, 4, 1, 1),
+            (-5, 4, 0, -5),
+            (7, 4, 2, 3),
+            (i64::from(i32::MAX), 1, 1, i64::from(i32::MIN)),
+            (0, 0, 0x1_0000_0002, 2),
+        ] {
+            task.priority = old;
+            task.assign_priority(operator, value);
+            assert_eq!(task.priority, expected, "{old} {operator} {value}");
+        }
+    }
+
     fn text_wait_context(name: &'static [u8], priority: i64, waiting: bool) -> Context<'static> {
         Context::fresh(
             Task {
