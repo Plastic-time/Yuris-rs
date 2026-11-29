@@ -483,8 +483,13 @@ the first loop-boundary latch can therefore differ from this virtual
 policy when END or RESTART changes during prefetch. No original-runtime
 packet-read sequence has been measured.
 
+**Observed.** When `../` removes everything and nothing follows, the first
+byte of the path stays in the buffer, so the name is that one byte.
+
 **Inferred: undefined native reads.** Modern missing or empty sound IDs
 return a VM fault instead of reproducing null or preceding-byte reads.
+A one-byte component before `../` makes the original step in front of its
+name buffer; the VM stops at the buffer's start.
 A one-byte component before `../` makes the original step in front of its
 name buffer; the VM stops at the buffer's start.
 FILE builds the buffer, and the VM assumes that DirectSound zeroes it: DATA

@@ -1938,6 +1938,25 @@ fn sound_names_preserve_native_colons_dots_spaces_separators_and_cp932_bytes() {
 }
 
 #[test]
+fn sound_names_keep_the_byte_that_parent_components_stop_at() {
+    for version in [247, 290, 481, 500, 555] {
+        let name = |source: &[u8]| super::names::normalize(version, source, None).unwrap();
+        let current: &[u8] = if version == 247 { b"" } else { b"S" };
+        // The path is cut to nothing, but its first byte stays in the buffer.
+        for source in [b"../".as_slice(), b"../../", b"/../"] {
+            assert_eq!(name(source), current, "{version}/{source:?}");
+        }
+        assert_eq!(name(b":voice/../"), b"v");
+        assert_eq!(name(b":voice/x/../../"), b"v");
+        // Anything that follows overwrites it.
+        assert_eq!(name(b":voice/../x"), b"x");
+        assert_eq!(name(b":voice/../x/"), b"x/");
+        // One component is left.
+        assert_eq!(name(b":voice/x/../"), b"voice/");
+    }
+}
+
+#[test]
 fn reserved_root_uses_each_versions_private_silent_wave_without_host_asset_access() {
     for version in [247, 290, 481, 500, 555] {
         let mut fixture = Fixture::new(version);

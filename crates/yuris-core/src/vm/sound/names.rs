@@ -78,6 +78,8 @@ pub(super) fn normalize(version: u32, input: &[u8], number: Option<i64>) -> Resu
         output
             .try_reserve_exact(joined.len())
             .map_err(Fault::Allocation)?;
+        // The native loop ends on the first byte without clearing it.
+        let mut first = None;
         let mut position = 0;
         while position < joined.len() {
             while joined.get(position) == Some(&b'/') {
@@ -103,6 +105,7 @@ pub(super) fn normalize(version: u32, input: &[u8], number: Option<i64>) -> Resu
             }
             let part = &joined[start..position];
             if part == b"../" {
+                first = output.first().copied().or(first);
                 let mut separators = 2;
                 while !output.is_empty() {
                     let byte = output.pop();
@@ -120,6 +123,9 @@ pub(super) fn normalize(version: u32, input: &[u8], number: Option<i64>) -> Resu
             } else if version == 247 || part != b"./" {
                 output.extend_from_slice(part);
             }
+        }
+        if output.is_empty() {
+            output.extend(first);
         }
         Ok(output)
     } else {
