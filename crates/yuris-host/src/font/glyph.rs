@@ -369,11 +369,15 @@ mod tests {
     use crate::surface;
 
     fn mono(ink: &[(usize, usize, u8)]) -> MonoGlyph {
-        let mut bytes = vec![255; 32 * 4];
+        mono_side(32, ink)
+    }
+
+    fn mono_side(side: usize, ink: &[(usize, usize, u8)]) -> MonoGlyph {
+        let mut bytes = vec![255; side * side / 8];
         for &(x, y, value) in ink {
-            bytes[y * 4 + x] = value;
+            bytes[y * side / 8 + x] = value;
         }
-        MonoGlyph::from_bits(32, bytes)
+        MonoGlyph::from_bits(side, bytes)
     }
 
     #[test]
@@ -548,6 +552,89 @@ mod tests {
         .stamp(&mut pixels, &mask, (2, 1));
         assert_eq!(pixels.get_pixel(6, 1).0, [90, 42, 197, 255]);
         assert_eq!(pixels.get_pixel(2, 1)[3], 0);
+    }
+
+    #[test]
+    fn each_version_maps_rows_to_the_raster_with_its_own_ratio_and_limit() {
+        use TextVersion::*;
+        // Version, antialias, compose, size, raster side, ink row, drawn row.
+        for (version, antialias, compose, (width, height), side, ink, drawn) in [
+            (V247, true, true, (14, 15), 96, 57, Some(14)),
+            (V290, true, false, (14, 15), 96, 57, Some(14)),
+            (V290, true, true, (14, 15), 96, 52, Some(14)),
+            (V481, true, true, (14, 15), 96, 52, Some(14)),
+            (V500, true, true, (14, 15), 96, 52, Some(14)),
+            (V481, true, false, (14, 15), 96, 57, None),
+            (V481, false, true, (8, 8), 96, 3, Some(3)),
+            (V481, false, true, (14, 21), 96, 3, Some(5)),
+            // 290 stops at four times the width when it composes.
+            (V290, true, true, (199, 3), 832, 800, None),
+            (V290, true, true, (199, 3), 832, 400, Some(1)),
+            (V481, true, true, (199, 3), 832, 800, Some(2)),
+            // 500 stops at the height, or at four times the height.
+            (V500, true, true, (16, 8), 128, 24, Some(3)),
+            (V500, true, true, (16, 8), 128, 32, None),
+            (V481, true, true, (16, 8), 128, 32, Some(4)),
+            (V500, false, true, (16, 8), 128, 6, Some(3)),
+            (V500, false, true, (16, 8), 128, 8, None),
+            (V481, false, true, (16, 8), 128, 8, Some(4)),
+        ] {
+            let style = TextStyle {
+                width,
+                height,
+                antialias,
+                compose,
+                ..TextStyle::default()
+            };
+            let mask = mono_side(side, &[(0, ink, 0)]);
+            let mut pixels = surface(220, 30, [0; 4]).unwrap();
+            GlyphPaint {
+                style: &style,
+                version,
+                set: 0,
+                pitch: 0,
+            }
+            .stamp(&mut pixels, &mask, (1, 1));
+            let rows: Vec<_> = (0..29)
+                .filter(|&y| pixels.get_pixel(1, 1 + y)[3] != 0)
+                .collect();
+            let expected: Vec<_> = drawn.into_iter().collect();
+            assert_eq!(rows, expected, "{version:?} {width}x{height} row {ink}");
+        }
+    }
+
+    #[test]
+    fn outline_stamps_overwrite_each_other_in_the_native_order() {
+        let style = TextStyle {
+            width: 3,
+            height: 3,
+            color: [9, 8, 7],
+            ..TextStyle::default()
+        };
+        let mask = mono(&[(0, 0, 0x7f)]);
+        // Without composition a stamp also writes black around its ink, so
+        // the listed ink is what the later stamps leave.
+        for (version, set, ink) in [
+            (TextVersion::V555Cross, 1, &[(4, 5), (5, 4)][..]),
+            (TextVersion::V555Nine, 1, &[(4, 4), (4, 5), (4, 6)]),
+            (TextVersion::V555Cross, 11, &[(5, 6), (6, 5), (6, 6)]),
+        ] {
+            let mut pixels = surface(12, 12, [0; 4]).unwrap();
+            GlyphPaint {
+                style: &style,
+                version,
+                set,
+                pitch: 0,
+            }
+            .stamp(&mut pixels, &mask, (5, 5));
+            let mut left: Vec<_> = pixels
+                .enumerate_pixels()
+                .filter(|pixel| pixel.2.0 == [9, 8, 7, 255])
+                .map(|(x, y, _)| (x, y))
+                .collect();
+            left.sort_unstable();
+            assert_eq!(left, ink, "{version:?} {set}");
+        }
     }
 
     #[test]

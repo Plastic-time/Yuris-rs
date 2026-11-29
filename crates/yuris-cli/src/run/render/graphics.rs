@@ -938,6 +938,31 @@ mod tests {
     }
 
     #[test]
+    fn only_size2_one_takes_the_fixed_path() {
+        for (mode, size) in [(1, (3, 1)), (2, (4, 2)), (-1, (4, 2))] {
+            let mut bench = Bench::new(481);
+            bench.layer("crop").bitmap = Some(Bitmap::solid(5, 3, [9; 4]).unwrap());
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "crop")],
+                    &[
+                        ("SIZE2", mode),
+                        ("FSX", 301),
+                        ("FSY", 100),
+                        ("SX", 4),
+                        ("SY", 2),
+                    ],
+                )
+                .unwrap();
+            let bitmap = bench.layer("crop").bitmap.as_ref().unwrap();
+            assert_eq!(bitmap.size(), size, "{mode}");
+            let stubs = bench.stubs();
+            assert_eq!(stubs.contains(&"CGACT FSX"), mode != 1, "{mode} {stubs:?}");
+        }
+    }
+
+    #[test]
     fn fixed_size2_uses_inclusive_default_source_end() {
         let mut bench = Bench::new(555);
         let source = yuris_host::Pixels::from_fn(5, 3, |x, y| {

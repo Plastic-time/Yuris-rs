@@ -139,6 +139,9 @@ mod tests {
         );
         assert_eq!(samples([25, 325, 100], 7, false), [(0, 0, 192)]);
         assert_eq!(samples([225, 725, 550], 4, false), [(0, 2, 64), (1, 3, 92)]);
+        // Only the horizontal weight is sharpened, up to 255.
+        assert_eq!(samples([99, 499, 100], 7, true), [(0, 3, 255)]);
+        assert_eq!(samples([99, 499, 100], 7, false), [(0, 3, 244)]);
         // The first drawn sample follows the last negative one, so a run that
         // ends below zero draws nothing.
         assert_eq!(samples([600, -200, 800], 7, true), []);

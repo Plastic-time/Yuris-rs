@@ -628,6 +628,60 @@ mod tests {
         }
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn only_247_keeps_the_pen_at_a_character_outside_the_bitmap() {
+        let mut fonts = Fonts::in_directories(Vec::new());
+        let style = gothic();
+        for (version, moves) in [
+            (TextVersion::V247, false),
+            (TextVersion::V290, true),
+            (TextVersion::V481, true),
+            (TextVersion::V500, true),
+        ] {
+            let mut draw = |text: &[u8], x| {
+                let mut bitmap = crate::Bitmap::solid(64, 24, [0; 4]).unwrap();
+                let paint = GlyphPaint {
+                    style: &style,
+                    version,
+                    set: 0,
+                    pitch: 0,
+                };
+                fonts.draw_glyphs(&mut bitmap, text, (x, 2), paint).unwrap();
+                bitmap.pixels_mut().unwrap().clone()
+            };
+            let second = draw(b"B", 7);
+            assert!(second.pixels().any(|pixel| pixel[3] != 0));
+            let blank = draw(b"", 7);
+            let expected = if moves { second } else { blank };
+            assert!(draw(b"AB", -1) == expected, "{version:?}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn drawing_text_marks_an_opaque_bitmap_as_having_alpha() {
+        let mut fonts = Fonts::in_directories(Vec::new());
+        let style = gothic();
+        let mut bitmap = crate::Bitmap::solid(32, 24, [1, 2, 3, 255]).unwrap();
+        assert!(!bitmap.has_alpha());
+        let paint = || GlyphPaint {
+            style: &style,
+            version: TextVersion::V481,
+            set: 0,
+            pitch: 0,
+        };
+        fonts
+            .draw_glyphs(&mut bitmap, b"", (2, 2), paint())
+            .unwrap();
+        assert!(!bitmap.has_alpha());
+        fonts
+            .draw_glyphs(&mut bitmap, b"A", (2, 2), paint())
+            .unwrap();
+        let opaque = bitmap.pixels_mut().unwrap().pixels().all(|p| p[3] == 255);
+        assert!(opaque && bitmap.has_alpha());
+    }
+
     #[test]
     fn glyph_catalog_keeps_ansi_names_and_the_native_pitch_classification() {
         let japanese = b"\x93\xfa\x96\x7b\x8c\xea\0";
