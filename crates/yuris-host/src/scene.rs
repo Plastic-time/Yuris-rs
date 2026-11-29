@@ -4,7 +4,7 @@ use std::io;
 use std::sync::Arc;
 
 use crate::bitmap::extent;
-use crate::composite::{blit_four_leaf_mid, blit_native_solid, blit_pixels, paint_row};
+use crate::composite::{blit_four_leaf, blit_native_solid, blit_pixels, paint_row};
 use crate::texture::TextureInput;
 use crate::transition::{Transition, draw_texture, draw_transition};
 use crate::{
@@ -697,6 +697,7 @@ impl Scene {
             canvas,
             only_textures,
             rendering_mask: Cell::default(),
+            legacy_products: Cell::default(),
         }
         .draw(
             group,
@@ -734,7 +735,12 @@ fn draw_layer(
     out: &mut Pixels,
     origin: (i64, i64),
     bounds: Rect,
-    (readback, native_rows, group_mask): (bool, bool, Option<&Bitmap>),
+    (readback, native_rows, group_mask, legacy_products): (
+        bool,
+        bool,
+        Option<&Bitmap>,
+        &Cell<[i32; 2]>,
+    ),
 ) -> io::Result<()> {
     let transition = &layer.transition;
     let dib_mask = (scene.version == 247 && layer.dib_mask.enabled)
@@ -822,8 +828,8 @@ fn draw_layer(
             source_alpha: (!scene.byte_masks || layer.dib_mask.enabled) && bitmap.has_alpha(),
             target_alpha: false,
         };
-        if let Some(mask) = dib_mask {
-            if !blit_four_leaf_mid(out, bitmap, mask, origin, bounds, row) {
+        if scene.version == 247 {
+            if !blit_four_leaf(out, bitmap, dib_mask, origin, bounds, row, legacy_products) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "CG MID sizes differ",
@@ -851,6 +857,7 @@ struct GroupDraw<'a> {
     canvas: (i64, i64),
     only_textures: bool,
     rendering_mask: Cell<bool>,
+    legacy_products: Cell<[i32; 2]>,
 }
 
 impl GroupDraw<'_> {
@@ -927,7 +934,12 @@ impl GroupDraw<'_> {
                     continue;
                 }
                 let group_mask = self.group_mask(member, scratch_bytes)?;
-                let draw_state = (self.only_textures, native_rows, group_mask.as_ref());
+                let draw_state = (
+                    self.only_textures,
+                    native_rows,
+                    group_mask.as_ref(),
+                    &self.legacy_products,
+                );
                 let scratch_bytes = scratch_bytes
                     - group_mask.as_ref().map_or(0, |mask| {
                         let (w, h) = mask.size();
@@ -1040,6 +1052,50 @@ impl GroupDraw<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn four_leaf_carries_mmx_products_between_layers_past_scalar_modes() {
+        let mut seed = 2_026_112_906_u32;
+        let mut hash = 0xcbf29ce484222325_u64;
+        for case in 0..3072 {
+            let width = [1, 2, 3, 4, 5, 6, 7, 8, 9, 33, 100][case % 11];
+            let opacity = [1, 127, 128, 129, 255, 256][case % 6];
+            let mut scene = Scene {
+                version: 247,
+                byte_masks: true,
+                ..Scene::default()
+            };
+            for (n, (mode, opacity)) in [(0, opacity), (1 + case % 18, 173), (0, 256)]
+                .into_iter()
+                .enumerate()
+            {
+                let image = Pixels::from_fn(width, 1, |_, _| {
+                    Pixel(std::array::from_fn(|_| {
+                        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                        (seed >> 24) as u8
+                    }))
+                });
+                let layer = scene
+                    .get_mut(&format!("layer{n}"), 0, true)
+                    .unwrap()
+                    .unwrap();
+                layer.bitmap = Some(Bitmap::with_native_alpha(image, true));
+                layer.visible = true;
+                layer.opacity = opacity;
+                layer.blend = Blend::from_mode(mode as i64).unwrap();
+                layer.dib_mask.enabled = true;
+                layer.z = n as i64;
+            }
+            for byte in scene
+                .frame("", (width.into(), 1), [19, 41, 73, 255])
+                .unwrap()
+                .as_raw()
+            {
+                hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
+            }
+        }
+        assert_eq!(hash, 0x70627f28f544d0e9);
+    }
 
     #[test]
     fn a_solid_put_into_a_kept_buffer_takes_the_target_flag() {

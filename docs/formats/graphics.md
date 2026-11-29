@@ -384,12 +384,22 @@ At full opacity the unmarked BGRA Multiply row writes
 `0x4029b4` in 481 and the three 555 builds. Four-leaf uses the BGR
 lookup at `0x407944` and divides the product by 255.
 
-**Open.** The first packed Normal pixel reads low bits left by an earlier
-instruction in MM3. Erewhon and the three 555 builds use the read at
-`0x402476`. Four-leaf's corresponding worker starts at `0x4018f4`.
-The host initializes those bits to zero at the start of a draw and
-follows their recurrence within the draw. Cross-call register contents
-depend on which native worker thread ran each row.
+**Observed (247).** The first packed Normal group reads MM3 at `0x40195d`.
+The layer loop at `0x404ca8` advances directly to `0x4044a3`, retaining
+that register across layers. A marked partial Normal row leaves its packed
+alpha weights plus one in MM3 (`0x40164e–0x401651`); full Normal leaves
+source products (`0x40195d–0x401966`). Other checked MODE and TID rows
+preserve it. The host carries those low bytes through the scene's layer
+loop, including intervening scalar modes. The initial frame value remains
+zero; earlier frame or operating-system register contents are unknown.
+
+**Open (290/481/555).** The first packed marked Normal pixel also reads
+old MM3 (481 and 555 `0x402476`). The row recurrence is modeled, but jobs
+cross native event/wait calls. For example, Drapri calls WaitForSingleObject
+at `0x41f579` and SetEvent at `0x41f63f`. Register contents across those
+calls and worker assignment have not been established. The host retains
+its zero initial value for these cross-job paths. The checked 500 Normal
+row does not consume prior MM3.
 
 **Observed and derived (bitmap merge).** 481 and 555 `MERGE/MERGE2`
 choose separate RGBA kernels. MERGE2 multiplies the stored destination

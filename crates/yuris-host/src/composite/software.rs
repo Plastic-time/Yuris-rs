@@ -1,4 +1,4 @@
-use std::io;
+use std::{cell::Cell, io};
 
 use crate::{Bitmap, Blend, Pixels, Rect};
 
@@ -25,7 +25,7 @@ pub fn blit_native(
         position,
         clip,
         row,
-        None,
+        (None, None),
         |x, y| source.get_pixel(x, y).0,
     );
 }
@@ -38,31 +38,40 @@ pub(crate) fn blit_native_solid(
     clip: Rect,
     row: SoftwareBlend,
 ) {
-    draw_rows(target, size, position, clip, row, None, |_, _| color);
+    draw_rows(target, size, position, clip, row, (None, None), |_, _| {
+        color
+    });
 }
 
-/// Draws a Four-leaf layer using another bitmap's BGR bytes as inverse alpha.
+/// Draws a Four-leaf layer, optionally using another bitmap as inverse alpha.
 /// A mismatched plane returns false, as the engine rejects it before drawing.
-pub(crate) fn blit_four_leaf_mid(
+pub(crate) fn blit_four_leaf(
     target: &mut Pixels,
     source: &Bitmap,
-    mask: &Bitmap,
+    mask: Option<&Bitmap>,
     position: (i64, i64),
     clip: Rect,
     row: SoftwareBlend,
+    history: &Cell<[i32; 2]>,
 ) -> bool {
     let size = source.size();
-    if size != mask.size() {
+    if mask.is_some_and(|mask| size != mask.size()) {
         return false;
     }
     let row = SoftwareBlend {
         version: 247,
-        source_alpha: true,
+        source_alpha: mask.is_some() || row.source_alpha,
         ..row
     };
-    draw_rows(target, size, position, clip, row, Some(mask), |x, y| {
-        source.pixel((i64::from(x), i64::from(y))).unwrap()
-    });
+    draw_rows(
+        target,
+        size,
+        position,
+        clip,
+        row,
+        (mask, Some(history)),
+        |x, y| source.pixel((i64::from(x), i64::from(y))).unwrap(),
+    );
     true
 }
 
@@ -72,7 +81,7 @@ fn draw_rows(
     position: (i64, i64),
     clip: Rect,
     row: SoftwareBlend,
-    legacy_mask: Option<&Bitmap>,
+    (legacy_mask, history): (Option<&Bitmap>, Option<&Cell<[i32; 2]>>),
     pixel: impl Fn(u32, u32) -> [u8; 4],
 ) {
     let (x, y) = position;
@@ -84,7 +93,7 @@ fn draw_rows(
     }
 
     let width = i64::from(target.width());
-    let mut normal_low = [0; 2];
+    let mut normal_low = history.map_or([0; 2], Cell::get);
     let mut legacy_current = [0; 2];
     // The 247 and 290 targets are DIBs, drawn from their first row in memory,
     // which is the lowest one.
@@ -136,6 +145,9 @@ fn draw_rows(
                 dst[3] = 255;
             }
         }
+    }
+    if let Some(history) = history {
+        history.set(normal_low);
     }
 }
 
@@ -303,6 +315,12 @@ fn paint_247(
                         (step(d, inverse + 1) + product).min(255)
                     } else if packed {
                         let weight = step(alpha, opacity);
+                        let lane = byte as usize % 4;
+                        if lane < 2 {
+                            current[lane] = weight + 1;
+                        } else if lane == 3 {
+                            *previous = *current;
+                        }
                         (step(d, 256 - weight) + step(s, weight + 1)).min(255)
                     } else {
                         // The packed prologue replaces the saved complement
@@ -381,7 +399,7 @@ pub fn merge_native(
                 position,
                 area,
                 row,
-                None,
+                (None, None),
                 |x, y| source.pixel((i64::from(x), i64::from(y))).unwrap(),
             );
         }
@@ -825,25 +843,27 @@ mod tests {
             source_alpha: false,
             target_alpha: true,
         };
-        assert!(blit_four_leaf_mid(
+        assert!(blit_four_leaf(
             &mut target,
             &source,
-            &mask.into(),
+            Some(&mask.into()),
             (-1, 0),
             Rect::new(0, 0, 1, 1),
             row,
+            &Cell::default(),
         ));
         assert_eq!(target.get_pixel(0, 0).0, [99, 78, 136, 181]);
         assert_eq!(target.get_pixel(1, 0).0, old);
 
         let wrong_size = Bitmap::solid(1, 1, [17, 121, 239, 0]).unwrap();
-        assert!(!blit_four_leaf_mid(
+        assert!(!blit_four_leaf(
             &mut target,
             &source,
-            &wrong_size,
+            Some(&wrong_size),
             (0, 0),
             Rect::new(0, 0, 2, 1),
             row,
+            &Cell::default(),
         ));
         assert_eq!(target.get_pixel(0, 0).0, [99, 78, 136, 181]);
         assert_eq!(target.get_pixel(1, 0).0, old);
