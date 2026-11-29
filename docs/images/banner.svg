@@ -1,0 +1,28 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1280 400" role="img" aria-label="yuris-rs: the YU-RIS visual novel engine, rewritten in Rust">
+  <defs>
+    <linearGradient id="sky" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#1c1740"/>
+      <stop offset="0.6" stop-color="#5a2f63"/>
+      <stop offset="1" stop-color="#d0675a"/>
+    </linearGradient>
+    <linearGradient id="box" x1="0" y1="0" x2="0" y2="1">
+      <stop offset="0" stop-color="#0f0d22" stop-opacity="0.72"/>
+      <stop offset="1" stop-color="#0f0d22" stop-opacity="0.9"/>
+    </linearGradient>
+  </defs>
+  <rect width="1280" height="400" fill="url(#sky)"/>
+  <circle cx="1010" cy="210" r="92" fill="#ffc08a" opacity="0.9"/>
+  <g fill="#fff">
+    <circle cx="110" cy="58" r="1.6"/><circle cx="388" cy="46" r="1.8"/>
+    <circle cx="540" cy="88" r="1.2"/><circle cx="700" cy="40" r="1.6"/><circle cx="842" cy="96" r="1.2"/>
+    <circle cx="1120" cy="60" r="1.8"/><circle cx="1216" cy="112" r="1.2"/>
+  </g>
+  <path d="M0 262 L150 196 L290 250 L430 176 L610 258 L760 206 L930 262 L1080 214 L1280 268 V400 H0Z" fill="#2a1c45"/>
+  <path d="M0 300 L210 252 L420 296 L660 246 L900 300 L1100 262 L1280 298 V400 H0Z" fill="#1a1233"/>
+  <text x="72" y="114" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="92" font-weight="700" fill="#fff">yuris-rs</text>
+  <text x="76" y="168" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="27" fill="#ffe3cf">The YU-RIS visual novel engine, rewritten in Rust</text>
+  <rect x="72" y="252" width="1136" height="112" rx="10" fill="url(#box)" stroke="#ffd9c2" stroke-opacity="0.55" stroke-width="2"/>
+  <text x="104" y="298" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="24" fill="#fff">Bring your own game. It runs the original scripts.</text>
+  <text x="104" y="336" font-family="Segoe UI, Helvetica, Arial, sans-serif" font-size="21" fill="#c9c3e6">archives · scripts · text · graphics · input</text>
+  <path d="M1160 330 l18 0 l-9 12z" fill="#ffd9c2"/>
+</svg>

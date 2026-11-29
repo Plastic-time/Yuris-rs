@@ -1,0 +1,38 @@
+name: Game report
+description: A YU-RIS game that does not start, stops, or looks wrong
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Do not attach game files, extracted images, scripts or links to downloads.
+  - type: input
+    id: game
+    attributes:
+      label: Game and release
+      placeholder: Title, year, disc or download edition, patch version
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: YSTB version
+      description: The version printed by `yuris ybn info` for any script.
+  - type: input
+    id: commit
+    attributes:
+      label: yuris-rs commit
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happens
+      description: Where in the game, what you expected, and what you saw. Say whether you compared with the original engine.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Terminal output
+      description: Include the stub list printed at exit.
+      render: text
