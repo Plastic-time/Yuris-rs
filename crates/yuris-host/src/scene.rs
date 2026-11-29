@@ -999,6 +999,32 @@ mod tests {
     }
 
     #[test]
+    fn c2_coverage_canvas_padding_tracks_the_fill_alpha() {
+        let source = Bitmap::with_native_alpha(surface(2, 1, [53, 13, 179, 41]).unwrap(), false);
+        let rect = Rect::new(-1, 0, 3, 1);
+        let opaque = source.on_canvas(rect, [0, 0, 0, 255]).unwrap();
+        assert!(!opaque.has_alpha());
+        assert_eq!(opaque.pixel((0, 0)), Some([0, 0, 0, 255]));
+        assert_eq!(opaque.pixel((1, 0)), Some([53, 13, 179, 41]));
+        let transparent = source.cropped(rect).unwrap();
+        assert!(transparent.has_alpha());
+        assert_eq!(transparent.pixel((0, 0)), Some([0; 4]));
+    }
+
+    #[test]
+    fn c2_coverage_bitmap_budget_counts_texture_only_storage_and_deduplicates_it() {
+        let mut scene = Scene::default();
+        let image = Bitmap::from(surface(2, 3, [53, 13, 179, 41]).unwrap());
+        let texture = Texture::upload(&image);
+        let layer = scene.get_mut("image", 0, true).unwrap().unwrap();
+        layer.bitmap = Some(image);
+        layer.texture = Some(texture);
+        assert_eq!(scene.bitmap_bytes(), 24);
+        scene.get_mut("image", 0, false).unwrap().unwrap().bitmap = None;
+        assert_eq!(scene.bitmap_bytes(), 24);
+    }
+
+    #[test]
     fn an_empty_bitmap_draws_nothing_and_accepts_every_bitmap_operation() {
         for size in [(0, 5), (5, 0), (0, 0)] {
             assert!(Bitmap::solid(size.0, -1, [0; 4]).is_err());

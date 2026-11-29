@@ -2132,32 +2132,236 @@ mod tests {
         assert_eq!(image.dimensions(), (1, 2));
         assert_eq!(image.get_pixel(0, 0).0, [62, 37, 91, 255]);
         assert_eq!(image.get_pixel(0, 1).0, [75, 37, 91, 255]);
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", "src"), ("ID2", "dst")],
+                &[
+                    ("COPY2", 1),
+                    ("X", (1i64 << 32) - 5),
+                    ("X2", 1),
+                    ("Y", 1),
+                    ("Y2", 91),
+                ],
+            )
+            .unwrap();
+        let image = bench
+            .layer("dst")
+            .bitmap
+            .as_mut()
+            .unwrap()
+            .pixels_mut()
+            .unwrap();
+        // Signed low-32 X clamps to the first column. Y2 clamps to the
+        // final row, which is included along with the row above it.
+        assert_eq!(image.dimensions(), (2, 2));
+        assert_eq!(image.get_pixel(0, 0).0, [24, 37, 91, 255]);
+        assert_eq!(image.get_pixel(1, 1).0, [54, 37, 91, 255]);
         assert!(bench.stubs().is_empty());
     }
 
     #[test]
-    fn c2_resize_margins_keep_signed_edges_and_native_padding() {
+    fn c2_coverage_crop_geometry_of_an_empty_bitmap() {
+        let command = VisualCommand {
+            name: b"CGACT",
+            operands: vec![VisualOperand::new(b"X", VisualResult::Integer(-17))],
+        };
+        for (width, height) in [(0, 3), (4, 0), (0, 0)] {
+            let area = clamped_region(&command, width, height);
+            assert_eq!((area.left, area.top, area.right, area.bottom), (0, 0, 0, 0));
+        }
+    }
+
+    #[test]
+    fn c2_coverage_copy2_installs_the_zero_width_cut_from_adjacent_endpoints() {
         let mut bench = Bench::new(481);
-        let image = Pixels::from_fn(5, 3, |x, y| {
-            yuris_host::Pixel([(17 + 11 * x + 7 * y) as u8, 61, 91, 255])
-        });
-        bench.layer("src").bitmap = Some(image.into());
+        bench.put("src", 0, [17, 31, 89, 255]);
+        bench.put("dst", 0, [7, 149, 19, 255]);
         bench
             .run(
                 b"CGACT",
-                &[("ID", "src")],
-                &[("RESIZE", 0), ("X", -2), ("Y", 1), ("X2", 1), ("Y2", -1)],
+                &[("ID", "src"), ("ID2", "dst")],
+                &[("COPY2", 1), ("X", 1), ("X2", 0)],
             )
             .unwrap();
-        let bitmap = bench.layer("src").bitmap.as_mut().unwrap();
-        assert!(bitmap.has_alpha());
-        let pixels = bitmap.pixels_mut().unwrap();
-        assert_eq!(pixels.dimensions(), (4, 3));
-        assert_eq!(pixels.get_pixel(0, 0).0, [128, 128, 128, 0]);
-        assert_eq!(pixels.get_pixel(0, 1).0, [39, 61, 91, 255]);
-        assert_eq!(pixels.get_pixel(2, 2).0, [68, 61, 91, 255]);
-        assert_eq!(pixels.get_pixel(3, 2).0, [128, 128, 128, 0]);
+        // The native copy allocates and installs width X2-X+1, even
+        // when the two inclusive endpoints give zero width.
+        assert_eq!(bench.layer("dst").bitmap.as_ref().unwrap().size(), (0, 1));
         assert!(bench.stubs().is_empty());
+    }
+
+    #[test]
+    fn c2_coverage_unavailable_cgact_fields_leave_the_named_layer_untouched() {
+        let cases: &[(&str, &[u32])] = &[
+            ("GRADATION", &[247, 290, 481, 500]),
+            ("BLUR6", &[247, 290, 500]),
+            ("SIZE4", &[247]),
+            ("SIZE5", &[247]),
+            ("RECTPAINT2", &[247]),
+            ("RECTPAINT3", &[247]),
+        ];
+        let untouched = [17, 91, 59, 113];
+        for (op, versions) in cases {
+            for &version in *versions {
+                let mut bench = Bench::new(version);
+                bench.put("src", 0, [11, 53, 131, 255]);
+                bench.put("dst", 0, untouched);
+                bench
+                    .run(
+                        b"CGACT",
+                        &[("ID", "src"), ("ID2", "dst")],
+                        &[(op, 1), ("SX", 1), ("SY", 1)],
+                    )
+                    .unwrap();
+                let output = bench.layer("dst").bitmap.as_ref().unwrap();
+                assert_eq!(output.size(), (2, 1), "{version} {op}");
+                assert_eq!(bench.row("dst", 0), [untouched; 2], "{version} {op}");
+            }
+        }
+    }
+
+    #[test]
+    fn c2_coverage_resize_dispatch_uses_the_low_byte_and_the_shared_worker_table() {
+        let mut bench = Bench::new(481);
+        let input = Pixels::from_fn(3, 1, |x, _| {
+            yuris_host::Pixel([[11, 71, 139][x as usize], 37, 91, 255])
+        });
+        bench.layer("src").bitmap = Some(input.into());
+        for (op, mode, expected) in [
+            ("SIZE2", 257, [11, 139]),
+            ("SIZE2", -10, [11, 71]),
+            ("SIZE3", 257, [11, 115]),
+            ("SIZE3", 2, [201, 201]),
+            ("SIZE5", 0, [201, 201]),
+        ] {
+            bench.put("dst", 0, [201, 37, 91, 255]);
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "src"), ("ID2", "dst")],
+                    &[(op, mode), ("SX", 2), ("SY", 1)],
+                )
+                .unwrap();
+            // The long SIZE2 path reaches the final endpoint. Mode -10
+            // dispatches nearest (0x0a), whose second sample is index 1.
+            // The cubic second pixel divides (-32*11+160*71+160*139) by 288.
+            assert_eq!(
+                bench.row("dst", 0).map(|rgba| rgba[0]),
+                expected,
+                "{op}={mode}"
+            );
+        }
+    }
+
+    #[test]
+    fn c2_coverage_rotation_rejects_even_a_zero_crop_endpoint() {
+        for (version, op) in [(481, "ROTATION"), (555, "ROTATION2")] {
+            let mut bench = Bench::new(version);
+            let old = [31, 43, 71, 255];
+            bench.put("src", 0, old);
+            let error = bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "src")],
+                    &[(op, 1), ("SET", 180), ("X", 0)],
+                )
+                .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(bench.row("src", 0), [old; 2]);
+        }
+    }
+
+    #[test]
+    fn c2_coverage_effect_set_limits_are_checked_before_channel_narrowing() {
+        for (op, set) in [
+            ("MEIDO", 0x100_0000),
+            ("MEIDO", -1),
+            ("SAIDO", 65_536),
+            ("BLUR6", -65_536),
+        ] {
+            let mut bench = Bench::new(481);
+            let old = [17, 97, 101, 43];
+            bench.put("src", 0, [31, 43, 71, 255]);
+            bench.put("dst", 0, old);
+            let error = bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "src"), ("ID2", "dst")],
+                    &[(op, 1), ("SET", set)],
+                )
+                .unwrap_err();
+            assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+            assert_eq!(bench.row("dst", 0), [old; 2]);
+        }
+    }
+
+    #[test]
+    fn c2_coverage_mosaic_uses_the_native_row_orientation() {
+        for (version, expected) in [
+            (247, [33, 33, 117]),
+            (290, [33, 33, 117]),
+            (481, [11, 86, 86]),
+        ] {
+            let mut bench = Bench::new(version);
+            let input = Pixels::from_fn(1, 3, |_, y| {
+                yuris_host::Pixel([[11, 55, 117][y as usize], 37, 91, 255])
+            });
+            bench.layer("src").bitmap = Some(input.into());
+            bench
+                .run(b"CGACT", &[("ID", "src")], &[("MOSAIC", 1), ("SET", 2)])
+                .unwrap();
+            let output = bench.layer("src").bitmap.as_ref().unwrap();
+            // The two native bottom-up builds share the top cell. In
+            // the top-down build the first visible row is a cell of its own.
+            assert_eq!(
+                [0, 1, 2].map(|y| texel(output, 0, y)[0]),
+                expected,
+                "{version}"
+            );
+        }
+    }
+
+    #[test]
+    fn c2_resize_margins_keep_signed_edges_and_native_padding() {
+        for (version, padding) in [
+            (290, [0; 4]),
+            (481, [128, 128, 128, 0]),
+            (500, [0; 4]),
+            (555, [128, 128, 128, 0]),
+        ] {
+            let mut bench = Bench::new(version);
+            let image = Pixels::from_fn(5, 3, |x, y| {
+                yuris_host::Pixel([(17 + 11 * x + 7 * y) as u8, 61, 91, 231])
+            });
+            bench.layer("src").bitmap = Some(image.into());
+            let [left, top, right, bottom] = if matches!(version, 290 | 500) {
+                ["LEFT", "TOP", "RIGHT", "BOTTOM"]
+            } else {
+                ["X", "Y", "X2", "Y2"]
+            };
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "src")],
+                    &[
+                        ("RESIZE", 0),
+                        (left, -2),
+                        (top, 1),
+                        (right, 1),
+                        (bottom, -1),
+                    ],
+                )
+                .unwrap();
+            let bitmap = bench.layer("src").bitmap.as_mut().unwrap();
+            assert!(bitmap.has_alpha());
+            let pixels = bitmap.pixels_mut().unwrap();
+            assert_eq!(pixels.dimensions(), (4, 3), "{version}");
+            assert_eq!(pixels.get_pixel(0, 0).0, padding, "{version}");
+            assert_eq!(pixels.get_pixel(0, 1).0, [39, 61, 91, 231], "{version}");
+            assert_eq!(pixels.get_pixel(2, 2).0, [68, 61, 91, 231], "{version}");
+            assert_eq!(pixels.get_pixel(3, 2).0, padding, "{version}");
+            assert!(bench.stubs().is_empty());
+        }
     }
 
     #[test]
