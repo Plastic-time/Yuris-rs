@@ -822,11 +822,17 @@ fn rotate_rows(
         if dib {
             let pitch = dib_pitch(width);
             let offset = y * pitch + x * 3;
-            (0..pitch * height)
+            (0..=pitch * height + 1)
                 .contains(&offset)
                 .then(|| bitmap.dib_color(offset))
         } else {
-            bitmap.linear_pixel(y * width + x)
+            let index = y * width + x;
+            bitmap.linear_pixel(index).or_else(|| {
+                // The 32-bit raster allocation includes another row and pixel.
+                (width * height..=width * (height + 1))
+                    .contains(&index)
+                    .then_some([0; 4])
+            })
         }
     };
     let corners = if angle % 180 < 90 {
@@ -1355,6 +1361,18 @@ mod tests {
         // Erewhon 0x43a221/0x43a2d8 use a running destination pointer.
         // When the span is empty its suffix can reach the following row.
         assert_eq!(result.pixel((0, 7)), Some([0; 4]));
+    }
+
+    #[test]
+    fn rotation_linear_quarter_turn_reads_the_extra_source_row() {
+        let source = Bitmap::solid(100, 12, [37, 93, 171, 255]).unwrap();
+        let target = Bitmap::solid(100, 12, [18, 49, 120, 97]).unwrap();
+        let result = source
+            .rotated_with_backing(2, 270, 481, Some(&target))
+            .unwrap();
+        // Erewhon 0x439a49 reads source (44, 12) by linear address.
+        assert_eq!(result.pixel((44, 0)), Some([0; 4]));
+        assert_eq!(result.pixel((45, 0)), Some([37, 93, 171, 255]));
     }
 
     #[test]
