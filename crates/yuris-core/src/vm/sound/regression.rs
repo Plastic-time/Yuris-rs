@@ -1201,6 +1201,111 @@ fn group_pause_changes_physical_playback_without_overwriting_child_pause() {
 }
 
 #[test]
+fn child_sound_resume_waits_for_ancestor_enable_and_pause() {
+    for version in [290, 481, 500, 555] {
+        for disabled in [false, true] {
+            for unblock in [false, true] {
+                let mut fixture = Fixture::new(version);
+                fixture.sound(b"group/", &[]);
+                fixture.file(b"group/voice", b"tone");
+                fixture.sound(
+                    b"group/voice",
+                    &[
+                        (b"START", 17),
+                        (b"RESTART", 73),
+                        (b"END", 341),
+                        (b"PLAY", 1),
+                    ],
+                );
+                fixture.wait(20);
+                fixture.query(b"group/voice", b"TIME");
+                if disabled {
+                    fixture.sound(b"group/voice", &[(b"PAUSE", 1)]);
+                    fixture.sound(b"group/", &[(b"E", 0)]);
+                } else {
+                    fixture.sound(b"group/", &[(b"PAUSE", 1)]);
+                }
+                fixture.sound(b"group/voice", &[(b"PAUSE", 0)]);
+                fixture.wait(40);
+                for field in [b"PLAY".as_slice(), b"PAUSE", b"TIME"] {
+                    fixture.query(b"group/voice", field);
+                }
+                if unblock {
+                    if disabled {
+                        fixture.sound(b"group/", &[(b"E", 1)]);
+                        fixture.sound(b"group/voice", &[(b"PAUSE", 0)]);
+                    } else {
+                        fixture.sound(b"group/", &[(b"PAUSE", 0)]);
+                    }
+                    fixture.wait(20);
+                    fixture.query(b"group/voice", b"TIME");
+                }
+                let mut host = Recording::default();
+                assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+                // 17 ms start + 20 ms playback = 37; a blocked resume adds 0.
+                // Once allowed, another 20 ms reaches 57, independently of END.
+                assert_eq!(
+                    host.lines,
+                    lines(if unblock {
+                        &[37, 1, 0, 37, 57]
+                    } else {
+                        &[37, 1, 0, 37]
+                    }),
+                    "{version}/{disabled}/{unblock}"
+                );
+                assert_eq!(host.prepared, 1 + usize::from(unblock));
+            }
+        }
+    }
+}
+
+#[test]
+fn speed_is_a_noop_but_occupies_only_the_versions_native_queue() {
+    for (version, capacity) in [
+        (247, 256),
+        (290, 2048),
+        (481, 1024),
+        (500, 1024),
+        (555, 1024),
+    ] {
+        let mut standalone = Fixture::new(version);
+        standalone.file(b"voice", b"tone");
+        standalone.sound(b"voice", &[(b"SPEED", 173)]);
+        standalone.wait(20);
+        standalone.query(b"voice", b"PITCH");
+        let mut host = Recording::default();
+        assert_eq!(standalone.run(&mut host).unwrap(), Stop::End);
+        assert_eq!(host.lines, lines(&[256]), "{version}");
+        assert_eq!(host.prepared, 0);
+
+        for count in [capacity - 1, capacity] {
+            let mut fixture = Fixture::new(version);
+            fixture.file(b"voice", b"tone");
+            for _ in 0..count {
+                fixture.sound(b"voice", &[(b"SPEED", 173)]);
+            }
+            fixture.query(b"voice", b"PITCH");
+            let mut host = Recording::default();
+            let result = fixture.run(&mut host);
+            if count == capacity && matches!(version, 290 | 481 | 555) {
+                assert!(
+                    matches!(
+                        result.unwrap_err().fault,
+                        Fault::Invalid("sound queue full")
+                    ),
+                    "{version}/{count}"
+                );
+            } else {
+                assert_eq!(result.unwrap(), Stop::End, "{version}/{count}");
+                assert_eq!(host.lines, lines(&[256]), "{version}/{count}");
+            }
+            // At most 2 virtual ms elapse, before the 3/20 ms worker can run.
+            assert_eq!(host.prepared, 0);
+        }
+    }
+}
+
+#[test]
 fn missing_and_invalid_files_follow_different_paths_and_late_failure_keeps_ready_state() {
     for version in [247, 290, 481, 500, 555] {
         let mut fixture = Fixture::new(version);
