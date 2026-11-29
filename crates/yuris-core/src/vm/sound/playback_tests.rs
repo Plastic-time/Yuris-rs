@@ -1,6 +1,6 @@
 //! Playback rules that were compared with the original handlers and worker.
 
-use super::regression::{Fixture, Recording, string};
+use super::regression::{Fixture, Recording, lines, string};
 use crate::vm::{Fault, Stop};
 
 const FILE: &[u8] = b"tone";
@@ -164,4 +164,68 @@ fn an_object_needs_every_parent_group() {
         fault(247, &[File(b"m/x", FILE)]),
         Fault::Invalid("sound parent group")
     ));
+}
+
+#[test]
+fn pitch_lasts_as_long_as_the_buffer_it_was_set_on() {
+    let pitch = [(b"PITCH".as_slice(), 512), (b"LOOP", 1), (b"PLAY", 1)];
+    for version in [247, 290, 481, 500, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"b", b"tone44k");
+        // 1.5 times 1000 ms.
+        fixture.sound(b"b", &pitch);
+        fixture.wait(660);
+        fixture.query(b"b", b"PLAY");
+        fixture.wait(20);
+        fixture.query(b"b", b"PLAY");
+        // A replay builds a new buffer at the source's rate. The stored value
+        // does not change.
+        fixture.sound(b"b", &[(b"LOOP", 1), (b"PLAY", 1)]);
+        fixture.wait(900);
+        fixture.query(b"b", b"TIME");
+        fixture.query(b"b", b"PITCH");
+        // Setting it again reaches the new buffer.
+        fixture.sound(b"b", &[(b"PITCH", 512)]);
+        fixture.wait(20);
+        fixture.wait(20);
+        fixture.query(b"b", b"PLAY");
+        fixture.query(b"b", b"TIME");
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        // The worker takes the change after 20 ms, or 3 ms from 481 onward.
+        let time = if version <= 290 { 950 } else { 932 };
+        assert_eq!(host.lines, lines(&[1, 0, 900, 512, 1, time]), "{version}");
+    }
+    // 247 has no PAUSE. A resumed buffer gets the stored pitch.
+    for version in MODERN {
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"b", b"tone44k");
+        fixture.sound(b"b", &pitch);
+        fixture.wait(1000);
+        fixture.sound(b"b", &[(b"LOOP", 1), (b"PLAY", 1)]);
+        fixture.wait(100);
+        fixture.sound(b"b", &[(b"PAUSE", 1)]);
+        fixture.sound(b"b", &[(b"PAUSE", 0)]);
+        fixture.wait(200);
+        fixture.query(b"b", b"TIME");
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        assert_eq!(host.lines, lines(&[400]), "{version}");
+    }
+    // FILE starts again from 256, also when the old buffer had another pitch.
+    for version in [247, 290, 481, 500, 555] {
+        check(
+            version,
+            &[
+                File(b"b", b"tone44k"),
+                Sound(b"b", &[(b"PITCH", 512), (b"PLAY", 1)]),
+                Wait(40),
+                File(b"b", b"tone44k"),
+                Sound(b"b", &[(b"PLAY", 1)]),
+                Wait(100),
+                Query(b"b", &[b"TIME", b"PITCH"]),
+            ],
+            &[100, 256],
+        );
+    }
 }

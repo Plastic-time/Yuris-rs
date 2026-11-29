@@ -627,7 +627,7 @@ fn virtual_sound_device_and_readonly_namespace_are_builtin_values() {
     }
 }
 
-fn lines(values: &[i64]) -> Vec<Vec<u8>> {
+pub(super) fn lines(values: &[i64]) -> Vec<Vec<u8>> {
     values
         .iter()
         .map(|value| value.to_string().into_bytes())

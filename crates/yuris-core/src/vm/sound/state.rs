@@ -43,6 +43,8 @@ struct Node {
     reference: i32,
     pan: i32,
     pitch: i32,
+    // The pitch of the current buffer. A new buffer plays at the source's rate.
+    buffer_pitch: i32,
     slope: i32,
     fade_start: u32,
     completed: u32,
@@ -91,6 +93,7 @@ impl Node {
             reference: 256,
             pan: 256,
             pitch: 0,
+            buffer_pitch: 256,
             slope: 0,
             fade_start: 0,
             completed: 0,
@@ -262,8 +265,8 @@ impl Node {
             return Ok(());
         }
         let base = self.file.sample_rate as i32;
-        let pitch = if (0..=512).contains(&self.pitch) {
-            self.pitch
+        let pitch = if (0..=512).contains(&self.buffer_pitch) {
+            self.buffer_pitch
         } else {
             256
         };
@@ -591,7 +594,10 @@ impl Runtime {
             }
             Operation::Loop(value) if node.state != 0 => node.decoder_loops = value,
             Operation::Pan(value) if node.state != 0 => node.pan = value,
-            Operation::Pitch(value) if node.state != 0 => node.pitch = value,
+            Operation::Pitch(value) if node.state != 0 => {
+                node.pitch = value;
+                node.buffer_pitch = value;
+            }
             Operation::Volume(value) => {
                 node.volume = value;
                 node.target = value;
@@ -623,6 +629,7 @@ impl Runtime {
                             return Ok(());
                         }
                         if node.state == 0 {
+                            node.buffer_pitch = 256;
                             node.start = 0;
                             node.position = 0;
                             node.end = node.file.total_ms as i32;
@@ -732,6 +739,7 @@ impl Runtime {
                 node.seek(node.start);
                 node.buffer = true;
                 node.prepared = true;
+                node.buffer_pitch = node.pitch;
                 node.pause_tick = 0;
                 node.position_tick = self.now;
                 node.prefill(self.version)?;
@@ -781,6 +789,7 @@ impl Runtime {
             node.decoder_loops = 0;
             node.pan = 256;
             node.pitch = 256;
+            node.buffer_pitch = 256;
             let asset = if node.source_failed {
                 match asset {
                     SoundAsset::Loaded(file) => SoundAsset::Invalid {

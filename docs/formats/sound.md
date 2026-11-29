@@ -289,8 +289,12 @@ with a wrapping i32 addition. The helper substitutes 256 for a pitch outside
 0..512 without changing its stored query value. The two divisions truncate
 toward zero separately. For rate 44100 and pitch 257, the request is 44186 Hz.
 The corresponding helpers are `0x40f1c4`, `0x40e9b8`, `0x4239fc`,
-`0x4187c0` and `0x41d84c`. The virtual cursor uses this requested frequency;
-DirectSound failure handling and output resampling belong to the next stage.
+`0x4187c0` and `0x41d84c`. PITCH calls them on the current buffer, and a
+resume on the buffer that it builds (290 `0x40dc93`, 481 `0x422deb`,
+500 `0x417deb`, 555 `0x41cc3b`). PLAY from state 0 builds a buffer without
+calling them, so a replay runs at the source's rate while the PITCH query
+keeps its value. The virtual cursor follows the buffer. DirectSound failure
+handling and output resampling belong to the next stage.
 
 ## Files, configuration and decoding
 
