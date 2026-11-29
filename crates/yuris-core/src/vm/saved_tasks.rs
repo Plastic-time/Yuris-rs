@@ -278,3 +278,237 @@ impl Restored {
         self.pc
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::ybn::ScriptIndexEntry;
+
+    fn commands() -> Commands<'static> {
+        Commands {
+            reserved: 0,
+            commands: vec![Command {
+                name: b"END",
+                arguments: Vec::new(),
+            }],
+            trailing: &[],
+        }
+    }
+
+    fn end_script(version: u32, count: u32, commands: &Commands<'_>) -> Script {
+        let mut bytes = b"YSTB".to_vec();
+        bytes.extend(version.to_le_bytes());
+        if matches!(version, 247 | 290) {
+            // Six bytes per inline END: opcode/count followed by source line.
+            for word in [count * 6, 0, 32 + count * 6, 0, 0, 0] {
+                bytes.extend(word.to_le_bytes());
+            }
+            for line in 1..=count {
+                bytes.extend([0, 0]);
+                bytes.extend(line.to_le_bytes());
+            }
+        } else {
+            for word in [count, count * 4, 0, 0, count * 4, 0] {
+                bytes.extend(word.to_le_bytes());
+            }
+            bytes.resize(32 + count as usize * 4, 0);
+            for line in 1..=count {
+                bytes.extend(line.to_le_bytes());
+            }
+        }
+        Script::read(bytes, commands, Some(0)).unwrap()
+    }
+
+    fn entry(id: u32, source_path: &'static [u8]) -> ScriptIndexEntry<'static> {
+        ScriptIndexEntry {
+            id,
+            source_path,
+            modified: 0,
+            variables: 0,
+            labels: 0,
+            texts: None,
+        }
+    }
+
+    fn resident_task() -> Task {
+        Task {
+            name: Bytes::Borrowed(b"resident"),
+            enabled: true,
+            active: true,
+            priority: 7,
+            text_line: 0x8123_4567,
+            next_voice: 0xfedc_ba98,
+            source_line: 0x0bad_f00d,
+            position_state: [10, 11],
+            text_wait: true,
+        }
+    }
+
+    #[test]
+    fn restore_preserves_unsaved_metadata_in_all_five_version_routes() {
+        // All payloads are hand-written. The saved line is 0x12345678.
+        // 247/290 interpret it as source line, while 500/481/555 use TEXTLINE.
+        // NEXTVOICE is absent from all native position formats.
+        let legacy_247 = [
+            b"\x01\x02\x03\x04\x05\x06\x07\x08".as_slice(),
+            b"aa",
+            b"ah",
+            b"aa",
+            b"aa",
+            b"ag",       // empty stacks, state 7/6
+            b"bcdefghi", // source line 0x12345678
+            b"aaaaaaag", // inline byte PC 6 -> instruction index 1
+            b"aaaaaacf", // file number 37 (0x25)
+        ]
+        .concat();
+        let array_290 = [
+            b"\x01\x02\x03\x04\x05\x06\x07\x08".as_slice(),
+            b"aa",
+            b"ah",
+            b"aa",
+            b"aa",
+            b"ag",
+            b"bcdefghi",
+            b"aaaaaaag", // source line, inline byte PC 6
+            b"aaaaaaai",
+            b"inner.ks", // path length 8
+        ]
+        .concat();
+        let array_500 = [
+            b"\x01\x02\x03\x04\x05\x06\x07\x08".as_slice(),
+            b"aa",
+            b"ah",
+            b"aa",
+            b"aa",
+            b"ag",
+            b"bcdefghi",
+            b"aaaaaaab", // TEXTLINE, split instruction index 1
+            b"aaaaaaai",
+            b"inner.ks",
+        ]
+        .concat();
+        let modern = [
+            b"\x01\x02\x03\x04\x05\x06\x07\x08".as_slice(),
+            b"aa",
+            b"aa",
+            b"aa", // no fixed-array state bytes
+            b"bcdefghi",
+            b"aaaaaaab",
+            b"aaaaaaai",
+            b"inner.ks",
+        ]
+        .concat();
+        assert_eq!(legacy_247.len(), 42);
+        assert_eq!(
+            (array_290.len(), array_500.len(), modern.len()),
+            (50, 50, 46)
+        );
+        for (version, wire) in [
+            (247, legacy_247.as_slice()),
+            (290, array_290.as_slice()),
+            (500, array_500.as_slice()),
+            (481, modern.as_slice()),
+            (555, modern.as_slice()),
+        ] {
+            let commands = commands();
+            let scripts = HashMap::from([(37, end_script(version, 3, &commands))]);
+            let labels = Labels {
+                buckets: [0; 256],
+                labels: Vec::new(),
+            };
+            let variables = Variables {
+                variables: Vec::new(),
+            };
+            let index = ScriptIndex {
+                scripts: vec![entry(37, b"inner.ks")],
+            };
+            let program = Program {
+                scripts: &scripts,
+                commands: &commands,
+                labels: &labels,
+                variables: &variables,
+                script_index: Some(&index),
+            };
+            let mut task = resident_task();
+            let mut frame = Frame::default();
+            let mut callers = Vec::new();
+            let restored = program.restore_task(version, wire).unwrap();
+            let pc = restored.apply(&mut task, &mut frame, &mut callers);
+            assert_eq!((pc.script, pc.index), (37, 1), "version {version}");
+            assert_eq!(task.next_voice, 0xfedc_ba98, "version {version}");
+            if matches!(version, 247 | 290) {
+                assert_eq!(task.text_line, 0x8123_4567, "version {version}");
+                assert_eq!(task.source_line, 0x1234_5678, "version {version}");
+            } else {
+                assert_eq!(task.text_line, 0x1234_5678, "version {version}");
+                assert_eq!(task.source_line, 0x0bad_f00d, "version {version}");
+            }
+            if matches!(version, 247 | 290 | 500) {
+                assert_eq!(task.position_state, [7, 6], "version {version}");
+            }
+            assert!(!task.text_wait);
+            assert!(frame.return_to.is_none());
+            assert!(callers.is_empty());
+        }
+    }
+
+    #[test]
+    fn restore_resolves_each_return_address_in_the_recorded_caller_script() {
+        // Caller 9 has instructions 0..3; callee 37 only has 0..1.
+        // PC 3 is valid only in caller 9, never in the current callee.
+        let wire = [
+            b"\x01\x02\x03\x04\x05\x06\x07\x08".as_slice(),
+            b"aa", // IF count 0
+            b"ab", // one native call record
+            b"aa",
+            b"aa",       // caller IF/LOOP depth 0
+            b"aaaaaaad", // return instruction 3
+            b"aaaaaaaj", // caller script 9
+            b"aa",       // LOOP count 0
+            b"bcdefghi", // TEXTLINE 0x12345678
+            b"aaaaaaab", // current instruction 1 in callee 37
+            b"aaaaaaai",
+            b"inner.ks",
+        ]
+        .concat();
+        assert_eq!(wire.len(), 66);
+        let commands = commands();
+        let scripts = HashMap::from([
+            (9, end_script(481, 4, &commands)),
+            (37, end_script(481, 2, &commands)),
+        ]);
+        let labels = Labels {
+            buckets: [0; 256],
+            labels: Vec::new(),
+        };
+        let variables = Variables {
+            variables: Vec::new(),
+        };
+        let index = ScriptIndex {
+            scripts: vec![entry(9, b"outer.ks"), entry(37, b"inner.ks")],
+        };
+        let program = Program {
+            scripts: &scripts,
+            commands: &commands,
+            labels: &labels,
+            variables: &variables,
+            script_index: Some(&index),
+        };
+        let restored = program.restore_task(481, &wire).unwrap();
+        assert_eq!((restored.pc.script, restored.pc.index), (37, 1));
+        assert_eq!(restored.returns.len(), 1);
+        assert_eq!(
+            (restored.returns[0].script, restored.returns[0].index),
+            (9, 3)
+        );
+        let mut task = resident_task();
+        let mut frame = Frame::default();
+        let mut callers = Vec::new();
+        let pc = restored.apply(&mut task, &mut frame, &mut callers);
+        assert_eq!((pc.script, pc.index), (37, 1));
+        assert_eq!(callers.len(), 1);
+        assert!(callers[0].return_to.is_none());
+        let returning = frame.return_to.unwrap();
+        assert_eq!((returning.script, returning.index), (9, 3));
+    }
+}

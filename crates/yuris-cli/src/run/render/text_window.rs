@@ -1348,4 +1348,143 @@ mod tests {
         );
         assert_eq!(window.pen, (16, 0));
     }
+    #[test]
+    fn mode_zero_returncode_discards_its_stream_and_arms_247_clear() {
+        for explicit_clear in [false, true] {
+            let (mut window, mut fonts, mut scene) = setup(247);
+            window.pen = (13, 7);
+            text(&mut window, &fonts, &scene, &[(b"OUTPUTMODE", 0)]);
+            window.word(b"old", &fonts).unwrap();
+            window.finish(&fonts).unwrap();
+            assert_eq!(window.text.as_slice(), b"old");
+            assert_eq!(window.entries.len(), 4);
+            if explicit_clear {
+                // Another task may clear before the consumer's next frame.
+                // The 247 helper depends on the mode-0 RETURNCODE arm.
+                text(&mut window, &fonts, &scene, &[(b"CLEAR", 1)]);
+            }
+            assert_eq!(
+                window
+                    .step(&mut scene, &mut fonts, 11, false, false)
+                    .unwrap(),
+                0
+            );
+            assert!(window.text.is_empty(), "explicit_clear={explicit_clear}");
+            assert!(window.entries.is_empty(), "explicit_clear={explicit_clear}");
+            assert!(!window.pending);
+            assert_eq!(window.pen, (13, 7));
+            let bitmap = scene
+                .get_mut("letters", 0, false)
+                .unwrap()
+                .unwrap()
+                .bitmap
+                .as_mut()
+                .unwrap();
+            assert!(!bitmap.has_alpha());
+            assert!(
+                bitmap
+                    .pixels_mut()
+                    .unwrap()
+                    .pixels()
+                    .all(|p| p.0 == [19, 47, 73, 255])
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn glyph_delay_reaches_its_deadline_across_the_u32_uptime_wrap() {
+        for version in [247, 290, 481, 500] {
+            let (mut window, mut fonts, mut scene) = setup(version);
+            native_named_font(&mut fonts, version, 17, 0xe18b35);
+            // A single-byte character saves 26/2 = 13 milliseconds.
+            text(&mut window, &fonts, &scene, &[(b"WAIT", 26)]);
+            window.word(b"MW", &fonts).unwrap();
+            window.finish(&fonts).unwrap();
+            assert_eq!(
+                window
+                    .step(&mut scene, &mut fonts, 0xffff_fffa, false, false)
+                    .unwrap(),
+                1
+            );
+            assert_eq!(window.pen, (8, 0));
+            assert_eq!((window.byte, window.flag), (1, 1));
+            // From 2^32-6 to 6, twelve ticks elapsed. Tick 7 is the
+            // exact thirteen-tick deadline, despite its smaller u32 value.
+            assert_eq!(
+                window
+                    .step(&mut scene, &mut fonts, 6, false, false)
+                    .unwrap(),
+                1
+            );
+            assert_eq!(window.pen, (8, 0));
+            assert_eq!((window.byte, window.flag), (1, 1));
+            assert_eq!(
+                window
+                    .step(&mut scene, &mut fonts, 7, false, false)
+                    .unwrap(),
+                0
+            );
+            assert_eq!(window.pen, (16, 0));
+            assert!(window.text.is_empty() && window.entries.is_empty());
+            assert!(!window.pending);
+        }
+    }
+
+    #[test]
+    fn page_erases_nonzero_rgba_pixels_and_preserves_the_native_alpha_flag() {
+        for version in [247, 290, 481, 500] {
+            for alpha in [false, true] {
+                for operand in [b"PAGE".as_slice(), b"CLICKPAGE"] {
+                    let (mut window, mut fonts, mut scene) = setup(version);
+                    {
+                        let bitmap = scene
+                            .get_mut("letters", 0, false)
+                            .unwrap()
+                            .unwrap()
+                            .bitmap
+                            .as_mut()
+                            .unwrap();
+                        *bitmap = Bitmap::solid(7, 5, [19, 47, 73, 255]).unwrap();
+                        bitmap.pixels_mut().unwrap().get_pixel_mut(2, 3).0 = [201, 31, 117, 113];
+                        bitmap.set_alpha(alpha);
+                        assert!(
+                            bitmap
+                                .pixels_mut()
+                                .unwrap()
+                                .pixels()
+                                .all(|p| p.0 != [0, 0, 0, 0])
+                        );
+                    }
+                    window.pen = (13, 7);
+                    text(&mut window, &fonts, &scene, &[(operand, 1)]);
+                    window.finish(&fonts).unwrap();
+                    assert_eq!(
+                        window
+                            .step(&mut scene, &mut fonts, 11, false, false)
+                            .unwrap(),
+                        0
+                    );
+                    assert_eq!(window.pen, (0, 0));
+                    let bitmap = scene
+                        .get_mut("letters", 0, false)
+                        .unwrap()
+                        .unwrap()
+                        .bitmap
+                        .as_mut()
+                        .unwrap();
+                    assert_eq!(bitmap.size(), (7, 5));
+                    assert_eq!(bitmap.has_alpha(), version == 247 || alpha);
+                    assert!(
+                        bitmap
+                            .pixels_mut()
+                            .unwrap()
+                            .pixels()
+                            .all(|p| p.0 == [0, 0, 0, 0]),
+                        "version={version}, alpha={alpha}, operand={operand:?}"
+                    );
+                }
+            }
+        }
+    }
 }

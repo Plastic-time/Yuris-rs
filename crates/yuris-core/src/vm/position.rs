@@ -842,4 +842,36 @@ mod tests {
         assert_eq!(parsed.script_path.len(), 262);
         assert_eq!(used, 42);
     }
+
+    #[test]
+    fn raw_modern_call_file_id_discards_high_16_bits() {
+        // Native call.script is encoded as eight nibbles but restored to u16.
+        // Supply 0x1234abcd directly; an encoder would discard 0x1234 first.
+        let bytes = [
+            b"\x01\x02\x03\x04\x05\x06\x07\x08".as_slice(),
+            b"aa", // IF count 0
+            b"ab", // call count 1
+            b"aa",
+            b"aa",       // caller IF/LOOP depths 0
+            b"aaaaaabp", // return instruction 31
+            b"bcdeklmn", // native file word 0x1234abcd
+            b"aa",       // LOOP count 0
+            b"aaaaaach", // TEXTLINE 39
+            b"aaaaaabc", // current instruction 18
+            b"aaaaaaaa", // path length 0
+        ]
+        .concat();
+        assert_eq!(bytes.len(), 58);
+        let (position, used) = Position::parse(&bytes).unwrap();
+        assert_eq!(used, 58);
+        assert_eq!(
+            position.calls,
+            vec![CallRecord {
+                if_depth: 0,
+                loop_depth: 0,
+                instruction: 31,
+                script: 0xabcd,
+            }]
+        );
+    }
 }
