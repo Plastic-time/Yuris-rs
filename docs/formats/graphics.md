@@ -484,6 +484,10 @@ the suffix at the running write pointer (`0x43a221`, `0x43a2d8`). For an empty
 span with crossed edges, clearing can extend into the following row. The
 software renderer limits the clears to the owned raster. Mode 2 (`0x439a49`)
 uses linear addressing and can read the extra row of the source allocation.
+Four-leaf calls its rotation workers on the inverse-alpha DIB too
+(`0x41d081`, `0x41d0b6`). The workers clear its bytes to zero, producing
+opaque alpha in the cleared spans. The alpha byte used for a pixel is the
+first of the three DIB bytes.
 
 **Observed.** Four-leaf runs the `SIZE2` and `SIZE3` filters on the inverse-alpha bytes stored in its DIB plane. It calls the same SIZE3 kernels for RGB and inverse alpha (`0x41c38f`, `0x41c3dd`). The host applies the interpolation or reduction to the inverted byte before converting it back to visible alpha. An unmarked Four-leaf `SIZE` produces opaque pixels.
 

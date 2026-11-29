@@ -127,15 +127,18 @@ impl Bitmap {
         });
         let output_size = retained.map_or((width, height), Self::size);
         let alpha = self.has_alpha() || version != 247 && angle % 180 != 0;
-        let blank = [0, 0, 0, if alpha { 0 } else { 255 }];
-        if width == 0 || height == 0 || angle == 0 && output_size == (width, height) {
+        let dib = version == 247;
+        let blank = [0, 0, 0, if dib || !alpha { 255 } else { 0 }];
+        if width == 0
+            || height == 0
+            || angle == 0 && output_size == (width, height) && (!dib || alpha)
+        {
             return Ok(self.clone());
         }
         let bitmap = NativeRows {
             bitmap: self,
             bottom_up: version < 300,
         };
-        let dib = version == 247;
         let backing = match angle {
             0 => Some(self),
             180 => None,
@@ -158,11 +161,6 @@ impl Bitmap {
             1..=359 => rotate_rows(&bitmap, &mut pixels, angle, rotation, blank, dib),
             _ => {}
         }
-        if version == 247 && !alpha {
-            for pixel in pixels.pixels_mut() {
-                pixel[3] = 255;
-            }
-        }
         if output_size != (width, height) {
             let working = Self::with_native_alpha(pixels, alpha);
             pixels = if dib {
@@ -170,6 +168,11 @@ impl Bitmap {
             } else {
                 retained_surface(output_size, blank, bitmap.bottom_up, Some(&working))?
             };
+        }
+        if dib && !alpha {
+            for pixel in pixels.pixels_mut() {
+                pixel[3] = 255;
+            }
         }
         Ok(Self::Image {
             pixels: Arc::new(pixels),
@@ -227,10 +230,7 @@ fn remap_dib(
     for (x, y, pixel) in output.enumerate_pixels_mut() {
         let offset = (height - 1 - i64::from(y)) * pitch + i64::from(x) * 3;
         for c in 0..4 {
-            if c == 3 && blank[3] == 255 {
-                continue;
-            }
-            let byte = offset + [2, 1, 0, 2][c];
+            let byte = offset + [2, 1, 0, 0][c];
             let alpha = c == 3;
             let current = if !alpha || source_alpha {
                 source.dib_byte(byte, alpha)
@@ -822,9 +822,11 @@ fn rotate_rows(
         if dib {
             let pitch = dib_pitch(width);
             let offset = y * pitch + x * 3;
-            (0..=pitch * height + 1)
-                .contains(&offset)
-                .then(|| bitmap.dib_color(offset))
+            (0..=pitch * height + 1).contains(&offset).then(|| {
+                let mut pixel = bitmap.dib_filter_sample(offset);
+                pixel[3] = 255 - pixel[3];
+                pixel
+            })
         } else {
             let index = y * width + x;
             bitmap.linear_pixel(index).or_else(|| {
@@ -1392,6 +1394,23 @@ mod tests {
         let output = source.rotated(2, 90, 247).unwrap();
         // Native X=3, Y=1 starts in the three-byte padding of row 1.
         assert_eq!(output.pixel((0, 3)), Some([0, 0, 0, 255]));
+    }
+
+    #[test]
+    fn four_leaf_rotation_clears_inverse_alpha_bytes_to_zero() {
+        let source = Bitmap::solid(5, 5, [87, 49, 193, 61]).unwrap();
+        let quarter = source.rotated(1, 90, 247).unwrap();
+        assert_eq!(quarter.pixel((2, 2)), Some([87, 49, 193, 61]));
+        assert_eq!(quarter.pixel((4, 2)), Some([0, 0, 0, 255]));
+        assert!(quarter.has_alpha());
+
+        let unmarked = Bitmap::with_native_alpha(
+            Pixels::from_pixel(1, 1, Pixel([87, 49, 193, 61])),
+            false,
+        );
+        let identity = unmarked.rotated(1, 0, 247).unwrap();
+        assert_eq!(identity.pixel((0, 0)), Some([87, 49, 193, 255]));
+        assert!(!identity.has_alpha());
     }
 
     #[test]
