@@ -86,9 +86,18 @@ fn draw_rows(
     let width = i64::from(target.width());
     let mut normal_low = [0; 2];
     let mut legacy_current = [0; 2];
-    for dy in bounds.top..bounds.bottom {
+    // The 247 and 290 targets are DIBs, drawn from their first row in memory,
+    // which is the lowest one.
+    let bottom_up = matches!(row.version, 247 | 290);
+    for index in 0..bounds.bottom - bounds.top {
+        let (dy, memory_row) = if bottom_up {
+            let dy = bounds.bottom - 1 - index;
+            (dy, i64::from(target.height()) - 1 - dy)
+        } else {
+            (bounds.top + index, bounds.top + index)
+        };
         let mut screen_low = [[0; 2]; 2];
-        let pair_start = bounds.left + ((width * dy + bounds.left) & 1);
+        let pair_start = bounds.left + ((width * memory_row + bounds.left) & 1);
         let pair_end = bounds.right - (bounds.right - pair_start) % 2;
         let screen_end = bounds.right - (bounds.right - bounds.left) % 2;
         let row_bytes = 3 * (bounds.right - bounds.left);
@@ -366,27 +375,15 @@ pub fn merge_native(
                 source_alpha,
                 target_alpha: false,
             };
-            let row_bytes = 3 * (area.right - area.left);
-            let packed_end = row_bytes - row_bytes % 4;
-            let mut previous = [0; 2];
-            let mut current = [0; 2];
-            // MERGE advances the physical DIB rows, retaining packed products.
-            for y in (area.top..area.bottom).rev() {
-                for x in area.left..area.right {
-                    let src = source.pixel((x - position.0, y - position.1)).unwrap();
-                    let dst = &mut output.get_pixel_mut(x as u32, y as u32).0;
-                    paint_247(
-                        dst,
-                        (src, [255 - src[3]; 3]),
-                        row,
-                        3 * (x - area.left),
-                        packed_end,
-                        &mut previous,
-                        &mut current,
-                    );
-                    dst[3] = 255;
-                }
-            }
+            draw_rows(
+                output,
+                (width, height),
+                position,
+                area,
+                row,
+                None,
+                |x, y| source.pixel((i64::from(x), i64::from(y))).unwrap(),
+            );
         }
         return Ok(());
     }

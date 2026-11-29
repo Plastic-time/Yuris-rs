@@ -5,25 +5,25 @@
 
 use super::*;
 
-struct Random(u64);
+pub(crate) struct Random(pub(crate) u64);
 
 impl Random {
-    fn next(&mut self) -> u64 {
+    pub(crate) fn next(&mut self) -> u64 {
         self.0 ^= self.0 << 13;
         self.0 ^= self.0 >> 7;
         self.0 ^= self.0 << 17;
         self.0.wrapping_mul(0x2545_f491_4f6c_dd1d) >> 32
     }
 
-    fn range(&mut self, low: i64, high: i64) -> i64 {
+    pub(crate) fn range(&mut self, low: i64, high: i64) -> i64 {
         low + (self.next() % (high - low + 1) as u64) as i64
     }
 
-    fn pick<T: Copy>(&mut self, values: &[T]) -> T {
+    pub(crate) fn pick<T: Copy>(&mut self, values: &[T]) -> T {
         values[self.next() as usize % values.len()]
     }
 
-    fn pixels(&mut self, (width, height): (i64, i64)) -> Pixels {
+    pub(crate) fn pixels(&mut self, (width, height): (i64, i64)) -> Pixels {
         Pixels::from_fn(width as u32, height as u32, |_, _| {
             Pixel(std::array::from_fn(|_| match self.next() % 4 {
                 0 => self.pick(&[0, 1, 127, 128, 129, 254, 255]),
@@ -34,14 +34,14 @@ impl Random {
 }
 
 /// FNV-1a.
-struct Hash(u64);
+pub(crate) struct Hash(pub(crate) u64);
 
 impl Hash {
-    fn new() -> Self {
+    pub(crate) fn new() -> Self {
         Self(0xcbf2_9ce4_8422_2325)
     }
 
-    fn add(&mut self, pixels: &Pixels) {
+    pub(crate) fn add(&mut self, pixels: &Pixels) {
         for &byte in pixels.as_raw() {
             self.0 = (self.0 ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3);
         }
@@ -56,7 +56,7 @@ impl Hash {
 
 const VERSIONS: [u32; 5] = [247, 290, 481, 500, 555];
 
-fn check<const N: usize>(name: &str, actual: [u64; N], expected: [u64; N]) {
+pub(crate) fn check<const N: usize>(name: &str, actual: [u64; N], expected: [u64; N]) {
     let list = |values: [u64; N]| values.map(|value| format!("0x{value:016x}")).join(", ");
     assert_eq!(list(actual), list(expected), "{name}");
 }
@@ -132,11 +132,11 @@ fn software_rows(version: u32, source_alpha: bool) -> u64 {
     let mut hash = Hash::new();
     let modes: Vec<_> = (0..=18).filter_map(Blend::from_mode).collect();
     for _ in 0..3000 {
-        let size = (random.range(1, 9), random.range(1, 2));
+        let size = (random.range(1, 9), random.range(1, 4));
         let source = random.pixels(size);
-        let mut out = random.pixels((size.0 + 2, size.1));
-        let origin = (random.range(-1, 2), 0);
-        let clip = Rect::new(random.range(0, 1), 0, size.0 + 1, size.1);
+        let mut out = random.pixels((size.0 + 2, size.1 + 1));
+        let origin = (random.range(-1, 2), random.range(-1, 2));
+        let clip = Rect::new(random.range(0, 1), 0, size.0 + 1, size.1 + 1);
         let row = SoftwareBlend {
             version,
             opacity: random.pick(&[256, 256, 255, 200, 128, 127, 1, 0]),
@@ -157,22 +157,22 @@ fn software_rows_match_their_hashes() {
         "plain rows",
         rows(false),
         [
-            0xce2c_1969_1e32_ce1e,
-            0x5f6e_339a_0bcb_86b1,
-            0x5f6e_339a_0bcb_86b1,
-            0x5f5e_bf43_7e75_4661,
-            0x5f6e_339a_0bcb_86b1,
+            0x754c_15ac_ea4c_3640,
+            0xd4bf_2574_b537_be9b,
+            0x1252_15c3_bd7e_0b55,
+            0xcaef_0af4_d3b5_c338,
+            0x1252_15c3_bd7e_0b55,
         ],
     );
     check(
         "alpha rows",
         rows(true),
         [
-            0x86a0_5b28_be7f_6ddb,
-            0xab35_92b9_362c_fc37,
-            0x6e91_cf1b_0651_0c74,
-            0xf67b_6ac9_d7ad_3691,
-            0x6e91_cf1b_0651_0c74,
+            0xb94b_d8ce_4513_4de3,
+            0x88e6_3f12_ac4b_c080,
+            0x8d7a_a4e7_fc3c_a2c4,
+            0xa56a_e3c1_fa3a_eaf6,
+            0x8d7a_a4e7_fc3c_a2c4,
         ],
     );
 }
@@ -348,6 +348,109 @@ fn early_resizes_match_their_hashes() {
             0x6b1b_362c_cab9_e109,
             0x25e7_7335_d722_5a8f,
             0xda01_26c9_0ef3_b6c0,
+        ],
+    );
+}
+
+fn merges(version: u32, marked: bool) -> u64 {
+    let mut random = Random(0x510e_527f_ade6_82d1);
+    let mut hash = Hash::new();
+    let modes: Vec<_> = (0..=18).filter_map(Blend::from_mode).collect();
+    for _ in 0..2000 {
+        let size = (random.range(1, 9), random.range(1, 5));
+        let source = Bitmap::with_native_alpha(random.pixels(size), marked);
+        let size = (random.range(1, 9), random.range(1, 5));
+        let mut target = random.pixels(size);
+        let target_marked = random.next().is_multiple_of(2);
+        if !target_marked {
+            target.pixels_mut().for_each(|pixel| pixel[3] = 255);
+        }
+        let mut target = Bitmap::with_native_alpha(target, target_marked);
+        let position = (random.range(-4, 5), random.range(-2, 3));
+        let opacity = random.pick(&[256, 256, 255, 128, 1]);
+        let target_opacity = match random.next() % 4 {
+            0 => Some(random.pick(&[256, 255, 128, 1])),
+            _ => None,
+        };
+        let blend = random.pick(&modes);
+        merge_native(
+            &mut target,
+            &source,
+            position,
+            opacity,
+            target_opacity,
+            version,
+            blend,
+        )
+        .unwrap();
+        hash.add_bitmap(&target);
+    }
+    hash.0
+}
+
+#[test]
+fn merges_match_their_hashes() {
+    let rows = |marked| VERSIONS.map(|version| merges(version, marked));
+    check(
+        "plain merges",
+        rows(false),
+        [
+            0xb594_2f37_2c4d_eff0,
+            0xb55a_58d5_ab34_15b2,
+            0x7ad4_3b28_140a_6ca1,
+            0xb55a_58d5_ab34_15b2,
+            0x7ad4_3b28_140a_6ca1,
+        ],
+    );
+    check(
+        "marked merges",
+        rows(true),
+        [
+            0xffd1_e324_1f4b_7b4e,
+            0xb55a_58d5_ab34_15b2,
+            0x7ad4_3b28_140a_6ca1,
+            0xb55a_58d5_ab34_15b2,
+            0x7ad4_3b28_140a_6ca1,
+        ],
+    );
+}
+
+fn cropped_effects(version: u32) -> u64 {
+    let mut random = Random(0x9b05_688c_2b3e_6c1f);
+    let mut hash = Hash::new();
+    for _ in 0..600 {
+        let size = (random.range(1, 9), random.range(1, 6));
+        let marked = random.next().is_multiple_of(2);
+        let source = Bitmap::with_native_alpha(random.pixels(size), marked);
+        let (left, top) = (random.range(0, size.0 - 1), random.range(0, size.1 - 1));
+        let (width, height) = (
+            random.range(1, size.0 - left),
+            random.range(1, size.1 - top),
+        );
+        let mut level = || random.range(0, 256) as u16;
+        let effect = match level() % 3 {
+            0 => PixelEffect::Saido(level()),
+            1 => PixelEffect::Meido([0; 3].map(|_| level().min(255) as u8)),
+            _ => PixelEffect::Akarusa(level()),
+        };
+        let area = Rect::new(left, top, width, height);
+        let output = source.apply_native_pixel_effect(area, effect, version, true);
+        hash.add_bitmap(&output.unwrap());
+    }
+    hash.0
+}
+
+#[test]
+fn cropped_effects_match_their_hashes() {
+    check(
+        "cropped effects",
+        VERSIONS.map(cropped_effects),
+        [
+            0xa612_1804_d68f_86ae,
+            0xd61e_0350_5805_39d9,
+            0xd61e_0350_5805_39d9,
+            0xd61e_0350_5805_39d9,
+            0xd61e_0350_5805_39d9,
         ],
     );
 }
