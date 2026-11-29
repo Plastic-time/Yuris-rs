@@ -51,7 +51,6 @@ struct Node {
     buffer: bool,
     prepared: bool,
     position: i64,
-    source_frame: i64,
     frame_fraction: i64,
     position_tick: i64,
     seam: Option<(i32, i32)>,
@@ -99,7 +98,6 @@ impl Node {
             buffer: false,
             prepared: false,
             position: 0,
-            source_frame: 0,
             frame_fraction: 0,
             position_tick: 0,
             seam: None,
@@ -160,10 +158,10 @@ impl Node {
         };
         self.position = i64::from(requested).wrapping_mul(self.byte_rate()) / 1000;
         let align = self.block_align();
-        self.source_frame = if align == 0 { 0 } else { self.position / align };
+        let source_frame = if align == 0 { 0 } else { self.position / align };
         self.frame_fraction = 0;
-        self.decoder_position = self.source_frame.max(0).wrapping_mul(align);
-        self.silence_bytes = self.source_frame.min(0).wrapping_neg().wrapping_mul(align);
+        self.decoder_position = source_frame.max(0).wrapping_mul(align);
+        self.silence_bytes = source_frame.min(0).wrapping_neg().wrapping_mul(align);
         self.ring_position = 0;
         self.refill_half = 1;
         self.pcm.clear();
@@ -255,10 +253,6 @@ impl Node {
             && let Some(position) = host.sound_position(id).map_err(Fault::Host)?
         {
             self.position = position.time_bytes;
-            let align = self.block_align();
-            if align != 0 {
-                self.source_frame = position.time_bytes / align;
-            }
             return Ok(());
         }
         let base = self.file.sample_rate as i32;
@@ -274,7 +268,6 @@ impl Node {
         let frames = i128::from(elapsed) * i128::from(frequency) + i128::from(self.frame_fraction);
         self.frame_fraction = (frames % 1000) as i64;
         let frames = (frames / 1000) as i64;
-        self.source_frame = self.source_frame.wrapping_add(frames);
         let bytes = frames.wrapping_mul(self.block_align());
         self.position = self.position.wrapping_add(bytes);
         if self.ring_bytes(version) != 0 {
@@ -308,14 +301,6 @@ impl Node {
         } else {
             self.loop_count = count;
             self.position = i64::from(restart).wrapping_mul(self.byte_rate()) / 1000;
-            let align = self.block_align();
-            let physical_restart = if restart >= end { 0 } else { restart };
-            self.source_frame = if align == 0 {
-                0
-            } else {
-                (i64::from(physical_restart).wrapping_mul(self.byte_rate()) / 1000) / align
-            };
-            self.frame_fraction = 0;
         }
     }
 
@@ -775,7 +760,6 @@ impl Runtime {
             node.restart = 0;
             node.end = 0;
             node.position = 0;
-            node.source_frame = 0;
             node.frame_fraction = 0;
             node.seam = None;
             node.decoder_loops = 0;

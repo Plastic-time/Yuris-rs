@@ -236,6 +236,11 @@ prefills one half. Refill switches halves only when the cursor is strictly
 on the opposite side; equality with the half boundary does not refill.
 The native worker may run its first refill in the same iteration as PLAY.
 
+**Observed.** A logical loop boundary adjusts TIME and the loop counter
+without seeking the physical ring cursor. **Derived.** The virtual cursor
+keeps its fractional source frames across these boundaries. A real seek
+starts a new physical position and clears that fraction.
+
 ## Files, configuration and decoding
 
 **Observed.** 247 has no four sound-extension bytes in YSCF. It tries the

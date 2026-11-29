@@ -485,7 +485,7 @@ impl Host for Recording {
     fn sound_asset(&mut self, name: &[u8]) -> io::Result<SoundAsset> {
         self.assets += 1;
         Ok(match name {
-            b"tone" | b"vorbis" | b"mono8" | b"stereo8" | b"minimum" | b"late-bad" => {
+            b"tone" | b"tone44k" | b"vorbis" | b"mono8" | b"stereo8" | b"minimum" | b"late-bad" => {
                 SoundAsset::Loaded(SoundFile {
                     name: match name {
                         b"vorbis" => b"audio/tone.ogg".as_slice(),
@@ -493,6 +493,7 @@ impl Host for Recording {
                         b"stereo8" => b"audio/stereo8.wav",
                         b"minimum" => b"audio/minimum.wav",
                         b"late-bad" => b"audio/late-bad.wav",
+                        b"tone44k" => b"audio/tone44k.wav",
                         _ => b"audio/tone.wav",
                     }
                     .to_vec(),
@@ -504,9 +505,9 @@ impl Host for Recording {
                     } else {
                         16
                     },
-                    sample_rate: 1000,
-                    frames: 500,
-                    total_ms: 500,
+                    sample_rate: if name == b"tone44k" { 44100 } else { 1000 },
+                    frames: if name == b"tone44k" { 44100 } else { 500 },
+                    total_ms: if name == b"tone44k" { 1000 } else { 500 },
                 })
             }
             b"broken" => SoundAsset::Invalid {
@@ -532,13 +533,18 @@ impl Host for Recording {
         ))
     }
     fn sound_sample(&mut self, name: &[u8], frame: u64, channel: u16) -> io::Result<Option<i16>> {
-        Ok((frame < 500).then(|| {
+        let frames = if name == b"audio/tone44k.wav" {
+            44100
+        } else {
+            500
+        };
+        Ok((frame < frames).then(|| {
             if matches!(name, b"audio/mono8.wav" | b"audio/stereo8.wav") {
                 if channel == 0 { -127 * 256 } else { 73 * 256 }
             } else if name == b"audio/minimum.wav" {
                 i16::MIN
             } else if channel == 0 {
-                frame as i16 * 13 - 723
+                (frame as i16).wrapping_mul(13).wrapping_sub(723)
             } else {
                 509
             }
@@ -1441,6 +1447,30 @@ fn virtual_pcm_padding_honors_zero_end_and_the_vorbis_short_read_threshold() {
             assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
             assert_eq!(host.lines, lines(&[0, 0, 1]), "{version}/{file:?}");
         }
+    }
+}
+
+#[test]
+fn logical_sound_loops_keep_fractional_physical_frames_in_the_virtual_ring() {
+    for version in [481, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"tone44k");
+        fixture.sound(
+            b"voice",
+            &[(b"PITCH", 257), (b"END", 17), (b"LOOP", 0), (b"PLAY", 1)],
+        );
+        fixture.wait(1000);
+        fixture.query(b"voice", b"DATALEFT");
+        fixture.query(b"voice", b"DATARIGHT");
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        // Frequency = 44100 + trunc(22050/256) = 44186 Hz. END 17 ms
+        // aligns to 749 PCM frames. After one second, 44186 % 749 = 744;
+        // frames 744/745 give 8949/8962, including the native right +4.
+        // Dropping the .72 frame on every 20 ms loop gives 44150 frames,
+        // phases 708/709 and the incorrect amplitudes 8481/8494.
+        assert_eq!(host.lines, lines(&[8949, 8962]), "{version}");
+        assert_eq!(host.prepared, 1);
     }
 }
 
