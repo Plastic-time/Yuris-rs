@@ -320,4 +320,13 @@ mod tests {
             ([0x3ff, 0x181, 959, u32::MAX], [0x3ff, 387, 389, 391])
         );
     }
+    #[test]
+    fn click_suspends_for_every_nonzero_stored_mode() {
+        for mode in [1, 2, -1] {
+            let mut state = NativeTextState::new(mode, 3, 5, 7);
+            let actions = state.apply(&text(&[(b"CLICK", 1), (b"RETURN", 1)]));
+            assert!(actions.suspend);
+            assert_eq!(actions.controls(), b"C");
+        }
+    }
 }

@@ -9,6 +9,8 @@ struct Fixture {
     return_metadata: Vec<(usize, u32, u32)>,
     data: Vec<u8>,
     labels: Vec<(&'static str, u32)>,
+    // None keeps the original frame-1 capture default.
+    capture_frame: Option<usize>,
 }
 
 impl Fixture {
@@ -128,7 +130,11 @@ impl Fixture {
             .arg(&folder.0);
         let png = folder.0.join("frame.png");
         if render {
-            command.args(["--at", "frame:1", "--out"]).arg(&png);
+            command
+                .arg("--at")
+                .arg(format!("frame:{}", self.capture_frame.unwrap_or(1)))
+                .arg("--out")
+                .arg(&png);
         }
         let output = command.output().unwrap();
         let pixels = render.then(|| yuris_host::decode(&fs::read(png).unwrap()).unwrap());
@@ -369,6 +375,24 @@ fn strfirst_selects_the_first_bytewise_minimum_in_its_inclusive_range() {
 }
 
 #[test]
+fn strfirst_on_numeric_storage_leaves_the_destination_unchanged() {
+    let mut vm = Fixture::default();
+    vm.emit("LET", &[("SET", output()), ("SET", integer(19))]);
+    vm.emit(
+        "VARINFO",
+        &[
+            ("STRFIRST", integer(1)),
+            ("SET", array(b'@', 1000)),
+            ("NO", integer(0)),
+            ("NO2", integer(0)),
+            ("LET", output()),
+        ],
+    );
+    vm.emit("_", &[("", output())]);
+    assert_eq!(vm.run(false).0, "19\n");
+}
+
+#[test]
 fn rnd_uses_the_native_32_bit_mt_stream_and_defaults_set2_to_zero() {
     // Seed 1: MT words begin 1791095845, 4282876139, 3093770124.
     // Native MATH uses one unsigned word, then a signed 64-bit remainder.
@@ -473,13 +497,13 @@ fn system_textnum_reads_the_selected_script_index_record() {
         let mut args = Vec::new();
         let mut data = Vec::new();
         let output = b"H\x03\0@\xe8\x03";
-        for no in [-1i64, 0, 1, 2, 3] {
-            code.push([0, 3, 0, 0]);
-            for (id, bytes) in [
-                (1, b"B\x01\0\x01".to_vec()),
-                (2, [b"L\x08\0".as_slice(), &no.to_le_bytes()].concat()),
-                (3, output.to_vec()),
-            ] {
+        for no in [None, Some(-1i64), Some(0), Some(1), Some(2), Some(3)] {
+            let mut fields = vec![(1, b"B\x01\0\x01".to_vec()), (3, output.to_vec())];
+            if let Some(no) = no {
+                fields.push((2, [b"L\x08\0".as_slice(), &no.to_le_bytes()].concat()));
+            }
+            code.push([0, fields.len() as u8, 0, 0]);
+            for (id, bytes) in fields {
                 args.push((id, 1, bytes.len() as u32, data.len() as u32));
                 data.extend(bytes);
             }
@@ -519,7 +543,7 @@ fn system_textnum_reads_the_selected_script_index_record() {
                 .output()
                 .unwrap(),
         );
-        assert_eq!(actual, "0\n0\n37\n83\n0\n", "YSTB {version}");
+        assert_eq!(actual, "0\n0\n0\n37\n83\n0\n", "YSTB {version}");
     }
 }
 
@@ -748,4 +772,101 @@ fn task_route_500_uses_textline_instruction_index_and_both_array_state_bytes() {
             .as_bytes(),
         expected,
     );
+}
+
+#[cfg(windows)]
+fn capture_builtin_stream(producer: &'static str, body: &[u8], mode: i64) -> yuris_host::Pixels {
+    let mut vm = Fixture {
+        capture_frame: Some(3),
+        ..Fixture::default()
+    };
+    vm.emit("SYSTEM", &[("SX", integer(83)), ("SY", integer(79))]);
+    vm.emit(
+        "CG",
+        &[
+            ("ID", string("letters")),
+            ("FILE", string("")),
+            ("SX", integer(83)),
+            ("SY", integer(79)),
+        ],
+    );
+    vm.emit(
+        "CGACT",
+        &[
+            ("ID", string("letters")),
+            ("RECTPAINT", integer(1)),
+            ("SET", integer(0x133b5f)),
+        ],
+    );
+    vm.emit(
+        "FONT",
+        &[
+            ("NAME", string("MS Gothic")),
+            ("SX", integer(17)),
+            ("SY", integer(23)),
+            ("COLOR", integer(0xe18b35)),
+            ("ANTIALIASING", integer(0)),
+            ("DRAWMODE", integer(1)),
+        ],
+    );
+    vm.emit(
+        "TEXT",
+        &[
+            ("ID", string("LETTERS")),
+            ("OUTPUTMODE", integer(mode)),
+            ("AUTOCLICK", integer(0)),
+            ("AUTORETURN", integer(0)),
+            ("AUTOPAGE", integer(0)),
+            ("WAIT", integer(0)),
+        ],
+    );
+    match producer {
+        "WORD" => {
+            vm.emit("WORD", &[("", body.to_vec())]);
+            // WORD's type-0 resource is the raw body, not an expression.
+            vm.args.last_mut().unwrap().1 = 0;
+        }
+        "_" => vm.emit("_", &[("", string_bytes(body))]),
+        _ => unreachable!(),
+    }
+    vm.return_code(7, 0);
+    // Frame 1 may present before the suspended producer's text is consumed.
+    // Three separate yields also leave enough frames for the mode-0 control.
+    for _ in 0..3 {
+        vm.emit("WAIT", &[("FRAME", integer(1))]);
+    }
+    vm.run(true).1.unwrap()
+}
+
+#[cfg(windows)]
+fn assert_builtin_stream_reaches_png(producer: &'static str, body: &[u8]) {
+    let muted = capture_builtin_stream(producer, body, 0);
+    let drawn = capture_builtin_stream(producer, body, 1);
+    assert_eq!(muted.dimensions(), (83, 79));
+    assert_eq!(drawn.dimensions(), (83, 79));
+    assert!(muted.pixels().all(|p| p.0 == [0x13, 0x3b, 0x5f, 255]));
+    let ink: Vec<_> = drawn
+        .enumerate_pixels()
+        .filter(|(_, _, p)| p.0 == [0xe1, 0x8b, 0x35, 255])
+        .map(|(x, y, _)| (x, y))
+        .collect();
+    assert!(
+        !ink.is_empty(),
+        "{producer} did not reach the bound CG bitmap"
+    );
+    assert!(ink.iter().all(|&(x, y)| x < 17 && y < 23));
+    assert_eq!(drawn.get_pixel(82, 78).0, [0x13, 0x3b, 0x5f, 255]);
+    assert_ne!(drawn, muted);
+}
+
+#[cfg(windows)]
+#[test]
+fn word_raw_stream_is_visible_in_the_bound_native_window_png() {
+    assert_builtin_stream_reaches_png("WORD", b"M");
+}
+
+#[cfg(windows)]
+#[test]
+fn modern_expression_stream_is_visible_in_the_bound_native_window_png() {
+    assert_builtin_stream_reaches_png("_", b"W");
 }

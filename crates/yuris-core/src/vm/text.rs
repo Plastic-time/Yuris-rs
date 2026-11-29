@@ -252,4 +252,44 @@ mod tests {
         );
         assert!(printable(b"\xef\xf0").unwrap().is_empty());
     }
+    #[test]
+    fn word_limits_are_absolute_and_count_control_only_streams() {
+        let mut bytes = WordBuffer::default();
+        bytes.append(&vec![b'A'; 8190]).unwrap();
+        bytes.finish(Bytes::Borrowed(b"story")).unwrap();
+        assert_eq!(bytes.read(true).unwrap().get().len(), 8191);
+        let mut too_many = WordBuffer::default();
+        assert!(too_many.append(&vec![b'A'; 8191]).is_err());
+
+        let mut controls = WordBuffer::default();
+        for _ in 0..8190 {
+            controls.control(b'R').unwrap();
+        }
+        controls.finish(Bytes::Borrowed(b"story")).unwrap();
+        assert!(controls.append(b"A").is_err());
+        assert!(controls.read(false).unwrap().get().is_empty());
+    }
+
+    #[test]
+    fn a_different_task_cannot_resume_the_word_producer() {
+        let mut buffer = WordBuffer::default();
+        buffer.append(b"A").unwrap();
+        buffer.finish(Bytes::Borrowed(b"story")).unwrap();
+        buffer.resume(b"renderer");
+        assert_eq!(buffer.read(false).unwrap().get(), b"A");
+        assert_eq!(buffer.read(true).unwrap().get(), b"1E");
+        buffer.resume(b"STORY");
+        assert!(buffer.read(false).unwrap().get().is_empty());
+        assert!(buffer.read(true).unwrap().get().is_empty());
+    }
+
+    #[test]
+    fn printable_controls_cannot_start_in_a_cp932_trailing_byte() {
+        // 82 EF and F0 40 are complete CP932 pairs; only the final EF F2
+        // is a compiled display control.
+        assert_eq!(
+            printable(b"\x82\xef\xf0\x40\xef\xf2").unwrap().as_ref(),
+            b"\x82\xef\xf0\x40"
+        );
+    }
 }

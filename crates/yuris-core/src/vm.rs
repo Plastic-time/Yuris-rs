@@ -2417,6 +2417,7 @@ mod tests {
             pause: u32,
             time: Time,
             text: Vec<u8>,
+            fps_commands: usize,
         }
         impl CaptionHost {
             fn caption(&mut self) {
@@ -2432,6 +2433,12 @@ mod tests {
             }
         }
         impl Host for CaptionHost {
+            fn visual(&mut self, _site: Site, command: VisualCommand<'_>) -> io::Result<()> {
+                assert_eq!(command.name, b"FPS");
+                self.fps_commands += 1;
+                Ok(())
+            }
+
             fn word(&mut self, _: Site, text: &[u8]) -> io::Result<()> {
                 self.text.extend(text);
                 Ok(())
@@ -2468,8 +2475,8 @@ mod tests {
         }
         let mut table = b"YSCM".to_vec();
         table.extend(555u32.to_le_bytes());
-        table.extend([3, 0, 0, 0, 0, 0, 0, 0]);
-        table.extend(b"WAIT\0\x01FRAME\0\0\0_\0\x01\0\0\0END\0\0");
+        table.extend([4, 0, 0, 0, 0, 0, 0, 0]);
+        table.extend(b"WAIT\0\x01FRAME\0\0\0_\0\x01\0\0\0END\0\0FPS\0\0");
         table.extend([0; 37 + 256]);
         let commands = Commands::read(&table).unwrap();
         let labels = Labels {
@@ -2487,7 +2494,7 @@ mod tests {
             variables: Vec::new(),
         };
         for on_poll in [true, false] {
-            let mut code = Vec::new();
+            let mut code = vec![3, 0, 0, 0];
             let mut data = Vec::<u8>::new();
             let mut args = Vec::new();
             if !on_poll {
@@ -2534,12 +2541,14 @@ mod tests {
                 pause: 0,
                 time: Time::default(),
                 text: Vec::new(),
+                fps_commands: 0,
             };
             assert_eq!(
                 program.run(&mut host, Limits::default()).unwrap(),
                 Stop::End
             );
             assert_eq!(host.text, b"83", "poll={on_poll}");
+            assert_eq!(host.fps_commands, 1, "FPS reaches the live host");
             assert_eq!(
                 (host.time.elapsed_ms, host.time.game_ms, host.time.system_ms),
                 (100, 90, 501)
@@ -2944,5 +2953,248 @@ mod tests {
         assert_eq!(defaults.len(), 2);
         assert_eq!(defaults[&(1, 1000)], Value::Integer(0));
         assert_eq!(defaults[&(2, 1000)], Value::EMPTY);
+    }
+    #[test]
+    fn native_text_uses_live_key_counters_and_blocks_the_producer_until_ready() {
+        #[derive(Default)]
+        struct TextInputHost {
+            frames: usize,
+            time: Time,
+            ready: bool,
+            samples: Vec<(usize, i64, bool, bool)>,
+            background: Vec<usize>,
+            words: Vec<(usize, Vec<u8>)>,
+        }
+        impl Host for TextInputHost {
+            fn word(&mut self, _: Site, bytes: &[u8]) -> io::Result<()> {
+                assert!(self.ready, "producer resumed before the consumer was ready");
+                assert_eq!(self.frames, 6);
+                self.words.push((self.frames, bytes.to_vec()));
+                Ok(())
+            }
+            fn instruction(&mut self, _: Site, command: &Command<'_>) -> io::Result<()> {
+                if command.name == b"DEBUGLIST" {
+                    self.background.push(self.frames);
+                }
+                Ok(())
+            }
+            fn draws(&self) -> bool {
+                true
+            }
+            fn real_time(&self) -> bool {
+                true
+            }
+            fn poll_time(&mut self) -> io::Result<Option<Time>> {
+                Ok(Some(self.time))
+            }
+            fn next_frame(&mut self) -> io::Result<Option<InputFrame>> {
+                if self.frames == 6 {
+                    return Ok(None);
+                }
+                self.frames += 1;
+                self.time = Time {
+                    elapsed_ms: self.frames as i64 * 10,
+                    game_ms: self.frames as i64 * 7,
+                    system_ms: 1000 + self.frames as i64,
+                };
+                let mut keys = [false; INPUT_KEYS];
+                // Defaults stay held. Only the configured PAD-range indices
+                // may drive this text wait; all six other bindings are reset.
+                for key in [1, 13, 17] {
+                    keys[key] = true;
+                }
+                keys[387] = matches!(self.frames, 2 | 3 | 5 | 6);
+                keys[959] = matches!(self.frames, 2..=4);
+                Ok(Some(InputFrame {
+                    time: self.time,
+                    display_size: (800, 600),
+                    cursors: [(0, 0, true); 4],
+                    keys,
+                    key_pressed: None,
+                    mouse_pressed: None,
+                    close_requested: false,
+                    maximize_requested: None,
+                    minimize_requested: None,
+                }))
+            }
+            fn native_text_frame(&mut self, clock: i64, click: bool, skip: bool) -> io::Result<u8> {
+                self.samples.push((self.frames, clock, click, skip));
+                if self.frames == 6 {
+                    self.ready = true;
+                    Ok(0)
+                } else {
+                    Ok(1)
+                }
+            }
+        }
+        let definitions: &[(&str, &[&str])] = &[
+            ("TASK", &["ID", "#", "Z"]),
+            (
+                "TEXT",
+                &[
+                    "OUTPUTMODE",
+                    "CLICKBUTTON",
+                    "SKIPBUTTON",
+                    "CLICKBUTTON2",
+                    "CLICKBUTTON3",
+                    "CLICKBUTTON4",
+                    "SKIPBUTTON2",
+                    "SKIPBUTTON3",
+                    "SKIPBUTTON4",
+                    "CLICK",
+                ],
+            ),
+            ("WORD", &[""]),
+            ("TASKEND", &["ID"]),
+            ("END", &[]),
+            ("WAIT", &["FRAME"]),
+            ("DEBUGLIST", &[]),
+            ("RETURNCODE", &[]),
+        ];
+        let integer = |value: i64| [b"L\x08\0".as_slice(), &value.to_le_bytes()].concat();
+        let string = |value: &[u8]| {
+            [
+                vec![b'M'],
+                ((value.len() + 2) as u16).to_le_bytes().to_vec(),
+                vec![b'"'],
+                value.to_vec(),
+                vec![b'"'],
+            ]
+            .concat()
+        };
+        let labels = Labels {
+            buckets: [0; 256],
+            labels: vec![
+                Label {
+                    name: b"SYSTEM_START",
+                    checksum: 0,
+                    instruction: 0,
+                    script_id: 1,
+                    if_depth: 0,
+                    loop_depth: 0,
+                },
+                Label {
+                    name: b"BACKGROUND",
+                    checksum: 0,
+                    instruction: 6,
+                    script_id: 1,
+                    if_depth: 0,
+                    loop_depth: 0,
+                },
+            ],
+        };
+        let variables = Variables {
+            variables: Vec::new(),
+        };
+        for version in [481u32, 500] {
+            let mut table = b"YSCM".to_vec();
+            table.extend(version.to_le_bytes());
+            table.extend((definitions.len() as u32).to_le_bytes());
+            table.extend(0u32.to_le_bytes());
+            for (name, fields) in definitions {
+                table.extend(name.as_bytes());
+                table.extend([0, fields.len() as u8]);
+                for field in *fields {
+                    table.extend(field.as_bytes());
+                    table.extend([0, 0, 0]);
+                }
+            }
+            table.extend([0; 37 + 256]);
+            let commands = Commands::read(&table).unwrap();
+            for use_returncode in [false, true] {
+                let mut code = Vec::new();
+                let mut descriptors = Vec::new();
+                let mut data = Vec::new();
+                let mut emit = |opcode, fields: Vec<(u16, u8, Vec<u8>)>| {
+                    code.extend([opcode, fields.len() as u8, 0, 0]);
+                    for (id, kind, value) in fields {
+                        descriptors.extend(id.to_le_bytes());
+                        descriptors.extend([kind, 0]);
+                        descriptors.extend((value.len() as u32).to_le_bytes());
+                        descriptors.extend((data.len() as u32).to_le_bytes());
+                        data.extend(value);
+                    }
+                };
+                emit(
+                    0,
+                    vec![
+                        (0, 3, string(b"background")),
+                        (1, 3, string(b"BACKGROUND")),
+                        (2, 1, integer(0)),
+                    ],
+                );
+                emit(
+                    1,
+                    [1, 387, 959, 0, 0, 0, 0, 0, 0]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(id, value)| (id as u16, 1, integer(value)))
+                        .collect(),
+                );
+                if use_returncode {
+                    emit(7, Vec::new());
+                } else {
+                    emit(1, vec![(9, 1, integer(1))]);
+                }
+                emit(2, vec![(0, 0, b"released".to_vec())]);
+                emit(3, vec![(0, 3, string(b"background"))]);
+                emit(4, Vec::new());
+                // Background starts at instruction 6. Each WAIT revisits the
+                // suspended producer in the same input frame before yielding.
+                for _ in 0..6 {
+                    emit(6, Vec::new());
+                    emit(5, vec![(0, 1, integer(1))]);
+                }
+                let mut bytes = b"YSTB".to_vec();
+                for word in [
+                    version,
+                    code.len() as u32 / 4,
+                    code.len() as u32,
+                    descriptors.len() as u32,
+                    data.len() as u32,
+                    code.len() as u32,
+                    0,
+                ] {
+                    bytes.extend(word.to_le_bytes());
+                }
+                bytes.extend(&code);
+                bytes.extend(descriptors);
+                bytes.extend(data);
+                bytes.resize(bytes.len() + code.len(), 0);
+                let scripts =
+                    HashMap::from([(1, Script::read(bytes, &commands, Some(0)).unwrap())]);
+                let program = Program {
+                    scripts: &scripts,
+                    commands: &commands,
+                    labels: &labels,
+                    variables: &variables,
+                    script_index: None,
+                };
+                let mut host = TextInputHost::default();
+                assert_eq!(
+                    program.run(&mut host, Limits::default()).unwrap(),
+                    Stop::End
+                );
+                assert_eq!(host.background, [1, 2, 3, 4, 5, 6]);
+                assert_eq!(host.words, [(6, b"released".to_vec())]);
+                // Click counts are 1,2,-1,1,2 in frames 2..6. Skip counts
+                // are 1,2,3,-1,-2. Freshness only gates click, never skip.
+                assert_eq!(
+                    host.samples,
+                    [
+                        (2, 14, true, true),
+                        (2, 14, false, true),
+                        (3, 21, false, true),
+                        (3, 21, false, true),
+                        (4, 28, false, true),
+                        (4, 28, false, true),
+                        (5, 35, true, false),
+                        (5, 35, false, false),
+                        (6, 42, false, false),
+                    ],
+                    "version={version}, returncode={use_returncode}"
+                );
+            }
+        }
     }
 }

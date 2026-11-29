@@ -869,4 +869,483 @@ mod tests {
             1
         );
     }
+    #[test]
+    fn text_id_binds_an_existing_bitmap_and_resolves_legacy_number_suffixes() {
+        for version in [247, 290, 481, 500] {
+            let (mut window, fonts, mut scene) = setup(version);
+            window.target = None;
+            let mut bind = command(b"TEXT", &[]);
+            bind.operands.push(VisualOperand::new(
+                b"ID",
+                VisualResult::Text(b"LETTERS".to_vec()),
+            ));
+            window.command(&bind, &scene, &fonts).unwrap();
+            assert_eq!(window.target, Some(("letters".to_owned(), 0)));
+            let mut missing = command(b"TEXT", &[]);
+            missing.operands.push(VisualOperand::new(
+                b"ID",
+                VisualResult::Text(b"absent".to_vec()),
+            ));
+            assert!(window.command(&missing, &scene, &fonts).is_err());
+
+            let layer = scene.get_mut("numbered", 3, true).unwrap().unwrap();
+            layer.bitmap = Some(Bitmap::solid(31, 29, [0, 0, 0, 0]).unwrap());
+            let mut numbered = command(b"TEXT", &[]);
+            numbered.operands.push(VisualOperand::new(
+                b"ID",
+                VisualResult::Text(b"numbered.3".to_vec()),
+            ));
+            if matches!(version, 247 | 290) {
+                window.command(&numbered, &scene, &fonts).unwrap();
+                assert_eq!(window.target, Some(("numbered".to_owned(), 3)));
+            } else {
+                assert!(window.command(&numbered, &scene, &fonts).is_err());
+            }
+        }
+    }
+
+    #[test]
+    fn native_window_limits_and_cp932_flags_have_independent_fixtures() {
+        let (mut window, fonts, _) = setup(481);
+        window.word(&vec![b'A'; 8190], &fonts).unwrap();
+        window.finish(&fonts).unwrap();
+        assert_eq!(window.entries.len(), 8191);
+        let (mut too_many, fonts, _) = setup(481);
+        assert!(too_many.word(&vec![b'A'; 8191], &fonts).is_err());
+        let (mut controls, fonts, _) = setup(481);
+        for _ in 0..8190 {
+            controls.push(b'R', fonts.builtin_style()).unwrap();
+        }
+        controls.finish(&fonts).unwrap();
+        assert!(controls.word(b"A", &fonts).is_err());
+
+        for version in [247, 290, 481, 500] {
+            let (mut window, fonts, _) = setup(version);
+            let body = b"\x81\x40\x82\xa0\xe0\x40\xef\xf0\xfc";
+            window.word(body, &fonts).unwrap();
+            assert_eq!(window.text.as_slice(), body);
+            assert_eq!(
+                window
+                    .entries
+                    .iter()
+                    .map(|e| e.flag)
+                    .collect::<Vec<_>>()
+                    .as_slice(),
+                b"22222"
+            );
+        }
+        let (mut removed, fonts, mut scene) = setup(555);
+        removed.word(b"A", &fonts).unwrap();
+        removed.finish(&fonts).unwrap();
+        assert!(removed.text.is_empty());
+        assert!(removed.entries.is_empty());
+        assert!(!removed.pending());
+        assert_eq!(
+            removed
+                .step(
+                    &mut scene,
+                    &mut FontState::new(BTreeMap::new()),
+                    0,
+                    false,
+                    false
+                )
+                .unwrap(),
+            0
+        );
+    }
+
+    #[test]
+    fn text_dispatch_preserves_versioned_control_order_and_clear_arming() {
+        for version in [247, 290, 481, 500] {
+            let (mut window, fonts, scene) = setup(version);
+            window.state = Some(NativeTextState::new(0, 0, 0, 0));
+            text(
+                &mut window,
+                &fonts,
+                &scene,
+                &[
+                    (b"CLICKPAGE", 1),
+                    (b"CLICKRETURN", 1),
+                    (b"PAGE", 1),
+                    (b"RETURN", 1),
+                    (b"CLICK", 1),
+                ],
+            );
+            let flags = window.entries.iter().map(|e| e.flag).collect::<Vec<_>>();
+            assert_eq!(
+                flags.as_slice(),
+                if version == 247 { b"RPCrp" } else { b"CRPrp" }
+            );
+
+            let (mut window, fonts, scene) = setup(version);
+            window.word(b"A", &fonts).unwrap();
+            text(&mut window, &fonts, &scene, &[(b"CLEAR", 1)]);
+            let expected: &[u8] = if version == 247 { b"A" } else { b"" };
+            assert_eq!(window.text.as_slice(), expected);
+            assert_eq!(window.entries.len(), usize::from(version == 247));
+        }
+    }
+
+    #[test]
+    fn every_native_kinsoku_table_entry_has_an_independent_case() {
+        // The bytes are transcribed from the four observed native tables.
+        let closing = [
+            [0x81, 0x6a],
+            [0x81, 0x78],
+            [0x81, 0x76],
+            [0x81, 0x41],
+            [0x81, 0x42],
+            [0x83, 0x62],
+            [0x83, 0x87],
+            [0x83, 0x85],
+            [0x83, 0x83],
+            [0x83, 0x48],
+            [0x83, 0x46],
+            [0x83, 0x44],
+            [0x83, 0x42],
+            [0x83, 0x40],
+            [0x82, 0xc1],
+            [0x82, 0xe5],
+            [0x82, 0xe3],
+            [0x82, 0xe1],
+            [0x82, 0xa7],
+            [0x82, 0xa5],
+            [0x82, 0xa3],
+            [0x82, 0xa1],
+            [0x82, 0x9f],
+        ];
+        for version in [247, 290, 481, 500] {
+            for code in closing {
+                let (mut window, fonts, _) = setup(version);
+                let glyph = entry(&fonts, 17, b'2');
+                window.entries = vec![glyph, entry(&fonts, 19, b'E')];
+                window.text = code.to_vec();
+                window.pen = (51, 7);
+                assert_eq!(window.placement((83, 79), glyph), Placement::Draw);
+                assert_eq!(window.pen, (51, 7), "{version}/{code:?}");
+            }
+            for code in [[0x81, 0x69], [0x81, 0x77], [0x81, 0x75]] {
+                let (mut window, fonts, _) = setup(version);
+                let glyph = entry(&fonts, 17, b'2');
+                window.entries = vec![glyph, entry(&fonts, 19, b'E')];
+                window.text = code.to_vec();
+                window.pen = (41, 7);
+                assert_eq!(window.placement((83, 79), glyph), Placement::Draw);
+                assert_eq!(window.pen, (0, 24), "{version}/{code:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn final_band_and_wrapped_bottom_include_the_native_equality() {
+        let (mut window, fonts, _) = setup(247);
+        let glyph = entry(&fonts, 17, b'2');
+        window.entries = vec![glyph, entry(&fonts, 19, b'E')];
+        window.text = b"\x82\xa0".to_vec();
+        window.pen = (47, 7);
+        // 47+2*17+2 == 83, so an ordinary character wraps.
+        assert_eq!(window.placement((83, 79), glyph), Placement::Draw);
+        assert_eq!(window.pen, (0, 24));
+        window.pen = (64, 40);
+        // The cell wraps, then 40+17+19+2 == 78 rejects the next row.
+        assert_eq!(window.placement((83, 78), glyph), Placement::Skip);
+        assert_eq!(window.byte, 2);
+
+        window.entries = vec![
+            entry(&fonts, 11, b'2'),
+            glyph,
+            entry(&fonts, 23, b'2'),
+            entry(&fonts, 19, b'E'),
+        ];
+        window.text = b"\x82\xa0\x81\x69".to_vec();
+        window.flag = 1;
+        window.byte = 2;
+        window.pen = (41, 7);
+        // Body indices 2/3 give 7+23+19+2 == 51 < 53. Using flag
+        // indices 1/2 would change the pen or reject this row.
+        assert_eq!(window.placement((83, 53), glyph), Placement::Draw);
+        assert_eq!(window.pen, (0, 30));
+    }
+
+    #[test]
+    fn automatic_return_saves_height_but_end_does_not_add_a_bottom_margin() {
+        for version in [247, 290, 481, 500] {
+            let (mut window, mut fonts, mut scene) = setup(version);
+            let fields = if version == 247 {
+                vec![(b"SIZE".as_slice(), 17)]
+            } else {
+                vec![(b"SX".as_slice(), 17), (b"SY".as_slice(), 23)]
+            };
+            fonts.command(&command(b"FONT", &fields)).unwrap();
+            window.state = Some(NativeTextState::new(1, 1, 0, 0));
+            window.pen = (13, 7);
+            window.finish(&fonts).unwrap();
+            assert_eq!(
+                window
+                    .step(&mut scene, &mut fonts, 0, false, false)
+                    .unwrap(),
+                0
+            );
+            assert_eq!(window.pen, if version == 247 { (0, 24) } else { (0, 30) });
+
+            window.state = Some(NativeTextState::new(1, 0, 0, 0));
+            window.word(b"A", &fonts).unwrap();
+            window.finish(&fonts).unwrap();
+            window.pen = (13, 60);
+            // E contributes zero saved height: 60+0+2 < 79. A normal
+            // character record here would reject the final clipped row.
+            assert_eq!(
+                window.placement((83, 79), window.entries[0]),
+                Placement::Draw
+            );
+            assert_eq!(window.pen, (13, 60));
+            assert_eq!(window.byte, 0);
+        }
+    }
+
+    #[cfg(windows)]
+    fn native_named_font(fonts: &mut FontState, version: u32, size: i64, color: i64) {
+        let mut fields = if version == 247 {
+            vec![(b"SIZE".as_slice(), size)]
+        } else {
+            vec![
+                (b"SX".as_slice(), size),
+                (b"SY".as_slice(), if size == 17 { 23 } else { 29 }),
+            ]
+        };
+        fields.extend([
+            (b"COLOR".as_slice(), color),
+            (b"ANTIALIASING".as_slice(), 0),
+        ]);
+        let mut font = command(b"FONT", &fields);
+        font.operands.push(VisualOperand::new(
+            b"NAME",
+            VisualResult::Text(b"MS Gothic".to_vec()),
+        ));
+        fonts.command(&font).unwrap();
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn distinct_glyphs_and_a_second_batch_use_their_own_body_bytes_and_saved_style() {
+        for version in [247, 290, 481, 500] {
+            let (mut window, mut fonts, mut scene) = setup(version);
+            native_named_font(&mut fonts, version, 17, 0xe18b35);
+            window.word(b"MW", &fonts).unwrap();
+            native_named_font(&mut fonts, version, 31, 0x13579b);
+            let saved = BuiltinGlyphStyle {
+                size: if version == 247 { (17, 17) } else { (17, 23) },
+                color: 0xe18b35,
+                color2: -1,
+                grade: 1,
+                rotation: 0,
+                bold: 0,
+                draw_mode: 0,
+            };
+            let mut expected = Bitmap::solid(83, 79, [19, 47, 73, 255]).unwrap();
+            if version == 247 {
+                expected.open_alpha().unwrap();
+            }
+            // Fixed-pitch ASCII advances are trunc(17/2)=8. The expected
+            // glyph calls name each byte explicitly and use manual positions.
+            fonts
+                .builtin_glyph(&mut expected, b"M", (0, 0), saved)
+                .unwrap();
+            fonts
+                .builtin_glyph(&mut expected, b"W", (8, 0), saved)
+                .unwrap();
+            window.finish(&fonts).unwrap();
+            assert_eq!(
+                window
+                    .step(&mut scene, &mut fonts, 0, false, false)
+                    .unwrap(),
+                0
+            );
+            assert_eq!(window.pen, (16, 0));
+            assert_eq!((window.byte, window.flag), (0, 0));
+            assert!(window.text.is_empty() && window.entries.is_empty());
+            assert!(!window.pending());
+            let actual = scene
+                .get_mut("letters", 0, false)
+                .unwrap()
+                .unwrap()
+                .bitmap
+                .as_mut()
+                .unwrap();
+            assert!(
+                actual.pixels_mut().unwrap().as_raw() == expected.pixels_mut().unwrap().as_raw(),
+                "first batch {version}"
+            );
+
+            let current = BuiltinGlyphStyle {
+                size: if version == 247 { (31, 31) } else { (31, 29) },
+                color: 0x13579b,
+                color2: -1,
+                grade: 1,
+                rotation: 0,
+                bold: 0,
+                draw_mode: 0,
+            };
+            fonts
+                .builtin_glyph(&mut expected, b"H", (16, 0), current)
+                .unwrap();
+            window.word(b"H", &fonts).unwrap();
+            window.finish(&fonts).unwrap();
+            assert_eq!(
+                window
+                    .step(&mut scene, &mut fonts, 1, false, false)
+                    .unwrap(),
+                0
+            );
+            assert_eq!(window.pen, (31, 0));
+            let actual = scene
+                .get_mut("letters", 0, false)
+                .unwrap()
+                .unwrap()
+                .bitmap
+                .as_mut()
+                .unwrap();
+            assert!(
+                actual.pixels_mut().unwrap().as_raw() == expected.pixels_mut().unwrap().as_raw(),
+                "second batch {version}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn paired_cp932_glyphs_are_both_painted_and_consume_four_body_bytes() {
+        for version in [247, 290, 481, 500] {
+            let (mut window, mut fonts, mut scene) = setup(version);
+            native_named_font(&mut fonts, version, 17, 0xe18b35);
+            let glyph = entry(&fonts, 17, b'2');
+            window.entries = vec![glyph, glyph, glyph];
+            window.text = b"\x81\x49\x81\x48\x82\xa0".to_vec();
+            window.pen = (41, 7);
+            let bitmap = scene
+                .get_mut("letters", 0, false)
+                .unwrap()
+                .unwrap()
+                .bitmap
+                .as_mut()
+                .unwrap();
+            if version == 247 {
+                bitmap.open_alpha().unwrap();
+            }
+            let mut expected = Bitmap::solid(83, 79, [19, 47, 73, 255]).unwrap();
+            if version == 247 {
+                expected.open_alpha().unwrap();
+            }
+            let saved = BuiltinGlyphStyle {
+                size: (17, 17),
+                color: 0xe18b35,
+                color2: -1,
+                grade: 1,
+                rotation: 0,
+                bold: 0,
+                draw_mode: 0,
+            };
+            fonts
+                .builtin_glyph(&mut expected, b"\x81\x49", (41, 7), saved)
+                .unwrap();
+            fonts
+                .builtin_glyph(&mut expected, b"\x81\x48", (58, 7), saved)
+                .unwrap();
+            window.glyph(bitmap, &mut fonts, glyph).unwrap();
+            assert_eq!(window.byte, 4);
+            assert_eq!(window.pen, (75, 7));
+            assert!(
+                bitmap.pixels_mut().unwrap().as_raw() == expected.pixels_mut().unwrap().as_raw(),
+                "paired glyphs {version}"
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn delay_accumulates_and_a_click_restarts_it_at_the_next_parser_pass() {
+        let (mut window, mut fonts, mut scene) = setup(481);
+        native_named_font(&mut fonts, 481, 17, 0xe18b35);
+        text(&mut window, &fonts, &scene, &[(b"WAIT", 13)]);
+        window.word(b"MMM", &fonts).unwrap();
+        window.finish(&fonts).unwrap();
+        assert_eq!(
+            window
+                .step(&mut scene, &mut fonts, 0, false, false)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            window
+                .step(&mut scene, &mut fonts, 12, false, false)
+                .unwrap(),
+            0
+        );
+        assert_eq!(window.pen, (24, 0));
+
+        let (mut window, mut fonts, mut scene) = setup(481);
+        native_named_font(&mut fonts, 481, 17, 0xe18b35);
+        text(&mut window, &fonts, &scene, &[(b"WAIT", 13)]);
+        window.word(b"\x82\xa0\x82\xa2", &fonts).unwrap();
+        window.finish(&fonts).unwrap();
+        assert_eq!(
+            window
+                .step(&mut scene, &mut fonts, 0, false, false)
+                .unwrap(),
+            1
+        );
+        assert_eq!(window.pen, (17, 0));
+        assert_eq!(
+            window
+                .step(&mut scene, &mut fonts, 12, false, false)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            window
+                .step(&mut scene, &mut fonts, 13, false, false)
+                .unwrap(),
+            0
+        );
+        assert_eq!(window.pen, (34, 0));
+
+        let (mut window, mut fonts, mut scene) = setup(481);
+        native_named_font(&mut fonts, 481, 17, 0xe18b35);
+        text(&mut window, &fonts, &scene, &[(b"WAIT", 13)]);
+        window.word(b"M", &fonts).unwrap();
+        window.push(b'C', fonts.builtin_style()).unwrap();
+        window.word(b"W", &fonts).unwrap();
+        window.finish(&fonts).unwrap();
+        assert_eq!(
+            window
+                .step(&mut scene, &mut fonts, 0, false, false)
+                .unwrap(),
+            2
+        );
+        assert_eq!(
+            window
+                .step(&mut scene, &mut fonts, 100, true, false)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            window
+                .step(&mut scene, &mut fonts, 200, false, false)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            window
+                .step(&mut scene, &mut fonts, 205, false, false)
+                .unwrap(),
+            1
+        );
+        assert_eq!(
+            window
+                .step(&mut scene, &mut fonts, 206, false, false)
+                .unwrap(),
+            0
+        );
+        assert_eq!(window.pen, (16, 0));
+    }
 }

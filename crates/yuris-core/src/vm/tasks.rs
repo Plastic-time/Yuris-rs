@@ -220,4 +220,123 @@ mod tests {
             assert_eq!(scheduler.next(next).unwrap().task.name.get(), expected);
         }
     }
+    fn text_wait_context(name: &'static [u8], priority: i64, waiting: bool) -> Context<'static> {
+        Context::fresh(
+            Task {
+                name: Bytes::Borrowed(name),
+                enabled: true,
+                active: true,
+                priority,
+                text_line: 0,
+                next_voice: 0,
+                source_line: 0,
+                position_state: [0; 2],
+                text_wait: waiting,
+            },
+            Pc {
+                script: 1,
+                index: 7,
+            },
+            Parameters::default(),
+            Wake {
+                frame: 4,
+                millis: 50,
+            },
+        )
+    }
+
+    #[test]
+    fn text_wait_due_checks_both_inclusive_deadlines_and_runnable_flags() {
+        for (enabled, active, waiting) in [
+            (true, true, true),
+            (false, true, true),
+            (true, false, true),
+            (true, true, false),
+        ] {
+            let mut scheduler = Scheduler::default();
+            let mut context = text_wait_context(b"producer", 0, waiting);
+            context.task.enabled = enabled;
+            context.task.active = active;
+            scheduler.start(context).unwrap();
+            assert!(!scheduler.text_wait_due(Wake {
+                frame: 3,
+                millis: 50
+            }));
+            assert!(!scheduler.text_wait_due(Wake {
+                frame: 4,
+                millis: 49
+            }));
+            let expected = enabled && active && waiting;
+            assert_eq!(scheduler.has_text_wait(), expected);
+            assert_eq!(
+                scheduler.text_wait_due(Wake {
+                    frame: 4,
+                    millis: 50
+                }),
+                expected
+            );
+            assert_eq!(
+                scheduler.text_wait_due(Wake {
+                    frame: 5,
+                    millis: 61
+                }),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn next_blocks_waiting_producers_until_release_without_changing_their_deadlines() {
+        let mut scheduler = Scheduler::default();
+        scheduler
+            .start(text_wait_context(b"first", 0, true))
+            .unwrap();
+        scheduler
+            .start(text_wait_context(b"second", 1, true))
+            .unwrap();
+        scheduler
+            .start(text_wait_context(b"worker", 7, false))
+            .unwrap();
+        let ready = Some(Wake {
+            frame: 4,
+            millis: 50,
+        });
+        assert_eq!(scheduler.next(ready).unwrap().task.name.get(), b"worker");
+        assert!(scheduler.next(ready).is_none());
+        assert!(scheduler.next(None).is_none());
+        assert!(scheduler.has_text_wait());
+        scheduler.release_text();
+        assert!(!scheduler.has_text_wait());
+        assert!(!scheduler.get(b"first").unwrap().task.text_wait);
+        assert!(!scheduler.get(b"second").unwrap().task.text_wait);
+        assert!(
+            scheduler
+                .next(Some(Wake {
+                    frame: 3,
+                    millis: 50
+                }))
+                .is_none()
+        );
+        assert!(
+            scheduler
+                .next(Some(Wake {
+                    frame: 4,
+                    millis: 49
+                }))
+                .is_none()
+        );
+        for name in [b"first".as_slice(), b"second"] {
+            let context = scheduler.next(ready).unwrap();
+            assert_eq!(context.task.name.get(), name);
+            assert!(!context.task.text_wait);
+            assert_eq!(
+                context.wake,
+                Wake {
+                    frame: 4,
+                    millis: 50
+                }
+            );
+        }
+        assert!(scheduler.next(ready).is_none());
+    }
 }

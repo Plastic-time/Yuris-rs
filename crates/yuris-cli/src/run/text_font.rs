@@ -992,4 +992,135 @@ mod tests {
         assert_eq!(fonts.banks[3].size, (27, 20));
         assert_eq!(fonts.banks[3].color, 0x356cad);
     }
+    fn native_saved_style_fixture(version: u32) -> FontState {
+        let mut fonts = FontState::new(BTreeMap::new());
+        fonts.script_version(version);
+        fonts.banks[0].request = Some(b"MS Gothic".to_vec());
+        fonts
+    }
+
+    #[test]
+    fn builtin_style_records_the_native_secondary_colour_and_distinct_dimensions() {
+        for version in [247, 290, 481, 500] {
+            let mut fonts = native_saved_style_fixture(version);
+            assert_eq!(fonts.builtin_style().color2, -1);
+            fonts.banks[0].size = if version == 247 { (17, 17) } else { (17, 23) };
+            fonts.banks[0].color = 0xe18b35;
+            fonts.base_color2 = 0x234fa7;
+            fonts.banks[0].grade = 6;
+            fonts.banks[0].rotation = 1;
+            fonts.banks[0].bold = 1;
+            fonts.banks[0].draw_mode = 1;
+            assert_eq!(
+                fonts.builtin_style(),
+                BuiltinGlyphStyle {
+                    size: if version == 247 { (17, 17) } else { (17, 23) },
+                    color: 0xe18b35,
+                    color2: 0x234fa7,
+                    grade: 6,
+                    rotation: 1,
+                    bold: 1,
+                    draw_mode: 1,
+                }
+            );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn builtin_saved_fields_match_an_independent_native_paint_request() {
+        for version in [247, 290, 481, 500] {
+            let mut fonts = native_saved_style_fixture(version);
+            fonts.banks[0].size = if version == 247 { (31, 31) } else { (31, 29) };
+            fonts.banks[0].color = 0x13579b;
+            fonts.banks[0].color2 = 0x97531f;
+            fonts.base_color2 = 0x97531f;
+            fonts.banks[0].grade = if version == 481 { 2 } else { 1 };
+            fonts.banks[0].rotation = if version == 481 { 3 } else { 0 };
+            fonts.banks[0].bold = i32::from(version != 247);
+            fonts.banks[0].draw_mode = 0;
+            fonts.banks[0].aa = 1;
+            let before = fonts.builtin_style();
+            let saved = BuiltinGlyphStyle {
+                size: if version == 247 { (17, 17) } else { (17, 23) },
+                color: 0xe18b35,
+                color2: if version == 247 { -1 } else { 0x234fa7 },
+                grade: if version == 481 { 6 } else { 1 },
+                rotation: if version == 481 { 1 } else { 0 },
+                bold: 0,
+                draw_mode: 1,
+            };
+            // The reference uses explicit native arguments and the already
+            // tested host glyph primitive, with no captured pixel golden.
+            let style = TextStyle {
+                face: "MS Gothic".to_owned(),
+                width: 17,
+                height: if version == 247 { 17 } else { 23 },
+                color: [0xe1, 0x8b, 0x35],
+                color2: (version != 247).then_some([0x23, 0x4f, 0xa7]),
+                gradient: if version == 481 { 6 } else { 1 },
+                rotation: if version == 481 { 1 } else { 0 },
+                bold: matches!(version, 290 | 500),
+                antialias: true,
+                compose: matches!(version, 290 | 500),
+            };
+            let native_version = match version {
+                247 => TextVersion::V247,
+                290 => TextVersion::V290,
+                481 => TextVersion::V481,
+                500 => TextVersion::V500,
+                _ => unreachable!(),
+            };
+            let mut actual = Bitmap::solid(73, 67, [19, 47, 73, 101]).unwrap();
+            let mut expected = actual.clone();
+            fonts
+                .fonts
+                .draw_glyphs(
+                    &mut expected,
+                    b"M",
+                    (7, 5),
+                    yuris_host::GlyphPaint {
+                        style: &style,
+                        version: native_version,
+                        set: 0,
+                        pitch: 0,
+                    },
+                )
+                .unwrap();
+            assert_eq!(
+                fonts
+                    .builtin_glyph(&mut actual, b"M", (7, 5), saved)
+                    .unwrap(),
+                8
+            );
+            assert!(
+                actual.pixels_mut().unwrap().as_raw() == expected.pixels_mut().unwrap().as_raw(),
+                "saved fields {version}"
+            );
+            assert_eq!(fonts.builtin_style(), before);
+        }
+    }
+
+    #[test]
+    fn an_error_restores_the_current_font_bank() {
+        let mut fonts = native_saved_style_fixture(481);
+        fonts.banks[0].size = (31, 29);
+        let before = fonts.builtin_style();
+        let invalid = BuiltinGlyphStyle {
+            size: (0, 23),
+            color: 0xe18b35,
+            color2: -1,
+            grade: 6,
+            rotation: 1,
+            bold: 1,
+            draw_mode: 1,
+        };
+        let mut bitmap = Bitmap::solid(31, 29, [0, 0, 0, 0]).unwrap();
+        assert!(
+            fonts
+                .builtin_glyph(&mut bitmap, b"M", (7, 5), invalid)
+                .is_err()
+        );
+        assert_eq!(fonts.builtin_style(), before);
+    }
 }
