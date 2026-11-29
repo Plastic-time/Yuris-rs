@@ -123,7 +123,6 @@ impl Graphics {
                 let common: &[&[u8]] = &[
                     b"ID", b"NO", b"IDNO", b"FILE", b"X", b"Y", b"Z", b"A", b"E", b"SX", b"SY",
                     b"MODE", b"LINT", b"LINT2", b"MID", b"TID", b"TIDNO", b"TNO", b"T", b"TA",
-                    b"MNO",
                 ];
                 let modern: &[&[u8]] = &[
                     b"TEX",
@@ -254,10 +253,7 @@ impl Graphics {
                 Some(bitmap)
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let path = decode_text(asset)?;
-                if std::path::Path::new(path.as_ref()).extension().is_none()
-                    && fills_transparent_rgb
-                {
+                if fills_transparent_rgb {
                     Some(empty()?)
                 } else {
                     self.stub(site, "CG FILE absent");
@@ -316,7 +312,6 @@ impl Graphics {
             None
         };
         let bitmap = match (file, file_size) {
-            (Some(b""), Some((w, h))) => Some(Bitmap::solid(w, h, [0, 0, 0, 255])?),
             (Some(asset), _) => self.find_image(site, asset, assets)?,
             _ => None,
         };
@@ -329,7 +324,7 @@ impl Graphics {
                 None
             } else {
                 let name = id(raw_id)?;
-                let (key, alias) = self.layer_key(&name, int(cmd, b"MNO"));
+                let (key, alias) = self.layer_key(&name, None);
                 self.scene
                     .get(key, alias.unwrap_or_default())
                     .and_then(|layer| layer.bitmap.clone())
@@ -1236,6 +1231,10 @@ mod tests {
         opcode: 0,
     };
 
+    fn texel(bitmap: &Bitmap, x: u32, y: u32) -> [u8; 4] {
+        bitmap.clone().pixels_mut().unwrap().get_pixel(x, y).0
+    }
+
     struct Bench {
         graphics: Graphics,
         assets: Assets,
@@ -1880,8 +1879,31 @@ mod tests {
             [128, 128, 128, 0]
         );
         assert!(bench.stubs().is_empty());
-        cg(&mut bench, "__yuris_fixture_missing_explicit.png").unwrap();
-        assert_eq!(bench.stubs(), ["CG FILE absent"]);
+    }
+
+    #[test]
+    fn a_missing_file_replaces_the_bitmap_whatever_its_extension() {
+        for version in VERSIONS {
+            for file in ["__missing.png", "__missing.ext", "__missing"] {
+                let mut bench = Bench::new(version);
+                bench.put("a", 0, [200, 10, 20, 255]);
+                bench
+                    .cg(&[("ID", "a"), ("FILE", file)], &[("A", 128)])
+                    .unwrap();
+                let layer = bench.layer("a");
+                let image = layer.bitmap.as_ref().unwrap();
+                if version == 247 {
+                    // 247 reports the file and leaves the layer alone.
+                    assert_eq!((image.size(), layer.opacity), ((2, 1), 256));
+                    assert_eq!(bench.stubs(), ["CG FILE absent"]);
+                } else {
+                    assert_eq!((image.size(), layer.opacity), ((1, 1), 128));
+                    assert!(!image.has_alpha());
+                    assert_eq!(texel(image, 0, 0), [128, 128, 128, 0]);
+                    assert!(bench.stubs().is_empty());
+                }
+            }
+        }
     }
 
     #[test]
@@ -2056,6 +2078,17 @@ mod tests {
             let bitmap = bench.layer("a").bitmap.clone().unwrap();
             assert_eq!(bitmap.size(), (3, 2), "{version}");
             assert!(!bitmap.has_alpha());
+            // The canvas is cleared to opaque black and then takes the 1x1
+            // pixel that an empty name loads.
+            let first = if version == 247 {
+                [0, 0, 0, 255]
+            } else {
+                [128, 128, 128, 0]
+            };
+            assert_eq!(texel(&bitmap, 0, 0), first, "{version}");
+            for (x, y) in [(1, 0), (2, 0), (0, 1), (2, 1)] {
+                assert_eq!(texel(&bitmap, x, y), [0, 0, 0, 255], "{version}");
+            }
             // A layer set keeps its 1x1 pixel and takes the size as its clip.
             let set = bench.layer("a/");
             assert_eq!(set.bitmap.as_ref().unwrap().size(), (1, 1));
@@ -2109,9 +2142,18 @@ mod tests {
             bench.cg(&[("ID", "a"), ("MID", "m")], &[]).unwrap();
             bench.put("m", 0, [0; 4]);
             assert_eq!(bench.row("a", 0), [[1, 2, 3, 90]; 2]);
+            // The mask is found by name only. CG does not read MNO.
+            bench.put("m", 3, [10, 20, 64, 255]);
+            bench.put("m", 0, [10, 20, 91, 255]);
+            bench
+                .cg(&[("ID", "a"), ("MID", "m")], &[("MNO", 3)])
+                .unwrap();
+            assert_eq!(bench.row("a", 0), [[1, 2, 3, 91]; 2]);
+            assert_eq!(bench.stubs(), ["CG MNO"]);
+            bench.put("m", 0, [0; 4]);
             for missing in ["", "absent"] {
                 bench.cg(&[("ID", "a"), ("MID", missing)], &[]).unwrap();
-                assert_eq!(bench.row("a", 0), [[1, 2, 3, 90]; 2]);
+                assert_eq!(bench.row("a", 0), [[1, 2, 3, 91]; 2]);
             }
         }
     }

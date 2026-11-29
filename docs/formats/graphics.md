@@ -260,11 +260,15 @@ absent size, and `0x42a74b` refuses a width above 8192. A zero width or
 height passes both tests and allocates a bitmap without pixels. With a
 named file the two sizes crop or pad the decoded image. The native copy at
 `0x42b0c9–0x42b22b` clears the destination to opaque black, then copies the
-overlapping RGBA bytes. A single size produces the diagnostic at `0x42b290`.
+overlapping RGBA bytes. An empty name loads its 1x1 bitmap first and goes
+through the same copy, so texel (0, 0) keeps that pixel. A single size produces
+the diagnostic at `0x42b290`. `MID` is found by name in group slot 0. Only
+CGACT reads `MNO` (Drapri `0x423af3–0x423b3c`, `0x4276ac`).
 
-**Observed (290, 481, 500 and 555).** An extensionless image search can
-exhaust its candidate formats and return 1. The loader then creates the same
-bitmap as an empty name. A missing recognized explicit file returns an error.
+**Observed (290, 481, 500 and 555).** A search that finds no file returns 1,
+with or without an extension in the name. The loader then creates the same
+bitmap as an empty name and the command goes on. 247 reports the file and
+fails the command (Four-leaf `0x413e9d–0x413eb4`).
 The 481 paths are `0x40c994`, `0x40cbd8` and `0x40c5e0`. The 555 paths are
 `0x43f5fc`, `0x43f848` and `0x425b74`. Eroge uses `0x415788` and euphoria
 uses `0x41ee57` for the empty bitmap. The file-load workers replace RGB
