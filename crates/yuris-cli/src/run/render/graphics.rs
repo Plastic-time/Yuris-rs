@@ -700,11 +700,16 @@ impl Graphics {
                         return Ok(());
                     }
                 };
+                // Each endpoint is moved into the source on its own.
+                let endpoint = |name, default: i64, length: i64| {
+                    let value = int(cmd, name).map_or(default, |value| i64::from(value as i32));
+                    value.min(length - 1).max(0)
+                };
                 let area = Rect {
-                    left: param(b"X"),
-                    top: param(b"Y"),
-                    right: int(cmd, b"X2").map_or(w, |x| x.saturating_add(1)),
-                    bottom: int(cmd, b"Y2").map_or(h, |y| y.saturating_add(1)),
+                    left: endpoint(b"X", 0, w),
+                    top: endpoint(b"Y", 0, h),
+                    right: endpoint(b"X2", w - 1, w) + 1,
+                    bottom: endpoint(b"Y2", h - 1, h) + 1,
                 };
                 bitmap = bitmap.blur5(area, radius, kernel)?;
             }
@@ -1369,6 +1374,28 @@ mod tests {
         assert_eq!(pixels.get_pixel(0, 0).0, [0; 4]);
         assert_eq!(bench.layer("ink").bitmap.as_ref().unwrap().size(), (7, 8));
         assert!(bench.stubs().is_empty());
+    }
+
+    #[test]
+    fn blur5_moves_each_endpoint_into_the_source() {
+        for version in [481, 555] {
+            for (fields, size) in [
+                (&[("X", 100)][..], (1, 5)),
+                (&[("X2", -5)], (1, 5)),
+                (&[("X", -3), ("X2", 100)], (7, 5)),
+                (&[("Y", 5)], (7, 1)),
+                (&[("Y2", i64::from(i32::MIN))], (7, 1)),
+                (&[("X", (1 << 32) + 2), ("Y2", 3)], (5, 4)),
+            ] {
+                let mut bench = Bench::new(version);
+                bench.graphics.blur_variant = Some(Some(BlurVariant::ColouredBox));
+                bench.layer("ink").bitmap = Some(Bitmap::solid(7, 5, [9; 4]).unwrap());
+                let numbers = [&[("BLUR5", 1), ("SET", 1)], fields].concat();
+                bench.run(b"CGACT", &[("ID", "ink")], &numbers).unwrap();
+                let bitmap = bench.layer("ink").bitmap.as_ref().unwrap();
+                assert_eq!(bitmap.size(), size, "{version} {fields:?}");
+            }
+        }
     }
 
     #[test]
