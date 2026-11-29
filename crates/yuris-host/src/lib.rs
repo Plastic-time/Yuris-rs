@@ -7,6 +7,8 @@ mod effects;
 mod fixed_resize;
 mod font;
 mod jpeg;
+#[cfg(test)]
+mod matrix;
 mod png;
 mod resample;
 mod scene;
