@@ -2031,6 +2031,36 @@ mod tests {
     }
 
     #[test]
+    fn four_leaf_named_resize_allocates_the_alpha_plane_only_with_new_rgb() {
+        let mut bench = Bench::new(247);
+        let source = [37, 73, 131, 184];
+        bench.put("src", 0, source);
+        bench.put("dst", 0, [11, 17, 29, 255]);
+        let resize = |bench: &mut Bench, width| {
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "src"), ("ID2", "dst")],
+                    &[("SIZE", 1), ("SX", width), ("SY", 1)],
+                )
+                .unwrap();
+        };
+        resize(&mut bench, 2);
+        let target = bench.layer("dst").bitmap.as_ref().unwrap();
+        assert!(!target.has_alpha());
+        assert_eq!(texel(target, 1, 0), [37, 73, 131, 255]);
+        resize(&mut bench, 3);
+        let target = bench.layer("dst").bitmap.as_ref().unwrap();
+        assert!(target.has_alpha());
+        assert_eq!(texel(target, 2, 0), source);
+        bench.put("src", 0, [83, 37, 191, 255]);
+        resize(&mut bench, 3);
+        let target = bench.layer("dst").bitmap.as_ref().unwrap();
+        assert!(!target.has_alpha());
+        assert_eq!(texel(target, 2, 0), [83, 37, 191, 255]);
+    }
+
+    #[test]
     fn a_resize_into_a_kept_buffer_leaves_the_target_flag() {
         // 290, 481 and 500 copy the flag only with a new buffer: not into a
         // target of the same size, nor into one REMALLOC lets them keep.

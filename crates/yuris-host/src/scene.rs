@@ -1068,6 +1068,16 @@ mod tests {
         let transparent = source.cropped(rect).unwrap();
         assert!(transparent.has_alpha());
         assert_eq!(transparent.pixel((0, 0)), Some([0; 4]));
+        let color = [71, 38, 209, 255];
+        let solid = Bitmap::solid(2, 1, color).unwrap();
+        let expanded = solid.on_canvas(rect, color).unwrap();
+        assert!(matches!(
+            expanded,
+            Bitmap::Solid {
+                size: (3, 1),
+                color: [71, 38, 209, 255]
+            }
+        ));
     }
 
     #[test]
@@ -1178,6 +1188,20 @@ mod tests {
         let frame = scene.texture_frame("", (10, 1)).unwrap();
         assert_eq!(frame.get_pixel(0, 0).0, child_color);
         assert_eq!(frame.get_pixel(8, 0).0, [0; 4]);
+
+        let group = scene.get_mut("group/", 0, false).unwrap().unwrap();
+        group.texture = group.bitmap.as_ref().map(Texture::upload);
+        group.transition.mask = Some(("mask".into(), 0));
+        group.transition.progress = 128;
+        group.transition.precision = 128;
+        group.transition.texture.enabled = true;
+        let mask = scene.get_mut("mask", 0, true).unwrap().unwrap();
+        mask.visible = false;
+        mask.texture = Some(Texture::upload(
+            &Bitmap::solid(10, 1, [0, 0, 0, 255]).unwrap(),
+        ));
+        let frame = scene.texture_frame("", (10, 1)).unwrap();
+        assert_eq!(frame.get_pixel(0, 0).0, [19, 83, 189, 255]);
     }
 
     #[test]
