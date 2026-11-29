@@ -218,12 +218,10 @@ fn write_result<'a>(
     value: Option<Value<'a>>,
 ) -> Result<(), Fault> {
     if let Some((place, kind)) = output {
-        let value = value.unwrap_or_else(|| {
-            if *kind == 3 {
-                Value::EMPTY
-            } else {
-                Value::Integer(0)
-            }
+        let value = value.unwrap_or(if *kind == 3 {
+            Value::EMPTY
+        } else {
+            Value::Integer(0)
         });
         return write(program, state, script, place, *kind, value);
     }
