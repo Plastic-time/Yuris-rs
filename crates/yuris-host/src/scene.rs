@@ -1133,6 +1133,54 @@ mod tests {
     }
 
     #[test]
+    fn a_mask_is_sampled_from_the_same_backend_as_its_layer() {
+        let mut scene = Scene {
+            version: 555,
+            ..Scene::default()
+        };
+        let mask = scene.get_mut("mask", 0, true).unwrap().unwrap();
+        mask.visible = false;
+        mask.bitmap = Some(Bitmap::solid(1, 1, [0, 0, 255, 255]).unwrap());
+        mask.texture = Some(Texture::upload(
+            &Bitmap::solid(1, 1, [255, 0, 0, 255]).unwrap(),
+        ));
+        let color = [197, 103, 61, 255];
+        let layer = scene.get_mut("src", 0, true).unwrap().unwrap();
+        layer.bitmap = Some(Bitmap::solid(1, 1, color).unwrap());
+        layer.transition.mask = Some(("mask".into(), 0));
+        layer.transition.progress = 128;
+        layer.transition.precision = 256;
+        let render = |scene: &Scene| {
+            scene
+                .frame("", (1, 1), [0, 0, 0, 255])
+                .unwrap()
+                .get_pixel(0, 0)
+                .0
+        };
+        assert_eq!(render(&scene), color);
+        let layer = scene.get_mut("src", 0, false).unwrap().unwrap();
+        layer.texture = layer.bitmap.as_ref().map(Texture::upload);
+        layer.transition.texture.enabled = true;
+        assert_eq!(render(&scene), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn texture_frame_excludes_group_cpu_backdrops() {
+        let mut scene = Scene {
+            version: 555,
+            ..Scene::default()
+        };
+        let group = scene.get_mut("group/", 0, true).unwrap().unwrap();
+        group.bitmap = Some(Bitmap::solid(10, 1, [19, 83, 189, 255]).unwrap());
+        let child = scene.get_mut("group/child", 0, true).unwrap().unwrap();
+        let child_color = [57, 149, 37, 255];
+        child.texture = Some(Texture::upload(&Bitmap::solid(1, 1, child_color).unwrap()));
+        let frame = scene.texture_frame("", (10, 1)).unwrap();
+        assert_eq!(frame.get_pixel(0, 0).0, child_color);
+        assert_eq!(frame.get_pixel(8, 0).0, [0; 4]);
+    }
+
+    #[test]
     fn hit_sample_keeps_transparent_pixels_and_respects_ancestor_geometry() {
         let mut scene = Scene::default();
         let parent = scene.get_mut(":/w1/sub/", 0, true).unwrap().unwrap();
