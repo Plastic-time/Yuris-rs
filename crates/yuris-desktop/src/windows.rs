@@ -1183,10 +1183,22 @@ pub mod testing {
         fn SetThreadDesktop(desktop: *mut c_void) -> BOOL;
     }
 
+    #[link(name = "imm32")]
+    unsafe extern "system" {
+        fn ImmDisableIME(thread: u32) -> BOOL;
+    }
+
     /// Shown fixtures live on a desktop nobody switches to, so a test run
     /// neither flashes on the user's screen nor takes the focus. A thread can
-    /// change its desktop only while it has no window.
+    /// change its desktop only before it has a window, and only once: Win32
+    /// may keep the first desktop busy after its windows are gone.
     pub fn use_hidden_desktop() {
+        thread_local! {
+            static MOVED: Cell<bool> = const { Cell::new(false) };
+        }
+        if MOVED.replace(true) {
+            return;
+        }
         static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
         let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
         let name = wide(&format!("yuris-tests-{}-{next}", std::process::id()));
@@ -1194,6 +1206,8 @@ pub mod testing {
             let desktop = CreateDesktopW(name.as_ptr(), null(), null(), 0, 0x01ff, null());
             assert!(!desktop.is_null(), "{}", io::Error::last_os_error());
             ok(SetThreadDesktop(desktop)).unwrap();
+            // Activating a window there can block in the input method.
+            ImmDisableIME(0);
         }
     }
 
