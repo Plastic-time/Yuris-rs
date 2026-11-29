@@ -1,4 +1,4 @@
-use super::position::{CallRecord, ErogePosition, EuphoriaPosition, FourLeafPosition, Position};
+use super::position::{CallRecord, Position, Source};
 use super::*;
 
 pub(super) struct Restored {
@@ -50,10 +50,33 @@ impl<'a> Program<'a> {
         frame: &Frame<'a>,
         callers: &[Frame<'a>],
     ) -> Result<Bytes<'static>, Fault> {
+        let script = self
+            .scripts
+            .get(&pc.script)
+            .ok_or(Fault::MissingScript(pc.script))?;
+        let version = script.header.version;
+        let source = if version == 247 {
+            Source::Script(pc.script)
+        } else {
+            let path = self
+                .script_index
+                .and_then(|table| table.scripts.iter().find(|entry| entry.id == pc.script))
+                .ok_or(Fault::Invalid("saved task source path"))?
+                .source_path;
+            Source::Path(path.split(|&byte| byte == 0).next().unwrap_or(path).into())
+        };
         let mut position = Position {
-            text_line: task.text_line,
+            conditions: Vec::new(),
+            calls: Vec::new(),
+            loops: Vec::new(),
+            states: task.position_state,
+            line: if saves_source_line(version) {
+                task.source_line
+            } else {
+                task.text_line
+            },
             instruction: self.saved_address(pc)?,
-            ..Position::default()
+            source,
         };
         for (caller, callee) in callers.iter().zip(callers.iter().skip(1).chain([frame])) {
             let returning = callee
@@ -76,122 +99,22 @@ impl<'a> Program<'a> {
             .save(&mut position.conditions, &mut position.loops, |index| {
                 self.saved_address(Pc { index, ..pc })
             })?;
-        let script = self
-            .scripts
-            .get(&pc.script)
-            .ok_or(Fault::MissingScript(pc.script))?;
-        let version = script.header.version;
-        let source_line = task.source_line;
-        if version == 247 {
-            return Ok(Bytes::Owned(
-                FourLeafPosition {
-                    conditions: position.conditions,
-                    native_a4: task.position_state[0],
-                    calls: position.calls,
-                    loops: position.loops,
-                    native_2c0: task.position_state[1],
-                    source_line,
-                    instruction: position.instruction,
-                    script: pc.script,
-                }
-                .encode()?
-                .into(),
-            ));
-        }
-        let path = self
-            .script_index
-            .and_then(|table| table.scripts.iter().find(|entry| entry.id == pc.script))
-            .ok_or(Fault::Invalid("saved task source path"))?
-            .source_path;
-        position
-            .script_path
-            .extend_from_slice(path.split(|&byte| byte == 0).next().unwrap_or_default());
-        let bytes = match version {
-            290 => ErogePosition {
-                conditions: position.conditions,
-                call_state: task.position_state[0],
-                calls: position.calls,
-                loops: position.loops,
-                local_state: task.position_state[1],
-                line: source_line,
-                instruction: position.instruction,
-                script_path: position.script_path,
-            }
-            .encode()?,
-            500 => EuphoriaPosition {
-                conditions: position.conditions,
-                call_state: task.position_state[0],
-                calls: position.calls,
-                loops: position.loops,
-                local_state: task.position_state[1],
-                line: task.text_line,
-                instruction: position.instruction,
-                script_path: position.script_path,
-            }
-            .encode()?,
-            _ => position.encode()?,
-        };
-        Ok(Bytes::Owned(bytes.into()))
+        Ok(Bytes::Owned(position.encode(version)?.into()))
     }
 
     pub(super) fn restore_task(&self, version: u32, bytes: &[u8]) -> Result<Restored, Fault> {
-        let mut position_state = [0; 2];
-        let mut direct_script = None;
-        let mut source_line = None;
-        let position = match version {
-            247 => {
-                let (saved, _) = FourLeafPosition::parse(bytes)?;
-                position_state = [saved.native_a4, saved.native_2c0];
-                direct_script = Some(saved.script);
-                source_line = Some(saved.source_line);
-                Position {
-                    conditions: saved.conditions,
-                    calls: saved.calls,
-                    loops: saved.loops,
-                    instruction: saved.instruction,
-                    ..Position::default()
-                }
-            }
-            290 => {
-                let (saved, _) = ErogePosition::parse(bytes)?;
-                position_state = [saved.call_state, saved.local_state];
-                source_line = Some(saved.line);
-                Position {
-                    conditions: saved.conditions,
-                    calls: saved.calls,
-                    loops: saved.loops,
-                    instruction: saved.instruction,
-                    script_path: saved.script_path,
-                    ..Position::default()
-                }
-            }
-            500 => {
-                let (saved, _) = EuphoriaPosition::parse(bytes)?;
-                position_state = [saved.call_state, saved.local_state];
-                Position {
-                    conditions: saved.conditions,
-                    calls: saved.calls,
-                    loops: saved.loops,
-                    instruction: saved.instruction,
-                    script_path: saved.script_path,
-                    text_line: saved.line,
-                }
-            }
-            _ => Position::parse(bytes)?.0,
-        };
-        let script = if let Some(script) = direct_script {
-            script
-        } else {
-            self.script_index
-                .and_then(|table| {
-                    table.scripts.iter().find(|entry| {
-                        entry
-                            .source_path
-                            .eq_ignore_ascii_case(&position.script_path)
+        let position = Position::parse(version, bytes)?;
+        let script = match &position.source {
+            Source::Script(script) => *script,
+            Source::Path(path) => {
+                self.script_index
+                    .and_then(|table| {
+                        let mut scripts = table.scripts.iter();
+                        scripts.find(|entry| entry.source_path.eq_ignore_ascii_case(path))
                     })
-                })
-                .ok_or(Fault::Invalid("saved task source path"))?
-                .id
+                    .ok_or(Fault::Invalid("saved task source path"))?
+                    .id
+            }
         };
         let pc = self.saved_pc(script, position.instruction)?;
         let mut blocks = Vec::new();
@@ -234,11 +157,15 @@ impl<'a> Program<'a> {
             pc,
             blocks,
             returns,
-            text_line: (!matches!(version, 247 | 290)).then_some(position.text_line),
-            position_state,
-            source_line,
+            text_line: (!saves_source_line(version)).then_some(position.line),
+            position_state: position.states,
+            source_line: saves_source_line(version).then_some(position.line),
         })
     }
+}
+
+fn saves_source_line(version: u32) -> bool {
+    matches!(version, 247 | 290)
 }
 
 /// The address after the last instruction.
