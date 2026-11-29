@@ -277,7 +277,7 @@ impl Layer {
         self.resize_capacity = None;
     }
 
-    pub fn swap_bitmap(&mut self, other: &mut Self) {
+    fn swap_bitmap(&mut self, other: &mut Self) {
         std::mem::swap(&mut self.bitmap, &mut other.bitmap);
         std::mem::swap(&mut self.resize_capacity, &mut other.resize_capacity);
     }
@@ -392,6 +392,46 @@ impl Scene {
             self.order = self.order.saturating_add(1);
             layer.order = self.order;
         }
+    }
+
+    /// Exchanges two layers, or only their bitmaps, and creates the second
+    /// one when it is missing. Z and position stay with the IDs. The engine
+    /// renames both nodes and inserts each again at the Z of its new name,
+    /// except that 247 leaves the list alone when the two Z values agree.
+    pub fn swap(
+        &mut self,
+        src: (&str, i64),
+        dst: (&str, i64),
+        only_bitmaps: bool,
+        keep_equal_z: bool,
+    ) -> io::Result<()> {
+        if src == dst {
+            return Ok(());
+        }
+        let Some(mut a) = self.get_mut(src.0, src.1, false)?.cloned() else {
+            return Ok(());
+        };
+        let Some(mut b) = self.get_mut(dst.0, dst.1, true)?.cloned() else {
+            return Ok(());
+        };
+        if only_bitmaps {
+            a.swap_bitmap(&mut b);
+        } else {
+            std::mem::swap(&mut a, &mut b);
+            std::mem::swap(&mut a.z, &mut b.z);
+            std::mem::swap(&mut a.position, &mut b.position);
+            std::mem::swap(&mut a.order, &mut b.order);
+        }
+        if keep_equal_z && a.z == b.z {
+            std::mem::swap(&mut a.order, &mut b.order);
+        } else {
+            b.order = self.order.saturating_add(1);
+            a.order = self.order.saturating_add(2);
+            self.order = a.order;
+        }
+        self.layers.insert((src.0.to_owned(), src.1), a);
+        self.layers.insert((dst.0.to_owned(), dst.1), b);
+        Ok(())
     }
 
     pub fn put(&mut self, name: &str, number: i64, mut layer: Layer) -> io::Result<()> {

@@ -650,17 +650,12 @@ impl Graphics {
             return self.budget();
         }
         if matches!(op, b"SWAP" | b"SWAP2") {
-            if let Some(mut destination) = destination {
-                let mut source = source;
-                if op == b"SWAP2" {
-                    source.swap_bitmap(&mut destination);
-                    self.scene.put(src_id, src_number, source)?;
-                    self.scene.put(dst_id, dst_number, destination)?;
-                } else {
-                    self.scene.put(src_id, src_number, destination)?;
-                    self.scene.put(dst_id, dst_number, source)?;
-                }
-            }
+            self.scene.swap(
+                (src_id, src_number),
+                (dst_id, dst_number),
+                op == b"SWAP2",
+                self.version == 247,
+            )?;
             self.unused(site, cmd, &used);
             return Ok(());
         }
@@ -1451,6 +1446,90 @@ mod tests {
                 assert_eq!(pixels.get_pixel(0, 1).0, [57, 51, 81, 255]);
                 assert_eq!(pixels.get_pixel(1, 0)[0], expected, "{version} {op}");
             }
+        }
+    }
+
+    #[test]
+    fn swap_leaves_z_and_position_on_their_ids() {
+        for version in [247, 290, 481, 500, 555] {
+            let mut bench = Bench::new(version);
+            bench.put("a", 0, [1, 0, 0, 255]);
+            bench.put("b", 0, [2, 0, 0, 255]);
+            let layer = bench.layer("a");
+            (layer.z, layer.position, layer.opacity) = (10, (1, 2), 100);
+            let layer = bench.layer("b");
+            (layer.z, layer.position, layer.opacity) = (20, (5, 6), 200);
+            bench
+                .run(b"CGACT", &[("ID", "a"), ("ID2", "b")], &[("SWAP", 1)])
+                .unwrap();
+            let layer = bench.layer("a");
+            assert_eq!(
+                (layer.z, layer.position, layer.opacity),
+                (10, (1, 2), 200),
+                "{version}"
+            );
+            assert_eq!(bench.row("a", 0)[0], [2, 0, 0, 255]);
+            let layer = bench.layer("b");
+            assert_eq!((layer.z, layer.position, layer.opacity), (20, (5, 6), 100));
+            bench
+                .run(b"CGACT", &[("ID", "a"), ("ID2", "b")], &[("SWAP2", 1)])
+                .unwrap();
+            assert_eq!(bench.layer("a").opacity, 200);
+            assert_eq!(bench.row("a", 0)[0], [1, 0, 0, 255]);
+        }
+    }
+
+    #[test]
+    fn swap_with_a_missing_layer_creates_it() {
+        for op in ["SWAP", "SWAP2"] {
+            let mut bench = Bench::new(481);
+            bench.put("a", 0, [1, 0, 0, 255]);
+            bench.layer("a").opacity = 100;
+            bench
+                .run(b"CGACT", &[("ID", "a"), ("ID2", "b")], &[(op, 1)])
+                .unwrap();
+            assert!(bench.layer("a").bitmap.is_none());
+            assert_eq!(bench.row("b", 0)[0], [1, 0, 0, 255]);
+            let opacity = if op == "SWAP" { 100 } else { 256 };
+            assert_eq!(bench.layer("b").opacity, opacity);
+        }
+    }
+
+    #[test]
+    fn swap_inserts_both_layers_again_among_their_equals() {
+        // 247 skips the insertion when both have the same Z.
+        for (version, z, expected) in [
+            (247, 0, [1, 2, 3]),
+            (247, 1, [1, 2, 3]),
+            (290, 0, [1, 3, 2]),
+            (481, 0, [2, 3, 1]),
+            (500, 1, [2, 1, 3]),
+            (555, 0, [2, 3, 1]),
+        ] {
+            let mut bench = Bench::new(version);
+            for name in ["a", "c", "b"] {
+                bench.put(name, 0, [0, 0, 0, 255]);
+            }
+            // The numbers are 1 for a, 2 for c and 3 for b, bottom first.
+            if z != 0 {
+                for (name, z) in [("a", 0), ("c", 0), ("b", z)] {
+                    bench.layer(name).z = z;
+                }
+            }
+            bench
+                .run(b"CGACT", &[("ID", "a"), ("ID2", "b")], &[("SWAP", 1)])
+                .unwrap();
+            for (name, color) in [("a", 1), ("c", 2), ("b", 3)] {
+                bench.put(name, 0, [color, 0, 0, 255]);
+            }
+            let mut top_down = Vec::new();
+            for _ in 0..3 {
+                let top = bench.graphics.draw().unwrap().get_pixel(0, 0)[0];
+                top_down.push(top);
+                bench.layer(["a", "c", "b"][usize::from(top) - 1]).visible = false;
+            }
+            top_down.reverse();
+            assert_eq!(top_down, expected, "{version}");
         }
     }
 
