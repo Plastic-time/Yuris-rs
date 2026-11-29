@@ -96,6 +96,10 @@ impl MonoGlyph {
         }
     }
 
+    pub(super) fn blank() -> Self {
+        Self::from_bits(8, vec![255; 8])
+    }
+
     fn byte(&self, row: usize, col: usize) -> u8 {
         let stride = self.side / 8;
         if row < self.side && col < stride {

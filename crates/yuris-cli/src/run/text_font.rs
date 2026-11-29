@@ -384,13 +384,9 @@ impl FontState {
     }
 
     fn measure(&mut self, cmd: &VisualCommand<'_>) -> io::Result<(i64, i64)> {
-        let text = cmd
-            .operand(b"SETSTR")
-            .and_then(|value| value.text())
-            .unwrap_or_default();
-        if text.first().is_none_or(|&byte| byte == 0) {
+        let Some(text) = cmd.operand(b"SETSTR").and_then(|value| value.text()) else {
             return Ok((0, 0));
-        }
+        };
         #[cfg(windows)]
         {
             let version = self.raster_version(false);
@@ -547,6 +543,30 @@ mod tests {
             assert!(
                 matches!(fonts.query(&command(b"FONTINFO", &[(b"NAME", 1)])).unwrap(), VisualResult::Text(bytes) if bytes == records[1].name)
             );
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn fontinfo_measures_an_empty_string_as_one_byte() {
+        let mut fonts = FontState::new(BTreeMap::new());
+        for version in [247, 290, 481, 500, 555] {
+            fonts.script_version(version);
+            fonts.banks[0].size = (30, 26);
+            let mut size = |text: Option<&[u8]>, pitch| {
+                fonts.banks[0].resolved = Some(("MS Gothic".to_owned(), pitch));
+                let mut command = command(b"FONTINFO", &[]);
+                if let Some(text) = text {
+                    let text = VisualResult::Text(text.to_vec());
+                    command.operands.push(VisualOperand::new(b"SETSTR", text));
+                }
+                fonts.measure(&command).unwrap()
+            };
+            let height = if matches!(version, 290 | 500) { 30 } else { 26 };
+            assert_eq!(size(Some(b""), 0), (15, height), "{version}");
+            assert_eq!(size(Some(b""), 0), size(Some(b"A"), 0));
+            assert_eq!(size(Some(b""), 1), (4, 4));
+            assert_eq!(size(None, 0), (0, 0));
         }
     }
 

@@ -248,10 +248,11 @@ impl Fonts {
         request: GlyphPaint<'_>,
     ) -> io::Result<(i64, i64)> {
         request.check_size()?;
-        let Some((bytes, length)) = glyph::next_char(before_nul(text)) else {
-            return Ok((0, 0));
+        // The engine measures the terminator of an empty text as one byte.
+        let (glyph, length) = match glyph::next_char(before_nul(text)) {
+            Some((bytes, length)) => (self.glyph(&request, &bytes[..length])?, length),
+            None => (glyph::MonoGlyph::blank().into(), 1),
         };
-        let glyph = self.glyph(&request, &bytes[..length])?;
         Ok(glyph.measure(
             request.version,
             request.version.measure_size(request.style),
