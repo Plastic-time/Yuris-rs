@@ -20,11 +20,7 @@ impl<'a> Program<'a> {
             return Ok(script.instruction_address(instruction));
         }
         if pc.index == script.instructions().len() {
-            return Ok(if script.header.is_inline() {
-                script.header.instruction_bytes
-            } else {
-                pc.index as u32
-            });
+            return Ok(end_address(script));
         }
         Err(Fault::Invalid("saved task instruction address"))
     }
@@ -34,9 +30,13 @@ impl<'a> Program<'a> {
             .scripts
             .get(&script_id)
             .ok_or(Fault::MissingScript(script_id))?;
-        let index = script
-            .index_at_address(address)
-            .ok_or(Fault::Invalid("saved task instruction address"))?;
+        let index = if address == end_address(script) {
+            script.instructions().len()
+        } else {
+            script
+                .index_at_address(address)
+                .ok_or(Fault::Invalid("saved task instruction address"))?
+        };
         Ok(Pc {
             script: script_id,
             index,
@@ -238,6 +238,15 @@ impl<'a> Program<'a> {
             position_state,
             source_line,
         })
+    }
+}
+
+/// The address after the last instruction.
+fn end_address(script: &Script) -> u32 {
+    if script.header.is_inline() {
+        script.header.instruction_bytes
+    } else {
+        script.instructions().len() as u32
     }
 }
 
@@ -449,6 +458,52 @@ mod tests {
             assert!(!task.text_wait);
             assert!(frame.return_to.is_none());
             assert!(callers.is_empty());
+        }
+    }
+
+    #[test]
+    fn a_position_after_the_last_instruction_can_be_restored() {
+        for version in [247, 290, 500, 481, 555] {
+            let commands = commands();
+            let scripts = HashMap::from([(37, end_script(version, 3, &commands))]);
+            let labels = Labels {
+                buckets: [0; 256],
+                labels: Vec::new(),
+            };
+            let variables = Variables {
+                variables: Vec::new(),
+            };
+            let index = ScriptIndex {
+                scripts: vec![entry(37, b"inner.ks")],
+            };
+            let program = Program {
+                scripts: &scripts,
+                commands: &commands,
+                labels: &labels,
+                variables: &variables,
+                script_index: Some(&index),
+            };
+            let task = resident_task();
+            for last in [2, 3] {
+                let pc = Pc {
+                    script: 37,
+                    index: last,
+                };
+                let saved = program
+                    .save_task(pc, &task, &Frame::default(), &[])
+                    .unwrap();
+                let restored = program.restore_task(version, saved.get()).unwrap();
+                assert_eq!((restored.pc.script, restored.pc.index), (37, last));
+            }
+            let pc = Pc {
+                script: 37,
+                index: 4,
+            };
+            assert!(
+                program
+                    .save_task(pc, &task, &Frame::default(), &[])
+                    .is_err()
+            );
         }
     }
 
