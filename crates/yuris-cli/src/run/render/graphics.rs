@@ -592,6 +592,9 @@ impl Graphics {
         };
         let first = bitmap(&first)?;
         let second = bitmap(&second)?;
+        if self.version == 555 && masked {
+            return Ok(());
+        }
         let level = int(cmd, b"SET").unwrap_or_default().min(255);
         let mask;
         let fade = if masked {
@@ -3726,6 +3729,49 @@ mod tests {
             let mut bench = fresh();
             bench.graphics.scene.remove(name, Some(number));
             assert!(run(&mut bench, count, &[(op, 1), ("SET", 9)]).is_err());
+        }
+    }
+
+    #[test]
+    fn transition2_is_a_noop_in_555_but_plain_transition_still_draws() {
+        for version in [481, 555] {
+            for masked in [false, true] {
+                for value in [0, 1] {
+                    let mut bench = Bench::new(version);
+                    let colors = [
+                        [201, 19, 57, 83],
+                        [23, 173, 91, 149],
+                        [97, 61, 128, 211],
+                        [131, 47, 29, 71],
+                    ];
+                    for (name, color) in ["a", "b", "c", "d"].into_iter().zip(colors) {
+                        bench.put(name, 0, color);
+                    }
+                    let operation = if masked { "TRANSITION2" } else { "TRANSITION" };
+                    let names = [("ID", "a"), ("ID2", "b"), ("ID3", "c"), ("ID4", "d")];
+                    bench
+                        .run(
+                            b"CGACT",
+                            &names[..if masked { 4 } else { 3 }],
+                            &[(operation, value), ("SET", 255)],
+                        )
+                        .unwrap();
+                    let target = if masked { "d" } else { "c" };
+                    let expected = if masked && version == 555 {
+                        colors[3]
+                    } else {
+                        colors[1]
+                    };
+                    assert_eq!(
+                        bench.row(target, 0),
+                        [expected; 2],
+                        "{version} {operation}={value}"
+                    );
+                    assert_eq!(bench.row("a", 0), [colors[0]; 2]);
+                    assert_eq!(bench.row("b", 0), [colors[1]; 2]);
+                    assert!(bench.stubs().is_empty());
+                }
+            }
         }
     }
 

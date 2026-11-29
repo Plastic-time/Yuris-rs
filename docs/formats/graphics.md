@@ -499,7 +499,14 @@ lookup precision. The two endpoints copy a source. In between,
 `0x43b8c6–0x43b983` writes `b - (((b-a)*w) >> 8)`, including alpha.
 `X/Y` set the destination origin. The following dispatch slot at
 `0x42dc50` is `XOR`. The command tables of 290 and 500 have `TRANSITION`
-alone, and that of 555 has both. The host treats them alike.
+alone, and that of 555 has both. **Observed (555).** `TRANSITION2` returns
+success without drawing in all three checked builds: Drapri and Sacrifice
+`0x427f5f–0x427f7e`, Neko-nin `0x4278e3–0x427902`. These branches check the
+resolved operation context, clear EAX and return without a pixel call.
+The host keeps the destination unchanged for 555; ordinary `TRANSITION`
+still draws. The 481 masked row and its lookup builder were checked at
+Erewhon `0x43b898/0x43b9a4`, Maggot Baits `0x43b5f8/0x43b704`, and
+Fraternité HD `0x43b898/0x43b9a4`, including signed precision extremes.
 
 **Observed (290, 481, 500 and 555).** The start-up code fills a pointer
 with one of several row routines, by CPU tier. In 481 the pointer is
