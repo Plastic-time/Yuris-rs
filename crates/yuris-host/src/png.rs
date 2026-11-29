@@ -29,8 +29,12 @@ fn checksum(tag: &[u8; 4], data: &[u8]) -> [u8; 4] {
     (!crc).to_be_bytes()
 }
 
-fn color_info(mut chunks: &[u8], kind: u8) -> ColorInfo {
+/// Reads the color chunks with the original loader's rules for repeated and
+/// misplaced ones: the first valid chunk counts and later ones are skipped.
+fn color_info(mut chunks: &[u8], kind: u8) -> io::Result<ColorInfo> {
     let mut info = ColorInfo::default();
+    let mut palette = 0;
+    let mut transparency = false;
     let mut srgb = false;
     while let Some((header, data)) = chunks.split_first_chunk::<8>() {
         let &[a, b, c, d, p, q, r, s] = header;
@@ -46,6 +50,15 @@ fn color_info(mut chunks: &[u8], kind: u8) -> ColorInfo {
             break;
         };
         chunks = remaining;
+        if &tag == b"PLTE" {
+            if kind == 3 && !size.is_multiple_of(3) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "PNG palette is not a list of RGB entries",
+                ));
+            }
+            palette = size / 3;
+        }
         if !matches!(
             (&tag, size),
             (b"gAMA", 4) | (b"sRGB", 1) | (b"sBIT", 1..=4) | (b"tRNS", 1..=256)
@@ -56,7 +69,13 @@ fn color_info(mut chunks: &[u8], kind: u8) -> ColorInfo {
         match (&tag, chunk) {
             (b"gAMA", &[a, b, c, d]) => {
                 let raw = u32::from_be_bytes([a, b, c, d]);
-                if raw != 0 && (!srgb || (45_000..=46_000).contains(&raw)) {
+                if raw != 0
+                    && if srgb {
+                        (45_000..=46_000).contains(&raw)
+                    } else {
+                        info.gamma.is_none()
+                    }
+                {
                     info.gamma = Some(f64::from((f64::from(raw) / 100_000.0) as f32));
                 }
             }
@@ -64,22 +83,22 @@ fn color_info(mut chunks: &[u8], kind: u8) -> ColorInfo {
                 srgb = true;
                 info.gamma = Some(f64::from(0.45455f32));
             }
-            (b"sBIT", values) => {
+            (b"sBIT", values) if info.significant.is_none() => {
                 let colors = if matches!(kind, 0 | 4) { 1 } else { 3 };
-                if let Some(bits) = values.get(..colors)
-                    && bits.iter().all(|&bit| (1..=16).contains(&bit))
-                {
+                let channels = colors + usize::from(matches!(kind, 4 | 6));
+                let bits = &values[..colors.min(values.len())];
+                if values.len() == channels && bits.iter().all(|&bit| (1..=16).contains(&bit)) {
                     info.significant = bits.iter().copied().max();
                 }
             }
-            (b"tRNS", values) if kind == 3 => {
-                info.binary_palette_alpha =
-                    !values.is_empty() && values.iter().all(|&value| matches!(value, 0 | 255));
+            (b"tRNS", values) if kind == 3 && !transparency && values.len() <= palette => {
+                transparency = true;
+                info.binary_palette_alpha = values.iter().all(|&value| matches!(value, 0 | 255));
             }
             _ => {}
         }
     }
-    info
+    Ok(info)
 }
 
 fn gamma_product(kind: u8, info: &ColorInfo) -> Option<f64> {
@@ -131,7 +150,7 @@ pub(crate) fn decode(bytes: &[u8], limits: Limits, version: u32) -> io::Result<B
     let decoder = PngDecoder::with_limits(Cursor::new(bytes), limits).map_err(io::Error::other)?;
     // The decoder has validated the signature and the fixed-size IHDR.
     let (depth, kind) = (bytes[24], bytes[25]);
-    let info = color_info(&bytes[33..], kind);
+    let info = color_info(&bytes[33..], kind)?;
     let product = gamma_product(kind, &info);
     let image = checked_image(decoder)?;
     let mut pixels = if depth == 16 {
@@ -224,5 +243,114 @@ mod tests {
         assert_eq!(old.pixel((0, 0)), Some([128, 128, 128, 255]));
         assert_eq!(new.pixel((0, 0)), Some([128, 128, 128, 0]));
         assert_eq!(new.pixel((1, 0)), Some([201, 201, 201, 255]));
+    }
+
+    /// A one-row PNG with a stored zlib stream, for layouts the encoder does not write.
+    fn raw_png(depth: u8, kind: u8, row: &[u8], chunks: &[([u8; 4], &[u8])]) -> Vec<u8> {
+        let header = vec![0, 0, 0, 1, 0, 0, 0, 1, depth, kind, 0, 0, 0];
+        let line = [&[0], row].concat();
+        let (a, b) = line.iter().fold((1u32, 0u32), |(a, b), &byte| {
+            let a = (a + u32::from(byte)) % 65_521;
+            (a, (a + b) % 65_521)
+        });
+        let length = line.len() as u16;
+        let mut stream = vec![0x78, 1, 1];
+        stream.extend(length.to_le_bytes());
+        stream.extend((!length).to_le_bytes());
+        stream.extend(&line);
+        stream.extend((b << 16 | a).to_be_bytes());
+        let mut all: Vec<([u8; 4], &[u8])> = vec![(*b"IHDR", &header)];
+        all.extend(chunks);
+        all.extend([(*b"IDAT", &stream[..]), (*b"IEND", &[])]);
+        let mut file = vec![137, 80, 78, 71, 13, 10, 26, 10];
+        for (tag, data) in all {
+            file.extend((data.len() as u32).to_be_bytes());
+            file.extend(tag);
+            file.extend(data);
+            file.extend(checksum(&tag, data));
+        }
+        file
+    }
+
+    fn first(file: &[u8], version: u32) -> [u8; 4] {
+        crate::decode_asset(file, version)
+            .unwrap()
+            .pixel((0, 0))
+            .unwrap()
+    }
+
+    #[test]
+    fn the_first_valid_color_chunk_wins() {
+        let [low, high, close, upper, below, above, outside, zero] = [
+            60_000u32, 100_000, 45_000, 46_000, 44_999, 46_001, 43_000, 0,
+        ]
+        .map(u32::to_be_bytes);
+        let gray = |chunks: &[([u8; 4], &[u8])]| first(&raw_png(8, 0, &[100], chunks), 555)[0];
+        let (gama, srgb, sbit) = (*b"gAMA", *b"sRGB", *b"sBIT");
+        assert_eq!(gray(&[]), 100);
+        assert_eq!(gray(&[(gama, &low)]), 125);
+        assert_eq!(gray(&[(gama, &low), (gama, &high)]), 125);
+        assert_eq!(gray(&[(gama, &zero), (gama, &high)]), 167);
+        // Inside the threshold an opaque gray image keeps its samples.
+        assert_eq!(gray(&[(gama, &close)]), 100);
+        assert_eq!(gray(&[(gama, &outside)]), 95);
+        // sRGB replaces an earlier gAMA, and only a close value replaces it.
+        assert_eq!(gray(&[(gama, &low), (srgb, &[0])]), 100);
+        assert_eq!(gray(&[(srgb, &[0]), (gama, &low)]), 100);
+        assert_eq!(gray(&[(gama, &low), (srgb, &[4])]), 125);
+        let rgba =
+            |chunks: &[([u8; 4], &[u8])]| first(&raw_png(8, 6, &[100, 100, 100, 9], chunks), 555);
+        assert_eq!(rgba(&[(srgb, &[0])]), [100, 100, 100, 9]);
+        assert_eq!(rgba(&[(srgb, &[0]), (gama, &close)]), [99, 99, 99, 9]);
+        assert_eq!(rgba(&[(srgb, &[0]), (gama, &upper)]), [101, 101, 101, 9]);
+        assert_eq!(rgba(&[(srgb, &[0]), (gama, &below)]), [100, 100, 100, 9]);
+        assert_eq!(rgba(&[(srgb, &[0]), (gama, &above)]), [100, 100, 100, 9]);
+        let mut broken = raw_png(8, 0, &[100], &[(gama, &low)]);
+        broken[33 + 8 + 4] ^= 1;
+        assert_eq!(first(&broken, 555)[0], 100);
+
+        let wide = |chunks: &[([u8; 4], &[u8])]| {
+            first(&raw_png(16, 0, &352u16.to_be_bytes(), chunks), 555)[0]
+        };
+        assert_eq!(wide(&[(gama, &high), (sbit, &[8])]), 21);
+        assert_eq!(wide(&[(gama, &high), (sbit, &[8]), (sbit, &[10])]), 21);
+        assert_eq!(wide(&[(gama, &high), (sbit, &[10])]), 23);
+        assert_eq!(wide(&[(gama, &high), (sbit, &[8, 8, 8])]), 24);
+    }
+
+    #[test]
+    fn indexed_gamma_depends_on_the_transparency_the_palette_accepts() {
+        let gamma = 45_000u32.to_be_bytes();
+        let gama: ([u8; 4], &[u8]) = (*b"gAMA", &gamma);
+        let plte: ([u8; 4], &[u8]) = (*b"PLTE", &[201, 100, 60, 1, 2, 3]);
+        let alpha = |values: &'static [u8]| (*b"tRNS", values);
+        let color =
+            |chunks: &[([u8; 4], &[u8])], version| first(&raw_png(8, 3, &[0], chunks), version);
+        let table = |a| [201, 99, 59, a];
+        let plain = |a| [201, 100, 60, a];
+        assert_eq!(color(&[gama, plte], 555), table(255));
+        assert_eq!(color(&[gama, plte, alpha(&[255, 0])], 555), plain(255));
+        assert_eq!(color(&[gama, plte, alpha(&[0, 255])], 555), plain(0));
+        assert_eq!(color(&[gama, plte, alpha(&[0, 255])], 290), plain(0));
+        assert_eq!(color(&[gama, plte, alpha(&[0, 255])], 247), plain(255));
+        assert_eq!(color(&[gama, plte, alpha(&[0, 128])], 555), table(0));
+        // A repeated, early or oversized tRNS does not reach the loader.
+        let repeated = [gama, plte, alpha(&[0, 255]), alpha(&[0, 128])];
+        assert_eq!(color(&repeated, 555), plain(0));
+        assert_eq!(color(&[gama, alpha(&[0, 255]), plte], 555), table(255));
+        assert_eq!(color(&[gama, plte, alpha(&[0, 255, 0])], 555), table(255));
+        let uneven = raw_png(8, 3, &[0], &[(*b"PLTE", &[1, 2, 3, 4])]);
+        assert!(crate::decode_asset(&uneven, 555).is_err());
+    }
+
+    #[test]
+    fn gray_with_alpha_marks_the_layer_and_takes_the_close_gamma() {
+        let gamma = 45_000u32.to_be_bytes();
+        let file = raw_png(8, 4, &[100, 77], &[(*b"gAMA", &gamma)]);
+        for version in [247, 290, 555] {
+            let bitmap = crate::decode_asset(&file, version).unwrap();
+            assert!(bitmap.has_alpha());
+            assert_eq!(bitmap.pixel((0, 0)), Some([99, 99, 99, 77]));
+        }
     }
 }
