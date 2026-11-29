@@ -179,22 +179,129 @@ fn u32_at(bytes: &[u8], start: usize) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::{dispatch_literal, text_outline};
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use super::{BlurVariant, MAX_IMAGE_SIZE, MAX_IMAGES};
+    use super::{blur, blur_variant, dispatch_literal, text_cross, text_outline};
+
+    const CROSS: &[u8] = b"\x0f\xbe\x44\x24\x60\x88\x44\x24\x0c\x0f\xbe\x44\x24\x64\x88\x44\x24\x10\x8b\x7c\x24\x68\x89\x7c\x24\x14\x8b\x7c\x24\x6c\x89\x7c\x24\x18\x8b\x44\x24\x70\x89\x44\x24\x1c\x8b\x44\x24\x7c\x8b\x7c\x24\x78\x8d\x3c\x07\x89\x7c\x24\x20\x8b\xbc\x24\x80\x00\x00\x00\x89\x7c\x24\x24";
+    const BLACK_BLUR: &[u8] =
+        b"\x85\xc0\xbb\x01\0\0\0\x7e\x02\x8b\xd8\x8d\x04\x12\x03\xc0\x89\x84\x24\x14\x84\0\0";
+    const WEIGHTED_BLUR: &[u8] =
+        b"\x8d\x3c\x1b\x33\xc0\xc7\x84\x84\x34\x84\0\0\x01\0\0\0\x40\x3d\0\x01\0\0\x7c\xed";
+
+    fn nine() -> Vec<u8> {
+        let start = b"\x8b\xbc\x24\x80\x00\x00\x00\x8b\x44\x24\x7c\x8d\x3c\x38\x89\x7c\x24\x34\x8b\xbc\x24\x84\x00\x00\x00\x2b\xf8\x89\x7c\x24\x38\x0f\xbe\x44\x24\x64\x88\x44\x24\x0c";
+        let mut code = start.to_vec();
+        code.resize(0x71, 0);
+        code.extend(b"\xe8\x2c\x24\x00\x00");
+        code
+    }
+
+    /// A PE32 file with nothing but a `.text` section.
+    fn image(code: &[u8]) -> Vec<u8> {
+        let mut data = vec![0; 0x80];
+        data[..2].copy_from_slice(b"MZ");
+        data[0x3c] = 0x40;
+        data[0x40..0x48].copy_from_slice(b"PE\0\0\x4c\x01\x01\0");
+        data[0x58..0x60].copy_from_slice(b".text\0\0\0");
+        data[0x68..0x6c].copy_from_slice(&(code.len() as u32).to_le_bytes());
+        data[0x6c] = 0x80;
+        data.extend(code);
+        data
+    }
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str, files: &[(&str, &[u8])]) -> Self {
+            let name = format!("yuris-{name}-{}", std::process::id());
+            let folder = Self(std::env::temp_dir().join(name));
+            fs::create_dir_all(&folder.0).unwrap();
+            for (name, data) in files {
+                folder.add(name, data);
+            }
+            folder
+        }
+
+        fn add(&self, name: &str, data: &[u8]) {
+            fs::write(self.0.join(name), data).unwrap();
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn only_programs_in_the_game_folder_that_agree_identify_the_engine() {
+        let nine = image(&nine());
+        let cross = image(CROSS);
+        let folder = Folder::new("engine", &[("game.dat", &nine), ("setup.exe", b"MZ")]);
+        fs::create_dir(folder.path().join("tools.exe")).unwrap();
+        fs::write(folder.path().join("tools.exe").join("game.exe"), &nine).unwrap();
+        assert_eq!(text_cross(folder.path()).unwrap(), None);
+        folder.add("game.EXE", &cross);
+        assert_eq!(text_cross(folder.path()).unwrap(), Some(true));
+        folder.add("copy.exe", &cross);
+        assert_eq!(text_cross(folder.path()).unwrap(), Some(true));
+        folder.add("other.exe", &nine);
+        assert_eq!(text_cross(folder.path()).unwrap(), None);
+    }
+
+    #[test]
+    fn a_large_program_or_a_folder_full_of_programs_is_not_searched() {
+        let mut data = image(CROSS);
+        data.resize(MAX_IMAGE_SIZE as usize, 0);
+        let folder = Folder::new("size", &[("game.exe", &data)]);
+        assert_eq!(text_cross(folder.path()).unwrap(), Some(true));
+        data.push(0);
+        folder.add("game.exe", &data);
+        assert_eq!(text_cross(folder.path()).unwrap(), None);
+
+        let folder = Folder::new("many", &[("game.exe", &image(CROSS))]);
+        for index in 1..MAX_IMAGES {
+            folder.add(&format!("{index}.exe"), b"");
+        }
+        assert_eq!(text_cross(folder.path()).unwrap(), Some(true));
+        folder.add("more.exe", b"");
+        assert_eq!(text_cross(folder.path()).unwrap(), None);
+    }
+
+    #[test]
+    fn a_555_blur_worker_counts_only_next_to_a_555_outline() {
+        let game = image(&[CROSS, WEIGHTED_BLUR].concat());
+        // Neko-nin ships an older installer with the 481 worker.
+        let installer = image(BLACK_BLUR);
+        let folder = Folder::new("blur", &[("game.exe", &game), ("inst.exe", &installer)]);
+        let found = |version| blur(folder.path(), version).unwrap();
+        assert_eq!(found(555), Some(BlurVariant::Weighted));
+        assert_eq!(found(481), None);
+        fs::remove_file(folder.path().join("game.exe")).unwrap();
+        assert_eq!(found(555), None);
+        assert_eq!(found(481), Some(BlurVariant::BlackBox));
+
+        assert_eq!(blur_variant(b""), None);
+        assert_eq!(blur_variant(&[BLACK_BLUR, WEIGHTED_BLUR].concat()), None);
+    }
 
     #[test]
     fn recognizes_both_555_outline_workers_and_rejects_conflicting_code() {
         // Instruction bytes at Sacrifice 0x4292e6 and Neko-nin 0x428c64.
-        let nine = b"\x8b\xbc\x24\x80\x00\x00\x00\x8b\x44\x24\x7c\x8d\x3c\x38\x89\x7c\x24\x34\x8b\xbc\x24\x84\x00\x00\x00\x2b\xf8\x89\x7c\x24\x38\x0f\xbe\x44\x24\x64\x88\x44\x24\x0c";
-        let cross = b"\x0f\xbe\x44\x24\x60\x88\x44\x24\x0c\x0f\xbe\x44\x24\x64\x88\x44\x24\x10\x8b\x7c\x24\x68\x89\x7c\x24\x14\x8b\x7c\x24\x6c\x89\x7c\x24\x18\x8b\x44\x24\x70\x89\x44\x24\x1c\x8b\x44\x24\x7c\x8b\x7c\x24\x78\x8d\x3c\x07\x89\x7c\x24\x20\x8b\xbc\x24\x80\x00\x00\x00\x89\x7c\x24\x24";
-        let mut sacrifice = [0; 0x76];
-        sacrifice[..nine.len()].copy_from_slice(nine);
-        sacrifice[0x71..].copy_from_slice(b"\xe8\x2c\x24\x00\x00");
-        let mut installer = sacrifice;
+        let sacrifice = nine();
+        let mut installer = sacrifice.clone();
         installer[0x72] = 0x24;
         assert_eq!(text_outline(&sacrifice), Some(false));
         assert_eq!(text_outline(&installer), None);
-        assert_eq!(text_outline(cross), Some(true));
-        assert_eq!(text_outline(&[sacrifice.as_slice(), cross].concat()), None);
+        assert_eq!(text_outline(CROSS), Some(true));
+        assert_eq!(text_outline(&[sacrifice.as_slice(), CROSS].concat()), None);
         assert_eq!(text_outline(b""), None);
     }
 
