@@ -390,8 +390,9 @@ last one. A truncated last page, an EOS page without a packet and an EOS
 page's unfinished packet all end the stream. A packet that ends before its
 mode is complete adds nothing. Granules only move the position, except
 that the first one trims the start of its block and an EOS one trims the
-end of its block. Neither reaches past that block, and neither adds
-frames. A packet without audio forgets the position.
+end of its block, unless its page leaves a packet unfinished. Neither
+reaches past that block, and neither adds frames. A packet without audio
+forgets the position. A long block is shaped by its neighbors' sizes.
 
 A bad CRC or a missing page opens, but the read that meets it returns -3,
 which the caller `0x41e17a` treats as an error. **Host policy.** Such a file

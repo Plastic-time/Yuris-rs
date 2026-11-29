@@ -694,6 +694,12 @@ fn vorbis_physical_eof_discards_only_the_unfinished_packet_tail() {
     let mut eos = prefix.clone();
     eos.extend_from_slice(&page(13, 3, 4, 96, &[1, 1, 1, 255], &body));
     assert_eq!(decode_audio(&eos).unwrap().streams[0].frames(), 96);
+    // The end mark belongs to the page's last segment, so the final granule
+    // does not trim when that segment is the unfinished packet's.
+    let mut short = prefix.clone();
+    short.extend_from_slice(&page(13, 3, 0, 48, &[1, 1], &body[..2]));
+    short.extend_from_slice(&page(13, 4, 4, 91, &[1, 255], &body[2..]));
+    assert_eq!(decode_audio(&short).unwrap().streams[0].frames(), 96);
     // Nothing of an ended stream's tail reaches the next stream.
     eos.extend_from_slice(&silent_ogg(29, 1, 22051));
     assert_eq!(decode_audio(&eos).unwrap().streams[1].frames(), 91);

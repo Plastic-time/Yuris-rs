@@ -124,7 +124,7 @@ fn packets_with_budget(bytes: &[u8], mut budget: usize) -> Result<Vec<Vec<Packet
         if stream.len() != old_count {
             if let Some(packet) = stream.last_mut() {
                 packet.granule = granule;
-                packet.eos = flags & 4 != 0;
+                packet.eos = flags & 4 != 0 && !continued;
             }
         }
         if flags & 4 != 0 {
