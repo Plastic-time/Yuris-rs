@@ -6,7 +6,9 @@ use std::rc::Rc;
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
-use windows_sys::Win32::Media::Multimedia::{JOYINFOEX, joyGetNumDevs, joyGetPosEx};
+#[cfg(not(test))]
+use windows_sys::Win32::Media::Multimedia::joyGetNumDevs;
+use windows_sys::Win32::Media::Multimedia::{JOYINFOEX, joyGetPosEx};
 use windows_sys::Win32::Media::timeGetTime;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
 use windows_sys::Win32::UI::HiDpi::{
@@ -25,6 +27,10 @@ use super::Viewport;
 use tests::tracked_fill_rect as FillRect;
 #[cfg(test)]
 use tests::tracked_flash_window_ex as FlashWindowEx;
+#[cfg(test)]
+use tests::tracked_joy_get_num_devs as joyGetNumDevs;
+#[cfg(test)]
+use tests::tracked_send_message_a as SendMessageA;
 
 struct Image {
     size: (u32, u32),
@@ -1027,6 +1033,10 @@ impl Gamepads {
     }
 
     pub fn poll(&mut self) -> [bool; 16 * 36] {
+        #[cfg(any(test, feature = "testing"))]
+        if testing::gamepads_are_fixed() {
+            return self.poll_with(|_, _| 0);
+        }
         self.poll_with(|id, state| unsafe { joyGetPosEx(id, state) })
     }
 
@@ -1522,6 +1532,34 @@ pub mod testing {
 
     thread_local! {
         static INPUT_ANSWER: RefCell<Option<Option<Vec<u8>>>> = const { RefCell::new(None) };
+        static FIXED_GAMEPADS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    pub struct FixedGamepads(bool);
+
+    impl Drop for FixedGamepads {
+        fn drop(&mut self) {
+            FIXED_GAMEPADS.with(|fixed| fixed.set(self.0));
+        }
+    }
+
+    pub(super) fn gamepads_are_fixed() -> bool {
+        FIXED_GAMEPADS.with(Cell::get)
+    }
+
+    pub fn fix_gamepads(pads: &mut Gamepads, states: &[(u32, u32, u32)]) -> FixedGamepads {
+        pads.states = states
+            .iter()
+            .map(|&(x, y, buttons)| JOYINFOEX {
+                dwSize: 52,
+                dwFlags: 0x83,
+                dwXpos: x,
+                dwYpos: y,
+                dwButtons: buttons,
+                ..JOYINFOEX::default()
+            })
+            .collect();
+        FixedGamepads(FIXED_GAMEPADS.with(|fixed| fixed.replace(true)))
     }
 
     pub fn answer_next_input(text: Option<&[u8]>) {
@@ -1669,6 +1707,22 @@ pub mod testing {
         fn ImmDisableIME(thread: u32) -> BOOL;
     }
 
+    /// Keep the shared Win32 class and GUI-thread teardown isolated between tests.
+    pub fn on_hidden_desktop(test: impl FnOnce() + Send + 'static) {
+        static WINDOWS: std::sync::Mutex<()> = std::sync::Mutex::new(());
+        let gate = WINDOWS.lock().unwrap_or_else(|error| error.into_inner());
+        let outcome = std::thread::spawn(move || {
+            use_hidden_desktop();
+            test();
+        })
+        .join();
+        // Thread exit performs Win32 cleanup after the test's locals are dropped.
+        drop(gate);
+        if let Err(panic) = outcome {
+            std::panic::resume_unwind(panic);
+        }
+    }
+
     /// Shown fixtures live on a desktop nobody switches to, so a test run
     /// neither flashes on the user's screen nor takes the focus. A thread can
     /// change its desktop only before it has a window, and only once: Win32
@@ -1709,6 +1763,28 @@ mod tests {
     thread_local! {
         static WINDOW_FILLS: Cell<(HWND, u32)> = const { Cell::new((null_mut(), 0)) };
         static FLASH_CALLS: RefCell<Vec<(HWND, u32, u32, u32)>> = const { RefCell::new(Vec::new()) };
+        static JOY_DEVICE_COUNT: Cell<Option<u32>> = const { Cell::new(None) };
+        static EDIT_LIMIT_CALLS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) unsafe fn tracked_joy_get_num_devs() -> u32 {
+        JOY_DEVICE_COUNT
+            .with(Cell::get)
+            .unwrap_or_else(|| unsafe { windows_sys::Win32::Media::Multimedia::joyGetNumDevs() })
+    }
+
+    pub(super) unsafe fn tracked_send_message_a(
+        hwnd: HWND,
+        msg: u32,
+        wparam: WPARAM,
+        lparam: LPARAM,
+    ) -> LRESULT {
+        if msg == 0xc5 {
+            EDIT_LIMIT_CALLS.with(|calls| calls.borrow_mut().push(wparam));
+        }
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::SendMessageA(hwnd, msg, wparam, lparam)
+        }
     }
 
     pub(super) unsafe fn tracked_flash_window_ex(info: *const FLASHWINFO) -> BOOL {
@@ -1746,617 +1822,760 @@ mod tests {
     }
 
     #[test]
+    fn c3_sizing_keeps_the_extended_significand_at_a_half_boundary() {
+        testing::on_hidden_desktop(move || {
+            // With the accepted 64-bit significand, DIV rounds 59/14 to
+            // 9717481253114853083 * 2^-61 (integer division remainder 6/14).
+            // MUL by 7 then rounds to 17005592192950992895 * 2^-59.
+            // Adding 0.5 gives 30 - 2^-59; truncation therefore returns 29.
+            // Rounding these operations to 53 bits instead returns 30.
+            assert_eq!(SizingRatio::new(59, 14).rounded(7, false), 29);
+        });
+    }
+
+    #[test]
+    fn c3_caption_doubleclick_reaches_the_native_handler() {
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let window = Window::open("YU-RIS caption doubleclick", (320, 200)).unwrap();
+            window.events.modal_defaults.set(Some(0));
+            unsafe {
+                SendMessageW(window.handle, WM_NCLBUTTONDBLCLK, HTCAPTION as usize, 0);
+            }
+            assert_eq!(window.events.modal_defaults.get(), Some(1));
+        });
+    }
+
+    #[test]
+    fn c3_cursor_preserves_different_top_and_bottom_rows() {
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let window = Window::open("YU-RIS cursor rows", (320, 200)).unwrap();
+            let rgba = [
+                17, 31, 71, 255, 23, 43, 83, 255, 101, 149, 197, 255, 131, 181, 229, 255,
+            ];
+            window.set_cursor_image((2, 2), (0, 0), &rgba).unwrap();
+            assert_eq!(testing::cursor_image(&window).unwrap().rgba, rgba);
+        });
+    }
+
+    #[test]
+    fn c3_region_accepts_green_and_blue_without_alpha() {
+        testing::on_hidden_desktop(move || {
+            let rgba = [
+                0, 17, 0, 0, 0, 0, 23, 0, 0, 0, 0, 255, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0,
+            ];
+            assert_eq!(
+                region_data((3, 2), &rgba).unwrap(),
+                [32, 1, 1, 48, 0, 0, 3, 2, 0, 0, 2, 1]
+            );
+        });
+    }
+
+    #[test]
+    fn c3_pad_initialization_keeps_size_flags_and_device_limit() {
+        testing::on_hidden_desktop(move || {
+            for (reported, expected) in [(0, 0), (1, 1), (16, 16), (17, 16)] {
+                let pads = JOY_DEVICE_COUNT.with(|count| {
+                    let previous = count.replace(Some(reported));
+                    let pads = Gamepads::new();
+                    count.set(previous);
+                    pads
+                });
+                assert_eq!(pads.states.len(), expected, "reported={reported}");
+                for state in pads.states {
+                    let (size, flags) = (state.dwSize, state.dwFlags);
+                    assert_eq!(size, 52);
+                    assert_eq!(flags, 0x83);
+                    assert_eq!((state.dwXpos, state.dwYpos, state.dwButtons), (0, 0, 0));
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn c3_input_limit_message_is_only_sent_for_positive_limits() {
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let window = Window::open("YU-RIS input limit calls", (320, 200)).unwrap();
+            EDIT_LIMIT_CALLS.with(|calls| calls.borrow_mut().clear());
+            for (limit, expected) in [(3, b"abc".as_slice()), (0, b"abcde"), (-1, b"abcde")] {
+                testing::answer_next_input(Some(b"abcde"));
+                assert_eq!(
+                    window
+                        .input_dialog(555, b"Prompt", b"Caption", b"old", limit)
+                        .unwrap(),
+                    Some(expected.to_vec())
+                );
+            }
+            EDIT_LIMIT_CALLS.with(|calls| assert_eq!(*calls.borrow(), [3]));
+        });
+    }
+
+    #[test]
     fn c3_caption_buttons_and_drag_use_the_native_modal_handler() {
-        let window = Window::open("YU-RIS native caption", (320, 200)).unwrap();
-        window.events.modal_defaults.set(Some(0));
-        for part in [
-            HTCAPTION,
-            HTLEFT,
-            HTBOTTOMRIGHT,
-            HTCLOSE,
-            HTMINBUTTON,
-            HTMAXBUTTON,
-        ] {
-            let before = window.events.modal_defaults.get().unwrap();
-            unsafe { SendMessageW(window.handle, WM_NCLBUTTONDOWN, part as usize, 0) };
-            assert_eq!(
-                window.events.modal_defaults.get(),
-                Some(before + 1),
-                "{part}"
-            );
-        }
-        for command in [SC_MOVE, SC_SIZE] {
-            let before = window.events.modal_defaults.get().unwrap();
-            unsafe { SendMessageW(window.handle, WM_SYSCOMMAND, command as usize, 0) };
-            assert_eq!(
-                window.events.modal_defaults.get(),
-                Some(before + 1),
-                "{command}"
-            );
-        }
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let window = Window::open("YU-RIS native caption", (320, 200)).unwrap();
+            window.events.modal_defaults.set(Some(0));
+            for part in [
+                HTCAPTION,
+                HTLEFT,
+                HTBOTTOMRIGHT,
+                HTCLOSE,
+                HTMINBUTTON,
+                HTMAXBUTTON,
+            ] {
+                let before = window.events.modal_defaults.get().unwrap();
+                unsafe { SendMessageW(window.handle, WM_NCLBUTTONDOWN, part as usize, 0) };
+                assert_eq!(
+                    window.events.modal_defaults.get(),
+                    Some(before + 1),
+                    "{part}"
+                );
+            }
+            for command in [SC_MOVE, SC_SIZE] {
+                let before = window.events.modal_defaults.get().unwrap();
+                unsafe { SendMessageW(window.handle, WM_SYSCOMMAND, command as usize, 0) };
+                assert_eq!(
+                    window.events.modal_defaults.get(),
+                    Some(before + 1),
+                    "{command}"
+                );
+            }
+        });
     }
 
     #[test]
     fn c3_native_system_keys_and_caption_menu_use_default_handling() {
-        let window = Window::open("YU-RIS system keys", (320, 200)).unwrap();
-        window.events.modal_defaults.set(Some(0));
-        window.allow_screensaver(false);
-        for (message, key) in [
-            (WM_NCLBUTTONDOWN, HTSYSMENU as usize),
-            (WM_NCRBUTTONDOWN, HTCAPTION as usize),
-            (WM_NCRBUTTONUP, HTCAPTION as usize),
-            (WM_NCRBUTTONDBLCLK, HTCAPTION as usize),
-            (WM_CONTEXTMENU, 0),
-            (WM_POPUPSYSTEMMENU, 0),
-            (WM_SYSCOMMAND, SC_KEYMENU as usize),
-            (WM_SYSCOMMAND, SC_MOUSEMENU as usize),
-            (WM_SYSCOMMAND, SC_MONITORPOWER as usize),
-            (WM_SYSKEYDOWN, 0x20),
-            (WM_SYSKEYDOWN, usize::from(VK_F4)),
-            (WM_SYSKEYUP, usize::from(VK_F10)),
-            (WM_SYSCHAR, 0x20),
-            (WM_KEYDOWN, usize::from(VK_F10)),
-            (WM_KEYUP, usize::from(VK_F10)),
-        ] {
-            let before = window.events.modal_defaults.get().unwrap();
-            unsafe { SendMessageW(window.handle, message, key, 1 << 29) };
-            assert_eq!(
-                window.events.modal_defaults.get(),
-                Some(before + 1),
-                "{message:x}/{key:x}"
-            );
-        }
-        assert!(!window.take_close());
-        window.take_key();
-        unsafe { SendMessageW(window.handle, WM_KEYDOWN, 0x41, 0) };
-        for key in [usize::from(VK_F4), usize::from(VK_F10), 0x12] {
-            let before = window.events.modal_defaults.get().unwrap();
-            unsafe { SendMessageW(window.handle, WM_SYSKEYDOWN, key, 0) };
-            let expected = before + u32::from(key == usize::from(VK_F4));
-            assert_eq!(window.events.modal_defaults.get(), Some(expected));
-        }
-        assert_eq!(window.take_key(), Some(0x41));
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let window = Window::open("YU-RIS system keys", (320, 200)).unwrap();
+            window.events.modal_defaults.set(Some(0));
+            window.allow_screensaver(false);
+            for (message, key) in [
+                (WM_NCLBUTTONDOWN, HTSYSMENU as usize),
+                (WM_NCRBUTTONDOWN, HTCAPTION as usize),
+                (WM_NCRBUTTONUP, HTCAPTION as usize),
+                (WM_NCRBUTTONDBLCLK, HTCAPTION as usize),
+                (WM_CONTEXTMENU, 0),
+                (WM_POPUPSYSTEMMENU, 0),
+                (WM_SYSCOMMAND, SC_KEYMENU as usize),
+                (WM_SYSCOMMAND, SC_MOUSEMENU as usize),
+                (WM_SYSCOMMAND, SC_MONITORPOWER as usize),
+                (WM_SYSKEYDOWN, 0x20),
+                (WM_SYSKEYDOWN, usize::from(VK_F4)),
+                (WM_SYSKEYUP, usize::from(VK_F10)),
+                (WM_SYSCHAR, 0x20),
+                (WM_KEYDOWN, usize::from(VK_F10)),
+                (WM_KEYUP, usize::from(VK_F10)),
+            ] {
+                let before = window.events.modal_defaults.get().unwrap();
+                unsafe { SendMessageW(window.handle, message, key, 1 << 29) };
+                assert_eq!(
+                    window.events.modal_defaults.get(),
+                    Some(before + 1),
+                    "{message:x}/{key:x}"
+                );
+            }
+            assert!(!window.take_close());
+            window.take_key();
+            unsafe { SendMessageW(window.handle, WM_KEYDOWN, 0x41, 0) };
+            for key in [usize::from(VK_F4), usize::from(VK_F10), 0x12] {
+                let before = window.events.modal_defaults.get().unwrap();
+                unsafe { SendMessageW(window.handle, WM_SYSKEYDOWN, key, 0) };
+                let expected = before + u32::from(key == usize::from(VK_F4));
+                assert_eq!(window.events.modal_defaults.get(), Some(expected));
+            }
+            assert_eq!(window.take_key(), Some(0x41));
+        });
     }
 
     #[test]
     fn caption_timer_only_tracks_caption_presses_and_finishes_once() {
-        let window = Window::open("YU-RIS caption timer", (320, 200)).unwrap();
-        window.events.modal_defaults.set(Some(0));
-        for end in [WM_NCLBUTTONUP, WM_LBUTTONUP, WM_EXITSIZEMOVE] {
-            unsafe {
-                SendMessageW(window.handle, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let window = Window::open("YU-RIS caption timer", (320, 200)).unwrap();
+            window.events.modal_defaults.set(Some(0));
+            for end in [WM_NCLBUTTONUP, WM_LBUTTONUP, WM_EXITSIZEMOVE] {
+                unsafe {
+                    SendMessageW(window.handle, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+                }
+                assert!(window.events.caption_started.get().is_some());
+                unsafe {
+                    SendMessageW(window.handle, end, 0, 0);
+                }
+                assert!(window.events.caption_started.get().is_none());
+                window.take_caption_pause_ms();
             }
-            assert!(window.events.caption_started.get().is_some());
-            unsafe {
-                SendMessageW(window.handle, end, 0, 0);
+            for part in [HTLEFT, HTBOTTOMRIGHT, HTCLOSE] {
+                unsafe {
+                    SendMessageW(window.handle, WM_NCLBUTTONDOWN, part as usize, 0);
+                }
+                assert!(window.events.caption_started.get().is_none());
             }
-            assert!(window.events.caption_started.get().is_none());
-            window.take_caption_pause_ms();
-        }
-        for part in [HTLEFT, HTBOTTOMRIGHT, HTCLOSE] {
-            unsafe {
-                SendMessageW(window.handle, WM_NCLBUTTONDOWN, part as usize, 0);
-            }
-            assert!(window.events.caption_started.get().is_none());
-        }
-        window.events.caption_started.set(Some(0xffff_fff0));
-        finish_caption(&window.events, 0x10);
-        finish_caption(&window.events, 0x20);
-        assert_eq!(window.take_caption_pause_ms(), 32);
-        assert_eq!(window.take_caption_pause_ms(), 0);
+            window.events.caption_started.set(Some(0xffff_fff0));
+            finish_caption(&window.events, 0x10);
+            finish_caption(&window.events, 0x20);
+            assert_eq!(window.take_caption_pause_ms(), 32);
+            assert_eq!(window.take_caption_pause_ms(), 0);
+        });
     }
 
     #[test]
     fn sizing_uses_the_native_aspect_rounding_and_edge_table() {
-        let round =
-            |width, height, value, divide| SizingRatio::new(width, height).rounded(value, divide);
-        assert_eq!(round(1, 10, 5, false), 1);
-        assert_eq!(round(1, 10, -15, false), -1);
-        assert_eq!(round(7, 10, 5, false), 4);
-        assert_eq!(round(800, 600, 600, false), 800);
-        assert_eq!(round(800, 600, 800, true), 600);
-        assert_eq!(round(1, 10, 3, true), 30);
-        assert_eq!(round(i32::MAX as u32, 1, 2, false), i32::MIN);
-        assert_eq!(round(800, 600, 0, false), 0);
-        for (height, corners) in [
-            (
-                80,
-                [
-                    [-7, 0, 100, 80],
-                    [0, 0, 107, 80],
-                    [-7, 0, 100, 80],
-                    [0, 0, 107, 80],
-                ],
-            ),
-            (
-                60,
-                [
-                    [0, -15, 100, 60],
-                    [0, -15, 100, 60],
-                    [0, 0, 100, 75],
-                    [0, 0, 100, 75],
-                ],
-            ),
-        ] {
+        testing::on_hidden_desktop(move || {
+            let round = |width, height, value, divide| {
+                SizingRatio::new(width, height).rounded(value, divide)
+            };
+            assert_eq!(round(1, 10, 5, false), 1);
+            assert_eq!(round(1, 10, -15, false), -1);
+            assert_eq!(round(7, 10, 5, false), 4);
+            assert_eq!(round(800, 600, 600, false), 800);
+            assert_eq!(round(800, 600, 800, true), 600);
+            assert_eq!(round(1, 10, 3, true), 30);
+            assert_eq!(round(i32::MAX as u32, 1, 2, false), i32::MIN);
+            assert_eq!(round(800, 600, 0, false), 0);
+            for (height, corners) in [
+                (
+                    80,
+                    [
+                        [-7, 0, 100, 80],
+                        [0, 0, 107, 80],
+                        [-7, 0, 100, 80],
+                        [0, 0, 107, 80],
+                    ],
+                ),
+                (
+                    60,
+                    [
+                        [0, -15, 100, 60],
+                        [0, -15, 100, 60],
+                        [0, 0, 100, 75],
+                        [0, 0, 100, 75],
+                    ],
+                ),
+            ] {
+                for (part, expected) in [
+                    WMSZ_TOPLEFT,
+                    WMSZ_TOPRIGHT,
+                    WMSZ_BOTTOMLEFT,
+                    WMSZ_BOTTOMRIGHT,
+                ]
+                .into_iter()
+                .zip(corners)
+                {
+                    let mut rect = RECT {
+                        left: 0,
+                        top: 0,
+                        right: 100,
+                        bottom: height,
+                    };
+                    constrain_sizing(part as usize, &mut rect, (4, 3), (0, 0));
+                    assert_eq!(
+                        [rect.left, rect.top, rect.right, rect.bottom],
+                        expected,
+                        "{part} {height}"
+                    );
+                }
+            }
             for (part, expected) in [
-                WMSZ_TOPLEFT,
-                WMSZ_TOPRIGHT,
-                WMSZ_BOTTOMLEFT,
-                WMSZ_BOTTOMRIGHT,
-            ]
-            .into_iter()
-            .zip(corners)
-            {
+                (WMSZ_LEFT, [0, 0, 104, 85]),
+                (WMSZ_RIGHT, [0, 0, 104, 85]),
+                (WMSZ_TOP, [0, 0, 111, 90]),
+                (WMSZ_BOTTOM, [0, 0, 111, 90]),
+                (99, [0, 0, 104, 90]),
+            ] {
                 let mut rect = RECT {
                     left: 0,
                     top: 0,
-                    right: 100,
-                    bottom: height,
+                    right: 104,
+                    bottom: 90,
                 };
-                constrain_sizing(part as usize, &mut rect, (4, 3), (0, 0));
+                constrain_sizing(part as usize, &mut rect, (4, 3), (4, 10));
                 assert_eq!(
                     [rect.left, rect.top, rect.right, rect.bottom],
                     expected,
-                    "{part} {height}"
+                    "{part}"
                 );
             }
-        }
-        for (part, expected) in [
-            (WMSZ_LEFT, [0, 0, 104, 85]),
-            (WMSZ_RIGHT, [0, 0, 104, 85]),
-            (WMSZ_TOP, [0, 0, 111, 90]),
-            (WMSZ_BOTTOM, [0, 0, 111, 90]),
-            (99, [0, 0, 104, 90]),
-        ] {
-            let mut rect = RECT {
-                left: 0,
-                top: 0,
-                right: 104,
-                bottom: 90,
-            };
-            constrain_sizing(part as usize, &mut rect, (4, 3), (4, 10));
-            assert_eq!(
-                [rect.left, rect.top, rect.right, rect.bottom],
-                expected,
-                "{part}"
-            );
-        }
+        });
     }
 
     #[test]
     fn only_a_configured_main_window_constrains_native_sizing() {
-        let window = Window::open("YU-RIS native sizing", (320, 200)).unwrap();
-        let original = RECT {
-            left: 100,
-            top: 100,
-            right: 500,
-            bottom: 400,
-        };
-        let mut rect = original;
-        unsafe {
-            SendMessageW(
-                window.handle,
-                WM_SIZING,
-                WMSZ_RIGHT as usize,
-                (&raw mut rect) as isize,
-            )
-        };
-        assert!(same_rect(&rect, &original));
-        window.set_resize_canvas(Some((800, 600)));
-        unsafe {
-            SendMessageW(
-                window.handle,
-                WM_SIZING,
-                WMSZ_RIGHT as usize,
-                (&raw mut rect) as isize,
-            );
-            let mut frame = RECT {
-                right: 320,
-                bottom: 240,
-                ..RECT::default()
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let window = Window::open("YU-RIS native sizing", (320, 200)).unwrap();
+            let original = RECT {
+                left: 100,
+                top: 100,
+                right: 500,
+                bottom: 400,
             };
-            assert_ne!(
-                AdjustWindowRectEx(
-                    &mut frame,
-                    GetWindowLongW(window.handle, GWL_STYLE) as u32,
-                    0,
+            let mut rect = original;
+            unsafe {
+                SendMessageW(
+                    window.handle,
+                    WM_SIZING,
+                    WMSZ_RIGHT as usize,
+                    (&raw mut rect) as isize,
+                )
+            };
+            assert!(same_rect(&rect, &original));
+            window.set_resize_canvas(Some((800, 600)));
+            unsafe {
+                SendMessageW(
+                    window.handle,
+                    WM_SIZING,
+                    WMSZ_RIGHT as usize,
+                    (&raw mut rect) as isize,
+                );
+                let mut frame = RECT {
+                    right: 320,
+                    bottom: 240,
+                    ..RECT::default()
+                };
+                assert_ne!(
+                    AdjustWindowRectEx(
+                        &mut frame,
+                        GetWindowLongW(window.handle, GWL_STYLE) as u32,
+                        0,
+                        0
+                    ),
                     0
-                ),
-                0
-            );
-            let mut expected = original;
-            constrain_sizing(
-                WMSZ_RIGHT as usize,
-                &mut expected,
-                (800, 600),
-                (
-                    frame.right - frame.left - 320,
-                    frame.bottom - frame.top - 240,
-                ),
-            );
-            assert!(same_rect(&rect, &expected));
-        }
-        assert!(!same_rect(&rect, &original));
+                );
+                let mut expected = original;
+                constrain_sizing(
+                    WMSZ_RIGHT as usize,
+                    &mut expected,
+                    (800, 600),
+                    (
+                        frame.right - frame.left - 320,
+                        frame.bottom - frame.top - 240,
+                    ),
+                );
+                assert!(same_rect(&rect, &expected));
+            }
+            assert!(!same_rect(&rect, &original));
+        });
     }
 
     #[test]
     fn custom_cursor_preserves_bitmap_channels_alpha_and_hotspot() {
-        let window = Window::open("YU-RIS custom cursor", (320, 200)).unwrap();
-        let rgba = [17, 51, 209, 127, 31, 101, 229, 255];
-        window.set_cursor_image((2, 1), (1, 0), &rgba).unwrap();
-        let snapshot = testing::cursor_image(&window).unwrap();
-        assert_eq!(snapshot.size, (2, 1));
-        assert_eq!(snapshot.hotspot, (1, 0));
-        assert_eq!(snapshot.rgba, rgba);
-        for (size, bytes) in [
-            ((0, 1), &rgba[..0]),
-            ((1, 1), &rgba[..3]),
-            ((i32::MAX as u32 + 1, 1), &rgba[..]),
-        ] {
-            assert!(window.set_cursor_image(size, (0, 0), bytes).is_err());
-            assert_eq!(testing::cursor_image(&window).unwrap(), snapshot);
-        }
-        window
-            .set_cursor_image((1, 1), (0, 0), &[41, 71, 139, 0])
-            .unwrap();
-        assert_eq!(
-            testing::cursor_image(&window).unwrap().rgba,
-            [41, 71, 139, 0]
-        );
-        for index in [0, 13, 14, usize::MAX] {
-            window.set_cursor_shape(index).unwrap();
-            let expected = if index == 13 { IDC_HELP } else { IDC_ARROW };
-            assert_eq!(window.events.cursor.get(), unsafe {
-                LoadCursorW(null_mut(), expected)
-            });
-        }
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let window = Window::open("YU-RIS custom cursor", (320, 200)).unwrap();
+            let rgba = [17, 51, 209, 127, 31, 101, 229, 255];
+            window.set_cursor_image((2, 1), (1, 0), &rgba).unwrap();
+            let snapshot = testing::cursor_image(&window).unwrap();
+            assert_eq!(snapshot.size, (2, 1));
+            assert_eq!(snapshot.hotspot, (1, 0));
+            assert_eq!(snapshot.rgba, rgba);
+            for (size, bytes) in [
+                ((0, 1), &rgba[..0]),
+                ((1, 1), &rgba[..3]),
+                ((i32::MAX as u32 + 1, 1), &rgba[..]),
+            ] {
+                assert!(window.set_cursor_image(size, (0, 0), bytes).is_err());
+                assert_eq!(testing::cursor_image(&window).unwrap(), snapshot);
+            }
+            window
+                .set_cursor_image((1, 1), (0, 0), &[41, 71, 139, 0])
+                .unwrap();
+            assert_eq!(
+                testing::cursor_image(&window).unwrap().rgba,
+                [41, 71, 139, 0]
+            );
+            for index in [0, 13, 14, usize::MAX] {
+                window.set_cursor_shape(index).unwrap();
+                let expected = if index == 13 { IDC_HELP } else { IDC_ARROW };
+                assert_eq!(window.events.cursor.get(), unsafe {
+                    LoadCursorW(null_mut(), expected)
+                });
+            }
+        });
     }
 
     #[test]
     fn input_dialog_uses_the_native_edit_limit_default_and_result_capacity() {
-        use_hidden_desktop();
-        let window = Window::open("YU-RIS input dialog", (320, 200)).unwrap();
-        testing::answer_next_input(Some(b"abcde"));
-        assert_eq!(
-            window
-                .input_dialog(555, b"Prompt", b"Caption", b"old", 3)
-                .unwrap(),
-            Some(b"abc".to_vec())
-        );
-        testing::answer_next_input(None);
-        assert_eq!(
-            window
-                .input_dialog(555, b"Prompt", b"Caption", b"default", 3)
-                .unwrap(),
-            Some(b"default".to_vec())
-        );
-        for limit in [0, -1] {
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let window = Window::open("YU-RIS input dialog", (320, 200)).unwrap();
+            testing::answer_next_input(Some(b"abcde"));
+            assert_eq!(
+                window
+                    .input_dialog(555, b"Prompt", b"Caption", b"old", 3)
+                    .unwrap(),
+                Some(b"abc".to_vec())
+            );
             testing::answer_next_input(None);
             assert_eq!(
                 window
-                    .input_dialog(555, b"Prompt", b"Caption", &vec![b'x'; 4096], limit)
+                    .input_dialog(555, b"Prompt", b"Caption", b"default", 3)
                     .unwrap(),
-                Some(vec![b'x'; 4095])
+                Some(b"default".to_vec())
             );
-        }
-        let bytes = |version| {
-            input_template(version)
-                .into_iter()
-                .flat_map(u32::to_le_bytes)
-                .collect::<Vec<_>>()
-        };
-        let modern = bytes(555);
-        let legacy = bytes(290);
-        assert_eq!(modern.len(), 156);
-        assert_eq!(legacy.len(), 156);
-        let differences: Vec<_> = modern
-            .iter()
-            .zip(&legacy)
-            .enumerate()
-            .filter_map(|(offset, (&left, &right))| {
-                (left != right).then_some((offset, left, right))
-            })
-            .collect();
-        assert_eq!(
-            differences,
-            [
-                (22, 155, 162),
-                (68, 51, 56),
-                (108, 141, 148),
-                (140, 141, 148)
-            ]
-        );
-        testing::answer_next_input(None);
-        assert_eq!(
-            window
-                .input_dialog(290, b"Prompt", b"Caption", b"legacy", 0)
-                .unwrap(),
-            Some(b"legacy".to_vec())
-        );
+            for limit in [0, -1] {
+                testing::answer_next_input(None);
+                assert_eq!(
+                    window
+                        .input_dialog(555, b"Prompt", b"Caption", &vec![b'x'; 4096], limit)
+                        .unwrap(),
+                    Some(vec![b'x'; 4095])
+                );
+            }
+            let bytes = |version| {
+                input_template(version)
+                    .into_iter()
+                    .flat_map(u32::to_le_bytes)
+                    .collect::<Vec<_>>()
+            };
+            let modern = bytes(555);
+            let legacy = bytes(290);
+            assert_eq!(modern.len(), 156);
+            assert_eq!(legacy.len(), 156);
+            let differences: Vec<_> = modern
+                .iter()
+                .zip(&legacy)
+                .enumerate()
+                .filter_map(|(offset, (&left, &right))| {
+                    (left != right).then_some((offset, left, right))
+                })
+                .collect();
+            assert_eq!(
+                differences,
+                [
+                    (22, 155, 162),
+                    (68, 51, 56),
+                    (108, 141, 148),
+                    (140, 141, 148)
+                ]
+            );
+            testing::answer_next_input(None);
+            assert_eq!(
+                window
+                    .input_dialog(290, b"Prompt", b"Caption", b"legacy", 0)
+                    .unwrap(),
+                Some(b"legacy".to_vec())
+            );
+        });
     }
 
     #[test]
     fn window_alpha_clamps_only_the_upper_bound_before_byte_truncation() {
-        let window = Window::open("YU-RIS alpha", (320, 200)).unwrap();
-        for (operand, alpha) in [(113, 113), (300, 255), (-2, 254), (-256, 0)] {
-            window.set_alpha(operand).unwrap();
-            let mut actual = 0;
-            unsafe {
-                assert_ne!(
-                    GetLayeredWindowAttributes(window.handle, null_mut(), &mut actual, null_mut()),
-                    0
-                );
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let window = Window::open("YU-RIS alpha", (320, 200)).unwrap();
+            for (operand, alpha) in [(113, 113), (300, 255), (-2, 254), (-256, 0)] {
+                window.set_alpha(operand).unwrap();
+                let mut actual = 0;
+                unsafe {
+                    assert_ne!(
+                        GetLayeredWindowAttributes(
+                            window.handle,
+                            null_mut(),
+                            &mut actual,
+                            null_mut()
+                        ),
+                        0
+                    );
+                }
+                assert_eq!(actual, alpha, "{operand}");
             }
-            assert_eq!(actual, alpha, "{operand}");
-        }
+        });
     }
 
     #[test]
     fn flash_always_uses_the_taskbar_flag_and_keeps_both_unsigned_operands() {
-        use_hidden_desktop();
-        let window = Window::open("YU-RIS flash", (320, 200)).unwrap();
-        FLASH_CALLS.with(|calls| calls.borrow_mut().clear());
-        window.flash(0, 0);
-        window.flash(u32::MAX, 0x8000_0000);
-        FLASH_CALLS.with(|calls| {
-            assert_eq!(
-                *calls.borrow(),
-                [
-                    (window.handle, FLASHW_TRAY, 0, 0),
-                    (window.handle, FLASHW_TRAY, u32::MAX, 0x8000_0000)
-                ]
-            )
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let window = Window::open("YU-RIS flash", (320, 200)).unwrap();
+            FLASH_CALLS.with(|calls| calls.borrow_mut().clear());
+            window.flash(0, 0);
+            window.flash(u32::MAX, 0x8000_0000);
+            FLASH_CALLS.with(|calls| {
+                assert_eq!(
+                    *calls.borrow(),
+                    [
+                        (window.handle, FLASHW_TRAY, 0, 0),
+                        (window.handle, FLASHW_TRAY, u32::MAX, 0x8000_0000)
+                    ]
+                )
+            });
         });
     }
 
     #[test]
     fn region_uses_rgb_runs_ignores_alpha_and_excludes_the_last_row() {
-        let window = Window::open("YU-RIS region", (320, 200)).unwrap();
-        let mut rgba = [0; 3 * 3 * 4];
-        for pixel in [0, 2, 4, 6, 7, 8] {
-            rgba[pixel * 4] = 17;
-        }
-        window.set_region_image((3, 3), &rgba).unwrap();
-        unsafe {
-            let region = CreateRectRgn(0, 0, 0, 0);
-            assert!(!region.is_null());
-            assert_ne!(GetWindowRgn(window.handle, region), 0);
-            let inside: Vec<_> = (0..3)
-                .flat_map(|y| (0..3).map(move |x| PtInRegion(region, x, y) != 0))
-                .collect();
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let window = Window::open("YU-RIS region", (320, 200)).unwrap();
+            let mut rgba = [0; 3 * 3 * 4];
+            for pixel in [0, 2, 4, 6, 7, 8] {
+                rgba[pixel * 4] = 17;
+            }
+            window.set_region_image((3, 3), &rgba).unwrap();
+            unsafe {
+                let region = CreateRectRgn(0, 0, 0, 0);
+                assert!(!region.is_null());
+                assert_ne!(GetWindowRgn(window.handle, region), 0);
+                let inside: Vec<_> = (0..3)
+                    .flat_map(|y| (0..3).map(move |x| PtInRegion(region, x, y) != 0))
+                    .collect();
+                assert_eq!(
+                    inside,
+                    [true, false, true, false, true, false, false, false, false]
+                );
+                DeleteObject(region);
+            }
             assert_eq!(
-                inside,
-                [true, false, true, false, true, false, false, false, false]
+                region_data((3, 1), &rgba[..12]).unwrap(),
+                [32, 1, 0, 32, 0, 0, 3, 1]
             );
-            DeleteObject(region);
-        }
-        assert_eq!(
-            region_data((3, 1), &rgba[..12]).unwrap(),
-            [32, 1, 0, 32, 0, 0, 3, 1]
-        );
-        let mut rgba = [0, 0, 0, 0, 17, 0, 0, 0].repeat(2000);
-        rgba.resize(rgba.len() * 2, 0);
-        assert!(region_data((4000, 2), &rgba).is_err());
-        assert!(region_data((3, 3), &rgba[..3]).is_err());
+            let mut rgba = [0, 0, 0, 0, 17, 0, 0, 0].repeat(2000);
+            rgba.resize(rgba.len() * 2, 0);
+            assert!(region_data((4000, 2), &rgba).is_err());
+            assert!(region_data((3, 3), &rgba[..3]).is_err());
+        });
     }
 
     #[test]
     fn an_empty_menu_association_detaches_the_window_menu() {
-        use_hidden_desktop();
-        let window = Window::open("YU-RIS menu association", (320, 200)).unwrap();
-        unsafe {
-            let menu = CreateMenu();
-            assert!(!menu.is_null());
-            assert_ne!(SetMenu(window.handle, menu), 0);
-            window.clear_menu().unwrap();
-            assert!(GetMenu(window.handle).is_null());
-            DestroyMenu(menu);
-        }
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let window = Window::open("YU-RIS menu association", (320, 200)).unwrap();
+            unsafe {
+                let menu = CreateMenu();
+                assert!(!menu.is_null());
+                assert_ne!(SetMenu(window.handle, menu), 0);
+                window.clear_menu().unwrap();
+                assert!(GetMenu(window.handle).is_null());
+                DestroyMenu(menu);
+            }
+        });
     }
 
     #[test]
     fn client_buttons_remain_held_until_each_button_is_released() {
-        let window = Window::open("YU-RIS client buttons", (320, 200)).unwrap();
-        let send = |msg| unsafe { SendMessageW(window.handle, msg, 0, packed(20, 20)) };
-        send(WM_LBUTTONDOWN);
-        send(WM_RBUTTONDOWN);
-        assert_eq!(window.buttons(), 3);
-        assert_eq!(window.take_button(), Some(2));
-        send(WM_RBUTTONUP);
-        assert_eq!(window.buttons(), 1);
-        send(WM_LBUTTONUP);
-        assert_eq!(window.buttons(), 0);
-        send(WM_MOUSEMOVE);
-        send(WM_MOUSEMOVE);
-        assert!(window.take_move());
-        assert!(!window.take_move());
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let window = Window::open("YU-RIS client buttons", (320, 200)).unwrap();
+            let send = |msg| unsafe { SendMessageW(window.handle, msg, 0, packed(20, 20)) };
+            send(WM_LBUTTONDOWN);
+            send(WM_RBUTTONDOWN);
+            assert_eq!(window.buttons(), 3);
+            assert_eq!(window.take_button(), Some(2));
+            send(WM_RBUTTONUP);
+            assert_eq!(window.buttons(), 1);
+            send(WM_LBUTTONUP);
+            assert_eq!(window.buttons(), 0);
+            send(WM_MOUSEMOVE);
+            send(WM_MOUSEMOVE);
+            assert!(window.take_move());
+            assert!(!window.take_move());
+        });
     }
 
     #[test]
     fn client_drag_uses_rgb_and_the_cached_logical_point_before_native_caption_handling() {
-        let window = Window::open("YU-RIS client drag", (320, 200)).unwrap();
-        window.events.modal_defaults.set(Some(0));
-        let rgba = [17, 0, 0, 0, 0, 0, 0, 255, 0, 19, 0, 0, 0, 0, 23, 0];
-        let mask = Rc::new(DragMask::new((2, 2), (0, 0), &rgba).unwrap());
-        assert!(mask.contains((0, 0)));
-        assert!(!mask.contains((1, 0)));
-        assert!(!mask.contains((-1, 0)));
-        window.set_drag_mask(Some(mask));
-        for (point, count) in [((0, 0), 1), ((1, 0), 1), ((1, 1), 2)] {
-            window.set_logical_cursor(point);
-            unsafe {
-                SendMessageW(window.handle, WM_LBUTTONDOWN, 0, packed(250, 150));
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let window = Window::open("YU-RIS client drag", (320, 200)).unwrap();
+            window.events.modal_defaults.set(Some(0));
+            let rgba = [17, 0, 0, 0, 0, 0, 0, 255, 0, 19, 0, 0, 0, 0, 23, 0];
+            let mask = Rc::new(DragMask::new((2, 2), (0, 0), &rgba).unwrap());
+            assert!(mask.contains((0, 0)));
+            assert!(!mask.contains((1, 0)));
+            assert!(!mask.contains((-1, 0)));
+            window.set_drag_mask(Some(mask));
+            for (point, count) in [((0, 0), 1), ((1, 0), 1), ((1, 1), 2)] {
+                window.set_logical_cursor(point);
+                unsafe {
+                    SendMessageW(window.handle, WM_LBUTTONDOWN, 0, packed(250, 150));
+                }
+                window.start_client_drag();
+                assert_eq!(window.events.modal_defaults.get(), Some(count));
+                window.start_client_drag();
+                assert_eq!(window.events.modal_defaults.get(), Some(count));
+                unsafe {
+                    SendMessageW(window.handle, WM_LBUTTONUP, 0, 0);
+                }
             }
-            window.start_client_drag();
-            assert_eq!(window.events.modal_defaults.get(), Some(count));
-            window.start_client_drag();
-            assert_eq!(window.events.modal_defaults.get(), Some(count));
-            unsafe {
-                SendMessageW(window.handle, WM_LBUTTONUP, 0, 0);
-            }
-        }
-        let mask = DragMask::new((2, 2), (1, 0), &rgba).unwrap();
-        assert!(!mask.contains((0, 0)));
-        assert!(mask.contains((1, 0)));
-        assert!(!mask.contains((2, 0)));
-        assert!(DragMask::new((2, 2), (0, 0), &rgba[..3]).is_err());
+            let mask = DragMask::new((2, 2), (1, 0), &rgba).unwrap();
+            assert!(!mask.contains((0, 0)));
+            assert!(mask.contains((1, 0)));
+            assert!(!mask.contains((2, 0)));
+            assert!(DragMask::new((2, 2), (0, 0), &rgba[..3]).is_err());
+        });
     }
 
     #[test]
     fn pad_poll_preserves_native_thresholds_order_and_cached_failure_state() {
-        let state = |x, y, buttons| JOYINFOEX {
-            dwSize: 52,
-            dwFlags: 0x83,
-            dwXpos: x,
-            dwYpos: y,
-            dwButtons: buttons,
-            ..JOYINFOEX::default()
-        };
-        let mut pads = Gamepads {
-            states: vec![state(0x7fff, 0x7fff, 0), state(0x7fff, 0x7fff, 0x8000_0001)],
-        };
-        let mut seen = Vec::new();
-        let keys = pads.poll_with(|id, info| {
-            seen.push((id, info.dwSize, info.dwFlags));
-            if id == 0 {
-                info.dwXpos = 0x7ffe;
-                info.dwYpos = 0x8000;
-                info.dwButtons = 2;
+        testing::on_hidden_desktop(move || {
+            let state = |x, y, buttons| JOYINFOEX {
+                dwSize: 52,
+                dwFlags: 0x83,
+                dwXpos: x,
+                dwYpos: y,
+                dwButtons: buttons,
+                ..JOYINFOEX::default()
+            };
+            let mut pads = Gamepads {
+                states: vec![state(0x7fff, 0x7fff, 0), state(0x7fff, 0x7fff, 0x8000_0001)],
+            };
+            let mut seen = Vec::new();
+            let keys = pads.poll_with(|id, info| {
+                seen.push((id, info.dwSize, info.dwFlags));
+                if id == 0 {
+                    info.dwXpos = 0x7ffe;
+                    info.dwYpos = 0x8000;
+                    info.dwButtons = 2;
+                    0
+                } else {
+                    167
+                }
+            });
+            assert_eq!(seen, [(0, 52, 0x83), (1, 52, 0x83)]);
+            let held: Vec<_> = keys
+                .iter()
+                .enumerate()
+                .filter_map(|(key, &down)| down.then_some(key))
+                .collect();
+            assert_eq!(held, [1, 2, 5, 40, 71]);
+            let keys = pads.poll_with(|_, info| {
+                info.dwXpos = 0x8000;
+                info.dwYpos = 0x7ffe;
+                info.dwButtons = 0;
                 0
-            } else {
-                167
-            }
+            });
+            let held: Vec<_> = keys
+                .iter()
+                .enumerate()
+                .filter_map(|(key, &down)| down.then_some(key))
+                .collect();
+            assert_eq!(held, [0, 3, 36, 39]);
+            let mut pads = Gamepads { states: Vec::new() };
+            assert!(
+                !pads
+                    .poll_with(|_, _| panic!("no WinMM devices"))
+                    .into_iter()
+                    .any(|key| key)
+            );
         });
-        assert_eq!(seen, [(0, 52, 0x83), (1, 52, 0x83)]);
-        let held: Vec<_> = keys
-            .iter()
-            .enumerate()
-            .filter_map(|(key, &down)| down.then_some(key))
-            .collect();
-        assert_eq!(held, [1, 2, 5, 40, 71]);
-        let keys = pads.poll_with(|_, info| {
-            info.dwXpos = 0x8000;
-            info.dwYpos = 0x7ffe;
-            info.dwButtons = 0;
-            0
-        });
-        let held: Vec<_> = keys
-            .iter()
-            .enumerate()
-            .filter_map(|(key, &down)| down.then_some(key))
-            .collect();
-        assert_eq!(held, [0, 3, 36, 39]);
-        let mut pads = Gamepads { states: Vec::new() };
-        assert!(
-            !pads
-                .poll_with(|_, _| panic!("no WinMM devices"))
-                .into_iter()
-                .any(|key| key)
-        );
     }
 
     // The lock screen and the UAC prompt deny the cursor in the same way.
     #[test]
     fn the_last_cursor_position_stands_in_while_another_desktop_has_the_input() {
-        use_hidden_desktop();
-        let window = Window::open("YU-RIS cursor desktop test", (320, 200)).unwrap();
-        assert_eq!(unsafe { GetCursorPos(&mut POINT::default()) }, 0);
-        let (x, y) = window.position().unwrap();
-        let mut origin = POINT { x: 0, y: 0 };
-        assert_ne!(unsafe { ClientToScreen(window.handle, &mut origin) }, 0);
-        assert_eq!(window.mouse_position().unwrap(), (-origin.x, -origin.y));
-        window.set_mouse_position((70, 40)).unwrap();
-        assert_eq!(window.mouse_position().unwrap(), (70, 40));
-        // It stays where it was on the screen, not in the window.
-        window.move_to((x + 10, y + 5)).unwrap();
-        assert_eq!(window.mouse_position().unwrap(), (60, 35));
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let window = Window::open("YU-RIS cursor desktop test", (320, 200)).unwrap();
+            assert_eq!(unsafe { GetCursorPos(&mut POINT::default()) }, 0);
+            let (x, y) = window.position().unwrap();
+            let mut origin = POINT { x: 0, y: 0 };
+            assert_ne!(unsafe { ClientToScreen(window.handle, &mut origin) }, 0);
+            assert_eq!(window.mouse_position().unwrap(), (-origin.x, -origin.y));
+            window.set_mouse_position((70, 40)).unwrap();
+            assert_eq!(window.mouse_position().unwrap(), (70, 40));
+            // It stays where it was on the screen, not in the window.
+            window.move_to((x + 10, y + 5)).unwrap();
+            assert_eq!(window.mouse_position().unwrap(), (60, 35));
+        });
     }
 
     #[test]
     fn minimize_hides_only_when_asked_and_toggle_restores() {
-        use_hidden_desktop();
-        let mut window = Window::open("YU-RIS window state test", (320, 200)).unwrap();
-        window.show(true);
-        for hide in [false, true] {
-            window.minimize(true, hide);
-            assert!(window.minimized());
-            assert_eq!(window.visible(), !hide);
-            window.minimize(false, false);
-            assert!(!window.minimized());
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let mut window = Window::open("YU-RIS window state test", (320, 200)).unwrap();
             window.show(true);
-        }
-        for maximized in [true, false] {
+            for hide in [false, true] {
+                window.minimize(true, hide);
+                assert!(window.minimized());
+                assert_eq!(window.visible(), !hide);
+                window.minimize(false, false);
+                assert!(!window.minimized());
+                window.show(true);
+            }
+            for maximized in [true, false] {
+                window.toggle_maximize().unwrap();
+                assert!(messages());
+                assert_eq!(window.maximized(), maximized);
+            }
+            // A maximized or full-screen window keeps its client size.
             window.toggle_maximize().unwrap();
             assert!(messages());
-            assert_eq!(window.maximized(), maximized);
-        }
-        // A maximized or full-screen window keeps its client size.
-        window.toggle_maximize().unwrap();
-        assert!(messages());
-        let full = window.client_size().unwrap();
-        window.resize_client((200, 100)).unwrap();
-        assert_eq!(window.client_size().unwrap(), full);
-        window.toggle_maximize().unwrap();
-        assert!(messages());
-        window.set_fullscreen(true).unwrap();
-        let full = window.client_size().unwrap();
-        window.resize_client((200, 100)).unwrap();
-        assert_eq!(window.client_size().unwrap(), full);
+            let full = window.client_size().unwrap();
+            window.resize_client((200, 100)).unwrap();
+            assert_eq!(window.client_size().unwrap(), full);
+            window.toggle_maximize().unwrap();
+            assert!(messages());
+            window.set_fullscreen(true).unwrap();
+            let full = window.client_size().unwrap();
+            window.resize_client((200, 100)).unwrap();
+            assert_eq!(window.client_size().unwrap(), full);
+        });
     }
 
     #[test]
     fn the_client_answers_its_own_erase_and_follows_its_size() {
-        let window = Window::open("YU-RIS client buffer test", (40, 20)).unwrap();
-        let erased = unsafe { SendMessageW(window.handle, WM_ERASEBKGND, 0, 0) };
-        assert_eq!(erased, 1);
-        for size in [(40, 20), (160, 90), (80, 60)] {
-            window.resize_client(size).unwrap();
-            let wide = size.0.max(160) as i32;
-            unsafe {
-                let dc = GetDC(null_mut());
-                let target = ClientBuffer::new(dc, (wide, 90)).unwrap();
-                ReleaseDC(null_mut(), dc);
-                SendMessageW(window.handle, WM_PRINTCLIENT, target.dc as usize, 0);
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let window = Window::open("YU-RIS client buffer test", (40, 20)).unwrap();
+            let erased = unsafe { SendMessageW(window.handle, WM_ERASEBKGND, 0, 0) };
+            assert_eq!(erased, 1);
+            for size in [(40, 20), (160, 90), (80, 60)] {
+                window.resize_client(size).unwrap();
+                let wide = size.0.max(160) as i32;
+                unsafe {
+                    let dc = GetDC(null_mut());
+                    let target = ClientBuffer::new(dc, (wide, 90)).unwrap();
+                    ReleaseDC(null_mut(), dc);
+                    SendMessageW(window.handle, WM_PRINTCLIENT, target.dc as usize, 0);
+                }
+                let buffer = window.events.client.borrow();
+                let client = window.client_size().unwrap();
+                assert_eq!(buffer.as_ref().unwrap().size, client);
             }
-            let buffer = window.events.client.borrow();
-            let client = window.client_size().unwrap();
-            assert_eq!(buffer.as_ref().unwrap().size, client);
-        }
+        });
     }
 
     #[test]
     fn a_size_change_repaints_the_whole_client() {
-        use_hidden_desktop();
-        let window = Window::open("YU-RIS resize repaint test", (320, 200)).unwrap();
-        window.show(true);
-        window
-            .present((2, 1), &[255, 0, 0, 255, 0, 0, 255, 255])
-            .unwrap();
-        // The picture is scaled to the client, so pixels that stay exposed
-        // are stale as well.
-        for (dx, dy) in [(200, 0), (-200, 0), (0, 120), (0, -120)] {
-            assert!(messages());
-            unsafe {
-                let mut rect = RECT::default();
-                assert_ne!(UpdateWindow(window.handle), 0);
-                assert_eq!(GetUpdateRect(window.handle, null_mut(), 0), 0);
-                ok(GetWindowRect(window.handle, &mut rect)).unwrap();
-                ok(SetWindowPos(
-                    window.handle,
-                    null_mut(),
-                    0,
-                    0,
-                    rect.right - rect.left + dx,
-                    rect.bottom - rect.top + dy,
-                    SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
-                ))
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let window = Window::open("YU-RIS resize repaint test", (320, 200)).unwrap();
+            window.show(true);
+            window
+                .present((2, 1), &[255, 0, 0, 255, 0, 0, 255, 255])
                 .unwrap();
-                let (mut update, mut client) = (RECT::default(), RECT::default());
-                assert_ne!(GetUpdateRect(window.handle, &mut update, 0), 0);
-                ok(GetClientRect(window.handle, &mut client)).unwrap();
-                assert!(same_rect(&update, &client), "resize by {dx}, {dy}");
+            // The picture is scaled to the client, so pixels that stay exposed
+            // are stale as well.
+            for (dx, dy) in [(200, 0), (-200, 0), (0, 120), (0, -120)] {
+                assert!(messages());
+                unsafe {
+                    let mut rect = RECT::default();
+                    assert_ne!(UpdateWindow(window.handle), 0);
+                    assert_eq!(GetUpdateRect(window.handle, null_mut(), 0), 0);
+                    ok(GetWindowRect(window.handle, &mut rect)).unwrap();
+                    ok(SetWindowPos(
+                        window.handle,
+                        null_mut(),
+                        0,
+                        0,
+                        rect.right - rect.left + dx,
+                        rect.bottom - rect.top + dy,
+                        SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                    ))
+                    .unwrap();
+                    let (mut update, mut client) = (RECT::default(), RECT::default());
+                    assert_ne!(GetUpdateRect(window.handle, &mut update, 0), 0);
+                    ok(GetClientRect(window.handle, &mut client)).unwrap();
+                    assert!(same_rect(&update, &client), "resize by {dx}, {dy}");
+                }
             }
-        }
+        });
     }
 
     unsafe extern "system" fn count_drawing(
@@ -2376,144 +2595,158 @@ mod tests {
     // function made it.
     #[test]
     fn painting_reaches_the_client_dc_as_one_blit() {
-        let window = Window::open("YU-RIS paint record test", (160, 100)).unwrap();
-        let rgba = [60, 160, 224, 255].repeat(80 * 40);
-        window.present((80, 40), &rgba).unwrap();
-        let recorded = |messages: &[u32]| unsafe {
-            let dc = CreateEnhMetaFileW(null_mut(), null(), null(), null());
-            assert!(!dc.is_null());
-            for &message in messages {
-                SendMessageW(window.handle, message, dc as usize, 0);
-            }
-            let file = CloseEnhMetaFile(dc);
-            let mut seen: Vec<u32> = Vec::new();
-            let list = &raw mut seen as LPARAM;
-            EnumEnhMetaFile(null_mut(), file, Some(count_drawing), list as _, null());
-            DeleteEnhMetaFile(file);
-            assert_eq!((seen.first(), seen.last()), (Some(&1), Some(&14)));
-            seen[1..seen.len() - 1].to_vec()
-        };
-        // A metafile starts with EMR_HEADER (1) and ends with EMR_EOF (14).
-        const EMR_BITBLT: u32 = 76;
-        assert_eq!(recorded(&[WM_ERASEBKGND]), []);
-        assert_eq!(recorded(&[WM_PRINTCLIENT]), [EMR_BITBLT]);
-        assert_eq!(
-            recorded(&[WM_PRINTCLIENT, WM_ERASEBKGND, WM_PRINTCLIENT]),
-            [EMR_BITBLT; 2]
-        );
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let window = Window::open("YU-RIS paint record test", (160, 100)).unwrap();
+            let rgba = [60, 160, 224, 255].repeat(80 * 40);
+            window.present((80, 40), &rgba).unwrap();
+            let recorded = |messages: &[u32]| unsafe {
+                let dc = CreateEnhMetaFileW(null_mut(), null(), null(), null());
+                assert!(!dc.is_null());
+                for &message in messages {
+                    SendMessageW(window.handle, message, dc as usize, 0);
+                }
+                let file = CloseEnhMetaFile(dc);
+                let mut seen: Vec<u32> = Vec::new();
+                let list = &raw mut seen as LPARAM;
+                EnumEnhMetaFile(null_mut(), file, Some(count_drawing), list as _, null());
+                DeleteEnhMetaFile(file);
+                assert_eq!((seen.first(), seen.last()), (Some(&1), Some(&14)));
+                seen[1..seen.len() - 1].to_vec()
+            };
+            // A metafile starts with EMR_HEADER (1) and ends with EMR_EOF (14).
+            const EMR_BITBLT: u32 = 76;
+            assert_eq!(recorded(&[WM_ERASEBKGND]), []);
+            assert_eq!(recorded(&[WM_PRINTCLIENT]), [EMR_BITBLT]);
+            assert_eq!(
+                recorded(&[WM_PRINTCLIENT, WM_ERASEBKGND, WM_PRINTCLIENT]),
+                [EMR_BITBLT; 2]
+            );
+        });
     }
 
     #[test]
     fn real_wm_paint_presents_static_frames_without_filling_the_window_dc() {
-        use_hidden_desktop();
-        let window = Window::open("YU-RIS paint regression", (160, 100)).unwrap();
-        unsafe {
-            ShowWindow(window.handle, SW_SHOWNOACTIVATE);
-        }
-        let rgba = [60, 160, 224, 255].repeat(80 * 40);
-        window.present((80, 40), &rgba).unwrap();
-        let before = window.events.client_blits.get();
-        let paints = window.events.client_paints.get();
-        let erases = window.events.erase_requests.get();
-        WINDOW_FILLS.with(|fills| fills.set((window.handle, 0)));
-
-        for _ in 0..120 {
-            // BeginPaint will dispatch WM_ERASEBKGND for this update region.
-            assert_ne!(unsafe { InvalidateRect(window.handle, null(), 1) }, 0);
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let window = Window::open("YU-RIS paint regression", (160, 100)).unwrap();
+            unsafe {
+                ShowWindow(window.handle, SW_SHOWNOACTIVATE);
+            }
+            let rgba = [60, 160, 224, 255].repeat(80 * 40);
             window.present((80, 40), &rgba).unwrap();
-        }
+            let before = window.events.client_blits.get();
+            let paints = window.events.client_paints.get();
+            let erases = window.events.erase_requests.get();
+            WINDOW_FILLS.with(|fills| fills.set((window.handle, 0)));
 
-        let window_fills = WINDOW_FILLS.with(|fills| fills.replace((null_mut(), 0)).1);
-        let after = window.events.client_blits.get();
-        assert_eq!(window.events.client_paints.get() - paints, 120);
-        assert_eq!(window.events.erase_requests.get() - erases, 120);
-        assert_eq!((after.0 - before.0, after.1 - before.1), (120, 0));
-        assert_eq!(window_fills, 0, "FillRect calls to the client window DC");
-        eprintln!("120 WM_PAINT and WM_ERASEBKGND pairs, 120 frame blits, 0 DC fills");
+            for _ in 0..120 {
+                // BeginPaint will dispatch WM_ERASEBKGND for this update region.
+                assert_ne!(unsafe { InvalidateRect(window.handle, null(), 1) }, 0);
+                window.present((80, 40), &rgba).unwrap();
+            }
+
+            let window_fills = WINDOW_FILLS.with(|fills| fills.replace((null_mut(), 0)).1);
+            let after = window.events.client_blits.get();
+            assert_eq!(window.events.client_paints.get() - paints, 120);
+            assert_eq!(window.events.erase_requests.get() - erases, 120);
+            assert_eq!((after.0 - before.0, after.1 - before.1), (120, 0));
+            assert_eq!(window_fills, 0, "FillRect calls to the client window DC");
+            eprintln!("120 WM_PAINT and WM_ERASEBKGND pairs, 120 frame blits, 0 DC fills");
+        });
     }
 
     #[test]
     fn hidden_hwnd_reads_its_client_size_and_latches_close() {
-        let window = Window::open("YU-RIS native window test", (180, 100)).unwrap();
-        assert!(!window.visible());
-        assert_eq!(window.client_size().unwrap(), (180, 100));
-        window.resize_client((320, 200)).unwrap();
-        assert_eq!(window.client_size().unwrap(), (320, 200));
-        // Send to our hidden fixture HWND, which stays alive until Window drops.
-        unsafe {
-            SendMessageW(window.handle, WM_CLOSE, 0, 0);
-        }
-        assert!(window.take_close());
-        assert!(!window.take_close());
-        assert_eq!(window.client_size().unwrap(), (320, 200));
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let window = Window::open("YU-RIS native window test", (180, 100)).unwrap();
+            assert!(!window.visible());
+            assert_eq!(window.client_size().unwrap(), (180, 100));
+            window.resize_client((320, 200)).unwrap();
+            assert_eq!(window.client_size().unwrap(), (320, 200));
+            // Send to our hidden fixture HWND, which stays alive until Window drops.
+            unsafe {
+                SendMessageW(window.handle, WM_CLOSE, 0, 0);
+            }
+            assert!(window.take_close());
+            assert!(!window.take_close());
+            assert_eq!(window.client_size().unwrap(), (320, 200));
+        });
     }
 
     #[test]
     fn window_modes_latch_requests_and_control_the_native_button_action() {
-        let window = Window::open("YU-RIS window mode test", (320, 200)).unwrap();
-        let send = |command| unsafe {
-            SendMessageW(window.handle, WM_SYSCOMMAND, command as usize, 0);
-        };
-        window.events.modal_defaults.set(Some(0));
-        window.set_minimize_mode(false);
-        window.set_maximize_mode(false);
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let window = Window::open("YU-RIS window mode test", (320, 200)).unwrap();
+            let send = |command| unsafe {
+                SendMessageW(window.handle, WM_SYSCOMMAND, command as usize, 0);
+            };
+            window.events.modal_defaults.set(Some(0));
+            window.set_minimize_mode(false);
+            window.set_maximize_mode(false);
 
-        send(SC_MINIMIZE);
-        window.set_minimize_mode(true);
-        assert_eq!(window.take_minimize(), Some(true));
-        window.toggle_maximize().unwrap();
-        assert!(messages());
-        assert!(window.take_maximize());
-        assert_eq!(window.events.modal_defaults.get(), Some(0));
+            send(SC_MINIMIZE);
+            window.set_minimize_mode(true);
+            assert_eq!(window.take_minimize(), Some(true));
+            window.toggle_maximize().unwrap();
+            assert!(messages());
+            assert!(window.take_maximize());
+            assert_eq!(window.events.modal_defaults.get(), Some(0));
 
-        window.set_maximize_mode(true);
-        send(SC_MINIMIZE);
-        send(SC_MAXIMIZE);
-        window.set_minimize_mode(false);
-        assert_eq!(window.take_minimize(), Some(false));
-        assert!(window.take_maximize());
-        assert_eq!(window.events.modal_defaults.get(), Some(2));
+            window.set_maximize_mode(true);
+            send(SC_MINIMIZE);
+            send(SC_MAXIMIZE);
+            window.set_minimize_mode(false);
+            assert_eq!(window.take_minimize(), Some(false));
+            assert!(window.take_maximize());
+            assert_eq!(window.events.modal_defaults.get(), Some(2));
+        });
     }
 
     #[test]
     fn print_client_retains_pixels_when_composition_is_busy() {
-        let window = Window::open("YU-RIS client presentation test", (320, 200)).unwrap();
-        let target = unsafe {
-            let dc = GetDC(window.handle);
-            assert!(!dc.is_null());
-            let target = ClientBuffer::new(dc, (320, 200));
-            ReleaseDC(window.handle, dc);
-            target.unwrap()
-        };
-        let paint = || unsafe {
-            SendMessageW(
-                window.handle,
-                WM_PRINTCLIENT,
-                target.dc as usize,
-                PRF_CLIENT as isize,
-            );
-        };
-        let rgba = [60, 160, 224, 255].repeat(100 * 50);
-        window.present((100, 50), &rgba).unwrap();
-        paint();
-        let after = window.events.client_blits.get();
-        assert_eq!(after.1, 0);
-        assert_eq!(unsafe { GetPixel(target.dc, 160, 100) }, 0x00e0_a03c);
-        assert_eq!(unsafe { GetPixel(target.dc, 160, 0) }, 0);
+        testing::on_hidden_desktop(move || {
+            use_hidden_desktop();
+            let window = Window::open("YU-RIS client presentation test", (320, 200)).unwrap();
+            let target = unsafe {
+                let dc = GetDC(window.handle);
+                assert!(!dc.is_null());
+                let target = ClientBuffer::new(dc, (320, 200));
+                ReleaseDC(window.handle, dc);
+                target.unwrap()
+            };
+            let paint = || unsafe {
+                SendMessageW(
+                    window.handle,
+                    WM_PRINTCLIENT,
+                    target.dc as usize,
+                    PRF_CLIENT as isize,
+                );
+            };
+            let rgba = [60, 160, 224, 255].repeat(100 * 50);
+            window.present((100, 50), &rgba).unwrap();
+            paint();
+            let after = window.events.client_blits.get();
+            assert_eq!(after.1, 0);
+            assert_eq!(unsafe { GetPixel(target.dc, 160, 100) }, 0x00e0_a03c);
+            assert_eq!(unsafe { GetPixel(target.dc, 160, 0) }, 0);
 
-        let busy = window.events.image.borrow_mut();
-        paint();
-        assert_eq!(window.events.client_blits.get(), after);
-        assert_eq!(unsafe { GetPixel(target.dc, 160, 100) }, 0x00e0_a03c);
-        drop(busy);
-        paint();
-        assert_eq!(window.events.client_blits.get(), (after.0 + 1, after.1));
+            let busy = window.events.image.borrow_mut();
+            paint();
+            assert_eq!(window.events.client_blits.get(), after);
+            assert_eq!(unsafe { GetPixel(target.dc, 160, 100) }, 0x00e0_a03c);
+            drop(busy);
+            paint();
+            assert_eq!(window.events.client_blits.get(), (after.0 + 1, after.1));
 
-        // A new frame replaces the composed one, and an unchanged client is
-        // composed once.
-        let rgba = [10, 20, 30, 255].repeat(100 * 50);
-        window.present((100, 50), &rgba).unwrap();
-        paint();
-        assert_eq!(unsafe { GetPixel(target.dc, 160, 100) }, 0x001e_140a);
+            // A new frame replaces the composed one, and an unchanged client is
+            // composed once.
+            let rgba = [10, 20, 30, 255].repeat(100 * 50);
+            window.present((100, 50), &rgba).unwrap();
+            paint();
+            assert_eq!(unsafe { GetPixel(target.dc, 160, 100) }, 0x001e_140a);
+        });
     }
 }
