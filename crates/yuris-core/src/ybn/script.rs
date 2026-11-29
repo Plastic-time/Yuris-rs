@@ -190,10 +190,7 @@ impl Argument {
         let assignment = reader.u8()?;
         let (size, offset) = match (header.layout, command) {
             (ScriptLayout::Inline { return_word }, b"RETURNCODE") => {
-                // The record has no resource offset, so it cannot hold a value.
-                if value_type != 0 {
-                    return Err(invalid("inline RETURNCODE argument has a value type"));
-                }
+                // The first DWORD is raw TEXTLINE, not a typed expression.
                 (if return_word { reader.u32()? } else { 0 }, 0)
             }
             _ => (reader.u32()?, reader.u32()?),
