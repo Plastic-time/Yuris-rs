@@ -58,12 +58,11 @@ impl<'a> Program<'a> {
         let source = if version == 247 {
             Source::Script(pc.script)
         } else {
-            let path = self
+            let entry = self
                 .script_index
                 .and_then(|table| table.scripts.iter().find(|entry| entry.id == pc.script))
-                .ok_or(Fault::Invalid("saved task source path"))?
-                .source_path;
-            Source::Path(path.split(|&byte| byte == 0).next().unwrap_or(path).into())
+                .ok_or(Fault::Invalid("saved task source path"))?;
+            Source::Path(c_string(entry.source_path).into())
         };
         let mut position = Position {
             conditions: Vec::new(),
@@ -110,7 +109,9 @@ impl<'a> Program<'a> {
                 self.script_index
                     .and_then(|table| {
                         let mut scripts = table.scripts.iter();
-                        scripts.find(|entry| entry.source_path.eq_ignore_ascii_case(path))
+                        scripts.find(|entry| {
+                            c_string(entry.source_path).eq_ignore_ascii_case(c_string(path))
+                        })
                     })
                     .ok_or(Fault::Invalid("saved task source path"))?
                     .id
@@ -168,6 +169,10 @@ fn saves_source_line(version: u32) -> bool {
     matches!(version, 247 | 290)
 }
 
+fn c_string(bytes: &[u8]) -> &[u8] {
+    bytes.split(|&byte| byte == 0).next().unwrap_or(bytes)
+}
+
 /// The address after the last instruction.
 fn end_address(script: &Script) -> u32 {
     if script.header.is_inline() {
@@ -218,6 +223,7 @@ impl Restored {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::vm::position::{IfRecord, LoopRecord};
     use crate::ybn::ScriptIndexEntry;
 
     fn commands() -> Commands<'static> {
@@ -431,6 +437,115 @@ mod tests {
                     .save_task(pc, &task, &Frame::default(), &[])
                     .is_err()
             );
+        }
+    }
+
+    #[test]
+    fn nested_blocks_are_saved_against_the_whole_stack_and_come_back() {
+        for version in [247, 290, 500, 481, 555] {
+            let commands = commands();
+            // The caller's block addresses do not exist in the callee.
+            let scripts = HashMap::from([
+                (9, end_script(version, 30, &commands)),
+                (37, end_script(version, 12, &commands)),
+            ]);
+            let labels = Labels {
+                buckets: [0; 256],
+                labels: Vec::new(),
+            };
+            let variables = Variables {
+                variables: Vec::new(),
+            };
+            let index = ScriptIndex {
+                scripts: vec![entry(9, b"outer.ks"), entry(37, b"INNER.ks\0unused")],
+            };
+            let program = Program {
+                scripts: &scripts,
+                commands: &commands,
+                labels: &labels,
+                variables: &variables,
+                script_index: Some(&index),
+            };
+            let mut outer = Frame::default();
+            outer.blocks.enter_loop(20, 28, 3).unwrap();
+            outer.blocks.enter_if(21, 26).unwrap();
+            let mut inner = Frame {
+                return_to: Some(Pc {
+                    script: 9,
+                    index: 24,
+                }),
+                ..Frame::default()
+            };
+            inner.blocks.enter_if(1, 10).unwrap();
+            inner.blocks.enter_loop(2, 8, 5).unwrap();
+            inner.blocks.next_iteration(8).unwrap();
+            inner.blocks.enter_if(3, 7).unwrap();
+            let pc = Pc {
+                script: 37,
+                index: 5,
+            };
+            let mut task = resident_task();
+            let mut callers = vec![outer];
+            let saved = program.save_task(pc, &task, &inner, &callers).unwrap();
+            let unit = if matches!(version, 247 | 290) { 6 } else { 1 };
+            let branch = |state, start: u32, end: u32| IfRecord {
+                state,
+                start: start * unit,
+                end: end * unit,
+            };
+            let running = |state, start: u32, end: u32, count, iteration| LoopRecord {
+                state,
+                start: start * unit,
+                end: end * unit,
+                count,
+                iteration,
+            };
+            let mut position = Position {
+                conditions: vec![branch(1, 21, 26), branch(1, 1, 10), branch(2, 3, 7)],
+                calls: vec![CallRecord {
+                    if_depth: 1,
+                    loop_depth: 1,
+                    instruction: 24 * unit,
+                    script: 9,
+                }],
+                loops: vec![running(0, 21, 28, 3, 1), running(2, 3, 8, 5, 2)],
+                states: match version {
+                    247 | 290 | 500 => [10, 11],
+                    _ => [0, 0],
+                },
+                line: match version {
+                    247 | 290 => 0x0bad_f00d,
+                    _ => 0x8123_4567,
+                },
+                instruction: 5 * unit,
+                source: if version == 247 {
+                    Source::Script(37)
+                } else {
+                    Source::Path(b"INNER.ks".to_vec())
+                },
+            };
+            let parsed = Position::parse(version, saved.get()).unwrap();
+            assert_eq!(parsed, position, "{version}");
+
+            if let Source::Path(path) = &mut position.source {
+                *path = b"inner.KS".to_vec();
+            }
+            let wire = position.encode(version).unwrap();
+            let restored = program.restore_task(version, &wire).unwrap();
+            let mut frame = Frame::default();
+            let pc = restored.apply(&mut task, &mut frame, &mut callers);
+            let again = program.save_task(pc, &task, &frame, &callers).unwrap();
+            assert_eq!(again.get(), saved.get(), "{version}");
+
+            // An IF that ends where it starts, and a LOOP that does.
+            let mut invalid = position.clone();
+            invalid.conditions[2].end = invalid.conditions[2].start;
+            let wire = invalid.encode(version).unwrap();
+            assert!(program.restore_task(version, &wire).is_err(), "{version}");
+            let mut invalid = position.clone();
+            invalid.loops[1].end = 2 * unit;
+            let wire = invalid.encode(version).unwrap();
+            assert!(program.restore_task(version, &wire).is_err(), "{version}");
         }
     }
 
