@@ -4,13 +4,15 @@ use std::io;
 use encoding_rs::SHIFT_JIS;
 use yuris_core::vm::{Site, VisualCommand};
 use yuris_host::{
-    Bitmap, BitmapFade, Blend, Blur5, Layer, Pixels, Rect, Scene, Stacking,
+    Bitmap, BitmapFade, Blend, Blur5, Layer, Pixels, Rect, ResizeAxes, ResizePass, Scene, Stacking,
     dimensions,
 };
 
 use super::Assets;
 use crate::run::product::{self, BlurVariant};
 use crate::run::text_font::FontState;
+
+const FIXED_RESIZE: [&[u8]; 6] = [b"FX", b"FX2", b"FSX", b"FY", b"FY2", b"FSY"];
 
 const CACHE_BYTES: usize = 48 * 1024 * 1024;
 const SCENE_BYTES: usize = 768 * 1024 * 1024;
@@ -546,6 +548,30 @@ impl Graphics {
                     self.stub(site, "CGACT empty copy area");
                 }
             }
+            b"SIZE2"
+                if param(b"SIZE2") == 1
+                    && matches!(self.version, 481 | 555)
+                    && FIXED_RESIZE.iter().any(|&name| cmd.operand(name).is_some()) =>
+            {
+                used.extend([b"SX".as_slice(), b"SY", b"X", b"Y", b"X2", b"Y2"]);
+                used.extend(FIXED_RESIZE);
+                let axis = |index: usize, regular: [&[u8]; 3], defaults: [i64; 3]| {
+                    std::array::from_fn(|field| {
+                        int(cmd, FIXED_RESIZE[index + field]).map_or_else(
+                            || {
+                                (int(cmd, regular[field]).unwrap_or(defaults[field]) as i32)
+                                    .wrapping_mul(100)
+                            },
+                            |value| value as i32,
+                        )
+                    })
+                };
+                let axes = ResizeAxes {
+                    x: axis(0, [b"X", b"X2", b"SX"], [0, w - 1, 0]),
+                    y: axis(3, [b"Y", b"Y2", b"SY"], [0, h - 1, 0]),
+                };
+                bitmap = bitmap.resized_fixed(axes, ResizePass::for_host())?;
+            }
             b"SIZE" | b"SIZE2" | b"SIZE3" | b"SIZE4" | b"SIZE5" => {
                 used.extend([b"SX".as_slice(), b"SY", b"X", b"Y", b"X2", b"Y2"]);
                 let area = region(w, h);
@@ -888,6 +914,54 @@ mod tests {
 
         fn layer(&mut self, name: &str) -> &mut yuris_host::Layer {
             self.graphics.scene.get_mut(name, 0, true).unwrap().unwrap()
+        }
+    }
+
+    #[test]
+    fn fixed_size2_crops_with_signed_hundredths_and_truncates_destination_extent() {
+        for version in [481, 555] {
+            let mut bench = Bench::new(version);
+            let mut source = yuris_host::surface(7, 9, [0; 4]).unwrap();
+            for (x, y, pixel) in source.enumerate_pixels_mut() {
+                *pixel = yuris_host::Pixel([
+                    (5 + 13 * x + 7 * y) as u8,
+                    (211 - 17 * x - 11 * y) as u8,
+                    (23 + 25 * x + 9 * y) as u8,
+                    255,
+                ]);
+            }
+            bench.layer("crop").bitmap = Some(source.into());
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "crop")],
+                    &[
+                        ("SIZE2", 1),
+                        ("FX", 125),
+                        ("FY", 175),
+                        ("FX2", 535),
+                        ("FY2", 735),
+                        ("FSX", 351),
+                        ("FSY", 559),
+                        ("SX", 7),
+                        ("SY", 9),
+                    ],
+                )
+                .unwrap();
+            let image = bench
+                .layer("crop")
+                .bitmap
+                .as_mut()
+                .unwrap()
+                .pixels_mut()
+                .unwrap();
+            assert_eq!(image.dimensions(), (3, 5));
+            let expected = match ResizePass::for_host() {
+                ResizePass::Worker => [35, 166, 74, 254],
+                ResizePass::Scalar => [35, 165, 74, 255],
+            };
+            assert_eq!(image.get_pixel(0, 0).0, expected);
+            assert!(bench.stubs().is_empty());
         }
     }
 
