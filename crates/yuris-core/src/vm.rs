@@ -1300,8 +1300,9 @@ impl<'a> Program<'a> {
                         host.visual(site, visual)
                             .map_err(|error| at(Fault::Host(error)))?;
                     }
+                    // CLICK yields one frame. It does not wait for the text:
+                    // the engines only return -1 (481 0x45513b, 247 0x42997f).
                     if actions.suspend {
-                        state.current.text_wait = true;
                         let wake = state.frame_wait(1);
                         let Some(next) = state.switch(pc, Some(wake), host).map_err(at)? else {
                             return Ok(state.stop());
@@ -2924,8 +2925,6 @@ mod tests {
         }
         impl Host for TextInputHost {
             fn word(&mut self, _: Site, bytes: &[u8]) -> io::Result<()> {
-                assert!(self.ready, "producer resumed before the consumer was ready");
-                assert_eq!(self.frames, 6);
                 self.words.push((self.frames, bytes.to_vec()));
                 Ok(())
             }
@@ -3132,6 +3131,14 @@ mod tests {
                     program.run(&mut host, Limits::default()).unwrap(),
                     Stop::End
                 );
+                if !use_returncode {
+                    // TEXT CLICK only yields; nothing waits for the text.
+                    assert_eq!(host.background, [1, 2]);
+                    assert_eq!(host.words, [(2, b"released".to_vec())]);
+                    assert!(host.samples.is_empty());
+                    continue;
+                }
+                assert!(host.ready);
                 assert_eq!(host.background, [1, 2, 3, 4, 5, 6]);
                 assert_eq!(host.words, [(6, b"released".to_vec())]);
                 // Click counts are 1,2,-1,1,2 in frames 2..6. Skip counts
@@ -3149,7 +3156,7 @@ mod tests {
                         (5, 35, false, false),
                         (6, 42, false, false),
                     ],
-                    "version={version}, returncode={use_returncode}"
+                    "version={version}"
                 );
             }
         }
