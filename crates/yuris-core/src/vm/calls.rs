@@ -7,19 +7,6 @@ use super::value::{Place, Selection, Value};
 pub(super) struct Parameters<'a>([[Option<Value<'a>>; 16]; 3]);
 
 impl<'a> Parameters<'a> {
-    pub(super) fn overlay(&mut self, incoming: Self) {
-        for (target, source) in self
-            .0
-            .iter_mut()
-            .flatten()
-            .zip(incoming.0.into_iter().flatten())
-        {
-            if source.is_some() {
-                *target = source;
-            }
-        }
-    }
-
     pub(super) fn put(
         &mut self,
         name: &[u8],

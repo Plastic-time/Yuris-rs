@@ -114,6 +114,36 @@ impl<'a> Scheduler<'a> {
     }
 }
 
+impl Task {
+    pub(super) fn new(name: Bytes<'static>) -> Self {
+        Self {
+            name,
+            enabled: true,
+            active: true,
+            priority: 1,
+            text_line: 0,
+            next_voice: 0,
+            source_line: 0,
+            position_state: [0; 2],
+            text_wait: false,
+        }
+    }
+
+    /// The operators of TASK Z. Except for addition, a result below 1 is 1.
+    pub(super) fn assign_priority(&mut self, assignment: u8, value: i64) {
+        let old = self.priority;
+        let result = match assignment {
+            0 => value,
+            1 => old.wrapping_add(value),
+            2 => old.wrapping_sub(value).max(1),
+            3 => old.wrapping_mul(value).max(1),
+            4 if value != 0 => old.wrapping_div(value).max(1),
+            _ => old,
+        };
+        self.priority = i64::from(result as i32);
+    }
+}
+
 impl<'a> Context<'a> {
     pub(super) fn fresh(task: Task, pc: Pc, arguments: Parameters<'a>, wake: Wake) -> Self {
         Self {

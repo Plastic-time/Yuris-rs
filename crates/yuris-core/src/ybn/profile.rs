@@ -113,6 +113,8 @@ pub(super) fn for_version(version: u32) -> Option<Profile> {
             script_index_text_count: false,
             caption_offset: 64,
             registers: RegisterLayout {
+                // The engine reads them at 0x41b181, 0x41ae3a and 0x41acfb.
+                task_parameters: Some(42),
                 characters: 75,
                 color_depth: Some(62),
                 texture_backend: Some(61),

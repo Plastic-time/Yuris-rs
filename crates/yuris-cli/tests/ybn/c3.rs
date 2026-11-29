@@ -9,6 +9,7 @@ struct Fixture {
     return_metadata: Vec<(usize, u32, u32)>,
     data: Vec<u8>,
     labels: Vec<(&'static str, u32)>,
+    assignments: Vec<(usize, u8)>,
     // None keeps the original frame-1 capture default.
     capture_frame: Option<usize>,
 }
@@ -86,7 +87,18 @@ impl Fixture {
                 table.extend([0, 0, 0]);
             }
         }
-        let mut script = script_with_arguments(&self.code, self.args.into_iter(), &self.data);
+        let inline = matches!(version, 247 | 290);
+        assert!(!inline || self.return_metadata.is_empty() && self.assignments.is_empty());
+        let mut script = if inline {
+            let headers: Vec<_> = self.code.iter().map(|c| [c[0], c[1]]).collect();
+            let (bytes, positions) = super::inline_script(version, &headers, self.args, &self.data);
+            for label in &mut self.labels {
+                label.1 = positions[label.1 as usize];
+            }
+            bytes
+        } else {
+            script_with_arguments(&self.code, self.args.into_iter(), &self.data)
+        };
         for (index, line, voice) in self.return_metadata {
             let offset = 32 + 4 * self.code.len() + 12 * index;
             let raw = [line.to_le_bytes(), voice.to_le_bytes()].concat();
@@ -97,14 +109,22 @@ impl Fixture {
                 *target = byte ^ key;
             }
         }
+        for (index, assignment) in self.assignments {
+            script[32 + 4 * self.code.len() + 12 * index + 3] ^= assignment;
+        }
         script[4..8].copy_from_slice(&version.to_le_bytes());
         self.labels.insert(0, ("SYSTEM_START", 0));
+        let modern = matches!(version, 481 | 555);
+        let mut variables = vec![1, 0, 1, 0, 0, 0, 0xe8, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0];
+        if !modern {
+            variables.remove(3);
+        }
         let mut members = bundle(
             version,
             self.commands.len() as u32,
             &table,
             &self.labels,
-            &[1, 0, 1, 0, 0, 0, 0xe8, 3, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+            &variables,
             script,
         );
         let mut config = file(b"YSCF");
@@ -112,14 +132,16 @@ impl Fixture {
         config.resize(78, 0);
         config[16..20].copy_from_slice(&17u32.to_le_bytes());
         config[20..24].copy_from_slice(&11u32.to_le_bytes());
-        members.push(("yscfg.ybn", config));
+        if modern {
+            members.push(("yscfg.ybn", config));
+        }
         let mut index = file(b"YSTL");
         index[4..8].copy_from_slice(&version.to_le_bytes());
         index.extend(1u32.to_le_bytes());
         index.extend(1u32.to_le_bytes());
         index.extend(14u32.to_le_bytes());
         index.extend(b"source/main.ks");
-        index.extend([0; 20]);
+        index.resize(index.len() + if modern { 20 } else { 16 }, 0);
         members.push(("yst_list.ybn", index));
         let folder = Temp::new();
         fs::create_dir(folder.0.join("pac")).unwrap();
@@ -869,4 +891,201 @@ fn word_raw_stream_is_visible_in_the_bound_native_window_png() {
 #[test]
 fn modern_expression_stream_is_visible_in_the_bound_native_window_png() {
     assert_builtin_stream_reaches_png("_", b"W");
+}
+
+impl Fixture {
+    fn label(&mut self, name: &'static str) {
+        self.labels.push((name, self.code.len() as u32));
+    }
+
+    fn task(
+        &mut self,
+        id: &'static str,
+        label: Option<&'static str>,
+        saved: bool,
+        fields: &[(&'static str, i64)],
+    ) {
+        let mut operands = vec![("ID", string(id))];
+        operands.extend(label.map(|label| ("#", string(label))));
+        if saved {
+            operands.push(("SCRIPTPOS", reference(b'$', 1001)));
+        }
+        operands.extend(fields.iter().map(|&(name, value)| (name, integer(value))));
+        self.emit("TASK", &operands);
+    }
+
+    fn save_position(&mut self, id: &'static str) {
+        self.emit(
+            "STR",
+            &[("SET", reference(b'$', 1001)), ("SET", string(""))],
+        );
+        self.emit(
+            "TASKINFO",
+            &[
+                ("ID", string(id)),
+                ("SCRIPTPOS", integer(1)),
+                ("LET", reference(b'$', 1001)),
+            ],
+        );
+    }
+
+    fn print_task(&mut self, id: &'static str, fields: &[&'static str]) {
+        for &field in fields {
+            let query = [("ID", string(id)), (field, integer(1)), ("LET", output())];
+            self.emit("TASKINFO", &query);
+            self.emit("_", &[("", output())]);
+        }
+    }
+
+    /// Runs with a task "o" that ends the program at its first instruction.
+    fn with_other(mut self, version: u32) -> String {
+        self.emit("END", &[]);
+        self.label("other");
+        self.run_version(version, false).0
+    }
+}
+
+#[test]
+fn restoring_a_task_keeps_the_settings_the_command_leaves_out() {
+    for version in [247, 290, 500, 481, 555] {
+        for (fields, expected) in [
+            (&[][..], "0\n0\n7\n"),
+            (&[("E", 1)], "1\n0\n7\n"),
+            (&[("A", 1), ("Z", 9)], "0\n1\n9\n"),
+            (&[("E", 256), ("A", 257)], "0\n1\n7\n"),
+        ] {
+            let mut vm = Fixture::default();
+            vm.task("o", Some("other"), false, &[("E", 0), ("A", 0), ("Z", 7)]);
+            vm.save_position("o");
+            vm.task("o", None, true, fields);
+            vm.print_task("o", &["E", "A", "Z"]);
+            assert_eq!(vm.with_other(version), expected, "{version}");
+        }
+    }
+}
+
+#[test]
+fn a_task_that_restores_itself_yields_when_the_command_pauses_it() {
+    for version in [247, 290, 500, 481, 555] {
+        for (pause, expected) in [("E", "0\n1\n4\n"), ("A", "1\n0\n4\n")] {
+            let mut vm = Fixture::default();
+            vm.task("o", Some("other"), false, &[("Z", 5)]);
+            vm.save_position("SYSTEM");
+            vm.emit("_", &[("", string("once"))]);
+            vm.task("SYSTEM", None, true, &[(pause, 0), ("Z", 4)]);
+            vm.emit("END", &[]);
+            vm.label("other");
+            vm.print_task("SYSTEM", &["E", "A", "Z"]);
+            let text = vm.run_version(version, false).0;
+            assert_eq!(text, format!("once\n{expected}"), "{version} {pause}");
+        }
+    }
+}
+
+#[test]
+fn a_label_in_an_existing_task_keeps_its_settings_and_calls() {
+    for version in [481, 500, 555] {
+        let mut vm = Fixture::default();
+        vm.task("o", Some("other"), false, &[("A", 0), ("Z", 7)]);
+        vm.task("o", Some("other"), false, &[]);
+        vm.print_task("o", &["E", "A", "Z"]);
+        vm.task("o", Some("other"), false, &[("E", 0), ("A", 1), ("Z", 9)]);
+        vm.print_task("o", &["E", "A", "Z"]);
+        vm.emit("GOSUB", &[("#", string("call"))]);
+        vm.emit("_", &[("", string("returned"))]);
+        vm.emit("END", &[]);
+        vm.label("call");
+        vm.emit("TASK", &[("#", string("jumped"))]);
+        vm.emit("_", &[("", string("skipped"))]);
+        vm.label("jumped");
+        vm.emit("RETURN", &[]);
+        let expected = "1\n0\n7\n0\n1\n9\nreturned\n";
+        assert_eq!(vm.with_other(version), expected, "{version}");
+    }
+}
+
+#[test]
+fn task_operators_change_the_priority() {
+    for version in [481, 500, 555] {
+        for (assignment, value, expected) in [
+            (0, -3, -3),
+            (1, -9, -2),
+            (2, 5, 2),
+            (2, 7, 1),
+            (3, 3, 21),
+            (3, 0, 1),
+            (4, 2, 3),
+            (4, 9, 1),
+            (4, 0, 7),
+            (5, 9, 7),
+        ] {
+            let mut vm = Fixture::default();
+            vm.task("o", Some("other"), false, &[("A", 0), ("Z", 7)]);
+            vm.task("o", None, false, &[("Z", value)]);
+            vm.assignments.push((vm.args.len() - 1, assignment));
+            vm.print_task("o", &["Z"]);
+            let text = vm.with_other(version);
+            assert_eq!(text, format!("{expected}\n"), "{version} {assignment}");
+        }
+    }
+}
+
+#[test]
+fn restart_changes_the_priority_except_in_555() {
+    for version in [247, 290, 500, 481, 555] {
+        let expected = if version == 555 { "7\n" } else { "9\n" };
+        let mut vm = Fixture::default();
+        vm.task("o", Some("other"), false, &[("A", 0), ("Z", 7)]);
+        vm.task("o", None, false, &[("Z", 9), ("RESTART", 1)]);
+        vm.print_task("o", &["Z"]);
+        assert_eq!(vm.with_other(version), expected, "{version}");
+    }
+}
+
+#[test]
+fn configuring_a_missing_task_is_an_error() {
+    for version in [247, 290, 500, 481, 555] {
+        let mut vm = Fixture::default();
+        vm.task("missing", None, false, &[("E", 1)]);
+        let (output, _) = vm.execute_version(version, false);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("task does not exist"), "{version} {stderr}");
+    }
+}
+
+#[test]
+fn task_registers_change_only_with_a_label() {
+    for (version, register) in [(481, 50), (500, 42), (555, 50)] {
+        for (label, expected) in [(None, "5\n6\n"), (Some("other"), "0\n9\n")] {
+            let mut vm = Fixture::default();
+            let first = [("A", 0), ("TINT", 5), ("TINT2", 6)];
+            vm.task("o", Some("other"), false, &first);
+            vm.save_position("o");
+            vm.task("o", label, true, &[("A", 1), ("TINT2", 9)]);
+            vm.emit("WAIT", &[]);
+            vm.emit("END", &[]);
+            vm.label("other");
+            for index in [1, 2] {
+                vm.emit("_", &[("", cell(b'@', register, index))]);
+            }
+            let text = vm.run_version(version, false).0;
+            assert_eq!(text, expected, "{version}");
+        }
+    }
+}
+
+#[test]
+fn a_label_for_an_existing_task_is_an_error_in_the_older_engines() {
+    for version in [247, 290] {
+        for id in ["o", "SYSTEM"] {
+            let mut vm = Fixture::default();
+            vm.task("o", Some("other"), false, &[("E", 0)]);
+            vm.task(id, Some("other"), false, &[]);
+            vm.emit("END", &[]);
+            vm.label("other");
+            let (output, _) = vm.execute_version(version, false);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains("task already exists"), "{version} {stderr}");
+        }
+    }
 }

@@ -1814,174 +1814,130 @@ impl<'a> Program<'a> {
         state.shared.get_mut(&index).ok_or(Fault::Variable(slot))
     }
 
+    /// Every engine applies Z, then the label, E and A, SCRIPTPOS and RESTART
+    /// to one task. An operand the command leaves out keeps the old value.
     fn task(
         &self,
         state: &mut State<'a>,
-        pc: Pc,
+        mut pc: Pc,
         input: &Operands<'a, '_>,
         host: &mut impl Host,
     ) -> Result<Option<Pc>, Fault> {
+        let version = input.script.header.version;
         let id = match input.argument(b"ID") {
             Some(_) => input.value(self, state, b"ID")?.string()?,
             None => state.current.name.clone(),
         };
-        let target = input
-            .argument(b"#")
-            .map(|_| input.value(self, state, b"#")?.string())
-            .transpose()?;
-        let enabled = input.int(self, state, b"E", 1)? != 0;
-        let active = input.int(self, state, b"A", 1)? != 0;
-        let priority = input.int(self, state, b"Z", 1)?;
-        let restart = input.int(self, state, b"RESTART", 0)? != 0;
-        let saved = if input.argument(b"SCRIPTPOS").is_some() {
-            let value = input.value(self, state, b"SCRIPTPOS")?.string()?;
-            if !value.get().is_empty() {
-                Some(self.restore_task(input.script.header.version, value.get())?)
-            } else {
-                None
+        let destination = match input.argument(b"#") {
+            Some(_) => {
+                let label = input.value(self, state, b"#")?.string()?;
+                Some(self.label_pc(state.label(label.get())?)?)
             }
-        } else {
-            None
+            None => None,
         };
-        if let Some(saved) = saved {
-            let mut arguments = Parameters::default();
-            for arg in input.args {
-                let name = input
-                    .command
-                    .arguments
-                    .get(usize::from(arg.id))
-                    .ok_or(Fault::Invalid("TASK operand ID"))?
-                    .name;
-                if name.starts_with(b"TINT")
-                    || name.starts_with(b"TFLT")
-                    || name.starts_with(b"TSTR")
-                {
-                    let value =
-                        self.evaluate(state, input.id, expression_bytes(input.script, arg)?)?;
-                    arguments.put(name, b"T", state.layout, value)?;
-                }
+        // The engine stores the low byte.
+        let mut switches = [None; 2];
+        for (name, switch) in [b"E", b"A"].into_iter().zip(&mut switches) {
+            if input.argument(name).is_some() {
+                *switch = Some(input.int(self, state, name, 1)? as u8 != 0);
             }
-            if state.current.name.get().eq_ignore_ascii_case(id.get()) {
-                state.current.enabled = enabled;
-                state.current.active = active;
-                state.current.priority = priority;
-                state.task_arguments.overlay(arguments);
-                return Ok(Some(saved.apply(
-                    &mut state.current,
-                    &mut state.frame,
-                    &mut state.callers,
-                )));
+        }
+        let restart = input.int(self, state, b"RESTART", 0)? != 0;
+        let saved = match input.argument(b"SCRIPTPOS") {
+            Some(_) => input.value(self, state, b"SCRIPTPOS")?.string()?,
+            None => Bytes::Borrowed(b""),
+        };
+        let saved = (!saved.get().is_empty())
+            .then(|| self.restore_task(version, saved.get()))
+            .transpose()?;
+        let priority = match input.argument(b"Z") {
+            Some(arg) => {
+                let bytes = destination_bytes(input.script, arg)?;
+                let value = self.evaluate(state, input.id, bytes)?.int()?;
+                Some((arg.assignment, value))
             }
-            if let Some(context) = state.scheduler.get_mut(id.get()) {
-                context.pc =
-                    saved.apply(&mut context.task, &mut context.frame, &mut context.callers);
-                context.task.enabled = enabled;
-                context.task.active = active;
-                context.task.priority = priority;
-                context.arguments.overlay(arguments);
-            } else {
-                let mut context = Context::fresh(
-                    Task {
-                        name: native::copy(id.get())?,
-                        enabled,
-                        active,
-                        priority,
-                        text_line: 0,
-                        next_voice: 0,
-                        source_line: 0,
-                        position_state: [0; 2],
-                        text_wait: false,
-                    },
-                    saved.pc,
-                    arguments,
-                    state.now(),
-                );
-                context.pc =
-                    saved.apply(&mut context.task, &mut context.frame, &mut context.callers);
+            None => None,
+        };
+        let mut arguments = Parameters::default();
+        for arg in input.args.iter().filter(|_| destination.is_some()) {
+            let name = input
+                .command
+                .arguments
+                .get(usize::from(arg.id))
+                .ok_or(Fault::Invalid("TASK operand ID"))?
+                .name;
+            if [b"TINT".as_slice(), b"TFLT", b"TSTR"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+            {
+                let value = self.evaluate(state, input.id, expression_bytes(input.script, arg)?)?;
+                arguments.put(name, b"T", state.layout, value)?;
+            }
+        }
+
+        let own = state.current.name.get().eq_ignore_ascii_case(id.get());
+        let exists = own || state.scheduler.get(id.get()).is_some();
+        match destination {
+            None if !exists => return Err(Fault::Invalid("task does not exist")),
+            Some(_) if exists && matches!(version, 247 | 290) => {
+                return Err(Fault::Invalid("task already exists"));
+            }
+            Some(destination) if !exists => {
+                let task = Task::new(native::copy(id.get())?);
+                let wake = state.now();
+                let context = Context::fresh(task, destination, Parameters::default(), wake);
                 state.scheduler.start(context)?;
             }
-            return Ok(None);
+            _ => {}
         }
-        if let Some(target) = target {
-            let destination = self.label_pc(state.label(target.get())?)?;
-            let mut arguments = Parameters::default();
-            for arg in input.args {
-                let name = input
-                    .command
-                    .arguments
-                    .get(usize::from(arg.id))
-                    .ok_or(Fault::Invalid("TASK operand ID"))?
-                    .name;
-                if name.starts_with(b"TINT")
-                    || name.starts_with(b"TFLT")
-                    || name.starts_with(b"TSTR")
-                {
-                    let value =
-                        self.evaluate(state, input.id, expression_bytes(input.script, arg)?)?;
-                    arguments.put(name, b"T", state.layout, value)?;
-                }
-            }
-            let task = Task {
-                name: native::copy(id.get())?,
-                enabled,
-                active,
-                priority,
-                text_line: if state.current.name.get().eq_ignore_ascii_case(id.get()) {
-                    state.current.text_line
-                } else {
-                    state
-                        .scheduler
-                        .get(id.get())
-                        .map_or(0, |c| c.task.text_line)
-                },
-                next_voice: if state.current.name.get().eq_ignore_ascii_case(id.get()) {
-                    state.current.next_voice
-                } else {
-                    state
-                        .scheduler
-                        .get(id.get())
-                        .map_or(0, |c| c.task.next_voice)
-                },
-                position_state: [0; 2],
-                source_line: 0,
-                text_wait: false,
-            };
-            if state.current.name.get().eq_ignore_ascii_case(id.get()) {
-                state.current = task;
-                state.frame = Frame::default();
-                state.callers.clear();
-                state.task_arguments = arguments;
-                return Ok(Some(destination));
-            }
-            let wake = state.now();
-            state
-                .scheduler
-                .start(Context::fresh(task, destination, arguments, wake))?;
+        let (task, next, frame, callers, registers) = if own {
+            (
+                &mut state.current,
+                &mut pc,
+                &mut state.frame,
+                &mut state.callers,
+                &mut state.task_arguments,
+            )
         } else {
-            let task = if state.current.name.get().eq_ignore_ascii_case(id.get()) {
-                Some(&mut state.current)
-            } else {
-                state
-                    .scheduler
-                    .get_mut(id.get())
-                    .map(|context| &mut context.task)
-            };
-            if let Some(task) = task {
-                if input.argument(b"E").is_some() {
-                    task.enabled = enabled;
+            let context = state.scheduler.get_mut(id.get());
+            let context = context.ok_or(Fault::Invalid("task does not exist"))?;
+            (
+                &mut context.task,
+                &mut context.pc,
+                &mut context.frame,
+                &mut context.callers,
+                &mut context.arguments,
+            )
+        };
+        if let Some((assignment, value)) = priority {
+            if version != 555 {
+                task.assign_priority(assignment, value);
+                // RESTART applies the operand a second time.
+                if restart {
+                    task.assign_priority(assignment, value);
                 }
-                if input.argument(b"A").is_some() {
-                    task.active = active;
-                }
-                if !restart && input.argument(b"Z").is_some() {
-                    task.priority = priority;
-                }
-            }
-            if !state.current.enabled || !state.current.active || restart {
-                return state.switch(pc, Some(state.now()), host);
+            } else if !restart {
+                // With RESTART, 555 takes Z as where the pass starts over.
+                task.assign_priority(assignment, value);
             }
         }
-        Ok(None)
+        if let Some(destination) = destination {
+            *next = destination;
+            *registers = arguments;
+        }
+        let [enabled, active] = switches;
+        task.enabled = enabled.unwrap_or(task.enabled);
+        task.active = active.unwrap_or(task.active);
+        if let Some(saved) = saved {
+            *next = saved.apply(task, frame, callers);
+        }
+        if !state.current.enabled
+            || !state.current.active
+            || restart && input.argument(b"#").is_none()
+        {
+            return state.switch(pc, Some(state.now()), host);
+        }
+        Ok(own.then_some(pc))
     }
 
     fn task_info(
