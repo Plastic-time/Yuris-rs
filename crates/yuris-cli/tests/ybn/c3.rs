@@ -1570,3 +1570,66 @@ fn another_task_can_still_bind_the_text_window() {
     let stderr = String::from_utf8_lossy(&output.stderr);
     assert!(output.status.success(), "{stderr}");
 }
+
+#[test]
+fn a_task_that_pauses_itself_does_not_run_on_when_no_other_task_is_left() {
+    for version in [247, 290, 500, 481, 555] {
+        for field in ["E", "A"] {
+            let mut vm = Fixture::default();
+            vm.emit("_", &[("", string("before"))]);
+            vm.task("SYSTEM", None, false, &[(field, 0)]);
+            vm.emit("_", &[("", string("after"))]);
+            let text = vm.run_version(version, false).0;
+            assert_eq!(text, "before\n", "{version} {field}");
+        }
+    }
+}
+
+#[test]
+fn restart_without_a_label_lets_the_other_tasks_run_first() {
+    for version in [247, 290, 500, 481, 555] {
+        for (label, expected) in [(None, "other\nafter\n"), (Some("after"), "after\nother\n")] {
+            if label.is_some() && matches!(version, 247 | 290) {
+                continue;
+            }
+            let mut vm = Fixture::default();
+            vm.task("o", Some("other"), false, &[]);
+            vm.task("SYSTEM", label, false, &[("RESTART", 1)]);
+            vm.label("after");
+            vm.emit("_", &[("", string("after"))]);
+            vm.emit("WAIT", &[("TIME", integer(2000))]);
+            vm.emit("END", &[]);
+            vm.label("other");
+            vm.emit("_", &[("", string("other"))]);
+            vm.emit("WAIT", &[("TIME", integer(5000))]);
+            let text = vm.run_version(version, false).0;
+            assert_eq!(text, expected, "{version} {label:?}");
+        }
+    }
+}
+
+#[test]
+fn reading_an_extended_timer_warns() {
+    let mut vm = Fixture::default();
+    vm.emit("_", &[("", cell(b'@', 1, 3))]);
+    let (output, _) = vm.execute_version(555, false);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    assert!(stderr.contains("extended timers"), "{stderr}");
+}
+
+#[test]
+fn restart_applies_an_operator_twice_except_in_555() {
+    for (version, expected) in [(500, "13\n"), (481, "13\n"), (555, "7\n")] {
+        let mut vm = Fixture::default();
+        vm.task("o", Some("other"), false, &[("A", 0), ("Z", 7)]);
+        let operands = [
+            ("ID", string("o")),
+            ("RESTART", integer(1)),
+            ("Z", integer(3)),
+        ];
+        vm.emit("TASK", &operands);
+        vm.assignments.push((vm.args.len() - 1, 1));
+        vm.print_task("o", &["Z"]);
+        assert_eq!(vm.with_other(version), expected, "{version}");
+    }
+}

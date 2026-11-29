@@ -1097,11 +1097,11 @@ impl<'a> Program<'a> {
                         command,
                         args,
                     };
-                    if let Some(next) = self.task(&mut state, pc, &input, host).map_err(at)? {
-                        pc = next;
-                    } else if state.live.as_ref().is_some_and(|live| live.closed) {
-                        return Ok(Stop::Closed);
-                    }
+                    let next = self.task(&mut state, pc, &input, host).map_err(at)?;
+                    let Some(next) = next else {
+                        return Ok(state.stop());
+                    };
+                    pc = next;
                 }
                 b"TASKEND" => {
                     let input = Operands {
@@ -1896,7 +1896,6 @@ impl<'a> Program<'a> {
         let own = state.current.name.get().eq_ignore_ascii_case(id.get());
         let exists = own || state.scheduler.get(id.get()).is_some();
         match destination {
-            None if !exists => return Err(Fault::Invalid("task does not exist")),
             Some(_) if exists && matches!(version, 247 | 290) => {
                 return Err(Fault::Invalid("task already exists"));
             }
@@ -1955,7 +1954,7 @@ impl<'a> Program<'a> {
         {
             return state.switch(pc, Some(state.now()), host);
         }
-        Ok(own.then_some(pc))
+        Ok(Some(pc))
     }
 
     /// The task a command names. 247 and 290 append NO to the ID.
