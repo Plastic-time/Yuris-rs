@@ -406,7 +406,7 @@ fn add_filename(files: &mut BTreeMap<String, Vec<u8>>, filename: &str) -> io::Re
     Ok(())
 }
 
-pub(super) fn name(bytes: &[u8]) -> Option<String> {
+fn name(bytes: &[u8]) -> Option<String> {
     let name = SHIFT_JIS.decode_without_bom_handling_and_without_replacement(bytes)?;
     if name.starts_with(['/', '\\']) || name.contains(':') || name.contains('\0') {
         return None;

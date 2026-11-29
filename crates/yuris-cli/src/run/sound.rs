@@ -696,6 +696,160 @@ mod tests {
         );
     }
 
+    /// One channel at 1000 Hz, 91 silent frames.
+    const OGG: &[u8] =
+        b"OggS\0\x02\0\0\0\0\0\0\0\0\x01\0\0\0\0\0\0\0\xe2\xa15\xe7\x01\x1e\x01vorbis\0\0\0\0\
+        \x01\xe8\x03\0\0\0\0\0\0\0\0\0\0\0\0\0\0v\x01OggS\0\0\0\0\0\0\0\0\0\0\x01\0\0\0\x01\
+        \0\0\0\xb6N\xe6\xe3\x02\x108\x03vorbis\0\0\0\0\0\0\0\0\x01\x05vorbis\0BCV\x01\0\x01\
+        \0\0\0\0\0\0\x80\0\0\x80\x01\x02\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\0\x10\0\0\0\0\0\
+        \x08\0\0\0\0\x10OggS\0\x04[\0\0\0\0\0\0\0\x01\0\0\0\x02\0\0\0\xa5\xbfM\xad\x03\x01\
+        \x01\x01\0\x02\0";
+
+    #[test]
+    fn sound_archive_kinds_and_suffix_slots_follow_the_version() {
+        for (version, wave_kind, ogg_kind) in [
+            (247, 6, 7),
+            (290, 6, 7),
+            (481, 5, 6),
+            (500, 5, 6),
+            (555, 5, 6),
+        ] {
+            let dir = Scratch::new();
+            let pcm = wave(1, 16, 1000, &7i16.to_le_bytes());
+            dir.pack_kind(
+                "ogg.ypf",
+                &[(b"voice.ogg", OGG), (b"both.ogg", OGG)],
+                ogg_kind,
+            );
+            dir.pack_kind(
+                "wave.ypf",
+                &[(b"tone.wav", &pcm), (b"both.wav", &pcm)],
+                wave_kind,
+            );
+            dir.pack_kind("mixed.ypf", &[(b"mixed.ogg", OGG)], wave_kind);
+            let mut assets = Assets::new(&dir.0).unwrap();
+            let (first, second) = if version == 290 { (2, 1) } else { (1, 2) };
+            let mut ogg_first = host(version, [first, second, 0, 0], true);
+            let voice = loaded(ogg_first.asset(&mut assets, b"voice").unwrap());
+            assert_eq!(voice.name, b"voice.ogg");
+            assert_eq!((voice.file_type, voice.codec, voice.frames), (1, 1, 91));
+            assert_eq!((voice.total_ms, voice.bits_per_sample), (91, 16));
+            let tone = loaded(ogg_first.asset(&mut assets, b"tone").unwrap());
+            assert_eq!((tone.name, tone.file_type), (b"tone.wav".to_vec(), 2));
+            // The kind comes from the archive, not from the name or bytes.
+            assert_eq!(
+                ogg_first.asset(&mut assets, b"mixed.ogg").unwrap(),
+                SoundAsset::Invalid {
+                    name: b"mixed.ogg".to_vec(),
+                    file_type: 2,
+                }
+            );
+            let both = loaded(ogg_first.asset(&mut assets, b"both").unwrap());
+            let mut wave_first = host(version, [second, first, 0, 0], true);
+            let other = loaded(wave_first.asset(&mut assets, b"both").unwrap());
+            if version == 247 {
+                assert_eq!((both.file_type, other.file_type), (2, 2));
+            } else {
+                assert_eq!((both.file_type, other.file_type), (1, 2));
+            }
+            assert_eq!(
+                ogg_first.sample(&mut assets, &voice.name, 90, 0).unwrap(),
+                Some(0)
+            );
+            assert_eq!(
+                ogg_first.sample(&mut assets, &voice.name, 91, 0).unwrap(),
+                None
+            );
+        }
+    }
+
+    #[test]
+    fn sound_caches_do_not_outlive_the_script_version() {
+        let dir = Scratch::new();
+        let pcm = wave(1, 16, 1000, &7i16.to_le_bytes());
+        dir.pack_kind("wave.ypf", &[(b"tone.wav", &pcm)], 6);
+        let mut assets = Assets::new(&dir.0).unwrap();
+        let mut host = host(290, [1, 2, 0, 0], true);
+        loaded(host.asset(&mut assets, b"tone.wav").unwrap());
+        host.script_version(290);
+        assert_eq!(host.metadata.len(), 1);
+        // Kind 6 is an Ogg from 481 onward.
+        host.script_version(481);
+        assert_eq!(
+            host.asset(&mut assets, b"tone.wav").unwrap(),
+            SoundAsset::Invalid {
+                name: b"tone.wav".to_vec(),
+                file_type: 1,
+            }
+        );
+    }
+
+    #[test]
+    fn sound_names_keep_trailing_bytes_that_look_like_upper_case() {
+        let dir = Scratch::new();
+        dir.loose("\u{30a2}.wav", &wave(1, 16, 1000, &31i16.to_le_bytes()));
+        let mut assets = Assets::new(&dir.0).unwrap();
+        let mut host = host(555, [1, 2, 0, 0], false);
+        let file = loaded(host.asset(&mut assets, b"\x83A.WAV").unwrap());
+        assert_eq!(file.name, b"\x83A.wav");
+        assert_eq!(
+            host.sample(&mut assets, &file.name, 0, 0).unwrap(),
+            Some(31)
+        );
+    }
+
+    #[test]
+    fn sound_waves_are_pcm_and_skip_padded_chunks() {
+        let dir = Scratch::new();
+        let mut padded = wave(1, 16, 1000, &7i16.to_le_bytes());
+        padded.splice(12..12, *b"LIST\x03\0\0\0abc\0");
+        let size = padded.len() as u32 - 8;
+        padded[4..8].copy_from_slice(&size.to_le_bytes());
+        dir.loose("padded.wav", &padded);
+        let mut float = wave(1, 32, 1000, &0.5f32.to_le_bytes());
+        float[20] = 3;
+        dir.loose("float.wav", &float);
+        let mut assets = Assets::new(&dir.0).unwrap();
+        let mut host = host(555, [1, 2, 0, 0], false);
+        assert_eq!(
+            loaded(host.asset(&mut assets, b"padded.wav").unwrap()).frames,
+            1
+        );
+        assert_eq!(
+            host.asset(&mut assets, b"float.wav").unwrap(),
+            SoundAsset::Invalid {
+                name: b"float.wav".to_vec(),
+                file_type: 2,
+            }
+        );
+        assert_eq!(host.sample(&mut assets, b"float.wav", 0, 0).unwrap(), None);
+        assert!(!host.prepare(&mut assets, b"float.wav").unwrap());
+    }
+
+    #[test]
+    fn sound_sources_are_bounded_files() {
+        let dir = Scratch::new();
+        let pcm = wave(1, 16, 1000, &7i16.to_le_bytes());
+        dir.loose("loose.wav", &pcm);
+        fs::create_dir(dir.0.join("folder.wav")).unwrap();
+        dir.pack("pack.ypf", &[(b"packed.wav", &pcm), (b"folder.wav", &pcm)]);
+        let mut assets = Assets::new(&dir.0).unwrap();
+        for name in [b"loose.wav".as_slice(), b"packed.wav"] {
+            assert!(assets.read_sound(name, pcm.len(), 555, false).is_ok());
+            assert_eq!(
+                assets
+                    .read_sound(name, pcm.len() - 1, 555, false)
+                    .err()
+                    .unwrap()
+                    .kind(),
+                io::ErrorKind::InvalidData
+            );
+        }
+        // A directory does not hide the packed file.
+        let found = assets.read_sound(b"folder.wav", pcm.len(), 555, false);
+        assert_eq!(found.unwrap().archive_type, Some(5));
+    }
+
     #[test]
     fn sound_names_the_file_system_cannot_hold_are_missing() {
         let dir = Scratch::new();
