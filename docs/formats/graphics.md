@@ -48,6 +48,8 @@
 | **Observed**, read-only REA/Ghidra, Four-leaf 247, Erewhon 481, Neko-nin 555 | Each parent keeps its children in a doubly linked list sorted by signed 64-bit Z, drawn from head to tail. Insertion compares Z only, not names, numbers or creation time. 247 inserts a new layer before the first equal-Z sibling (`0x41903c`), so it draws below them. 481 (`0x463044`) and 555 (`0x42bb30`) insert it after the last one, so it draws on top. Setting Z on an existing layer re-inserts it: 247 only when the value changes (`0x418fe4`), 481 (`0x42efe4`) and 555 (`0x42ba60`) every time. |
 | **Observed** compare branch only, Eroge 290 (`0x4460a5`) and euphoria 500 (`0x44e460`); **inferred** for the rest | 290 inserts before equal Z like 247 and 500 after it like 481. The renderer applies the 247 rule for setting Z to 290 and the 481 rule to 500. Pixel-only replacements keep the layer's place, which is not checked against the engine. Making every version insert below equal Z changes the Maggot Baits and Fraternite HD titles and the SACRIFICE VILLAINS first line. |
 
+**Observed.** An unmarked BGRA software row includes the stored fourth byte in the blend. Drapri's Difference and Color Burn workers iterate over every byte (`0x413ec0–0x413ed9`, `0x4154b8–0x4154d1`). The independent source Alpha flag controls selection of the marked worker. For an opaque output target, the host emits alpha 255 after drawing.
+
 **Observed (247, 290, 481, 500 and 555).** `SWAP2` restores X/Y,
 visibility, opacity, mode, T and TA to the original names. The texture,
 fixed transform, clipping, mask name and user integers move with the

@@ -242,11 +242,7 @@ fn paint_bgra(
             *low = packed_low(product);
         }
         _ => {
-            let channels = if row.blend == Blend::Screen && !row.source_alpha {
-                4
-            } else {
-                3
-            };
+            let channels = if row.source_alpha { 3 } else { 4 };
             for i in 0..channels {
                 let change = row.blend.channel(src[i] as u32, dst[i] as u32) as i32 - dst[i];
                 let change = if row.blend == Blend::Difference && !row.source_alpha {
@@ -584,6 +580,46 @@ mod tests {
             pixels(1, src, dst, 247, Blend::Multiply, 256, false),
             [[128, 47, 0, 211]]
         );
+    }
+
+    #[test]
+    fn unmarked_bgra_workers_blend_the_stored_alpha_byte() {
+        for (blend, opacity, source, target, expected) in [
+            (
+                Blend::Subtract,
+                256,
+                [119, 57, 255, 130],
+                [212, 11, 52, 14],
+                [0, 46, 203, 116],
+            ),
+            (
+                Blend::Multiply,
+                1,
+                [254, 186, 176, 70],
+                [9, 232, 139, 153],
+                [8, 231, 138, 152],
+            ),
+            (
+                Blend::Difference,
+                256,
+                [106, 1, 45, 49],
+                [129, 1, 18, 183],
+                [23, 0, 27, 134],
+            ),
+            (
+                Blend::ColorBurn,
+                1,
+                [176, 163, 1, 160],
+                [128, 254, 129, 168],
+                [127, 254, 128, 167],
+            ),
+        ] {
+            assert_eq!(
+                pixels(1, source, target, 555, blend, opacity, false),
+                [expected],
+                "{blend:?}"
+            );
+        }
     }
 
     #[test]
