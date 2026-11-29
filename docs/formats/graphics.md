@@ -48,11 +48,11 @@
 | **Observed**, read-only REA/Ghidra, Four-leaf 247, Erewhon 481, Neko-nin 555 | Each parent keeps its children in a doubly linked list sorted by signed 64-bit Z, drawn from head to tail. Insertion compares Z only, not names, numbers or creation time. 247 inserts a new layer before the first equal-Z sibling (`0x41903c`), so it draws below them. 481 (`0x463044`) and 555 (`0x42bb30`) insert it after the last one, so it draws on top. Setting Z on an existing layer re-inserts it: 247 only when the value changes (`0x418fe4`), 481 (`0x42efe4`) and 555 (`0x42ba60`) every time. |
 | **Observed** compare branch only, Eroge 290 (`0x4460a5`) and euphoria 500 (`0x44e460`); **inferred** for the rest | 290 inserts before equal Z like 247 and 500 after it like 481. The renderer applies the 247 rule for setting Z to 290 and the 481 rule to 500. Pixel-only replacements keep the layer's place, which is not checked against the engine. Making every version insert below equal Z changes the Maggot Baits and Fraternite HD titles and the SACRIFICE VILLAINS first line. |
 
-**Observed.** An unmarked BGRA software row includes the stored fourth byte in the blend. Drapri's Difference and Color Burn workers iterate over every byte (`0x413ec0–0x413ed9`, `0x4154b8–0x4154d1`). The independent source Alpha flag controls selection of the marked worker. For an opaque output target, the host emits alpha 255 after drawing.
+**Observed.** An unmarked BGRA software row includes the stored fourth byte in the blend. Drapri's Difference and Color Burn workers iterate over every byte (`0x413ec0–0x413ed9`, `0x4154b8–0x4154d1`). The independent source Alpha flag controls selection of the marked worker. For an opaque output target, the host emits alpha 255 after drawing. That covers the TID rows too.
 
-**Observed.** The modern software TID table applies layer opacity to the mask weight. Scalar rows use the mask's blue byte and preserve the target fourth byte. The separate unmarked Normal worker at opacity 256 uses each mask byte, including alpha, in its paired and tail loops (Erewhon `0x4032ff–0x4033d7`). `TA=256` sends that worker back to the scalar blue channel threshold (`0x403418`).
+**Observed.** The modern software TID table applies layer opacity to the mask weight. Scalar rows use the mask's blue byte and preserve the target fourth byte. The separate unmarked Normal worker at opacity 256 uses each mask byte, including alpha, in its paired and tail loops (Erewhon `0x4032ff–0x4033d7`). `TA=256` sends that worker back to the scalar blue channel threshold (`0x403418`). The packed worker also reads the low bytes of MM1, which keep the first pixel of a pair until the next pair and across rows. The 290, 500 and 555 rows match the same rules in every tested build. The host uses these rows on an opaque output only. A member of a layer set draws into a transparent buffer and keeps coverage in its alpha.
 
-**Observed.** Four-leaf computes the TID bias using an arithmetic right shift. Its packed Normal factor instead divides signed `TA` by two toward zero before broadcasting the word (`0x401cc1`, `0x401cd7–0x401ce7`). The packed worker groups four BGR bytes at a time. The tail uses the original signed `TA`.
+**Observed.** Four-leaf computes the TID bias using an arithmetic right shift. Its packed Normal factor instead divides signed `TA` by two toward zero before broadcasting the word (`0x401cc1`, `0x401cd7–0x401ce7`). The packed worker groups four BGR bytes at a time. The tail uses the original signed `TA`. Both packed words wrap at 16 bits, and the upper word of each broadcast takes the carry of a negative value, for the factor as well as the bias.
 
 **Observed (247, 290, 481, 500 and 555).** `SWAP2` restores X/Y,
 visibility, opacity, mode, T and TA to the original names. The texture,
@@ -310,11 +310,11 @@ The same table is built at `0x41a72f–0x41a7ab` in 290 and
 (`0x42a811–0x42a83d`) and only compares `TEX` with 1
 (`0x42a8a4–0x42a8b3`), so other values do not stop the script.
 The scalar normal path skips weights at most 1. It interpolates
-opaque RGB at `0x41d3a8` and multiplies by source alpha before the
+RGB at `0x41d3a8` and multiplies by source alpha before the
 16-bit shift at `0x41d44c`. Neko-nin uses `0x40641c` and
-`0x4137f0`. The host's scalar opaque-destination path uses those rules.
-Other destination alpha and supported blend modes use the shared
-software compositor.
+`0x4137f0`. These rows do not read the destination alpha, and the scalar
+ones keep it. In a layer set or a copied set the host uses the shared
+software compositor instead.
 
 **Observed and derived (247).** Four-leaf keeps 24-bit rows and a separate
 alpha plane. `0x42c923–0x42ca95` fills the row routines by `MODE` and
@@ -474,7 +474,7 @@ host bounds its reads and writes to the backing images.
 | `SIZE` | Erewhon dispatches both ordinary and F operands to mode `0x0a` at `0x42ca34`. The wrapper divides each F operand by 100 toward zero. `0x418290` advances a 16.16 map over the inclusive span. Four-leaf `0x41cb58` and Eroge `0x424a20` traverse the rows from the bottom. |
 | `SIZE2` | Four-leaf `0x41c8fc` uses the endpoint difference over the output length in an 8-bit fractional map. Eroge adds one to the span. With SSE it uses `0x42468c` and the row worker `0x441bd8`, which rounds each row product down to its high word, as the later workers do. Without SSE it uses `0x4240a4`. The later fixed paths use the rules above. The host tracks the native alpha flag in addition to the resampled alpha bytes. |
 | `SIZE3/4/5` | Four-leaf `SIZE3` uses integer box reduction at `0x41c584`. Later `SIZE3` uses cubic weights. `SIZE4` uses version-specific supersampling. `SIZE4=1` averages a 2×2 grid in 481 (Erewhon `0x426583`). 555 averages only the two samples of the upper row, because the lower row is written past the buffer that the average reads (Drapri and Sacrifice `0x42024a`, Neko-nin `0x41c8b2`). A box filter that would enlarge divides by zero in the engine. The host reports it and keeps the bitmap. 481 `SIZE5` uses separable Lanczos2 with discarded outer taps, while Drapri `0x4346f8` reflects the edge taps. euphoria uses a separate five-tap-by-five-tap sinc filter at `0x42a7a8`. Eroge mode `0x33` does not write its interior. |
-| `ROTATION` | A signed SET remainder modulo 360 reaches the image kernel. The target keeps its source size. The Neko-nin transfer is at `0x43507b–0x435089`. Rotation mode 2 has untouched spans. Fresh software buffers start those spans at zero. |
+| `ROTATION` | A signed SET remainder modulo 360 reaches the image kernel. The target keeps its source size. The Neko-nin transfer is at `0x43507b–0x435089`. Rotation mode 2 has untouched spans. Fresh software buffers start those spans at zero, which is alpha 255 for the inverse plane of a marked 247 image. 247 has no `ROTATION2`. |
 | `SAIDO`, `MEIDO`, `AKARUSA` | Erewhon `0x436494` adjusts each channel's distance from the RGB mean, using a common gain when a channel would clip. `0x435704` uses three headroom curves. `0x431378` adds `SET−128` with saturation. |
 | `MOSAIC`, `BLUR6` | The mosaic grid is centered on the bitmap. It averages each RGB cell and keeps each pixel's own alpha. Four-leaf and Eroge build the grid from bottom-up rows. Erewhon `0x434434` runs two clipped blur passes. It filters the alpha plane and clears RGB when the bitmap has alpha. Otherwise it filters RGB. |
 | `GRADATION` | Neko-nin `0x42df7c` writes an alpha slope across whole rows from the two signed SET endpoints. The Y endpoints choose the rows. With a named ID2, the worker marks both alpha flags and writes linear source rows. The result has the crop dimensions and retains the corresponding prefix of that buffer. |
@@ -484,6 +484,8 @@ the suffix at the running write pointer (`0x43a221`, `0x43a2d8`). For an empty
 span with crossed edges, clearing can extend into the following row. The
 software renderer limits the clears to the owned raster. Mode 2 (`0x439a49`)
 uses linear addressing and can read the extra row of the source allocation.
+The 290, 500 and 555 workers clear and read the same way, and the 247 DIB
+workers clear across rows too. The rows of all ten tested builds match.
 Four-leaf calls its rotation workers on the inverse-alpha DIB too
 (`0x41d081`, `0x41d0b6`). The workers clear its bytes to zero, producing
 opaque alpha in the cleared spans. The alpha byte used for a pixel is the
@@ -503,7 +505,8 @@ selector. For `SIZE2` the selector is `0x14 + value`. Four-leaf
 `0x41c450` averages two diagonal samples. The other builds let an
 unassigned worker go through the size and storage update with no interior
 writes. Eroge 0x33 clears the margins and keeps the reused interior.
-For a new buffer the host initializes the unwritten bytes to zero.
+For a new buffer the host initializes the unwritten bytes to zero. In 247
+that makes the unwritten pixels of a marked image opaque.
 
 **Observed (247).** Four-leaf `0x41bf9d–0x41bfc6` reuses a named DIB
 only when both dimensions agree. It clears the target alpha plane when
