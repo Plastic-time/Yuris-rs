@@ -970,6 +970,29 @@ mod tests {
     }
 
     #[test]
+    fn a_four_leaf_mask_applies_the_native_step_and_opacity_limits() {
+        let mut layer = Layer::default();
+        let source = Bitmap::with_native_alpha(surface(1, 1, [211, 181, 191, 255]).unwrap(), true);
+        let mask = Bitmap::solid(1, 1, [17, 53, 201, 255]).unwrap();
+        let area = Rect::new(0, 0, 1, 1);
+        let mut out = surface(1, 1, [1, 71, 73, 137]).unwrap();
+        // With TA=0 and T=1, the marked Normal row skips its weight of 1.
+        layer.transition.progress = 1;
+        layer.transition.precision = 0;
+        draw_transition(&layer, &source, &mask, (true, None), &mut out, (0, 0), area).unwrap();
+        assert_eq!(out.get_pixel(0, 0).0, [1, 71, 73, 137]);
+
+        // Multiply uses all 256 weight steps. Only Normal Alpha caps at 255.
+        layer.blend = Blend::Multiply;
+        layer.transition.progress = 255;
+        layer.transition.precision = 2;
+        let source = Bitmap::solid(1, 1, [59, 43, 109, 255]).unwrap();
+        let mut out = surface(1, 1, [143, 157, 211, 137]).unwrap();
+        draw_transition(&layer, &source, &mask, (true, None), &mut out, (0, 0), area).unwrap();
+        assert_eq!(out.get_pixel(0, 0).0, [33, 26, 90, 137]);
+    }
+
+    #[test]
     fn a_247_mask_weights_each_byte_of_the_row() {
         let masked = |width: i64, source: [u8; 4], mask: [u8; 4], opacity, (t, ta)| {
             let mut scene = Scene::default();

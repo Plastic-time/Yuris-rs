@@ -344,15 +344,6 @@ impl Graphics {
                 self.layer_key(&name, int(cmd, b"TIDNO").or_else(|| int(cmd, b"TNO")));
             (!key.is_empty()).then(|| (key.to_owned(), slot.unwrap_or_default()))
         });
-        if let Some(Some((key, number))) = &transition_id
-            && key.ends_with('/')
-            && self
-                .scene
-                .get(key, *number)
-                .is_none_or(|layer| layer.bitmap.is_none())
-        {
-            self.stub(site, "CG TID layer set without a bitmap");
-        }
         let texture_target = raw(cmd, b"FID").map(id).transpose()?.map(|name| {
             let (key, slot) = self.layer_key(&name, None);
             (!key.is_empty()).then(|| (key.to_owned(), slot.unwrap_or_default()))
@@ -446,12 +437,9 @@ impl Graphics {
             && self
                 .scene
                 .get(name, number)
-                .is_some_and(|layer| uncovered_byte_mask(layer, name.ends_with('/')))
+                .is_some_and(uncovered_byte_mask)
         {
-            self.stub(
-                site,
-                "CG TID on a grouped 247 layer or an unverified row mode",
-            );
+            self.stub(site, "CG TID on an unverified 247 row mode");
         }
         if restack {
             self.scene.restack(name, number);
@@ -1104,19 +1092,18 @@ pub(in crate::run) fn id(raw: &[u8]) -> io::Result<String> {
 
 // 247 draws these with row routines of their own. The host uses the later
 // versions' rules for them.
-fn uncovered_byte_mask(layer: &Layer, group: bool) -> bool {
+fn uncovered_byte_mask(layer: &Layer) -> bool {
     layer.transition.mask.is_some()
         && (1..256).contains(&layer.transition.progress)
-        && (group
-            || !matches!(
-                layer.blend,
-                Blend::Normal
-                    | Blend::Add
-                    | Blend::Subtract
-                    | Blend::Multiply
-                    | Blend::Screen
-                    | Blend::Lighten
-            ))
+        && !matches!(
+            layer.blend,
+            Blend::Normal
+                | Blend::Add
+                | Blend::Subtract
+                | Blend::Multiply
+                | Blend::Screen
+                | Blend::Lighten
+        )
 }
 
 pub(in crate::run) fn command_id(cmd: &VisualCommand<'_>) -> io::Result<String> {
@@ -2336,17 +2323,48 @@ mod tests {
     }
 
     #[test]
-    fn a_layer_set_used_as_a_transition_mask_is_reported() {
-        for (mask, stubs) in [
-            ("set/", &["CG TID layer set without a bitmap"][..]),
-            ("set", &[]),
-            ("", &[]),
-        ] {
+    fn a_missing_group_name_does_not_invent_a_transition_mask() {
+        for mask in ["set/", "set", ""] {
             let mut bench = Bench::new(481);
-            bench.layer("a");
-            bench.cg(&[("ID", "a"), ("TID", mask)], &[]).unwrap();
-            assert_eq!(bench.stubs(), stubs, "{mask:?}");
+            bench.put("a", 0, [81, 43, 100, 255]);
+            bench
+                .cg(&[("ID", "a"), ("TID", mask)], &[("T", 17), ("TA", 256)])
+                .unwrap();
+            assert_eq!(
+                bench.graphics.draw().unwrap().get_pixel(1, 0).0,
+                [81, 43, 100, 255]
+            );
+            assert!(bench.stubs().is_empty(), "{mask:?}");
         }
+    }
+
+    #[test]
+    fn tid_reads_a_hidden_groups_composited_children() {
+        let mut bench = Bench::new(481);
+        bench
+            .cg(&[("ID", "mask/")], &[("SX", 2), ("SY", 1), ("E", 0)])
+            .unwrap();
+        bench.layer("mask/back").bitmap = Some(
+            Pixels::from_fn(2, 1, |x, _| {
+                yuris_host::Pixel(if x == 0 {
+                    [13, 255, 251, 255]
+                } else {
+                    [245, 55, 183, 255]
+                })
+            })
+            .into(),
+        );
+        bench.put("sprite", 0, [81, 43, 100, 255]);
+        bench
+            .cg(
+                &[("ID", "sprite"), ("TID", "mask/")],
+                &[("TA", 256), ("T", 17)],
+            )
+            .unwrap();
+        let output = bench.graphics.draw().unwrap();
+        assert_eq!(output.get_pixel(0, 0).0, [81, 43, 100, 255]);
+        assert_eq!(output.get_pixel(1, 0).0, [0, 0, 0, 255]);
+        assert!(bench.stubs().is_empty());
     }
 
     #[test]
@@ -3249,12 +3267,12 @@ mod tests {
                 .map(|name| name.to_string())
                 .collect::<Vec<_>>()
         };
-        let stub = ["CG TID on a grouped 247 layer or an unverified row mode"];
+        let stub = ["CG TID on an unverified 247 row mode"];
         assert!(report(247, 255, "image", 0, 128).is_empty());
         assert!(report(247, 128, "image", 0, 128).is_empty());
         assert!(report(247, 255, "image", 1, 128).is_empty());
         assert_eq!(report(247, 255, "image", 4, 128), stub);
-        assert_eq!(report(247, 255, "set/", 0, 128), stub);
+        assert!(report(247, 255, "set/", 0, 128).is_empty());
         assert!(report(247, 128, "image", 0, 256).is_empty());
         assert!(report(247, 128, "image", 0, 0).is_empty());
         assert!(report(290, 128, "image", 0, 128).is_empty());

@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::sync::Arc;
@@ -622,6 +623,7 @@ impl Scene {
             groups: &groups,
             canvas,
             only_textures,
+            rendering_mask: Cell::default(),
         }
         .draw(
             group,
@@ -653,7 +655,7 @@ fn draw_layer(
     out: &mut Pixels,
     origin: (i64, i64),
     bounds: Rect,
-    (readback, native_rows): (bool, bool),
+    (readback, native_rows, group_mask): (bool, bool, Option<&Bitmap>),
 ) -> io::Result<()> {
     let transition = &layer.transition;
     let bitmap_for = |key: &Option<(String, i64)>| {
@@ -666,7 +668,7 @@ fn draw_layer(
         }
         other.bitmap.as_ref()
     };
-    let mask = bitmap_for(&transition.mask);
+    let mask = group_mask.or_else(|| bitmap_for(&transition.mask));
     let dib_mask = (scene.version == 247 && layer.dib_mask.enabled)
         .then(|| scene.bitmap_at(&layer.dib_mask.id))
         .flatten();
@@ -754,9 +756,52 @@ struct GroupDraw<'a> {
     groups: &'a Groups<'a>,
     canvas: (i64, i64),
     only_textures: bool,
+    rendering_mask: Cell<bool>,
 }
 
 impl GroupDraw<'_> {
+    fn group_mask(&self, layer: &Layer, scratch_bytes: i64) -> io::Result<Option<Bitmap>> {
+        let Some(key) = &layer.transition.mask else {
+            return Ok(None);
+        };
+        if layer.transition.progress >= 256
+            || layer.transition.texture.enabled
+            || !self.groups.contains_key(key.0.as_str())
+            || self.rendering_mask.get()
+        {
+            return Ok(None);
+        }
+        let Some(group) = self.scene.get(&key.0, key.1) else {
+            return Ok(None);
+        };
+        let (width, height) = group.bitmap.as_ref().map_or(self.canvas, Bitmap::size);
+        let width = group.clip.0.unwrap_or(width);
+        let height = group.clip.1.unwrap_or(height);
+        let bytes = width.saturating_mul(height).saturating_mul(4);
+        if bytes > scratch_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "layer-set mask exceeds the scratch pixel limit",
+            ));
+        }
+        let mut pixels = surface(width, height, [0, 0, 0, 255])?;
+        let area = Rect::image(&pixels);
+        // Mask lookup reads a backing surface. It does not recurse into
+        // another mask lookup while the group is being painted.
+        self.rendering_mask.set(true);
+        let result = self.draw(
+            &key.0,
+            &mut pixels,
+            (0, 0),
+            area,
+            scratch_bytes - bytes,
+            true,
+        );
+        self.rendering_mask.set(false);
+        result?;
+        Ok(Some(Bitmap::with_native_alpha(pixels, false)))
+    }
+
     fn draw(
         &self,
         group: &str,
@@ -787,6 +832,13 @@ impl GroupDraw<'_> {
                 if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
                     continue;
                 }
+                let group_mask = self.group_mask(member, scratch_bytes)?;
+                let draw_state = (self.only_textures, native_rows, group_mask.as_ref());
+                let scratch_bytes = scratch_bytes
+                    - group_mask.as_ref().map_or(0, |mask| {
+                        let (w, h) = mask.size();
+                        w * h * 4
+                    });
                 if !id.ends_with('/') || !self.groups.contains_key(id) {
                     if let Some(bitmap) = member.texture.as_ref().map(Texture::bitmap).or({
                         if self.only_textures {
@@ -795,20 +847,13 @@ impl GroupDraw<'_> {
                             member.bitmap.as_ref()
                         }
                     }) {
-                        draw_layer(
-                            self.scene,
-                            member,
-                            bitmap,
-                            out,
-                            origin,
-                            bounds,
-                            (self.only_textures, native_rows),
-                        )?;
+                        draw_layer(self.scene, member, bitmap, out, origin, bounds, draw_state)?;
                     }
                     continue;
                 }
                 let effect = &member.transition;
-                let varying_mask = self.scene.bitmap_at(&effect.mask).is_some()
+                let varying_mask = (group_mask.is_some()
+                    || self.scene.bitmap_at(&effect.mask).is_some())
                     && if effect.texture.enabled {
                         effect.precision > 0
                     } else {
@@ -837,7 +882,12 @@ impl GroupDraw<'_> {
                         "nested layer sets exceed 128 MiB of scratch pixels",
                     ));
                 }
-                let mut combined = surface(width, height, [0; 4])?;
+                let opaque = !self.only_textures
+                    && (self.scene.byte_masks
+                        || self.scene.version == 481
+                            && member.clip.0.is_some()
+                            && member.clip.1.is_some());
+                let mut combined = surface(width, height, [0, 0, 0, if opaque { 255 } else { 0 }])?;
                 let local = Rect::image(&combined);
                 let relative = (
                     origin.0.saturating_sub(area.left),
@@ -854,9 +904,9 @@ impl GroupDraw<'_> {
                     relative,
                     local,
                     scratch_bytes - bytes,
-                    false,
+                    opaque,
                 )?;
-                if !varying_mask && !varying_texture {
+                if !varying_mask && !varying_texture && !opaque {
                     blit(
                         out,
                         &combined,
@@ -866,14 +916,19 @@ impl GroupDraw<'_> {
                         member.blend,
                     );
                 } else {
+                    let bitmap = if opaque {
+                        Bitmap::with_native_alpha(combined, false)
+                    } else {
+                        combined.into()
+                    };
                     draw_layer(
                         self.scene,
                         member,
-                        &combined.into(),
+                        &bitmap,
                         out,
                         (area.left, area.top),
                         bounds,
-                        (self.only_textures, native_rows),
+                        draw_state,
                     )?;
                 }
             }

@@ -242,9 +242,12 @@ and looks up the current mask again at `0x408f23`. A bound mask with
 `T=0` hides the layer. The default `T=256` uses ordinary opacity.
 In between, a missing mask uses ordinary opacity. A present mask must
 match the source dimensions. The mask can be hidden. A layer set with a stored
-bitmap can supply those pixels. **Open.** A layer set with only children still
-uses ordinary opacity at intermediate T and reports a diagnostic. Its native
-composed-buffer behavior remains unknown.
+bitmap can supply those pixels. Erewhon draws a child's group buffer at
+`0x408d06–0x408d1c` before testing the group's visibility. The group entry
+at `0x408b31` clears its alpha flag for the recursive call. TID gets the
+group's bitmap pointer at `0x408f84–0x408f91`. The host builds the RGB
+surface for a referenced layer set from its children and dimensions.
+An unresolved name falls through to ordinary opacity (`0x40972f`).
 
 **Observed and derived (481 and 555).** For mask blue channel `b`,
 Erewhon's lookup at `0x409128–0x409190` uses
