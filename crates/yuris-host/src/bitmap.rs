@@ -160,6 +160,12 @@ fn decode_bitmap_info(bytes: &[u8]) -> io::Result<Option<Bitmap>> {
     }
     let width = i32::from_le_bytes(header[18..22].try_into().unwrap());
     let height = i32::from_le_bytes(header[22..26].try_into().unwrap());
+    if height < 0 {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "game BMP reader takes no top-down rows",
+        ));
+    }
     let (width, height) = dimensions(width.into(), height.into())?;
     let depth = u16::from_le_bytes(header[28..30].try_into().unwrap());
     match depth {
@@ -348,6 +354,21 @@ mod tests {
             assert!(decode_asset(&bmp[..61], version).is_err());
         }
         bmp[22..26].copy_from_slice(&(-2i32).to_le_bytes());
-        assert!(decode_asset(&bmp, 555).is_err());
+        let error = decode_asset(&bmp, 555).err().unwrap();
+        assert!(error.to_string().contains("top-down"), "{error}");
+        bmp[22..26].copy_from_slice(&2i32.to_le_bytes());
+
+        // The pixel offset is followed, past whatever lies before it.
+        let mut shifted = bmp.to_vec();
+        shifted.splice(54..54, [0xaa; 4]);
+        shifted[10] = 58;
+        let bitmap = decode_asset(&shifted, 555).unwrap();
+        assert_eq!(bitmap.pixel((0, 1)), Some([40, 30, 20, 0]));
+        // Offset, planes, compression and depth outside the reader's range.
+        for (at, value) in [(10, 53), (26, 2), (30, 1), (28, 16)] {
+            let mut invalid = bmp;
+            invalid[at] = value;
+            assert!(decode_asset(&invalid, 555).is_err(), "{at} {value}");
+        }
     }
 }
