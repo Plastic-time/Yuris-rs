@@ -220,37 +220,73 @@ fn charge(budget: &mut usize, count: usize, width: usize) -> Result<()> {
 }
 
 fn make_tree(lengths: &[u8]) -> Result<(Vec<Node>, Option<usize>)> {
-    let used = lengths
-        .iter()
-        .enumerate()
-        .filter(|&(_, &length)| length != 0)
-        .collect::<Vec<_>>();
-    if used.is_empty() {
-        return Ok((vec![Node::empty()], None));
+    // Validate the Kraft sum before allocating a tree. Otherwise an invalid
+    // book can build unary paths beyond the prepaid complete-tree bound.
+    let mut counts = [0usize; 33];
+    for &length in lengths {
+        *counts
+            .get_mut(usize::from(length))
+            .ok_or(Error::Invalid("Vorbis codeword exceeds 32 bits"))? += 1;
     }
-    if used.len() == 1 && *used[0].1 != 1 {
+    let active: usize = counts[1..].iter().sum();
+    if active == 1 && counts[1] != 1 {
         return Err(Error::Invalid(
             "single-entry Vorbis codeword length is not one",
         ));
     }
-    let single = if used.len() == 1 {
-        Some(used[0].0)
+    let mut available = 1u64;
+    for &count in &counts[1..] {
+        available = (available << 1)
+            .checked_sub(count as u64)
+            .ok_or(Error::Invalid("overspecified Vorbis Huffman tree"))?;
+    }
+    if active > 1 && available != 0 {
+        return Err(Error::Invalid("underspecified Vorbis Huffman tree"));
+    }
+    let node_limit = if active < 2 {
+        active + 1
+    } else {
+        active
+            .checked_mul(2)
+            .and_then(|count| count.checked_sub(1))
+            .ok_or(Error::Invalid("Vorbis Huffman node count overflow"))?
+    };
+    let mut tree = Vec::new();
+    tree.try_reserve_exact(node_limit)
+        .map_err(|_| Error::Invalid("Vorbis Huffman tree allocation failed"))?;
+    tree.push(Node::empty());
+    if active == 0 {
+        return Ok((tree, None));
+    }
+    let single = if active == 1 {
+        lengths.iter().position(|&length| length != 0)
     } else {
         None
     };
-    let mut free = vec![(0u32, 0u8)];
-    let mut tree = vec![Node::empty()];
-    for (symbol, &length) in used {
-        let selected = free
+    // Leftmost available prefixes have at most one frontier entry per depth.
+    // Codewords are at most 32 bits, so this workspace needs no heap storage.
+    let mut free = [(0u32, 0u8); 32];
+    let mut free_len = 1;
+    for (symbol, &length) in lengths
+        .iter()
+        .enumerate()
+        .filter(|&(_, &length)| length != 0)
+    {
+        let selected = free[..free_len]
             .iter()
             .enumerate()
             .filter(|(_, (_, depth))| *depth <= length)
             .min_by_key(|(_, (prefix, _))| *prefix)
             .map(|(index, _)| index)
             .ok_or(Error::Invalid("overspecified Vorbis Huffman tree"))?;
-        let (prefix, depth) = free.swap_remove(selected);
+        let (prefix, depth) = free[selected];
+        free_len -= 1;
+        free[selected] = free[free_len];
         for split in depth..length {
-            free.push((prefix | (1u32 << (31 - split)), split + 1));
+            *free.get_mut(free_len).ok_or(Error::Invalid(
+                "Vorbis Huffman prefix count exceeds codeword width",
+            ))? = (prefix | (1u32 << (31 - split)), split + 1);
+            free_len += 1;
         }
         let mut node = 0;
         for bit in 0..length {
@@ -263,9 +299,6 @@ fn make_tree(lengths: &[u8]) -> Result<(Vec<Node>, Option<usize>)> {
             node = tree[node].branches[branch];
         }
         tree[node].symbol = symbol;
-    }
-    if single.is_none() && !free.is_empty() {
-        return Err(Error::Invalid("underspecified Vorbis Huffman tree"));
     }
     Ok((tree, single))
 }
@@ -415,6 +448,18 @@ mod tests {
         assert!(make_tree(&[2, 2]).is_err());
         assert!(make_tree(&[0, 2]).is_err());
         assert_eq!(make_tree(&[0, 1]).unwrap().1, Some(1));
+    }
+
+    #[test]
+    fn huffman_tree_heap_capacity_stays_within_the_prepaid_node_bound() {
+        // A valid five-symbol tree has nine nodes. Growing from one node used
+        // capacity 16, although Book::read charged only 2*5+1 = 11 nodes.
+        let lengths = [2, 2, 2, 3, 3];
+        let (tree, single) = make_tree(&lengths).unwrap();
+        assert!(single.is_none());
+        assert_eq!(tree.len(), 9);
+        assert!(tree.capacity() <= lengths.len() * 2 + 1);
+        assert!(make_tree(&[32, 32]).is_err());
     }
 
     #[test]
