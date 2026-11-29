@@ -929,6 +929,7 @@ impl Runtime {
                     node.end = file.total_ms as i32;
                     node.file = file;
                     node.state = 1;
+                    node.buffer = true;
                 }
                 SoundAsset::Invalid { name, file_type } => {
                     node.file.name = name;
@@ -1065,8 +1066,18 @@ impl Runtime {
                 {
                     return Ok(-1);
                 }
+                // Zero bytes: a new buffer and the padding after the last pass.
+                let empty = if node.file.bits_per_sample == 8 {
+                    128
+                } else {
+                    0
+                };
                 if node.uses_private_wave(self.version) {
-                    return Ok(if node.buffer && node.prepared { 0 } else { -1 });
+                    return Ok(match (node.buffer, node.prepared) {
+                        (true, true) => 0,
+                        (true, false) => empty,
+                        _ => -1,
+                    });
                 }
                 let right = field == b"DATARIGHT" && node.file.channels == 2;
                 let displacement = if right {
@@ -1086,11 +1097,11 @@ impl Runtime {
                             };
                             source
                         }
-                        SoundSamplePosition::Silence => return Ok(0),
+                        SoundSamplePosition::Silence => return Ok(empty),
                         SoundSamplePosition::Unavailable => return Ok(-1),
                     }
                 } else {
-                    if !node.buffer || !node.prepared {
+                    if !node.buffer {
                         return Ok(-1);
                     }
                     let byte = node.ring_position + displacement;
@@ -1099,8 +1110,7 @@ impl Runtime {
                     }
                     match node.pcm.source_at(byte) {
                         Some(Some(source)) => source as u64,
-                        Some(None) => return Ok(0),
-                        None => return Ok(-1),
+                        Some(None) | None => return Ok(empty),
                     }
                 };
                 let frame = source / node.block_align() as u64;

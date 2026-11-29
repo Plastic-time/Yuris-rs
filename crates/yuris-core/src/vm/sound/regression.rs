@@ -941,7 +941,7 @@ fn data_queries_use_old_byte_rate_and_modern_next_frame_left_sample() {
             lines(if matches!(version, 247 | 290 | 500) {
                 &[4000; 5]
             } else {
-                &[-1, 723, 710, 463, 450]
+                &[0, 723, 710, 463, 450]
             }),
             "{version}"
         );
@@ -1054,6 +1054,43 @@ fn host_sound_position_separates_worker_time_from_instant_samples_and_padding() 
         assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
         assert_eq!(host.recording.lines, lines(&[20, 463, 450, 20]));
         assert_eq!(host.calls, 3);
+    }
+}
+
+#[test]
+fn data_queries_read_the_buffers_zero_bytes() {
+    for version in [481, 555] {
+        for (file, empty) in [(b"tone".as_slice(), 0), (b"mono8", 128), (b"stereo8", 128)] {
+            let mut fixture = Fixture::new(version);
+            let data = |fixture: &mut Fixture| {
+                fixture.query(b"voice", b"DATALEFT");
+                fixture.query(b"voice", b"DATARIGHT");
+            };
+            // FILE builds the buffer and PLAY fills it.
+            fixture.file(b"voice", file);
+            data(&mut fixture);
+            // The padding after the last pass is the byte zero, also in 8-bit.
+            fixture.sound(b"voice", &[(b"LOOP", 1_i64 << 31), (b"PLAY", 1)]);
+            fixture.wait(520);
+            data(&mut fixture);
+            // A pause releases the buffer, and so does the end.
+            fixture.sound(b"voice", &[(b"PAUSE", 1)]);
+            data(&mut fixture);
+            fixture.sound(b"voice", &[(b"PAUSE", 0), (b"PLAY", 0)]);
+            fixture.wait(60);
+            data(&mut fixture);
+            // A missing replacement leaves no buffer either.
+            fixture.file(b"voice", file);
+            fixture.file(b"voice", b"absent");
+            data(&mut fixture);
+            let mut host = Recording::default();
+            assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+            assert_eq!(
+                host.lines,
+                lines(&[empty, empty, empty, empty, -1, -1, -1, -1, -1, -1]),
+                "{version}"
+            );
+        }
     }
 }
 

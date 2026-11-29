@@ -228,7 +228,9 @@ CHANNEL, BIT, SAMPLING, DATALEFT, DATARIGHT, CODEC where present.
 
 **Observed (481, 555).** Sample queries accept mono/stereo 8/16-bit PCM.
 8-bit samples first subtract 128. The final absolute value narrows to signed
-16 bits, so -32768 remains -32768. The stereo 16-bit DATARIGHT path reads
+16 bits, so -32768 remains -32768. The padding after the last pass is the
+byte zero for 8-bit sources too (555 `0x41e488` and `0x41e62b`), which DATA
+reads as 128. The stereo 16-bit DATARIGHT path reads
 at byte offset 4, beyond the one-frame lock, rather than offset 2. An
 interior buffer position therefore reads the next frame's left sample.
 The physical end-of-buffer case remains a runtime-dependent read.
@@ -483,10 +485,12 @@ packet-read sequence has been measured.
 
 **Inferred: undefined native reads.** Modern missing or empty sound IDs
 return a VM fault instead of reproducing null or preceding-byte reads.
-DATA at an unprepared virtual buffer or beyond the available source
-returns -1. This does not establish the contents of a newly allocated
-native DirectSound buffer, its split lock or a stereo16 right read at
-the physical ring's last frame. Native division overflow also becomes
+A one-byte component before `../` makes the original step in front of its
+name buffer; the VM stops at the buffer's start.
+FILE builds the buffer, and the VM assumes that DirectSound zeroes it: DATA
+before PLAY is 0, or 128 for an 8-bit source. DATA beyond the available
+source returns -1. This does not establish the split lock or a stereo16
+right read at the physical ring's last frame. Native division overflow also becomes
 a VM fault. A virtual loop that cannot produce any PCM frames also faults.
 END can move before the decoder's position. The original WAV reader then
 copies a negative length; the VM treats that as the end of the source.
