@@ -1732,13 +1732,17 @@ pub mod testing {
         if MOVED.replace(true) {
             return;
         }
-        static NEXT: std::sync::atomic::AtomicU32 = std::sync::atomic::AtomicU32::new(0);
-        let next = NEXT.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let name = wide(&format!("yuris-tests-{}-{next}", std::process::id()));
+        // dwm keeps a full-screen visual for every desktop ever created, even
+        // after CloseDesktop, so a test process creates only one.
+        static DESKTOP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
         unsafe {
-            let desktop = CreateDesktopW(name.as_ptr(), null(), null(), 0, 0x01ff, null());
-            assert!(!desktop.is_null(), "{}", io::Error::last_os_error());
-            ok(SetThreadDesktop(desktop)).unwrap();
+            let desktop = *DESKTOP.get_or_init(|| {
+                let name = wide(&format!("yuris-tests-{}", std::process::id()));
+                let desktop = CreateDesktopW(name.as_ptr(), null(), null(), 0, 0x01ff, null());
+                assert!(!desktop.is_null(), "{}", io::Error::last_os_error());
+                desktop as usize
+            });
+            ok(SetThreadDesktop(desktop as *mut c_void)).unwrap();
             // Activating a window there can block in the input method.
             ImmDisableIME(0);
         }
