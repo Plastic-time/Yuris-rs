@@ -18,12 +18,15 @@ pub struct Time {
 
 #[derive(Default)]
 pub(super) struct CaptionClock {
+    pub(super) enabled: bool,
     paused_ms: i64,
 }
 
 impl CaptionClock {
     pub(super) fn sample(&mut self, mut time: Time, caption_ms: u32) -> Time {
-        self.paused_ms = self.paused_ms.saturating_add(i64::from(caption_ms));
+        if self.enabled {
+            self.paused_ms = self.paused_ms.saturating_add(i64::from(caption_ms));
+        }
         time.game_ms = time.game_ms.saturating_sub(self.paused_ms);
         time
     }
@@ -261,7 +264,10 @@ mod tests {
 
     #[test]
     fn caption_pause_is_removed_once_from_game_time_and_not_from_deadlines() {
-        let mut clock = CaptionClock::default();
+        let mut clock = CaptionClock {
+            enabled: true,
+            paused_ms: 0,
+        };
         let time = |elapsed, game, system| Time {
             elapsed_ms: elapsed,
             game_ms: game,
@@ -278,6 +284,8 @@ mod tests {
             (223, 128, 6)
         );
         assert_eq!(clock.sample(time(270, 220, 53), 13).game_ms, 162);
+        clock.enabled = false;
+        assert_eq!(clock.sample(time(280, 230, 63), 4).game_ms, 172);
     }
 
     fn input(held: &[usize], inside: bool) -> InputFrame {

@@ -290,9 +290,10 @@ to the viewport and need not invert the coordinate getter.
 edge snapping use DefWindowProc. Only F10 and Alt WM_SYSKEYDOWN are
 filtered; other system-key and system-menu messages retain default
 handling. Native movement can enter the OS modal loop. WM_SIZING maintains
-the main canvas aspect ratio using the native x87 rounding sequence;
-secondary windows are unconstrained (Erewhon `0x45d910`). Caption elapsed
-time reaches the VM's default game-clock compensation.
+the main canvas aspect ratio. The CRT sets the x87 to 53 bits (Drapri
+`0x473fce`, Erewhon `0x46ff8e`), so the host computes in f64. Secondary
+windows are unconstrained (Erewhon `0x45d910`). The game clock ignores
+caption movement unless a 555 script asks for it (`PRODUCT COM=20011`).
 While the lock screen or a UAC prompt has the input, Windows denies the
 cursor position. No version tests the result of `GetCursorPos` (`0x42537b`
 in 247, `0x4327bd` in 290, `0x44bfe9` in 481, `0x43a9e7` in 500, `0x449671`

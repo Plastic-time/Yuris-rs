@@ -203,10 +203,12 @@ the 16.16 frame interval. The installed samples target 60 rounds per
 second. `@1[0]` reads the system tick count. `@1[1]` uses the game clock.
 
 **Observed and derived (481).** Native caption movement records a u32
-`timeGetTime` interval at `0x45bd10` and `0x45bcac`. With the default
-TIMECOUNT switch enabled, that interval is added to the game-clock
-baseline. The host subtracts it from `@1[1]`; elapsed time and system
-uptime keep advancing. The four default switches at `0x5b6708` are all 1.
+`timeGetTime` interval at `0x45bd10` and `0x45bcac` while the byte at
+`0x8092f4` is set. No instruction sets it, and 500 (`0x7d336c`) never does
+either. 555 keeps it at `0x8721f4`: `PRODUCT COM=20011` sets it (`0x459ace`)
+and `COM=20012` clears it (`0x459ac2`). Drapri and Neko-nin do so around
+their credits. While it is set, the host subtracts the interval from
+`@1[1]`. Elapsed time and system uptime keep advancing.
 The nine complete script sets use only `@1[0]` and `@1[1]` and contain no
 TIMECOUNT assignments. The extended clocks remain unimplemented:
 TIMECOUNT2/3/4 or an `@1[2..4]` read emits one warning per run. Those

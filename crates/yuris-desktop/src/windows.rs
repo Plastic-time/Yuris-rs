@@ -570,7 +570,14 @@ impl Window {
         }
     }
 
-    pub fn take_caption_pause_ms(&self) -> u32 {
+    /// A press that no release followed ends here. With BACKGROUNDEXEC the
+    /// engine forgets it (481 0x45bc60, 555 0x45c5fc).
+    pub fn take_caption_pause_ms(&self, background: bool) -> u32 {
+        if background {
+            self.events.caption_started.set(None);
+        } else {
+            finish_caption(&self.events, unsafe { timeGetTime() });
+        }
         self.events.caption_pause.replace(0)
     }
 
@@ -1930,7 +1937,7 @@ mod tests {
                     SendMessageW(window.handle, end, 0, 0);
                 }
                 assert!(window.events.caption_started.get().is_none());
-                window.take_caption_pause_ms();
+                window.take_caption_pause_ms(true);
             }
             for part in [HTLEFT, HTBOTTOMRIGHT, HTCLOSE] {
                 unsafe {
@@ -1941,8 +1948,15 @@ mod tests {
             window.events.caption_started.set(Some(0xffff_fff0));
             finish_caption(&window.events, 0x10);
             finish_caption(&window.events, 0x20);
-            assert_eq!(window.take_caption_pause_ms(), 32);
-            assert_eq!(window.take_caption_pause_ms(), 0);
+            assert_eq!(window.take_caption_pause_ms(true), 32);
+            assert_eq!(window.take_caption_pause_ms(true), 0);
+            let pressed = unsafe { timeGetTime() }.wrapping_sub(5000);
+            window.events.caption_started.set(Some(pressed));
+            assert_eq!(window.take_caption_pause_ms(true), 0);
+            assert_eq!(window.take_caption_pause_ms(false), 0);
+            window.events.caption_started.set(Some(pressed));
+            assert!((5000..8000).contains(&window.take_caption_pause_ms(false)));
+            assert_eq!(window.take_caption_pause_ms(false), 0);
         });
     }
 

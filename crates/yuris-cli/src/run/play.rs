@@ -254,7 +254,7 @@ impl Play {
 
     pub(super) fn take_caption_pause_ms(&self) -> u32 {
         self.views.iter().flatten().fold(0u32, |elapsed, view| {
-            elapsed.wrapping_add(view.native.take_caption_pause_ms())
+            elapsed.wrapping_add(view.native.take_caption_pause_ms(self.run_in_background))
         })
     }
 

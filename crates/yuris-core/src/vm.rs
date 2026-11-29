@@ -128,7 +128,8 @@ pub trait Host {
         Ok(())
     }
 
-    /// Modal caption movement accumulated since the previous sample.
+    /// Modal caption movement accumulated since the previous sample. The
+    /// script decides whether the game clock stops for it.
     fn caption_pause_ms(&mut self) -> u32 {
         0
     }
@@ -1450,6 +1451,16 @@ impl<'a> Program<'a> {
                             .map_err(at)?;
                         continue;
                     }
+                    // 555 0x459ace and 0x459ac2. The titles turn it on for
+                    // the credits, which run in time with the music.
+                    if command.name == b"PRODUCT"
+                        && version == 555
+                        && let com @ (20011 | 20012) =
+                            input.int(self, &state, b"COM", -1).map_err(at)?
+                    {
+                        state.caption_clock.enabled = com == 20011;
+                        continue;
+                    }
                     if command.name == b"PRODUCT"
                         && state.layout.file_text.is_some()
                         && file_text::product(self, &mut state, &input, host).map_err(at)?
@@ -2452,8 +2463,11 @@ mod tests {
             fn caption_pause_ms(&mut self) -> u32 {
                 std::mem::take(&mut self.pause)
             }
+            fn effect(&mut self, _: &Command<'_>, _: &Script, _: &[Argument]) -> Effect {
+                Effect::Ignore
+            }
             fn poll_time(&mut self) -> io::Result<Option<Time>> {
-                if self.on_poll {
+                if self.on_poll && !self.text.is_empty() {
                     self.caption();
                 }
                 Ok(Some(self.time))
@@ -2478,10 +2492,9 @@ mod tests {
         }
         let mut table = b"YSCM".to_vec();
         table.extend(555u32.to_le_bytes());
-        table.extend([4, 0, 0, 0, 0, 0, 0, 0]);
-        table.extend(b"WAIT\0\x01FRAME\0\0\0_\0\x01\0\0\0END\0\0FPS\0\0");
+        table.extend([5, 0, 0, 0, 0, 0, 0, 0]);
+        table.extend(b"WAIT\0\x01FRAME\0\0\0_\0\x01\0\0\0END\0\0FPS\0\0PRODUCT\0\x01COM\0\0\0");
         table.extend([0; 37 + 256]);
-        let commands = Commands::read(&table).unwrap();
         let labels = Labels {
             buckets: [0; 256],
             labels: vec![Label {
@@ -2496,13 +2509,37 @@ mod tests {
         let variables = Variables {
             variables: Vec::new(),
         };
-        for on_poll in [true, false] {
-            let mut code = vec![3, 0, 0, 0];
+        // Only PRODUCT COM=20011 turns the compensation on, and only in 555.
+        let cases = [
+            (555u32, &[][..], b"90"),
+            (555, &[20011i16], b"83"),
+            (555, &[20011, 20012], b"90"),
+            (555, &[20012, 20011], b"83"),
+            (481, &[20011], b"90"),
+            (500, &[20011], b"90"),
+        ];
+        let cases = [true, false]
+            .into_iter()
+            .flat_map(|on_poll| cases.map(|case| (on_poll, case)));
+        for (on_poll, (version, product, expected)) in cases {
+            table[4..8].copy_from_slice(&version.to_le_bytes());
+            let commands = Commands::read(&table).unwrap();
+            let mut code = Vec::new();
             let mut data = Vec::<u8>::new();
             let mut args = Vec::new();
+            for number in product {
+                code.extend([4, 1, 0, 0]);
+                args.push((5u32, data.len() as u32));
+                data.extend(b"W\x02\0");
+                data.extend(number.to_le_bytes());
+            }
+            // The text starts another poll, which reports the pause.
+            code.extend([1, 1, 0, 0, 3, 0, 0, 0]);
+            args.push((4, data.len() as u32));
+            data.extend(b"B\x01\0\x01");
             if !on_poll {
                 code.extend([0, 1, 0, 0]);
-                args.push((4u32, 0u32));
+                args.push((4u32, data.len() as u32));
                 data.extend(b"B\x01\0\x01");
             }
             code.extend([1, 1, 0, 0, 2, 0, 0, 0]);
@@ -2511,7 +2548,7 @@ mod tests {
             data.extend(timer);
             let mut bytes = b"YSTB".to_vec();
             for value in [
-                555,
+                version,
                 code.len() as u32 / 4,
                 code.len() as u32,
                 12 * args.len() as u32,
@@ -2550,7 +2587,8 @@ mod tests {
                 program.run(&mut host, Limits::default()).unwrap(),
                 Stop::End
             );
-            assert_eq!(host.text, b"83", "poll={on_poll}");
+            let text = [b"1".as_slice(), expected].concat();
+            assert_eq!(host.text, text, "{on_poll} {version} {product:?}");
             assert_eq!(host.fps_commands, 1, "FPS reaches the live host");
             assert_eq!(
                 (host.time.elapsed_ms, host.time.game_ms, host.time.system_ms),
