@@ -138,15 +138,14 @@ impl MonoGlyph {
     }
 }
 
-pub(super) fn next_char(text: &[u8]) -> io::Result<&[u8]> {
-    match text.first() {
-        None | Some(0) => Ok(&[]),
-        Some(0x81..=0x9f | 0xe0..=0xfc) => text
-            .get(..2)
-            .filter(|bytes| bytes[1] != 0)
-            .ok_or_else(|| invalid("CGACT TEXT ends with a Shift-JIS lead byte")),
-        Some(_) => Ok(&text[..1]),
-    }
+/// The first character of a text without its terminator, and its byte count.
+/// A lead byte takes two bytes even when the text ends after it.
+pub(super) fn next_char(text: &[u8]) -> Option<([u8; 2], usize)> {
+    let (&first, rest) = text.split_first()?;
+    Some(match first {
+        0x81..=0x9f | 0xe0..=0xfc => ([first, rest.first().copied().unwrap_or(0)], 2),
+        _ => ([first, 0], 1),
+    })
 }
 
 pub struct GlyphPaint<'a> {
@@ -673,8 +672,9 @@ mod tests {
         for version in [TextVersion::V481, TextVersion::V555Cross] {
             assert_eq!(version.measure_size(&style), (19, 13));
         }
-        assert_eq!(next_char(&[0xa6, 0x81, 0xe0]).unwrap(), &[0xa6]);
-        assert_eq!(next_char(&[0xe0, 0x83, b'!']).unwrap(), &[0xe0, 0x83]);
-        assert!(next_char(&[0xfc]).is_err());
+        assert_eq!(next_char(&[0xa6, 0x81, 0xe0]), Some(([0xa6, 0], 1)));
+        assert_eq!(next_char(&[0xe0, 0x83, b'!']), Some(([0xe0, 0x83], 2)));
+        assert_eq!(next_char(&[0xfc]), Some(([0xfc, 0], 2)));
+        assert_eq!(next_char(&[]), None);
     }
 }

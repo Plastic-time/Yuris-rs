@@ -70,12 +70,9 @@ impl FontEntry {
 
     #[cfg(any(windows, test))]
     fn ansi(face: &[u8], script: &[u8], pitch: u8) -> Self {
-        fn without_nul(value: &[u8]) -> &[u8] {
-            value.split(|&byte| byte == 0).next().unwrap_or_default()
-        }
         Self {
-            name: without_nul(face).to_vec(),
-            language: i64::from(without_nul(script) != b"\x93\xfa\x96\x7b\x8c\xea"),
+            name: before_nul(face).to_vec(),
+            language: i64::from(before_nul(script) != b"\x93\xfa\x96\x7b\x8c\xea"),
             pitch: match pitch & 3 {
                 1 => 0,
                 3 => -1,
@@ -251,15 +248,14 @@ impl Fonts {
         request: GlyphPaint<'_>,
     ) -> io::Result<(i64, i64)> {
         request.check_size()?;
-        let bytes = glyph::next_char(text)?;
-        if bytes.is_empty() {
+        let Some((bytes, length)) = glyph::next_char(before_nul(text)) else {
             return Ok((0, 0));
-        }
-        let glyph = self.glyph(&request, bytes)?;
+        };
+        let glyph = self.glyph(&request, &bytes[..length])?;
         Ok(glyph.measure(
             request.version,
             request.version.measure_size(request.style),
-            bytes.len(),
+            length,
             request.pitch,
         ))
     }
@@ -273,7 +269,8 @@ impl Fonts {
         request: GlyphPaint<'_>,
     ) -> io::Result<()> {
         request.check_size()?;
-        if text.first().is_none_or(|&byte| byte == 0) {
+        text = before_nul(text);
+        if text.is_empty() {
             return Ok(());
         }
         let clear_alpha = request.version == TextVersion::V247 && !bitmap.has_alpha();
@@ -284,21 +281,19 @@ impl Fonts {
             }
         }
         let style = request.style;
-        while let bytes = glyph::next_char(text)?
-            && !bytes.is_empty()
-        {
-            let glyph = self.glyph(&request, bytes)?;
+        while let Some((bytes, length)) = glyph::next_char(text) {
+            let glyph = self.glyph(&request, &bytes[..length])?;
             let within = request.stamp(pixels, &glyph, pen);
             if within || request.version != TextVersion::V247 {
                 let (advance, _) = glyph.measure(
                     request.version,
                     request.version.measure_size(style),
-                    bytes.len(),
+                    length,
                     request.pitch,
                 );
                 pen.0 = pen.0.saturating_add(advance);
             }
-            text = &text[bytes.len()..];
+            text = text.get(length..).unwrap_or_default();
         }
         bitmap.mark_alpha();
         Ok(())
@@ -405,6 +400,11 @@ impl Fonts {
         }
         Ok(())
     }
+}
+
+#[cfg(any(windows, test))]
+fn before_nul(value: &[u8]) -> &[u8] {
+    value.split(|&byte| byte == 0).next().unwrap_or_default()
 }
 
 fn face_key(name: &str) -> String {
@@ -585,6 +585,46 @@ mod tests {
             error.to_string().contains("does not fit a LOGFONT"),
             "{error}"
         );
+    }
+
+    #[cfg(windows)]
+    fn gothic() -> TextStyle {
+        TextStyle {
+            face: DEFAULT_FACE.to_owned(),
+            compose: true,
+            antialias: true,
+            ..TextStyle::default()
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn text_that_ends_in_half_a_character_draws_it_and_stops() {
+        let mut fonts = Fonts::in_directories(Vec::new());
+        let style = gothic();
+        for version in [TextVersion::V247, TextVersion::V290, TextVersion::V481] {
+            let mut draw = |text: &[u8]| {
+                let mut bitmap = crate::Bitmap::solid(64, 24, [0; 4]).unwrap();
+                let paint = GlyphPaint {
+                    style: &style,
+                    version,
+                    set: 0,
+                    pitch: 0,
+                };
+                fonts.draw_glyphs(&mut bitmap, text, (2, 2), paint).unwrap();
+                bitmap.pixels_mut().unwrap().clone()
+            };
+            let half = draw(&[b'A', 0x82]);
+            // Nothing after the terminating zero is text.
+            assert!(half == draw(&[b'A', 0x82, 0, b'B']));
+            let letter = |pixels: Pixels| -> Vec<_> {
+                let pixels = pixels.enumerate_pixels().filter(|pixel| pixel.0 < 10);
+                pixels.map(|pixel| pixel.2.0).collect()
+            };
+            let single = letter(draw(b"A"));
+            assert!(single.iter().any(|pixel| pixel[3] != 0));
+            assert!(letter(half) == single);
+        }
     }
 
     #[test]
