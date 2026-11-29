@@ -94,6 +94,24 @@ fn wav_metadata_chunks_and_padding_are_validated() {
 }
 
 #[test]
+fn wav_wrong_block_alignment_is_rejected_with_other_fields_consistent() {
+    let mut bytes = wav(1, 1, 16, &[0x35, 0x12, 0x98, 0xed, 0x13, 0x37]);
+    // Six bytes divide by both the invalid stored block and the true width.
+    // The byte rate already matches the true mono i16 format.
+    bytes[32..34].copy_from_slice(&3u16.to_le_bytes());
+    assert!(decode_audio(&bytes).is_err());
+    assert!(probe_audio(&bytes).is_err());
+}
+
+#[test]
+fn wav_zero_rate_is_rejected_even_with_a_matching_zero_byte_rate() {
+    let mut bytes = wav(1, 1, 16, &[0x35, 0x12]);
+    bytes[24..32].fill(0);
+    assert!(decode_audio(&bytes).is_err());
+    assert!(probe_audio(&bytes).is_err());
+}
+
+#[test]
 fn wav_wide_integer_float_and_extensible_formats_have_explicit_sample_rules() {
     assert_eq!(
         decode_audio(&wav(1, 1, 32, &[0x51, 0x73, 0x35, 0x12]))

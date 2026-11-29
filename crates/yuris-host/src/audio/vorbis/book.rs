@@ -422,6 +422,14 @@ mod tests {
     }
 
     #[test]
+    fn reserved_lookup_tag_is_rejected_with_other_vector_fields_complete() {
+        let legal = vector_book(2, false);
+        let reserved = vector_book(3, false);
+        assert!(Book::read(&mut Bits::new(&legal), &mut 10000).is_ok());
+        assert!(Book::read(&mut Bits::new(&reserved), &mut 10000).is_err());
+    }
+
+    #[test]
     fn huffman_entries_use_leftmost_available_prefix_in_entry_order() {
         let (tree, single) = make_tree(&[2, 4, 4, 4, 4, 2, 3, 3]).unwrap();
         assert!(single.is_none());

@@ -412,7 +412,7 @@ mod tests {
         bits.put(0, 2);
         bits.put(7, 4);
         for index in 0..partitions * dimensions {
-            bits.put(if duplicate { 0 } else { index + 1 }, 7);
+            bits.put(if duplicate { 1 } else { index + 1 }, 7);
         }
         bits.bytes
     }

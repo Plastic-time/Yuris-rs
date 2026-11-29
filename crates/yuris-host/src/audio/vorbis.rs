@@ -587,6 +587,33 @@ mod tests {
     }
 
     #[test]
+    fn mode_width_does_not_consume_window_flags_or_single_mode_payload() {
+        let headers = timeline_headers();
+        let mut bits = Bits::new(&[0b0000_0110]);
+        let frame = headers
+            .setup
+            .frame_header(&mut bits, &headers.identification)
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            (frame.mode, frame.n, frame.previous_long, frame.next_long),
+            (1, 128, true, false)
+        );
+        assert_eq!(bits.remaining(), 4);
+
+        let mut single = timeline_headers();
+        single.setup.modes.truncate(1);
+        let mut bits = Bits::new(&[0b0000_0010]);
+        let frame = single
+            .setup
+            .frame_header(&mut bits, &single.identification)
+            .unwrap()
+            .unwrap();
+        assert_eq!((frame.mode, frame.n), (0, 64));
+        assert_eq!(bits.remaining(), 7);
+    }
+
+    #[test]
     fn granules_support_negative_start_trimming_positive_origins_and_tail_trimming() {
         let headers = timeline_headers();
         let negative = timeline(&headers, &timeline_packets(43, 91)).unwrap();

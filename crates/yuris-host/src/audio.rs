@@ -91,7 +91,8 @@ fn u32le(bytes: &[u8], offset: usize) -> Result<u32, String> {
 }
 
 fn quantize(sample: f64) -> i16 {
-    // Native decoder rounding is verified separately from transform accuracy.
+    // Use nearest-even, the default inferred from the original x87 conversion.
+    // The original decoder's live control word has not been measured.
     (sample * 32768.0)
         .round_ties_even()
         .clamp(-32768.0, 32767.0) as i16
