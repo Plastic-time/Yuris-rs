@@ -156,9 +156,11 @@ operation in 290, 481 and 555. It does not implement time stretching.
 | SPEED | Validated numeric value | No resulting speed change in the sampled native handlers |
 
 **Observed (481, 500, 555).** START and RESTART at or beyond TOTALTIME reset
-to zero; negative values remain negative. These writes, END, PAN and PITCH
-are ignored while native playback state is zero. **Observed (247, 290).**
-Their START/RESTART setters do not apply this newer upper-bound reset.
+to zero; negative values remain negative. **Observed (247, 290).** Their
+START/RESTART setters do not apply this newer upper-bound reset.
+**Observed.** In all five versions these writes, END, LOOP, PAN and PITCH are
+ignored while native playback state is zero. 247 also ignores VOLUME there,
+with and without PLAY, and the volume that E queues (`0x40efb8`, `0x40f008`).
 
 **Observed.** The first PLAY from loaded state 1 resets START to zero when
 START is at or beyond END in 481, 500 and 555. 247 and 290 preserve the

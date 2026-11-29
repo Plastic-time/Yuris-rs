@@ -573,6 +573,8 @@ impl Runtime {
             return Ok(());
         };
         match operation {
+            Operation::Volume(_) | Operation::Target(_)
+                if self.version == 247 && node.state == 0 => {}
             Operation::Start(value) | Operation::Restart(value) if node.state != 0 => {
                 let value = if self.version >= 481 && i64::from(value) >= node.file.total_ms {
                     0

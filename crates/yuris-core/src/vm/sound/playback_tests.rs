@@ -229,3 +229,48 @@ fn pitch_lasts_as_long_as_the_buffer_it_was_set_on() {
         );
     }
 }
+
+#[test]
+fn volume_is_ignored_in_state_zero_only_in_247() {
+    for version in [247, 290, 481, 500, 555] {
+        let (faded, kept) = match version {
+            247 => (0, 0),
+            290 => (0, 77),
+            _ => (256, 77),
+        };
+        check(
+            version,
+            &[
+                File(b"v", FILE),
+                Sound(b"v", &[(b"PLAY", 1)]),
+                Wait(20),
+                Sound(b"v", &[(b"PLAY", 0), (b"FADE", 11)]),
+                Wait(60),
+                Query(b"v", &[b"VOLUME"]),
+                Sound(b"v", &[(b"VOLUME", 77)]),
+                Wait(20),
+                Query(b"v", &[b"VOLUME"]),
+                // E queues the current volume, which changes nothing here.
+                Sound(b"v", &[(b"E", 1)]),
+                Wait(20),
+                Query(b"v", &[b"VOLUME"]),
+                // The new target is lost too, so the replay stays silent.
+                Sound(b"v", &[(b"VOLUME", 200), (b"PLAY", 1)]),
+                Wait(40),
+                Query(b"v", &[b"VOLUME"]),
+            ],
+            &[faded, kept, kept, if version == 247 { 0 } else { 200 }],
+        );
+        // A loaded source takes it.
+        check(
+            version,
+            &[
+                File(b"v", FILE),
+                Sound(b"v", &[(b"VOLUME", 77)]),
+                Wait(20),
+                Query(b"v", &[b"VOLUME"]),
+            ],
+            &[77],
+        );
+    }
+}
