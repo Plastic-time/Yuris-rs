@@ -15,6 +15,8 @@ const ZIGZAG: [usize; 64] = [
     52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
 ];
 const COEFFICIENT_BYTES_LIMIT: usize = 160 * 1024 * 1024;
+// A run of end-of-band codes makes a full pass over the image from a few bytes.
+const SCAN_LIMIT: usize = 500;
 
 fn invalid(reason: &str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, format!("JPEG {reason}"))
@@ -32,16 +34,19 @@ fn word(bytes: &[u8]) -> usize {
     usize::from(u16::from_be_bytes([bytes[0], bytes[1]]))
 }
 
-fn marker(data: &mut &[u8]) -> io::Result<u8> {
-    if take(data, 1)?[0] != 0xff {
-        return Err(invalid("expected a marker"));
-    }
-    loop {
-        let byte = take(data, 1)?[0];
-        if byte != 0xff {
-            return Ok(byte);
+/// The next marker code. Like libjpeg, this skips bytes that belong to none.
+fn marker(data: &mut &[u8]) -> Option<u8> {
+    let mut after_ff = false;
+    while let Some((&byte, rest)) = data.split_first() {
+        *data = rest;
+        match byte {
+            0xff => after_ff = true,
+            0 => after_ff = false,
+            _ if after_ff => return Some(byte),
+            _ => {}
         }
     }
+    None
 }
 
 fn storage<T: Clone>(len: usize, fill: T) -> io::Result<Vec<T>> {
@@ -262,7 +267,6 @@ impl Frame {
         if components
             .iter()
             .any(|c| max_h % c.h != 0 || max_v % c.v != 0)
-            || components.iter().map(|c| c.h * c.v).sum::<usize>() > 10
         {
             return Err(invalid("has unsupported MCU sampling"));
         }
@@ -354,6 +358,13 @@ impl Frame {
             scan.push((index, dc, ac));
         }
         let interleaved = count != 1;
+        let blocks: usize = scan
+            .iter()
+            .map(|&(index, ..)| self.components[index].h * self.components[index].v)
+            .sum();
+        if interleaved && blocks > 10 {
+            return Err(invalid("has more than ten blocks in an MCU"));
+        }
         let cols = if interleaved {
             self.mcu_cols
         } else {
@@ -376,7 +387,7 @@ impl Frame {
             for x in 0..cols {
                 let mcu = y * cols + x;
                 if interval != 0 && mcu != 0 && mcu.is_multiple_of(interval) {
-                    if eob != 0 || marker(&mut bits.data)? != restart {
+                    if eob != 0 || marker(&mut bits.data) != Some(restart) {
                         return Err(invalid("has an invalid restart marker"));
                     }
                     restart = 0xd0 + ((restart + 1) & 7);
@@ -630,12 +641,14 @@ pub(crate) fn decode(bytes: &[u8], version: Option<u32>) -> io::Result<Pixels> {
     let mut interval = 0;
     let mut jfif = false;
     let mut adobe = None;
+    let mut scans = 0;
     loop {
-        let kind = marker(&mut data)?;
+        // A file may end without EOI once its scans are complete.
+        let kind = marker(&mut data).unwrap_or(0xd9);
         match kind {
             0xd9 => break,
-            0x01 => continue,
-            0x00 | 0xd0..=0xd8 => return Err(invalid("has an unexpected standalone marker")),
+            0x01 | 0xd0..=0xd7 => continue,
+            0xd8 => return Err(invalid("has an unexpected standalone marker")),
             _ => {}
         }
         let length = word(take(&mut data, 2)?);
@@ -657,6 +670,10 @@ pub(crate) fn decode(bytes: &[u8], version: Option<u32>) -> io::Result<Pixels> {
                 let active = frame
                     .as_mut()
                     .ok_or_else(|| invalid("scan precedes the frame"))?;
+                scans += 1;
+                if scans > SCAN_LIMIT {
+                    return Err(invalid("has more than 500 scans"));
+                }
                 data = active.scan(segment, data, &tables, interval)?;
             }
             0xdb => tables.quantization(segment)?,
