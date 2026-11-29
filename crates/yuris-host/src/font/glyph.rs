@@ -198,8 +198,8 @@ impl GlyphPaint<'_> {
         let mut ink = Vec::with_capacity((overdraw_width * h) as usize);
         for y in 0..h {
             let row = match version {
+                TextVersion::V247 | TextVersion::V290 if !style.antialias => 4 * y + 3,
                 TextVersion::V247 => 4 * y,
-                TextVersion::V290 if !style.antialias => 4 * y + 3,
                 TextVersion::V290 if !style.compose => 4 * y,
                 _ if style.antialias => 400 * y / ratio,
                 _ => 100 * y / ratio,
@@ -445,6 +445,39 @@ mod tests {
         };
         paint.stamp(&mut pixels, &mask, (2, 2));
         assert_eq!(pixels.get_pixel(2, 3).0, [108, 76, 48, 16]);
+    }
+
+    #[test]
+    fn early_non_antialiased_text_samples_the_last_row_of_each_cell() {
+        for (version, compose) in [
+            (TextVersion::V247, false),
+            (TextVersion::V247, true),
+            (TextVersion::V290, false),
+            (TextVersion::V290, true),
+        ] {
+            let style = TextStyle {
+                width: 2,
+                height: 2,
+                color: [1, 2, 3],
+                compose,
+                ..TextStyle::default()
+            };
+            for (ink_row, alpha) in [(0, 0), (2, 0), (3, 255), (4, 0)] {
+                let mut pixels = surface(8, 8, [0; 4]).unwrap();
+                GlyphPaint {
+                    style: &style,
+                    version,
+                    set: 0,
+                    pitch: 0,
+                }
+                .stamp(&mut pixels, &mono(&[(0, ink_row, 0x0f)]), (1, 1));
+                assert_eq!(
+                    pixels.get_pixel(1, 1)[3],
+                    alpha,
+                    "{version:?} {compose} {ink_row}"
+                );
+            }
+        }
     }
 
     #[test]
