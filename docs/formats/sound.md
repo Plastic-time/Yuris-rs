@@ -352,6 +352,13 @@ not make every shortened audio packet invalid. Header/setup truncation,
 container inconsistency and invalid framed indices return errors.
 [Vorbis I specification](https://xiph.org/vorbis/doc/Vorbis_I_spec.html).
 
+**Inferred: decoder resource limits.** Encoded input is capped at 512 MiB.
+Decoded output is capped at 134,217,728 interleaved samples across all
+logical streams in one file. Large codebook arrays share an input-derived
+budget capped at 64 MiB. Huffman trees are checked before allocation and
+reserve their complete-tree size without a temporary symbol list.
+These are host validation policies, not measured native allocation limits.
+
 **Observed (555).** Seekable open `0x485e17`, stream-length discovery
 `0x486371` and read `0x48761e` accept a complete physical EOF without an
 EOS-marked page. The last completed packet must still provide a usable
@@ -428,3 +435,10 @@ native CRT locale. General INFO result writes to system string slots need
 separate auditing; ordinary LET's restrictions do not prove their rules.
 Audible mixing, device output and window suspension belong to the next
 sound stage. No audible output is implemented here.
+
+**Observed.** All corpus WAV files use PCM tag 1. The selected 500 native
+loader rejects non-PCM WAV; the other four inspected versions can use ACM.
+**Open.** ACM conversion is not implemented. The generic audio API also
+decodes wider PCM and IEEE-float WAV. The CLI has not matched the native
+version-specific load and CODEC rules for these supplemental formats.
+Its native WAV compatibility claim is limited to the sampled PCM formats.
