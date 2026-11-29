@@ -89,6 +89,12 @@ impl Bitmap {
         version: u32,
         retained: Option<&Self>,
     ) -> io::Result<Self> {
+        if version == 247 {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "CGACT ROTATION2 for engine version 247",
+            ));
+        }
         self.rotate_bitmap(Rotation::Bilinear, set, version, retained)
     }
 
@@ -128,11 +134,14 @@ impl Bitmap {
         let output_size = retained.map_or((width, height), Self::size);
         let alpha = self.has_alpha() || version != 247 && angle % 180 != 0;
         let dib = version == 247;
-        if width == 0
-            || height == 0
-            || angle == 0 && output_size == (width, height) && (!dib || alpha)
-        {
-            return Ok(self.clone());
+        if width == 0 || height == 0 || angle == 0 && output_size == (width, height) {
+            let mut output = self.clone();
+            if dib && !alpha {
+                for pixel in output.pixels_mut()?.pixels_mut() {
+                    pixel[3] = 255;
+                }
+            }
+            return Ok(output);
         }
         let bitmap = NativeRows {
             bitmap: self,
@@ -836,12 +845,13 @@ fn rotate_rows(
                 .then_some([0; 4]))
     };
     let read = |x, y| bitmap.bitmap.pixel((x, bitmap.source_y(y)));
+    let mut cleared = 0;
     rotation_spans((width, height), angle, rotation, |row| {
         let clear_edges = rotation != Rotation::LinearIndex || row.quarter_turn;
         let dest_y = bitmap.destination_y(output, row.y as u32);
         let (left, right) = (row.columns.start, row.columns.end);
         if clear_edges {
-            clear_rotation_span(bitmap, output, row.y, 0..left, blank);
+            clear_rotation_span(bitmap, output, row.y, 0..left, (blank, &mut cleared));
         }
         for x in row.columns.clone() {
             let (sx, sy) = row.source_at(x);
@@ -862,9 +872,23 @@ fn rotate_rows(
             // The native suffix starts at the running destination pointer.
             // An empty span can still clear pixels on the following row.
             let end = left.max(right);
-            clear_rotation_span(bitmap, output, row.y, end..end + width - right, blank);
+            let span = end..end + width - right;
+            clear_rotation_span(bitmap, output, row.y, span, (blank, &mut cleared));
         }
     });
+}
+
+/// The spans of one row reach from its start into later rows without a gap,
+/// and those rows are drawn afterwards. What lies between the next row and
+/// `cleared` is blank already.
+fn unclear_parts(
+    span: std::ops::Range<i64>,
+    next_row: i64,
+    cleared: &mut i64,
+) -> [std::ops::Range<i64>; 2] {
+    let later = span.start.max(next_row).max(*cleared)..span.end;
+    *cleared = span.end.max(*cleared);
+    [span.start..span.end.min(next_row), later]
 }
 
 fn clear_rotation_span(
@@ -872,12 +896,15 @@ fn clear_rotation_span(
     output: &mut Pixels,
     y: i64,
     columns: std::ops::Range<i64>,
-    blank: [u8; 4],
+    (blank, cleared): ([u8; 4], &mut i64),
 ) {
     let width = i64::from(output.width());
     let start = y * width + columns.start;
     let end = (y * width + columns.end).min(width * i64::from(output.height()));
-    for index in start..end {
+    for index in unclear_parts(start..end, (y + 1) * width, cleared)
+        .into_iter()
+        .flatten()
+    {
         let row = bitmap.destination_y(output, (index / width) as u32);
         output.put_pixel((index % width) as u32, row, Pixel(blank));
     }
@@ -901,6 +928,7 @@ fn rotate_dib(
         let source = rotation_dib_plane(Some(source.bitmap), (width, height), inverse_alpha)?;
         let backing = retained.filter(|bitmap| !inverse_alpha || bitmap.has_alpha());
         let mut output = rotation_dib_plane(backing, destination_size, inverse_alpha)?;
+        let mut cleared = 0;
         match angle {
             0 => {
                 // The identity path copies 3*width bytes on each padded row.
@@ -927,9 +955,10 @@ fn rotate_dib(
             1..=359 => rotation_spans((width, height), angle, rotation, |row| {
                 let clear_edges = rotation != Rotation::LinearIndex || row.quarter_turn;
                 let base = row.y as usize * src_pitch;
+                let next = base + src_pitch;
                 let (left, right) = (row.columns.start, row.columns.end);
                 if clear_edges {
-                    clear_dib_span(&mut output, base, left);
+                    clear_dib_span(&mut output, base, left, (next, &mut cleared));
                 }
                 for x in row.columns.clone() {
                     let (sx, sy) = row.source_at(x);
@@ -953,11 +982,8 @@ fn rotate_dib(
                     }
                 }
                 if clear_edges {
-                    clear_dib_span(
-                        &mut output,
-                        base + 3 * left.max(right) as usize,
-                        width - right,
-                    );
+                    let start = base + 3 * left.max(right) as usize;
+                    clear_dib_span(&mut output, start, width - right, (next, &mut cleared));
                 }
             }),
             _ => {}
@@ -1006,10 +1032,17 @@ fn rotation_dib_plane(
     Ok(bytes)
 }
 
-fn clear_dib_span(output: &mut [u8], base: usize, pixels: i64) {
+fn clear_dib_span(
+    output: &mut [u8],
+    base: usize,
+    pixels: i64,
+    (next_row, cleared): (usize, &mut i64),
+) {
     let end = (base + 3 * pixels as usize).min(output.len());
-    if base < end {
-        output[base..end].fill(0);
+    for part in unclear_parts(base as i64..end as i64, next_row as i64, cleared) {
+        if !part.is_empty() {
+            output[part.start as usize..part.end as usize].fill(0);
+        }
     }
 }
 
