@@ -130,7 +130,7 @@ impl Bitmap {
                     .map_or(0, |pixel| pixel[2 - (col % 3) as usize]);
             }
             self.pixel((if dib { col / 3 } else { col }, h - 1 - row))
-                .map_or(0, |pixel| pixel[channel])
+                .map_or(0, |pixel| if dib { 255 - pixel[3] } else { pixel[channel] })
         };
         let stride = if dib { 3 } else { 1 };
         for &(dy, sy, fy) in &rows {
@@ -140,7 +140,7 @@ impl Bitmap {
                     if dib && channel == 3 && !alpha {
                         return 255;
                     }
-                    if horizontal_only {
+                    let sample = if horizontal_only {
                         let left = u32::from(read(p, channel));
                         let right = u32::from(read(p + stride, channel));
                         (((256 - fx) * left + fx * right) >> 8) as u8
@@ -148,6 +148,11 @@ impl Bitmap {
                         let corners = [p, p + stride, p + pitch, p + pitch + stride]
                             .map(|pos| u32::from(read(pos, channel)));
                         interpolate(corners, fx, fy, pass)
+                    };
+                    if dib && channel == 3 {
+                        255 - sample
+                    } else {
+                        sample
                     }
                 });
                 output.put_pixel(dx, height as u32 - 1 - dy, Pixel(color));
@@ -383,6 +388,47 @@ mod tests {
         assert_eq!(output.pixel((1, 0)), Some([37, 43, 57, 255]));
         assert_eq!(output.pixel((2, 0)), Some([0, 0, 0, 255]));
         assert!(!output.has_alpha());
+    }
+
+    #[test]
+    fn four_leaf_smoothing_filters_the_stored_inverse_alpha_bytes() {
+        use crate::{Pixels, ResizeFilter};
+
+        let source = Bitmap::from(Pixels::from_fn(2, 2, |x, y| {
+            Pixel([23, 51, 115, 120 + (2 * y + x) as u8])
+        }));
+        let linear = ResizeAxes {
+            x: [0, 100, 300],
+            y: [0, 100, 200],
+        };
+        let reduce = ResizeAxes {
+            x: [0, 100, 100],
+            y: [0, 100, 100],
+        };
+        let size2 = source
+            .resized_legacy(linear, 247, ResizePass::Scalar)
+            .unwrap();
+        let horizontal = source
+            .resampled(linear, ResizeFilter::Size2Alt, 247)
+            .unwrap();
+        let size3 = source.resampled(reduce, ResizeFilter::Size3, 247).unwrap();
+        let corners = source
+            .resampled(reduce, ResizeFilter::Size3Alt, 247)
+            .unwrap();
+        for (mut result, expected) in [
+            (size2, &[121, 122, 122, 122, 123, 123][..]),
+            (horizontal, &[122, 123, 123, 122, 123, 123]),
+            (size3, &[122]),
+            (corners, &[122]),
+        ] {
+            let alpha: Vec<_> = result
+                .pixels_mut()
+                .unwrap()
+                .pixels()
+                .map(|p| p[3])
+                .collect();
+            assert_eq!(alpha, expected);
+        }
     }
 
     #[test]

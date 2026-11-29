@@ -479,6 +479,8 @@ host bounds its reads and writes to the backing images.
 | `MOSAIC`, `BLUR6` | The mosaic grid is centered on the bitmap. It averages each RGB cell and keeps each pixel's own alpha. Four-leaf and Eroge build the grid from bottom-up rows. Erewhon `0x434434` runs two clipped blur passes. It filters the alpha plane and clears RGB when the bitmap has alpha. Otherwise it filters RGB. |
 | `GRADATION` | Neko-nin `0x42df7c` writes an alpha slope across whole rows from the two signed SET endpoints. The Y endpoints choose the rows. With a named ID2, the worker marks both alpha flags and writes linear source rows. The result has the crop dimensions and retains the corresponding prefix of that buffer. |
 
+**Observed.** Four-leaf runs the `SIZE2` and `SIZE3` filters on the inverse-alpha bytes stored in its DIB plane. It calls the same SIZE3 kernels for RGB and inverse alpha (`0x41c38f`, `0x41c3dd`). The host applies the interpolation or reduction to the inverted byte before converting it back to visible alpha. An unmarked Four-leaf `SIZE` produces opaque pixels.
+
 **Observed (247/290/481/500/555).** The resize commands share one byte
 selector. For `SIZE2` the selector is `0x14 + value`. Four-leaf
 `0x41c738` interpolates horizontally for selector 0x16. Its 0x20 worker at

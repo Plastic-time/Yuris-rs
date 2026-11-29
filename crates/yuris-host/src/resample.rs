@@ -304,6 +304,12 @@ impl NativeRows<'_> {
         std::array::from_fn(|c| self.dib_byte(offset + [2, 1, 0, 2][c], c == 3).unwrap_or(0))
     }
 
+    fn dib_filter_sample(&self, offset: i64) -> [u8; 4] {
+        let mut color = self.dib_color(offset);
+        color[3] = self.dib_byte(offset, true).map_or(0, |alpha| 255 - alpha);
+        color
+    }
+
     fn integer_axes(&self, axes: ResizeAxes) -> ([i64; 3], [i64; 3]) {
         let x = axes.x.map(|v| i64::from(v / 100));
         let mut y = axes.y.map(|v| i64::from(v / 100));
@@ -396,10 +402,11 @@ fn dib_corner_average(bitmap: &NativeRows<'_>, output: &mut Pixels, axes: Resize
             let column = x[0] + i64::from(dx) * step;
             let offset = row * pitch + column * 3;
             let other = offset + pitch + (step - 1) * 3;
-            let [a, b] = [offset, other].map(|offset| bitmap.dib_color(offset));
-            let color = std::array::from_fn(|channel| {
+            let [a, b] = [offset, other].map(|offset| bitmap.dib_filter_sample(offset));
+            let mut color = std::array::from_fn(|channel| {
                 ((u16::from(a[channel]) + u16::from(b[channel])) >> 1) as u8
             });
+            color[3] = 255 - color[3];
             output.put_pixel(dx, dest_y, Pixel(color));
         }
     }
@@ -460,7 +467,7 @@ fn box_reduce(
     };
     let read = |offset| {
         if dib {
-            bitmap.dib_color(offset)
+            bitmap.dib_filter_sample(offset)
         } else {
             bitmap.linear_pixel(offset).unwrap_or_default()
         }
@@ -489,7 +496,10 @@ fn box_reduce(
                     }
                 }
             }
-            let color = sums.map(|c| (i64::from(c) / (step * step)) as u8);
+            let mut color = sums.map(|c| (i64::from(c) / (step * step)) as u8);
+            if dib {
+                color[3] = 255 - color[3];
+            }
             output.put_pixel(dx, dy, Pixel(color));
         }
     }
