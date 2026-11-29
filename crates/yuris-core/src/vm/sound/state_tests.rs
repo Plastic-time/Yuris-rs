@@ -2,7 +2,7 @@ use super::*;
 
 #[test]
 fn native_fade_truncates_twice_and_finishes_by_slope_comparison() {
-    let mut node = Node::new(false);
+    let mut node = Node::new();
     node.volume = 7;
     node.set_fade(100, 7, 173, 11, 2).unwrap();
     assert_eq!(node.slope, 15453);
@@ -13,12 +13,12 @@ fn native_fade_truncates_twice_and_finishes_by_slope_comparison() {
     node.fade(112, 555);
     assert_eq!((node.volume, node.state), (173, 3));
 
-    let mut rising = Node::new(false);
+    let mut rising = Node::new();
     rising.volume = 0;
     rising.set_fade(0, 0, 1, 5000, 2).unwrap();
     rising.fade(5000, 555);
     assert_eq!((rising.slope, rising.volume, rising.state), (0, 0, 2));
-    let mut falling = Node::new(false);
+    let mut falling = Node::new();
     falling.volume = 1;
     falling.set_fade(0, 1, 0, 5000, 2).unwrap();
     falling.fade(1, 555);
@@ -27,7 +27,7 @@ fn native_fade_truncates_twice_and_finishes_by_slope_comparison() {
 
 #[test]
 fn native_fade_completion_stamp_zero_and_clock_wrap_remain_distinct() {
-    let mut node = Node::new(false);
+    let mut node = Node::new();
     node.volume = 1;
     node.set_fade(0, 1, 1, 0, 2).unwrap();
     node.fade(0, 555);
@@ -50,7 +50,7 @@ fn native_fade_completion_stamp_zero_and_clock_wrap_remain_distinct() {
 
 #[test]
 fn native_fade_uses_wrapping_i32_math_and_returns_division_fault() {
-    let mut node = Node::new(false);
+    let mut node = Node::new();
     node.volume = 0;
     assert!(matches!(
         node.set_fade(0, 0, 2_097_152, -1, 2),
@@ -66,7 +66,7 @@ fn native_fade_uses_wrapping_i32_math_and_returns_division_fault() {
 
 #[test]
 fn standalone_volume_keeps_an_existing_fades_origin_slope_and_timestamp() {
-    let mut node = Node::new(false);
+    let mut node = Node::new();
     node.volume = 7;
     node.set_fade(100, 7, 173, 11, 2).unwrap();
     node.fade(105, 555);
@@ -84,7 +84,7 @@ fn standalone_volume_keeps_an_existing_fades_origin_slope_and_timestamp() {
 #[test]
 fn native_fade_out_resets_only_modern_versions() {
     for version in [247, 290, 481, 500, 555] {
-        let mut node = Node::new(false);
+        let mut node = Node::new();
         node.volume = 173;
         node.reference = 73;
         node.set_fade(0, 173, 0, 11, 4).unwrap();

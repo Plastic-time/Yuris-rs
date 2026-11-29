@@ -1,10 +1,5 @@
 use super::super::{Fault, native::lead};
 
-pub(super) struct Name {
-    pub(super) bytes: Vec<u8>,
-    pub(super) group: bool,
-}
-
 pub(super) fn directory(version: u32) -> &'static [u8] {
     if version == 247 { b"" } else { b"S0" }
 }
@@ -27,7 +22,9 @@ pub(super) fn bytes(source: &[u8]) -> Result<Vec<u8>, Fault> {
     Ok(result)
 }
 
-pub(super) fn normalize(version: u32, input: &[u8], number: Option<i64>) -> Result<Name, Fault> {
+/// The normalized path of an object. A group keeps its final separator, so a
+/// leaf and a group with the same name are two objects.
+pub(super) fn normalize(version: u32, input: &[u8], number: Option<i64>) -> Result<Vec<u8>, Fault> {
     let input = input.split(|&byte| byte == 0).next().unwrap_or_default();
     let mut input = bytes(input)?;
     if let Some(number) = number {
@@ -76,7 +73,7 @@ pub(super) fn normalize(version: u32, input: &[u8], number: Option<i64>) -> Resu
         let skip = usize::from(slow && input.first() == Some(&b'/'));
         joined.extend_from_slice(&input[skip..]);
     }
-    let mut output = if slow {
+    if slow {
         let mut output = Vec::new();
         output
             .try_reserve_exact(joined.len())
@@ -124,21 +121,24 @@ pub(super) fn normalize(version: u32, input: &[u8], number: Option<i64>) -> Resu
                 output.extend_from_slice(part);
             }
         }
-        output
+        Ok(output)
     } else {
-        joined
-    };
-    let group = output.last() == Some(&b'/');
-    if group {
-        output.pop();
+        Ok(joined)
     }
-    Ok(Name {
-        bytes: output,
-        group,
-    })
 }
 
-pub(super) fn separators(name: &[u8]) -> impl Iterator<Item = usize> + '_ {
+pub(super) fn is_group(name: &[u8]) -> bool {
+    name.last() == Some(&b'/')
+}
+
+/// The groups that contain `name`, from the outermost inward.
+pub(super) fn parents(name: &[u8]) -> impl Iterator<Item = &[u8]> {
+    separators(name)
+        .map(move |end| &name[..=end])
+        .filter(move |parent| parent.len() < name.len())
+}
+
+fn separators(name: &[u8]) -> impl Iterator<Item = usize> + '_ {
     let mut position = 0;
     std::iter::from_fn(move || {
         while let Some(&byte) = name.get(position) {

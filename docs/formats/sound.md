@@ -92,10 +92,17 @@ builtins. Sound commands do not change the current directory.
 FILE. **Observed (290, 481, 500, 555).** An absent ordinary leaf needs FILE
 to be created. A missing group can be created without FILE, but creating a
 new group with FILE fails. An existing group's FILE follows the ordinary
-load path. SOUNDEND deletes a group and its descendants. The engine has
+load path. SOUNDEND deletes a group and its descendants. The lookup compares
+the group bit (290 `0x41b995`, 481 `0x4147a9`, 500 `0x423d6d`, 555
+`0x40ca7d`), so a leaf and a group with one name are two objects. The engine has
 dynamically allocated named sound objects; its command-ring capacity is
 not a count of playback channels. No native BGM/voice/effect enum was found
 on these paths; scripts choose IDs and groups for those roles.
+
+**Observed (247, 290, 481, 500, 555).** Creating an object does not create its
+parent groups. A missing parent is diagnostic `0x18786`, and SOUND returns -1
+without a new object (247 `0x405094`, 290 `0x4461e6`, 481 `0x46302c`,
+555 `0x463684`).
 
 **Observed.** Command-ring sizes are 256 in 247, 2048 in 290 and 1024 in
 481, 500 and 555. Advancing the write index onto the read index reports

@@ -23,7 +23,7 @@ fn number(value: i64) -> Vec<u8> {
     bytes
 }
 
-fn string(value: &[u8]) -> Vec<u8> {
+pub(super) fn string(value: &[u8]) -> Vec<u8> {
     let mut bytes = vec![b'M'];
     bytes.extend(((value.len() + 2) as u16).to_le_bytes());
     bytes.push(b'"');
@@ -46,14 +46,14 @@ fn definition(name: &'static [u8], kind: u8, flags: u8) -> CommandArgument<'stat
     }
 }
 
-struct Fixture {
+pub(super) struct Fixture {
     version: u32,
     commands: Commands<'static>,
     instructions: Vec<(u8, Vec<Descriptor>)>,
 }
 
 impl Fixture {
-    fn new(version: u32) -> Self {
+    pub(super) fn new(version: u32) -> Self {
         let (volume, spatial) = match version {
             247 => (9, 11),
             290 | 500 => (11, 13),
@@ -190,7 +190,7 @@ impl Fixture {
         }
     }
 
-    fn command(&mut self, opcode: u8, operands: &[(&[u8], Vec<u8>, u8)]) {
+    pub(super) fn command(&mut self, opcode: u8, operands: &[(&[u8], Vec<u8>, u8)]) {
         let arguments = operands
             .iter()
             .map(|(name, bytes, kind)| Descriptor {
@@ -208,7 +208,7 @@ impl Fixture {
         self.instructions.push((opcode, arguments));
     }
 
-    fn sound(&mut self, id: &[u8], operands: &[(&[u8], i64)]) {
+    pub(super) fn sound(&mut self, id: &[u8], operands: &[(&[u8], i64)]) {
         let mut fields = vec![(b"ID".as_slice(), string(id), 3)];
         fields.extend(
             operands
@@ -218,11 +218,11 @@ impl Fixture {
         self.command(0, &fields);
     }
 
-    fn file(&mut self, id: &[u8], file: &[u8]) {
+    pub(super) fn file(&mut self, id: &[u8], file: &[u8]) {
         self.command(0, &[(b"ID", string(id), 3), (b"FILE", string(file), 3)]);
     }
 
-    fn query(&mut self, id: &[u8], field: &[u8]) {
+    pub(super) fn query(&mut self, id: &[u8], field: &[u8]) {
         let text = field == b"FILE";
         self.command(
             2,
@@ -252,7 +252,7 @@ impl Fixture {
         );
     }
 
-    fn wait(&mut self, millis: i64) {
+    pub(super) fn wait(&mut self, millis: i64) {
         self.command(3, &[(b"TIME", number(millis), 1)]);
     }
 
@@ -324,7 +324,7 @@ impl Fixture {
         self.instructions[conditional].1[2].branch = Some(if_end);
     }
 
-    fn run(self, host: &mut impl Host) -> Result<Stop, crate::vm::Error> {
+    pub(super) fn run(self, host: &mut impl Host) -> Result<Stop, crate::vm::Error> {
         self.run_with_limits(host, Limits::default())
     }
 
@@ -462,8 +462,8 @@ impl Fixture {
 }
 
 #[derive(Default)]
-struct Recording {
-    lines: Vec<Vec<u8>>,
+pub(super) struct Recording {
+    pub(super) lines: Vec<Vec<u8>>,
     prepared: usize,
     disabled: bool,
     assets: usize,
@@ -1879,13 +1879,11 @@ fn sound_names_preserve_native_colons_dots_spaces_separators_and_cp932_bytes() {
             (b"\x81\x5c/b", b"\x81\x5c/b"),
         ] {
             let name = super::names::normalize(version, source, None).unwrap();
-            assert_eq!(name.bytes, [prefix, tail].concat(), "{version}/{source:?}");
+            assert_eq!(name, [prefix, tail].concat(), "{version}/{source:?}");
         }
         for source in [b":x".as_slice(), b":/x"] {
             assert_eq!(
-                super::names::normalize(version, source, None)
-                    .unwrap()
-                    .bytes,
+                super::names::normalize(version, source, None).unwrap(),
                 b"x"
             );
         }
@@ -1896,8 +1894,7 @@ fn sound_names_preserve_native_colons_dots_spaces_separators_and_cp932_bytes() {
         };
         for source in empty_names {
             let name = super::names::normalize(version, source, None).unwrap();
-            assert!(name.bytes.is_empty(), "{version}/{source:?}");
-            assert!(!name.group, "{version}/{source:?}");
+            assert!(name.is_empty(), "{version}/{source:?}");
         }
         assert!(super::names::normalize(version, b"a./with space", None).is_err());
     }

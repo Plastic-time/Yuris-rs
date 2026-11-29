@@ -50,7 +50,7 @@ impl Decoded<'_> {
             .map(|(_, value)| *value)
     }
 
-    fn name(&self, version: u32) -> Result<names::Name, Fault> {
+    fn name(&self, version: u32) -> Result<Vec<u8>, Fault> {
         let id = match &self.id {
             Some(id) => id.get(),
             None if version <= 290 => b"",
@@ -144,8 +144,8 @@ pub(super) fn execute<'a>(
     }
     let name = decoded.name(version)?;
     match input.command.name {
-        b"SOUND" => state.sound.runtime.command(name, &decoded, host),
-        b"SOUNDEND" => state.sound.runtime.remove(&name.bytes, host),
+        b"SOUND" => state.sound.runtime.command(&name, &decoded, host),
+        b"SOUNDEND" => state.sound.runtime.remove(&name, host),
         b"SOUNDINFO" => {
             let output = decoded.output.as_ref();
             let short: &[&[u8]] = if version == 247 {
@@ -156,9 +156,9 @@ pub(super) fn execute<'a>(
                 ]
             };
             let selected = short.iter().find(|field| decoded.int(field).is_some());
-            if state.sound.runtime.exists(&name.bytes) {
+            if state.sound.runtime.exists(&name) {
                 if let Some(field) = selected {
-                    let value = state.sound.runtime.query(&name.bytes, field, host)?;
+                    let value = state.sound.runtime.query(&name, field, host)?;
                     write_result(
                         program,
                         state,
@@ -190,14 +190,10 @@ pub(super) fn execute<'a>(
                     }
                     let value = if field == b"FILE" {
                         Value::String(super::native::copy(
-                            state
-                                .sound
-                                .runtime
-                                .filename(&name.bytes)
-                                .unwrap_or_default(),
+                            state.sound.runtime.filename(&name).unwrap_or_default(),
                         )?)
                     } else {
-                        Value::Integer(state.sound.runtime.query(&name.bytes, field, host)?)
+                        Value::Integer(state.sound.runtime.query(&name, field, host)?)
                     };
                     write_result(program, state, input.id, output, Some(value))?;
                 }
@@ -570,3 +566,7 @@ mod tests {
 #[cfg(test)]
 #[path = "sound/regression.rs"]
 mod regression;
+
+#[cfg(test)]
+#[path = "sound/playback_tests.rs"]
+mod playback_tests;

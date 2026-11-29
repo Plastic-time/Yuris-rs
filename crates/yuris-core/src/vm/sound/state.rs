@@ -1,7 +1,7 @@
 use std::collections::{HashMap, VecDeque};
 
 use super::super::{Fault, Host};
-use super::names::{self, Name};
+use super::names;
 use super::{Decoded, SoundAsset, SoundFile, SoundSamplePosition};
 
 #[derive(Clone, Copy)]
@@ -26,7 +26,6 @@ struct Pending {
 }
 
 struct Node {
-    group: bool,
     private_uid: bool,
     file: SoundFile,
     enabled: i8,
@@ -64,9 +63,8 @@ struct Node {
 }
 
 impl Node {
-    fn new(group: bool) -> Self {
+    fn new() -> Self {
         Self {
-            group,
             private_uid: false,
             file: SoundFile {
                 name: Vec::new(),
@@ -420,7 +418,7 @@ impl Runtime {
             next_worker: 20,
         };
         if version != 247 {
-            result.insert(b"S0", true)?;
+            result.insert(b"S0/")?;
         }
         if enabled {
             let id: &[u8] = if version == 247 {
@@ -428,7 +426,7 @@ impl Runtime {
             } else {
                 b"ROOT"
             };
-            result.insert(id, false)?;
+            result.insert(id)?;
             let root = result
                 .nodes
                 .get_mut(id)
@@ -450,18 +448,14 @@ impl Runtime {
         Ok(result)
     }
 
-    fn insert(&mut self, id: &[u8], group: bool) -> Result<(), Fault> {
-        for end in names::separators(id).chain([id.len()]) {
-            let prefix = &id[..end];
-            if self.nodes.contains_key(prefix) {
-                continue;
-            }
-            self.nodes.try_reserve(1).map_err(Fault::Allocation)?;
-            self.order.try_reserve(1).map_err(Fault::Allocation)?;
-            self.order.push(names::bytes(prefix)?);
-            self.nodes
-                .insert(names::bytes(prefix)?, Node::new(end != id.len() || group));
+    fn insert(&mut self, id: &[u8]) -> Result<(), Fault> {
+        if names::parents(id).any(|parent| !self.nodes.contains_key(parent)) {
+            return Err(Fault::Invalid("sound parent group"));
         }
+        self.nodes.try_reserve(1).map_err(Fault::Allocation)?;
+        self.order.try_reserve(1).map_err(Fault::Allocation)?;
+        self.order.push(names::bytes(id)?);
+        self.nodes.insert(names::bytes(id)?, Node::new());
         Ok(())
     }
 
@@ -678,8 +672,8 @@ impl Runtime {
     fn effective_switches(&self, id: &[u8]) -> (i8, bool) {
         let mut enabled = 1;
         let mut paused = false;
-        for end in names::separators(id).chain([id.len()]) {
-            if let Some(node) = self.nodes.get(&id[..end]) {
+        for id in names::parents(id).chain([id]) {
+            if let Some(node) = self.nodes.get(id) {
                 enabled &= node.enabled;
                 paused |= node.paused;
             }
@@ -692,13 +686,12 @@ impl Runtime {
             return Ok(());
         };
         node.paused = pause;
-        let group = node.group;
         let mut targets = Vec::new();
         targets
             .try_reserve(self.nodes.len())
             .map_err(Fault::Allocation)?;
         for key in &self.order {
-            if key == id || group && descendant(key, id) {
+            if key == id || descendant(key, id) {
                 targets.push(names::bytes(key)?);
             }
         }
@@ -749,22 +742,22 @@ impl Runtime {
 
     pub(super) fn command(
         &mut self,
-        name: Name,
+        id: &[u8],
         input: &Decoded<'_>,
         host: &mut impl Host,
     ) -> Result<(), Fault> {
-        if self.version == 247 && name.group {
+        let group = names::is_group(id);
+        if self.version == 247 && group {
             return Err(Fault::Invalid("sound group request"));
         }
-        let id = &name.bytes;
         if !self.nodes.contains_key(id) {
-            if name.group && input.file.is_some() {
+            if group && input.file.is_some() {
                 return Err(Fault::Invalid("sound group FILE"));
             }
-            if !name.group && input.file.is_none() {
+            if !group && input.file.is_none() {
                 return Ok(());
             }
-            self.insert(id, name.group)?;
+            self.insert(id)?;
         }
         if let Some(file) = &input.file {
             self.flush(host)?;
@@ -901,9 +894,8 @@ impl Runtime {
 
     pub(super) fn remove(&mut self, id: &[u8], host: &mut impl Host) -> Result<(), Fault> {
         self.flush(host)?;
-        let group = self.nodes.get(id).is_some_and(|node| node.group);
         self.nodes
-            .retain(|key, _| key != id && !(group && descendant(key, id)));
+            .retain(|key, _| key != id && !descendant(key, id));
         self.order.retain(|id| self.nodes.contains_key(id));
         self.active.retain(|id| self.nodes.contains_key(id));
         Ok(())
@@ -1021,8 +1013,9 @@ impl Runtime {
     }
 }
 
-fn descendant(id: &[u8], parent: &[u8]) -> bool {
-    id.starts_with(parent) && id.get(parent.len()) == Some(&b'/')
+/// Whether `id` is below the group `group`. Nothing is below a leaf.
+fn descendant(id: &[u8], group: &[u8]) -> bool {
+    names::is_group(group) && id.starts_with(group)
 }
 
 #[cfg(test)]
