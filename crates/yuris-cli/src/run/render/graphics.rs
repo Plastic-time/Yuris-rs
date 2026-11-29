@@ -369,11 +369,7 @@ impl Graphics {
                         *bitmap = bitmap.on_canvas(Rect::new(0, 0, w, h), [0, 0, 0, 255])?;
                     }
                 }
-                if file.is_some() {
-                    layer.set_bitmap(image);
-                } else {
-                    layer.bitmap = image;
-                }
+                layer.bitmap = image;
             }
             if let Some(key) = transition_id {
                 layer.transition.mask = key;
@@ -456,7 +452,7 @@ impl Graphics {
                 && let Some(image) = self.scene.copy_texture(layer, self.size)?
                 && let Some(layer) = self.scene.get_mut(id, number, false)?
             {
-                layer.set_bitmap(Some(image.into()));
+                layer.bitmap = Some(image.into());
             }
         } else if let Some((target, slot)) = &self.capture {
             let size = self
@@ -642,7 +638,7 @@ impl Graphics {
                         dest.texture = Some(Texture::copy_from(src, target.size())?);
                     }
                 } else if let Some(image) = self.scene.copy_texture(&source, self.canvas(src_id))? {
-                    dest.set_resized_bitmap(image.into(), self.version, true)?;
+                    dest.set_resized_bitmap(image.into(), false, true)?;
                 }
                 self.scene.put(dst_id, dst_number, dest)?;
             }
@@ -964,9 +960,10 @@ impl Graphics {
             _ => (),
         }
         if matches!(op, b"SIZE" | b"SIZE2" | b"SIZE3" | b"SIZE4" | b"SIZE5") {
-            result.set_resized_bitmap(bitmap, self.version, named_destination)?;
+            let keep_flag = matches!(self.version, 290 | 481 | 500);
+            result.set_resized_bitmap(bitmap, keep_flag, named_destination)?;
         } else {
-            result.set_bitmap(Some(bitmap));
+            result.bitmap = Some(bitmap);
         }
         self.scene.put(dst_id, dst_number, result)?;
         self.budget()?;
@@ -1609,6 +1606,68 @@ mod tests {
                 paint(247, "RECTPAINT", 0x0012_3456, false, true, solid),
                 (true, [[0x12, 0x34, 0x56, 40], OLD])
             );
+        }
+    }
+
+    #[test]
+    fn a_resize_into_a_kept_buffer_leaves_the_target_flag() {
+        // 290, 481 and 500 copy the flag only with a new buffer: not into a
+        // target of the same size, nor into one REMALLOC lets them keep.
+        for (version, remalloc, size, expected) in [
+            (290, false, 2, false),
+            (481, false, 2, false),
+            (500, false, 2, false),
+            (555, false, 2, true),
+            (290, false, 3, true),
+            (481, false, 1, true),
+            (481, true, 1, false),
+            (500, true, 1, false),
+            (555, true, 1, true),
+        ] {
+            for alpha in [false, true] {
+                let mut bench = Bench::new(version);
+                let image = |flag| {
+                    let pixels = yuris_host::surface(2, 2, [1, 2, 3, 0]).unwrap();
+                    Some(Bitmap::with_native_alpha(pixels, flag))
+                };
+                bench.layer("src").bitmap = image(alpha);
+                bench.layer("dst").bitmap = image(!alpha);
+                bench.layer("dst").remalloc = remalloc;
+                bench
+                    .run(
+                        b"CGACT",
+                        &[("ID", "src"), ("ID2", "dst")],
+                        &[("SIZE", 1), ("SX", size), ("SY", size)],
+                    )
+                    .unwrap();
+                let bitmap = bench.layer("dst").bitmap.as_ref().unwrap();
+                assert_eq!(
+                    bitmap.has_alpha(),
+                    alpha == expected,
+                    "{version} {remalloc} {size}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_shrunk_remalloc_target_is_its_new_size_in_555() {
+        // 4x4 shrinks to 2x2 inside its buffer. 3x3 is then no shrink, so it
+        // takes a new buffer and drops the old tail.
+        let mut bench = Bench::new(555);
+        bench.layer("src").bitmap = Some(Bitmap::solid(8, 6, [1, 2, 3, 255]).unwrap());
+        bench.layer("dst").bitmap = Some(yuris_host::surface(4, 4, [9; 4]).unwrap().into());
+        bench.layer("dst").remalloc = true;
+        for (size, length) in [(2, 64), (3, 36)] {
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "src"), ("ID2", "dst")],
+                    &[("SIZE", 1), ("SX", size), ("SY", size)],
+                )
+                .unwrap();
+            let bitmap = bench.layer("dst").bitmap.as_mut().unwrap();
+            assert_eq!(bitmap.pixels_mut().unwrap().as_raw().len(), length);
         }
     }
 

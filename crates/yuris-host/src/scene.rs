@@ -250,7 +250,6 @@ pub struct Layer {
     pub z: i64,
     pub blend: Blend,
     pub user_integers: [i64; 2],
-    resize_capacity: Option<(i64, i64)>,
     order: u64,
 }
 
@@ -272,44 +271,35 @@ impl Default for Layer {
             z: 0,
             blend: Blend::Normal,
             user_integers: [0; 2],
-            resize_capacity: None,
             order: 0,
         }
     }
 }
 
 impl Layer {
-    pub fn set_bitmap(&mut self, bitmap: Option<Bitmap>) {
-        self.bitmap = bitmap;
-        self.resize_capacity = None;
-    }
-
-    fn swap_bitmap(&mut self, other: &mut Self) {
-        std::mem::swap(&mut self.bitmap, &mut other.bitmap);
-        std::mem::swap(&mut self.resize_capacity, &mut other.resize_capacity);
-    }
-
     pub fn set_resized_bitmap(
         &mut self,
         mut bitmap: Bitmap,
-        version: u32,
+        keep_flag: bool,
         named_destination: bool,
     ) -> io::Result<()> {
         let size = bitmap.size();
-        let capacity = self.bitmap.as_ref().map(Bitmap::size).map(|current| {
-            if version == 555 {
-                self.resize_capacity.unwrap_or(current)
-            } else {
-                current
-            }
-        });
-        if named_destination
-            && self.remalloc
-            && let Some(capacity) = capacity
-            && size.0 < capacity.0
-            && size.1 < capacity.1
-            && let Some(Bitmap::Image { pixels, .. }) = self.bitmap.as_ref()
+        let old = self.bitmap.as_ref().filter(|_| named_destination);
+        let shrink =
+            self.remalloc && old.is_some_and(|old| size.0 < old.size().0 && size.1 < old.size().1);
+        let same = old.is_some_and(|old| size == old.size());
+        // These versions copy the flag only when they allocate a new buffer.
+        if let Some(old) = old
+            && keep_flag
+            && (shrink || same)
         {
+            let flag = old.has_alpha();
+            if bitmap.has_alpha() != flag {
+                bitmap.pixels_mut()?;
+                bitmap.set_alpha(flag);
+            }
+        }
+        if shrink && let Some(Bitmap::Image { pixels, .. }) = self.bitmap.as_ref() {
             let alpha = bitmap.has_alpha();
             let bytes = bitmap.pixels_mut()?.as_raw();
             let width = size.0 as u32;
@@ -323,9 +313,8 @@ impl Layer {
             let pixels = Pixels::from_raw(width, height, backing)
                 .ok_or_else(|| io::Error::other("resize backing is too short"))?;
             self.bitmap = Some(Bitmap::with_native_alpha(pixels, alpha));
-            self.resize_capacity = Some(capacity);
         } else {
-            self.set_bitmap(Some(bitmap));
+            self.bitmap = Some(bitmap);
         }
         Ok(())
     }
@@ -422,7 +411,7 @@ impl Scene {
             return Ok(());
         };
         if only_bitmaps {
-            a.swap_bitmap(&mut b);
+            std::mem::swap(&mut a.bitmap, &mut b.bitmap);
         } else {
             std::mem::swap(&mut a, &mut b);
             std::mem::swap(&mut a.z, &mut b.z);

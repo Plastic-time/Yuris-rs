@@ -365,7 +365,12 @@ source returns success in Four-leaf (`0x417c3a–0x417c49`), Erewhon
 **Observed and derived.** `CG REMALLOC` is a 0–1 state in 481, 500 and 555.
 The native resize branch can retain the destination backing when both
 dimensions shrink. Erewhon compares dimensions at `0x437481–0x4374ab`.
-Drapri compares its backing limits at `0x434694–0x4346c9`.
+Drapri compares its backing limits at `0x434694–0x4346c9` and then sets them
+to the new size (`0x434358–0x434372`), so they always match the bitmap. 290,
+481 and 500 copy the alpha flag only with a new buffer (Eroge `0x42192a`,
+Erewhon `0x4373e6`, euphoria `0x42a6e7`). A resize into a target of the same
+size, or into the kept buffer, leaves the target's flag alone. 555 always
+copies it (Drapri `0x4342e7`).
 
 **Observed and derived.** Drapri `TEX=1` uploads a snapshot of the CPU bitmap
 and sets the pivot from half its dimensions (`0x424f97`, `0x407911`). A later
