@@ -26,12 +26,12 @@
 
 | Evidence | Behavior |
 |---|---|
-| **Observed**, manual and scripts in 247/290/481/500/555 | `CG FILE` creates or replaces the bitmap. Replacement retains layer attributes. An empty `FILE` creates a 1×1 black pixel. `X/Y` put the bitmap's top-left at the stated position relative to its layer set. `Z` sets priority, `E` controls visibility and `A` is opacity in 0–256. Relative `X/Y/A` also appear in script operands. |
+| **Observed**, manual and scripts in 247/290/481/500/555 | `CG FILE` creates or replaces the bitmap. Replacement retains layer attributes. An empty `FILE` creates a 1×1 bitmap. `X/Y` put it relative to its layer set. `Z` sets priority, `E` controls visibility and `A` is opacity in 0–256. Relative `X/Y/A` also appear in script operands. |
 | **Observed and derived**, Four-leaf 247 | `CG FILE=""` allocates a 1×1 24-bit black pixel at `0x413b60–0x413bd4`. The alpha flag is cleared at `0x413b91`. With both `SX` and `SY`, `0x413037` allocates RGB storage, `0x413096` clears it to black, and `0x4130db–0x41316c` copies the overlapping 24-bit rows. `0x416360` builds row offsets. The result is black and opaque across the resized bitmap. The 247 choice script allocates its text surfaces at `yst00063.ybn:0x12bc`, then draws text at `0x274a`. |
 | **Observed**, manual, 247/290/481/500/555 | IDs ending with `/` form layer sets. `SX/SY` on a set clip its children in the set's coordinates. The set's opacity applies to its composited pixels. `:/W0/` addresses the main canvas. `WINDOW CGID` can select another root. |
 | **Derived**, 247/290 and 555 | An existing numbered layer can be referenced as `name.n` in older scripts. Four-leaf loads `CG` with `NO=1` and fades `CG.1` at `yst00056.ybn:0x16b8`. The 555 scripts also use `IDNO`. `LINT/LINT2` preserve user integers. Drapri registers button indices through `CG LINT2` and reads them through `CGINFO LINT2` at `yst00010.ybn:0x24`, including the title fade button. |
 | **Observed**, manual and 247/290/481/500/555 | `COPY` copies attributes and pixels. `COPY2` replaces pixels at the destination. `SWAP` and `SWAP2` follow the same distinction. `X/Y/X2/Y2` select a source rectangle. `SIZE` uses nearest-neighbor scaling and `SIZE2` uses bilinear scaling. `RESIZE` adds or removes pixels at the margins. `RECTPAINT`, `RECTPAINT2` and `RECTPAINT3` replace RGB, alpha or RGBA. `REVERSE` inverts RGB. `MERGE` and `MERGE2` composite pixels at the supplied offset. The latter also applies destination opacity to its pixels. |
-| **Observed**, manual and 247/290/481/500/555 | `CG MODE=0` means normal, `1` add, `2` subtract, `3` multiply, `5` screen and `6` lighten. Literal 0–3 and 5 occur in the scripts. The Neko-nin boot trace also executes `MODE=6`. |
+| **Observed and derived**, Drapri 555 | The mode table includes normal, add, subtract, multiply, divide, screen, lighten, darken, difference, exclusion, overlay, color dodge, color burn, linear burn, hard light, soft light, vivid light, linear light and pin light in that order. `0x462275–0x462339` binds the unmasked rows. `0x4627a6–0x462d63` builds the channel tables. Neko-nin uses modes 7 and 8 in its movie-layer setup. Drapri uses mode 7 there. |
 | **Derived** | RGBA uses straight-alpha source-over with the selected channel blend for overlapping coverage. Higher Z draws later. Layer sets have isolated scratch surfaces. The software renderer has independent bounds for image data, scene backing pixels and scratch pixels. The 768 MiB scene bound is checked after each change. An image is already decoded when it is inserted, so the scene passes the bound by at most one 64 MiB image before the render stops. |
 | **Observed**, read-only REA/Ghidra, Four-leaf 247, Erewhon 481, Neko-nin 555 | Each parent keeps its children in a doubly linked list sorted by signed 64-bit Z, drawn from head to tail. Insertion compares Z only, not names, numbers or creation time. 247 inserts a new layer before the first equal-Z sibling (`0x41903c`), so it draws below them. 481 (`0x463044`) and 555 (`0x42bb30`) insert it after the last one, so it draws on top. Setting Z on an existing layer re-inserts it: 247 only when the value changes (`0x418fe4`), 481 (`0x42efe4`) and 555 (`0x42ba60`) every time. |
 | **Observed** compare branch only, Eroge 290 (`0x4460a5`) and euphoria 500 (`0x44e460`); **inferred** for the rest | 290 inserts before equal Z like 247 and 500 after it like 481. The renderer applies the 247 rule for setting Z to 290 and the 481 rule to 500. Whole-layer swaps and pixel-only replacements keep the layer's place; neither is checked against the engine. Making every version insert below equal Z changes the Maggot Baits and Fraternite HD titles and the SACRIFICE VILLAINS first line. |
@@ -74,7 +74,7 @@ REA records for Eroge `ev_0f58eb9988a17cbfac181e7638195811d807515cb15e090abab51a
 
 **Derived.** In 481 and 555, BLUR5 filters alpha horizontally and vertically and truncates after each pass. The observed 481 and Sacrifice paths use clipped box windows. Neko-nin and Drapri have weighted workers. Their clipped windows restart at the beginning of the weight table. X, Y, X2 and Y2 are 32-bit values that the engine moves into the source one by one before it forms the rectangle (Erewhon `0x42c2f1–0x42c56c`). The host recognizes the worker in the executable's code without loading the executable. The 555 recognition includes the glyph call following the first outline stamp, which distinguishes the game worker from the 481 installer bundled with Neko-nin.
 
-**Derived.** Fixed SIZE2=1 for 481 and 555 takes a signed start, inclusive end and target extent in hundredths. It interpolates straight RGBA, including alpha. Drawing starts after the last negative source index and ends before the first index past the source (Erewhon `0x418ef3–0x418f54`). At a negative projected layer position the script can set the destination Y to zero and trim the source and destination sizes. Sacrifice does this for the opening bars. The ordinary SIZE2 calls and the 500 fixed path are still covered by the pending image-effects work. The original can read allocation padding next to the last image row. The host supplies zero for samples beyond the pixel array until the padding of those source bitmaps is characterized.
+**Derived.** Fixed SIZE2=1 for 481 and 555 takes a signed start, inclusive end and target extent in hundredths. It interpolates straight RGBA and retains the original alpha flag. Drawing starts after the last negative source index and ends before the first index past the source (Erewhon `0x418ef3–0x418f54`). The integer operands feed the same worker after multiplication by 100. In 500, `0x40b4bc` incorporates the starting fraction into the scaled numerator even when enlarging. A negative projected position can set destination Y to zero and trim the source and destination sizes. Sacrifice does this for the opening bars. The original can read allocation padding next to the last image row. The host uses zero beyond the available backing pixels.
 
 **Derived.** The 290, 481 and 500 E-ris tasks read the text and flag pairs `$59/$60`, `$122/$123`, and `$70/$71`, respectively. For the render host, `WORD` and the string-print opcode feed those pairs. The VM applies the 247 `RETURNCODE` producer/consumer scheduling rule to those tasks. The 555 titles with `es.ScenarioAddText` already populate a script queue. The 555 script bundle with inline `WORD` uses the modern pair. The 290 render clock advances during CPU polling, which lets its text task progress when it does not yield at `WAIT`. The terminal VM keeps its own scheduling and dialogue output.
 
@@ -189,14 +189,14 @@ below. It reports the graphics operands it reaches.
 
 ## Software fades and masks
 
-**Observed (481 and 555).** `CG MID` copies the mask's blue channel
+**Observed (290, 481, 500 and 555).** `CG MID` copies the mask's blue channel
 to the target alpha at command time. A hidden mask is valid. A missing
 mask or one without a bitmap leaves the target alone. A size mismatch
 is an error. Erewhon compares dimensions at `0x42a077` and writes the
-alpha at `0x42a0ac`. Neko-nin uses `0x42017d–0x4201dc`. **Open.** 247 keeps
-the mask as a plane of its own that the row routines read on every draw.
-290 and 500 have not been read. The host reports `MID` as a stub in those
-three, and none of their samples uses it.
+alpha at `0x42a0ac`. Neko-nin uses `0x42017d–0x4201dc`. Eroge checks sizes
+at `0x414537–0x414555` and writes the blue byte at `0x41457c`. euphoria
+checks at `0x41d64f–0x41d669` and writes at `0x41d690`. **Open.** Four-leaf
+keeps a separate mask binding. Its `MID` drawing path still needs verification.
 
 **Observed and derived (290, 481, 500 and 555).** Scripts advance regular
 fades with `CG A` and masked fades with `CG T`, often in a task that
@@ -206,9 +206,10 @@ during each presentation. Erewhon stores `TID` and `TIDNO` at
 and looks up the current mask again at `0x408f23`. A bound mask with
 `T=0` hides the layer. The default `T=256` uses ordinary opacity.
 In between, a missing mask uses ordinary opacity. A present mask must
-match the source dimensions. The mask can be hidden. **Open.** A mask that
-names a layer set has no bitmap here, so it counts as missing and is reported
-as a stub. Whether the original reads a composed buffer there is unknown.
+match the source dimensions. The mask can be hidden. A layer set with a stored
+bitmap can supply those pixels. **Open.** A layer set with only children still
+uses ordinary opacity at intermediate T and reports a diagnostic. Its native
+composed-buffer behavior remains unknown.
 
 **Observed and derived (481 and 555).** For mask blue channel `b`,
 Erewhon's lookup at `0x409128–0x409190` uses
@@ -240,9 +241,12 @@ one lower for the second and fourth byte. The bytes left over at the end of
 the row use `w = ((m*TA)>>1) + base`, skip `w <= 1` and write
 `d - (((d-s)*min(w,256))>>8)`. For `A<256`, `0x406b38` takes one weight per
 pixel from the blue byte and looks `(d-s)*A/256`, rounded toward zero, up in
-the table built at `0x4302cb–0x43032f`. **Open.** The alpha plane routines
-from `0x626e20` and the other modes are not reproduced. The host draws such
-a layer, and a masked layer set, with the later rules and reports a stub.
+the table built at `0x4302cb–0x43032f`. The Normal source-alpha rows at
+`0x406c98` and `0x406d68` fold the inverse alpha plane into the mask weight.
+The decoded source-alpha and opaque row families cover modes 0–3, 5 and 6.
+The engine updates 24-bit RGB. **Open.** The remaining row modes use the
+later channel tables. A translucent scratch destination for a masked layer
+set still needs a native compositing reference.
 
 **Observed (290, 481, 500 and 555).** `CG FILE="" SX=... SY=...` also
 creates the sized opaque bitmap in these builds. Erewhon allocates
@@ -254,8 +258,18 @@ their destination this way and then clear its alpha before use. Eroge
 `0x414b9e`. In Erewhon `0x42a6eb–0x42a733` treat only the value -1 as an
 absent size, and `0x42a74b` refuses a width above 8192. A zero width or
 height passes both tests and allocates a bitmap without pixels. With a
-named file the two sizes crop or pad the decoded image, and a single one is
-an error. No sample does either, and the host reports both as a stub.
+named file the two sizes crop or pad the decoded image. The native copy at
+`0x42b0c9–0x42b22b` clears the destination to opaque black, then copies the
+overlapping RGBA bytes. A single size produces the diagnostic at `0x42b290`.
+
+**Observed (290, 481, 500 and 555).** An extensionless image search can
+exhaust its candidate formats and return 1. The loader then creates the same
+bitmap as an empty name. A missing recognized explicit file returns an error.
+The 481 paths are `0x40c994`, `0x40cbd8` and `0x40c5e0`. The 555 paths are
+`0x43f5fc`, `0x43f848` and `0x425b74`. Eroge uses `0x415788` and euphoria
+uses `0x41ee57` for the empty bitmap. The file-load workers replace RGB
+in zero-alpha pixels with 128. The empty bitmap's alpha flag is clear.
+The software painter keeps this flag separately from the fourth byte.
 
 **Observed and derived (481).** The `CGACT` dispatch checks argument
 slots 36 and 37 at `0x42db58` and `0x42dbcc`. The native
@@ -320,16 +334,73 @@ available. The other shader mixes both RGBA samples with `F/256`
 and modulates the result alpha. The parameter writes are at
 `0x416f52–0x417029` and `0x416e10–0x416e8e`. The host evaluates
 these equations on the CPU for explicit textured layers with aligned
-bitmaps. It still reports the software backend to scripts. Native
-texture sampling, transforms and `DXBUF/DXDRAW` need further tracing
-and comparison with the original renderer.
+bitmaps. It reports the software backend to scripts.
+
+## Bitmap effects and texture readback
+
+**Observed and derived.** In the ordinary `CGACT` rectangle, both endpoints
+are inclusive. Erewhon clamps each signed 32-bit endpoint to the source
+independently (`0x42c2f1–0x42c56c`). `SIZE` and its filter variants use
+their own maps. `RESIZE` reads signed margins. `MERGE` and the bitmap fades
+use placement offsets. `TEXT` reads its pen position again before drawing.
+`ROTATION` and `MOSAIC` reject explicit crop endpoints. An absent `CGACT`
+source returns success in Four-leaf (`0x417c3a–0x417c49`), Erewhon
+(`0x42bddf–0x42bdf1`) and Drapri (`0x42619b–0x4261ad`). Erewhon's
+`RESIZE` at `0x43c399` rejects a zero or negative output extent.
+
+| Operation | Observed inputs and derived sampling |
+|---|---|
+| `SIZE` | Erewhon dispatches both ordinary and F operands to mode `0x0a` at `0x42ca34`. The wrapper divides each F operand by 100 toward zero. `0x418290` advances a 16.16 map over the inclusive span. Four-leaf `0x41cb58` and Eroge `0x424a20` traverse the rows from the bottom. |
+| `SIZE2` | Four-leaf `0x41c8fc` uses the endpoint difference over the output length in an 8-bit fractional map. Eroge `0x4240a4` adds one to the span. The later fixed paths use the rules above. The host tracks the native alpha flag in addition to the resampled alpha bytes. |
+| `SIZE3/4/5` | Four-leaf `SIZE3` uses integer box reduction at `0x41c584`. Later `SIZE3` uses cubic weights. `SIZE4` uses version-specific supersampling. 481 `SIZE5` uses separable Lanczos2 with discarded outer taps, while Drapri `0x4346f8` reflects the edge taps. euphoria uses a separate five-tap-by-five-tap sinc filter at `0x42adc0`. Eroge mode `0x33` does not write its interior. |
+| `ROTATION` | A signed SET remainder modulo 360 reaches the image kernel. The target keeps its source size. The 555 transfer is at `0x43507b–0x435089`. Rotation mode 2 has untouched spans. Fresh software buffers start those spans at zero. |
+| `SAIDO`, `MEIDO`, `AKARUSA` | Erewhon `0x436494` adjusts each channel's distance from the RGB mean, using a common gain when a channel would clip. `0x435704` uses three headroom curves. `0x431378` adds `SET−128` with saturation. |
+| `MOSAIC`, `BLUR6` | The mosaic grid is centered on the bitmap. It averages each RGB cell and keeps each pixel's own alpha. Four-leaf and Eroge build the grid from bottom-up rows. Erewhon `0x434434` runs two clipped blur passes. It filters the alpha plane and clears RGB when the bitmap has alpha. Otherwise it filters RGB. |
+| `GRADATION` | Neko-nin `0x42df7c` writes an alpha slope across whole rows from the two signed SET endpoints. The Y endpoints choose the rows. The crop restriction with a separate ID2 can exceed the native scratch allocation. The host keeps a full-size output. |
+
+**Observed and derived.** `CG REMALLOC` is a 0–1 state in 481, 500 and 555.
+The native resize branch can retain the destination backing when both
+dimensions shrink. Erewhon compares dimensions at `0x437481–0x4374ab`.
+Drapri compares its backing limits at `0x434694–0x4346c9`.
+
+**Observed and derived.** Drapri `TEX=1` uploads a snapshot of the CPU bitmap
+and sets the pivot from half its dimensions (`0x424f97`, `0x407911`). A later
+`FILE` or pixel edit leaves the uploaded pixels available until the next
+upload. `TEXCOPY` refreshes an existing ID2 texture without editing its CPU
+bitmap (`0x43a6c4`). `TEXSSCOPY` draws one texture into a canvas-sized target
+and reads back the four channels (`0x43aa6a`, `0x43aad3`). `DXBUF` binds a
+single target at `0x4244ac`. `DXDRAW` at `0x424b35` reads the texture scene
+back into that target when its dimensions match the canvas. The distinct
+500 entry `0x41daea` captures a selected layer. These operations also run
+in the headless host without a GPU.
+
+**Observed and derived.** Integer X and Y update the fixed position on change.
+FX and FY take priority and also update the integer positions by dividing
+by 100 toward zero (`0x423e28–0x423fbd`). The texture scales FBX and FBY use
+ten-thousandths. The rotation angles and pivot use hundredths. The 555
+rotation helper applies FRZ around Z, FRY around X and FRX around Y. The
+usual texture path uses clamped bilinear sampling and limits each tile to
+512 × 256. The CG handler passes those limits independently of TSX/TSY. The
+script's MIPMAP value is stored temporarily and the default engine setting
+allocates one level. FSD, FMD and FQU are retained with the layer. The traced
+555 sprite path has no reads of those fields.
+
+**Open.** GPU triangle edges, sampler precision and framebuffer rounding
+still need a hardware reference. For readback the CPU uses the traced normal
+blend state. The other GPU blend states use the software compositor. The
+host's backend flag still selects the scripts' software path. Two-dimensional
+texture results also need comparison for engine-specific mip settings and
+texture masks with mismatched sizes. The 290 and 481 color workers can start
+the alpha read at the beginning of the source row when the RGB crop starts
+further right. The host crops all four channels together. The sampled scripts
+use full-width effects.
 
 ## Stubs and open checks
 
-| Area | Stage A behavior |
+| Area | Current behavior |
 |---|---|
-| Textures and transforms | `MFILE`, hardware textures and unsupported 3D or fractional `F*` operands are logged by command, keyword and first bytecode site. Transform pivots and hardware sampler parity need engine reference captures. |
-| Image effects | Other blend modes keep the current mode and report the requested operation. `SIZE3/4/5` use the bilinear filter and each approximation is logged. Unknown `CGACT` effects such as `SAIDO`, `MEIDO`, `GRADATION` and unsupported uses of source rectangles are logged. Missing optional images in the startup scripts get a transparent 1×1 surface and a diagnostic. An existing image that fails decoding stops the render at the caller. |
+| Textures and transforms | The CPU implements snapshots and readback as described above. `MFILE` and unhandled texture operands retain diagnostics. |
+| Image effects | Unidentified resize variants, invalid output dimensions, unsupported masks and missing explicit files retain diagnostics. An existing image that fails decoding stops the render at the caller. |
 | Font effects | Outlines, shadows, `BNO`, gradients, rotation and antialiasing follow the rules above on Windows. Ruby, inline controls and the engine's own text spacing remain open. A 555 engine that the host cannot identify gets the nine-point outline, and the guess is logged. Off Windows a render draws text with fontdue, without outlines or rotation and with a vertical gradient at most. |
 | Window and input | Headless capture uses the main logical canvas and the VM's scripted replay input. `WINDOW` uses `NO`, `CGID`, `SX` and `SY` for window 0. Other operands and other windows are logged. |
 | Built-in text window | Scripts draw dialogue with `CGACT TEXT`. The renderer does not draw the engine's built-in text window and logs every `TEXT` operand; the samples use `CLEAR` and `OUTPUTMODE`. |
