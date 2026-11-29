@@ -1331,6 +1331,165 @@ mod tests {
     }
 
     #[test]
+    fn a_real_file_normalizes_zero_alpha_rgb_only_on_modern_engines() {
+        let directory =
+            std::env::temp_dir().join(format!("yuris-cg-decoded-{}", std::process::id()));
+        std::fs::create_dir(&directory).unwrap();
+        let path = directory.join("sample.png");
+        let transparent = [19, 97, 223, 0];
+        let visible = [173, 23, 61, 111];
+        let mut image = yuris_host::surface(2, 1, transparent).unwrap();
+        image.get_pixel_mut(1, 0).0 = visible;
+        yuris_host::save_png(&path, &image).unwrap();
+
+        let rows = VERSIONS.map(|version| {
+            let mut bench = Bench::new(version);
+            bench.assets = Assets::new(&directory).unwrap();
+            bench
+                .cg(&[("ID", "a"), ("FILE", "sample.png")], &[])
+                .unwrap();
+            bench.row("a", 0)
+        });
+        std::fs::remove_file(path).unwrap();
+        std::fs::remove_dir(directory).unwrap();
+
+        for (version, row) in VERSIONS.into_iter().zip(rows) {
+            let first = if version == 247 {
+                transparent
+            } else {
+                [128, 128, 128, 0]
+            };
+            assert_eq!(row, [first, visible], "{version}");
+        }
+    }
+
+    #[test]
+    fn a_file_applies_mid_to_the_source_before_padding() {
+        let mut bench = Bench::new(481);
+        let mut source = yuris_host::surface(2, 1, [17, 29, 53, 111]).unwrap();
+        source.get_pixel_mut(1, 0).0 = [83, 143, 197, 113];
+        bench
+            .graphics
+            .cache
+            .insert(b"a.png".to_vec(), source.into());
+        let mut mask = yuris_host::surface(2, 1, [213, 179, 19, 97]).unwrap();
+        mask.get_pixel_mut(1, 0).0 = [71, 31, 203, 67];
+        bench.layer("mask").bitmap = Some(mask.into());
+        bench
+            .cg(
+                &[("ID", "a"), ("FILE", "a.png"), ("MID", "mask")],
+                &[("SX", 3), ("SY", 2)],
+            )
+            .unwrap();
+        let bitmap = bench.layer("a").bitmap.as_ref().unwrap();
+        assert_eq!(bitmap.size(), (3, 2));
+        assert_eq!(texel(bitmap, 0, 0), [17, 29, 53, 19]);
+        assert_eq!(texel(bitmap, 1, 0), [83, 143, 197, 203]);
+        assert_eq!(texel(bitmap, 2, 0), [0, 0, 0, 255]);
+        assert_eq!(texel(bitmap, 0, 1), [0, 0, 0, 255]);
+        assert!(bench.stubs().is_empty());
+    }
+
+    #[test]
+    fn cg_same_integer_x_keeps_its_fractional_position() {
+        let mut bench = Bench::new(555);
+        bench.put("a", 0, [9, 19, 29, 255]);
+        let id = [("ID", "a")];
+        bench.cg(&id, &[("X", 7)]).unwrap();
+        assert_eq!(bench.layer("a").transform.position.0, 700);
+        bench.cg(&id, &[("FX", 729)]).unwrap();
+        assert_eq!(bench.layer("a").position.0, 7);
+        bench.cg(&id, &[("X", 7)]).unwrap();
+        assert_eq!(bench.layer("a").transform.position.0, 729);
+        bench.cg(&id, &[("X", -3)]).unwrap();
+        assert_eq!(bench.layer("a").transform.position.0, -300);
+    }
+
+    #[test]
+    fn cg_stores_the_remalloc_switch_and_native_texture_fields() {
+        for (version, x_scale, y_scale) in [
+            (481, "FBX", "FBY"),
+            (500, "FSX", "FSY"),
+            (555, "FBX", "FBY"),
+        ] {
+            let mut bench = Bench::new(version);
+            bench.put("a", 0, [9, 19, 29, 255]);
+            let id = [("ID", "a")];
+            bench
+                .cg(
+                    &id,
+                    &[
+                        (x_scale, 13_007),
+                        (y_scale, -9_113),
+                        ("REMALLOC", 2),
+                        ("FSD", -8),
+                        ("FMD", 0x123_4567),
+                        ("FQU", 0x197),
+                    ],
+                )
+                .unwrap();
+            let layer = bench.layer("a");
+            assert_eq!(layer.transform.scale, (13_007, -9_113), "{version}");
+            assert!(layer.remalloc, "{version}");
+            assert_eq!(layer.texture_saturation, 0, "{version}");
+            assert_eq!(layer.texture_modulation, 0x100_0000, "{version}");
+            assert_eq!(layer.texture_quality, -105, "{version}");
+
+            bench
+                .cg(&id, &[("REMALLOC", -7), ("FSD", 384), ("FMD", -11)])
+                .unwrap();
+            let layer = bench.layer("a");
+            assert!(!layer.remalloc, "{version}");
+            assert_eq!(layer.texture_saturation, 256, "{version}");
+            assert_eq!(layer.texture_modulation, 0, "{version}");
+            assert_eq!(layer.texture_quality, -105, "{version}");
+            assert!(bench.stubs().is_empty());
+        }
+    }
+
+    #[test]
+    fn a_texture_upload_sets_the_pivot_from_odd_bitmap_dimensions() {
+        let mut bench = Bench::new(555);
+        bench.graphics.texture_backend = true;
+        let layer = bench.layer("a");
+        layer.bitmap = Some(Bitmap::solid(9, 5, [41, 79, 113, 255]).unwrap());
+        layer.transform.center = (473, -293);
+        bench.cg(&[("ID", "a")], &[("TEX", 1)]).unwrap();
+        let layer = bench.layer("a");
+        assert_eq!(layer.texture.as_ref().unwrap().bitmap().size(), (9, 5));
+        assert_eq!(layer.transform.center, (4, 2));
+    }
+
+    #[test]
+    fn cg_mode_keeps_the_low_byte() {
+        let mut bench = Bench::new(555);
+        bench.put("a", 0, [9, 19, 29, 255]);
+        let id = [("ID", "a")];
+        bench.cg(&id, &[("MODE", 257)]).unwrap();
+        assert_eq!(bench.layer("a").blend, Blend::Add);
+        assert!(bench.stubs().is_empty());
+    }
+
+    #[test]
+    fn texture_capture_needs_both_canvas_dimensions() {
+        let mut bench = Bench::new(555);
+        bench.graphics.texture_backend = true;
+        bench.put("source", 0, [41, 97, 211, 255]);
+        bench.cg(&[("ID", "source")], &[("TEX", 1)]).unwrap();
+        let old = [217, 93, 17, 255];
+        for size in [(64, 47), (63, 48)] {
+            bench.layer("capture").bitmap = Some(Bitmap::solid(size.0, size.1, old).unwrap());
+            bench
+                .cg(&[("ID", "capture")], &[("DXBUF", 1), ("E", 0)])
+                .unwrap();
+            bench.cg(&[("ID", "source")], &[("DXDRAW", 0)]).unwrap();
+            let capture = bench.layer("capture").bitmap.as_ref().unwrap();
+            assert_eq!(capture.size(), size);
+            assert_eq!(texel(capture, 0, 0), old);
+        }
+    }
+
+    #[test]
     fn size2_without_a_worker_keeps_the_named_destination_bytes() {
         for version in [247, 290, 481, 500, 555] {
             for mode in [0, -1, 2] {
