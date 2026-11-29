@@ -239,22 +239,23 @@ fn scripted_fades_match_numbered_rgba_frames() {
                 ),
             ],
         ),
+        // SOUNDINFO now preserves Drapri's 500 ms BGM wait before the title fade.
         (
             6,
             [
                 (
-                    61,
-                    15000,
+                    63,
+                    15500,
                     "214270a680b1895b94bf6e2daa629fea6766b05d5c0850440acc9046d6f42c80",
                 ),
                 (
-                    80,
-                    19750,
+                    82,
+                    20250,
                     "5c9498e3a261bc46e63c8fd18a2fbca71bf9270b7aa81f4d60614585dfebccca",
                 ),
                 (
-                    100,
-                    24750,
+                    102,
+                    25250,
                     "6501bff1cc45aaeee358eebea06a6b1c83fba93373c6d5b0679fdd508bdff02f",
                 ),
             ],
