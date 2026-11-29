@@ -287,6 +287,9 @@ PLAY started afterwards. PLAY does not clear the stored pause time, so a
 later resume moves the fade's start by the time since that pause. A resume
 whose buffer already exists fails: 555 ignores the failure after it has
 cleared the position (`0x41cb4d..0x41cbb9`), and the older workers report it.
+A resume clears the position and the decoded bytes that are left over before
+it loads the source (555 `0x41cb4d..0x41cba4`). A failure keeps this, and a
+buffer failure has set END to TOTALTIME as well.
 A failed resume ends the whole recursive visit (555 `0x41c8e8`), so the rest
 of a group stays paused.
 **Host policy.** The VM rebuilds that buffer in the older versions.

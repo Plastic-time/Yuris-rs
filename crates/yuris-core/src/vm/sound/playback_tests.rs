@@ -493,17 +493,19 @@ fn a_source_loaded_during_a_pause_blocks_the_resume_in_555() {
             Wait(100),
             Sound(b"v", &[(b"PAUSE", 1)]),
             File(b"v", b"tone44k"),
-            Sound(b"v", &[(b"PLAY", 1)]),
+            Sound(b"v", &[(b"END", 900), (b"RESTART", 30), (b"PLAY", 1)]),
             Wait(200),
             // The new buffer kept playing, uncounted, and keeps playing.
             Query(b"v", &[b"TIME"]),
             Sound(b"v", &[(b"PAUSE", 0)]),
             Query(b"v", &[b"PAUSE", b"PLAY", b"START", b"TIME"]),
+            // The source was read before the buffer failed.
+            Query(b"v", &[b"END", b"RESTART"]),
             Wait(20),
             Query(b"v", &[b"TIME"]),
         ],
         // The resume forgot the counted cursor, so it counts all of it.
-        &[0, 0, 1, 0, 0, 220],
+        &[0, 0, 1, 0, 0, 1000, 30, 220],
     );
 }
 
@@ -535,7 +537,9 @@ fn a_failed_resume_leaves_the_rest_of_the_group_paused_in_555() {
         fixture.query(b"g/x", b"TIME");
         fixture.query(b"g/y", b"PLAY");
         fixture.query(b"g/y", b"TIME");
+        fixture.query(b"g/h/z", b"TIME");
         assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
-        assert_eq!(host.lines, lines(&[140, 1, 100]), "{late}");
+        let z = if late { 0 } else { 40 };
+        assert_eq!(host.lines, lines(&[140, 1, 100, z]), "{late}");
     }
 }

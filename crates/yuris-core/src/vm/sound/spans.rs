@@ -24,9 +24,13 @@ pub(super) struct Window {
 
 impl Window {
     pub(super) fn clear(&mut self) {
+        self.forget_pending();
+        self.ring.clear();
+    }
+
+    pub(super) fn forget_pending(&mut self) {
         self.pending.clear();
         self.pending_bytes = 0;
-        self.ring.clear();
     }
 
     pub(super) fn pending_bytes(&self) -> i64 {

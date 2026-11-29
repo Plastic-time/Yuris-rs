@@ -840,13 +840,15 @@ impl Runtime {
                 }
             } else if enabled == 1 && !paused && node.pause_tick != 0 {
                 node.start = node.time() as i32;
+                node.position = 0;
+                node.counted_position = 0;
+                node.silence_bytes = 0;
+                node.refill_half = 1;
+                node.pcm.forget_pending();
                 if self.version == 555 && node.buffer {
                     // A source loaded during the pause occupies the buffer, so
-                    // the new one fails after these fields changed.
-                    node.position = 0;
-                    node.counted_position = 0;
-                    node.silence_bytes = 0;
-                    node.refill_half = 1;
+                    // the new one fails.
+                    node.end = node.file.total_ms as i32;
                     return Ok(());
                 }
                 if matches!(self.version, 290 | 500) {

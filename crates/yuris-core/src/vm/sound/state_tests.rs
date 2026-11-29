@@ -246,6 +246,27 @@ fn vorbis_seeks_by_floating_point_seconds() {
 }
 
 #[test]
+fn a_failed_resume_forgets_the_decoded_bytes_in_555() {
+    let mut runtime = Runtime::new(555, false).unwrap();
+    let mut node = wave(50000);
+    node.file.sample_rate = 10000;
+    node.file.total_ms = 5000;
+    node.end = 5000;
+    // The first half of 10000 bytes leaves 2288 of three reads.
+    start(&mut runtime, b"voice", node);
+    runtime.now = 1;
+    runtime.pause(b"voice", true, &mut Silent).unwrap();
+    let node = runtime.nodes.get_mut(b"voice".as_slice()).unwrap();
+    node.buffer = true;
+    assert_eq!(node.pcm.pending_bytes(), 2288);
+    runtime.pause(b"voice", false, &mut Silent).unwrap();
+    let node = runtime.nodes.get_mut(b"voice".as_slice()).unwrap();
+    assert_eq!(node.pcm.pending_bytes(), 0);
+    node.fill_half(555, 10000).unwrap();
+    assert_eq!(node.pcm.source_at(10000), Some(Some(12288)));
+}
+
+#[test]
 fn an_own_pause_stops_refills() {
     for version in [290, 481, 500, 555] {
         for paused in [false, true] {
