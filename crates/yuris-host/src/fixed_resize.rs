@@ -42,7 +42,9 @@ impl Bitmap {
         let (w, h) = self.size();
         let width = i64::from(x[2]);
         let height = i64::from(y[2]);
-        if x == [0, w as i32 - 1, w as i32] && y == [0, h as i32 - 1, h as i32] {
+        let alpha = self.has_alpha();
+        let opaque_dib = version == 247 && !alpha;
+        if !opaque_dib && x == [0, w as i32 - 1, w as i32] && y == [0, h as i32 - 1, h as i32] {
             return Ok(self.clone());
         }
         let blank = if version == 247 {
@@ -63,13 +65,16 @@ impl Bitmap {
         };
         for &(dy, sy) in &rows {
             for &(dx, sx) in &columns {
-                let color = self.pixel((sx.into(), sy.into())).unwrap_or(blank);
+                let mut color = self.pixel((sx.into(), sy.into())).unwrap_or(blank);
+                if opaque_dib {
+                    color[3] = 255;
+                }
                 output.put_pixel(dx, dy, Pixel(color));
             }
         }
         Ok(Self::Image {
             pixels: Arc::new(output),
-            alpha: Some(self.has_alpha()),
+            alpha: Some(alpha),
         })
     }
 
@@ -331,6 +336,24 @@ mod tests {
         // The raw coordinates are -65535, 0 and -1. The last negative
         // sample advances the clipping start beyond the pixel at index 0.
         assert!(nearest_samples([-65_535, -65_539, 3], 3).is_empty());
+    }
+
+    #[test]
+    fn four_leaf_size_produces_opaque_pixels_without_an_alpha_plane() {
+        let source = Bitmap::with_native_alpha(surface(1, 1, [182, 217, 49, 1]).unwrap(), false);
+        for width in [100, 200] {
+            let result = source
+                .resized_nearest(
+                    ResizeAxes {
+                        x: [0, 0, width],
+                        y: [0, 0, 100],
+                    },
+                    247,
+                )
+                .unwrap();
+            assert_eq!(result.pixel((0, 0)), Some([182, 217, 49, 255]));
+            assert!(!result.has_alpha());
+        }
     }
 
     #[test]
