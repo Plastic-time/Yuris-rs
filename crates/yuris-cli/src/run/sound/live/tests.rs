@@ -165,7 +165,7 @@ fn fixture() -> Scratch {
     scratch
 }
 fn advance(engine: &mut Engine<Fake>, time: i64, window: &WindowState) {
-    engine.advance(time, window).unwrap();
+    engine.advance_until(time, window, || false).unwrap();
 }
 
 #[test]
@@ -458,6 +458,37 @@ fn a_long_catch_up_can_stop_between_bounded_mix_chunks() {
         })
         .unwrap();
     assert_eq!(engine.now, 60);
+}
+
+#[test]
+fn a_night_asleep_costs_one_second_of_mixing_and_sounds_resume() {
+    let scratch = fixture();
+    let mut engine = Engine::new(481, Some(&config(481)), &scratch.0, fake()).unwrap();
+    let window = window();
+    engine.tick(0, &window, || false).unwrap();
+    engine
+        .request(set(
+            b"voice",
+            Some(b"tone.wav"),
+            &[(b"PLAY", 1), (b"LOOP", 0)],
+        ))
+        .unwrap();
+    engine.tick(400, &window, || false).unwrap();
+    engine.tick(1400, &window, || false).unwrap();
+    assert_eq!((engine.now, engine.skipped), (1400, 0));
+    engine.tick(1400 + 1001, &window, || false).unwrap();
+    assert_eq!((engine.now, engine.skipped), (2400, 1));
+    let night = 8 * 3600 * 1000;
+    engine.tick(night, &window, || false).unwrap();
+    assert_eq!(engine.now, 3400);
+    assert_eq!(query(&mut engine, b"voice", b"TIME"), 1400);
+    engine.tick(night + 20, &window, || false).unwrap();
+    assert_eq!(engine.now, 3420);
+    // A catch-up that was cut short goes on later instead of being skipped.
+    engine.tick(night + 520, &window, || true).unwrap();
+    assert_eq!(engine.now, 3420);
+    engine.tick(night + 540, &window, || false).unwrap();
+    assert_eq!(engine.now, 3940);
 }
 
 #[test]
@@ -908,7 +939,7 @@ fn live_mixing_benchmark() {
             )
             .unwrap();
             let window = window();
-            engine.advance(0, &window).unwrap();
+            engine.advance_until(0, &window, || false).unwrap();
             let begin = Instant::now();
             for i in 0..voices {
                 engine
@@ -929,7 +960,7 @@ fn live_mixing_benchmark() {
             for time in (5..=62000).step_by(5) {
                 clock.store(time as u64, Ordering::Relaxed);
                 let begin = Instant::now();
-                engine.advance(time, &window).unwrap();
+                engine.advance_until(time, &window, || false).unwrap();
                 if time > 2000 {
                     steps.push(begin.elapsed().as_secs_f64());
                 }

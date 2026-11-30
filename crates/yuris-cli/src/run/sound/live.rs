@@ -79,7 +79,13 @@ struct Engine<D: AudioDevice> {
     output: AudioOutput<D>,
     requested: bool,
     now: i64,
+    /// System time that did not count, see `tick`.
+    skipped: i64,
 }
+
+/// A worker that is later than this did not run: the machine slept or the
+/// process was suspended. Sounds go on from where they were.
+const MAX_LAG_MS: i64 = 1000;
 
 impl<D: AudioDevice> Engine<D> {
     fn new(version: u32, config: Option<&[u8]>, game: &Path, device: D) -> Result<Self, Fault> {
@@ -103,11 +109,23 @@ impl<D: AudioDevice> Engine<D> {
             output,
             requested,
             now: 0,
+            skipped: 0,
         })
     }
 
-    fn advance(&mut self, now: i64, window: &WindowState) -> Result<(), Fault> {
-        self.advance_until(now, window, || false)
+    /// Follows the system clock. Mixing every hour of a night asleep would
+    /// hold the window's next command for as long as that takes.
+    fn tick(
+        &mut self,
+        elapsed: i64,
+        window: &WindowState,
+        stopped: impl FnMut() -> bool,
+    ) -> Result<(), Fault> {
+        let late = elapsed
+            .saturating_sub(self.skipped)
+            .saturating_sub(self.now);
+        self.skipped += (late - MAX_LAG_MS).max(0);
+        self.advance_until(elapsed - self.skipped, window, stopped)
     }
 
     fn advance_until(
@@ -198,7 +216,7 @@ impl LiveSound {
                 let (enabled, fault, stopped) = state;
                 let result = (|| -> Result<(), Fault> {
                     let mut engine = Engine::new(version, config.as_deref(), &game, factory())?;
-                    engine.advance(0, &window)?;
+                    engine.tick(0, &window, || false)?;
                     enabled.store(engine.output.enabled(), Ordering::Relaxed);
                     if ready.send(()).is_err() {
                         return Ok(());
@@ -207,7 +225,7 @@ impl LiveSound {
                     loop {
                         let message = requests.recv_timeout(Duration::from_millis(5));
                         let now = origin.elapsed().as_millis().min(i64::MAX as u128) as i64;
-                        engine.advance_until(now, &window, || stopped.load(Ordering::Relaxed))?;
+                        engine.tick(now, &window, || stopped.load(Ordering::Relaxed))?;
                         if stopped.load(Ordering::Relaxed) {
                             break;
                         }
