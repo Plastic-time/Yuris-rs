@@ -155,6 +155,12 @@ mod tests {
         for pair in gain[1100..].windows(2) {
             assert!((0.0..1e-4).contains(&(pair[1] - pair[0])), "{pair:?}");
         }
+        // The last bit up to unity is not a step either.
+        assert!(
+            gain[25000..]
+                .windows(2)
+                .all(|pair| pair[1] - pair[0] < 8e-6)
+        );
         assert_eq!(gain[79000], 1.0);
     }
 
