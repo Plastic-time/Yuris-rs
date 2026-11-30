@@ -567,7 +567,6 @@ impl Runtime {
 
     /// Consume the queue at the current time, with every cursor up to date.
     fn consume(&mut self, host: &mut impl Host) -> Result<(), Fault> {
-        self.output_attach(host)?;
         self.output_tick(host)?;
         for id in &self.active {
             if let Some(node) = self.nodes.get_mut(id) {
@@ -700,7 +699,6 @@ impl Runtime {
         if now < self.now {
             return Err(Fault::Invalid("sound clock moved backwards"));
         }
-        self.output_attach(host)?;
         // The clock saturates, so the last iteration can repeat its time.
         while self.next_worker <= now
             && (!self.queue.is_empty() || !self.active.is_empty())
@@ -846,7 +844,7 @@ impl Runtime {
                         if node.source_failed {
                             return Ok(());
                         }
-                        let create = node.state == 0 || !node.buffer;
+                        let create = !node.buffer;
                         if node.state == 0 {
                             node.buffer_pitch = 256;
                             node.start = 0;
@@ -1042,7 +1040,6 @@ impl Runtime {
         input: &Decoded<'_>,
         host: &mut impl Host,
     ) -> Result<(), Fault> {
-        self.output_attach(host)?;
         self.output_tick(host)?;
         let group = names::is_group(id);
         if self.version == 247 && group {

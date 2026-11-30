@@ -382,8 +382,159 @@ fn disabled_output_keeps_the_virtual_clock_and_emits_nothing() {
     command(&mut runtime, &mut trace, b"voice", true, &[(b"PLAY", 1)]);
     runtime.advance(20, &mut trace).unwrap();
     assert_eq!(runtime.query(b"voice", b"TIME", &mut trace).unwrap(), 20);
+    command(&mut runtime, &mut trace, b"voice", false, &[(b"PAUSE", 1)]);
+    command(&mut runtime, &mut trace, b"voice", false, &[(b"PAUSE", 0)]);
+    runtime.advance(60, &mut trace).unwrap();
+    runtime.remove(b"voice", &mut trace).unwrap();
     assert!(trace.calls.is_empty());
     assert!(trace.ticks.is_empty());
+    assert!(trace.reads.is_empty());
+    assert!(trace.disposed.is_empty());
+    assert!(trace.cursor_queries.is_empty());
+}
+
+fn volumes(trace: &Trace, id: &[u8]) -> Vec<Call> {
+    let mut calls = trace.calls(id);
+    calls.retain(|call| matches!(call, Call::Volume(_)));
+    calls
+}
+
+#[test]
+fn the_first_command_attaches_the_private_root() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut trace = Trace::default();
+        let mut runtime = Runtime::new(version, true).unwrap();
+        // The command names no object and the worker has not run.
+        request(&mut runtime, &mut trace, b"voice", false, &[]).unwrap();
+        assert!(matches!(trace.calls[0].1, Call::Create(_, true)));
+        assert_eq!(trace.ticks, [0], "{version}");
+        // So does SOUNDEND, which ends the root here.
+        let mut trace = Trace::default();
+        let mut runtime = Runtime::new(version, true).unwrap();
+        let root = trace_root(version);
+        runtime.remove(root, &mut trace).unwrap();
+        assert!(matches!(trace.calls[0].1, Call::Create(_, true)));
+        assert!(trace.calls(root).ends_with(&[Call::Stop, Call::Release]));
+        assert_eq!(trace.disposed, [root]);
+    }
+}
+
+fn trace_root(version: u32) -> &'static [u8] {
+    if version == 247 {
+        b"YU-RIS_SYSTEM_MUTE_999999999"
+    } else {
+        b"ROOT"
+    }
+}
+
+#[test]
+fn a_fade_before_its_start_emits_the_value_two() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut runtime = Runtime::new(version, false).unwrap();
+        let mut trace = Trace::default();
+        command(
+            &mut runtime,
+            &mut trace,
+            b"voice",
+            true,
+            &[(b"PLAY", 1), (b"FADE", 1000)],
+        );
+        runtime.advance(20, &mut trace).unwrap();
+        trace.calls.clear();
+        let node = runtime.nodes.get_mut(b"voice".as_slice()).unwrap();
+        let before = node.volume;
+        node.fade_start = 1000;
+        runtime.advance(40, &mut trace).unwrap();
+        assert_eq!(volumes(&trace, b"voice"), [Call::Volume(-8428)]);
+        assert_eq!(runtime.nodes[b"voice".as_slice()].volume, before);
+    }
+}
+
+#[test]
+fn a_refill_that_cannot_be_decoded_fails_only_the_older_versions() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut runtime = Runtime::new(version, false).unwrap();
+        let mut trace = Trace::default();
+        command(&mut runtime, &mut trace, b"voice", true, &[(b"PLAY", 1)]);
+        runtime.advance(20, &mut trace).unwrap();
+        let half = runtime.nodes[b"voice".as_slice()].ring_bytes(version) as u64 / 2;
+        trace.cursors.insert(
+            b"voice".to_vec(),
+            SoundCursor {
+                bytes: half + 4,
+                fraction: 0,
+            },
+        );
+        trace.fail_read = Some(trace.reads.len() + 1);
+        let result = runtime.advance(40, &mut trace);
+        if version == 555 {
+            result.unwrap();
+        } else {
+            assert!(matches!(
+                result,
+                Err(crate::vm::Fault::Invalid("sound decoding"))
+            ));
+        }
+    }
+}
+
+#[test]
+fn a_resume_replaces_the_buffer_of_a_source_loaded_during_the_pause() {
+    for version in [290, 481, 500] {
+        let mut runtime = Runtime::new(version, false).unwrap();
+        let mut trace = Trace::default();
+        command(&mut runtime, &mut trace, b"voice", true, &[(b"PLAY", 1)]);
+        runtime.advance(20, &mut trace).unwrap();
+        command(&mut runtime, &mut trace, b"voice", false, &[(b"PAUSE", 1)]);
+        runtime.advance(40, &mut trace).unwrap();
+        command(&mut runtime, &mut trace, b"voice", true, &[(b"PLAY", 1)]);
+        runtime.advance(60, &mut trace).unwrap();
+        trace.calls.clear();
+        command(&mut runtime, &mut trace, b"voice", false, &[(b"PAUSE", 0)]);
+        runtime.advance(80, &mut trace).unwrap();
+        let calls = trace.calls(b"voice");
+        let create = calls
+            .iter()
+            .position(|call| matches!(call, Call::Create(..)))
+            .unwrap();
+        assert_eq!(
+            calls[create - 2..create],
+            [Call::Stop, Call::Release],
+            "{version}"
+        );
+        assert!(calls[create..].contains(&Call::Play(0, 0, 1)));
+    }
+}
+
+#[test]
+fn a_long_wait_with_output_runs_every_update() {
+    use crate::vm::sound::regression::Fixture;
+    for version in [247, 290, 481, 500, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.wait(12_000);
+        fixture.query(
+            if version == 247 {
+                b":YU-RIS_SYSTEM_MUTE_999999999"
+            } else {
+                b":ROOT"
+            },
+            b"VOLUME",
+        );
+        let mut trace = Trace::default();
+        fixture.run(&mut trace).unwrap();
+        let ticks: Vec<_> = (1..=600).map(|tick| tick * 20).collect();
+        let mut seen = trace.ticks.clone();
+        seen.dedup();
+        assert_eq!(
+            seen.iter()
+                .filter(|&&t| t != 0)
+                .copied()
+                .collect::<Vec<_>>(),
+            ticks
+        );
+        // The wait is one interval on both clocks.
+        assert_eq!(trace.intervals, [(0, 0), (12_000, 12_000)], "{version}");
+    }
 }
 
 #[test]
@@ -398,6 +549,7 @@ fn decibel_and_frequency_endpoints_keep_native_truncation_and_fallbacks() {
         (173, -680),
         (256, 0),
         (257, 0),
+        (i32::MAX, 0),
     ] {
         assert_eq!(volume_db(volume), db, "{volume}");
     }
@@ -406,7 +558,9 @@ fn decibel_and_frequency_endpoints_keep_native_truncation_and_fallbacks() {
         (0, -10000),
         (1, -9632),
         (128, -1204),
+        (255, -6),
         (256, 0),
+        (257, 6),
         (384, 1204),
         (511, 9632),
         (512, 10000),

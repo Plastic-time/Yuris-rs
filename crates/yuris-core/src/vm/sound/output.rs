@@ -123,9 +123,6 @@ impl Node {
         version: u32,
         host: &mut impl Host,
     ) -> Result<(), Fault> {
-        if !host.sound_output_enabled() {
-            return Ok(());
-        }
         buffer(
             host,
             id,
@@ -194,9 +191,6 @@ impl Node {
     }
 
     pub(super) fn output_pan(&self, id: &[u8], host: &mut impl Host) -> Result<(), Fault> {
-        if !host.sound_output_enabled() {
-            return Ok(());
-        }
         if self.buffer {
             buffer(host, id, SoundBuffer::Pan(pan_db(self.pan)))?;
         }
@@ -204,9 +198,6 @@ impl Node {
     }
 
     pub(super) fn output_frequency(&self, id: &[u8], host: &mut impl Host) -> Result<(), Fault> {
-        if !host.sound_output_enabled() {
-            return Ok(());
-        }
         // A missing native buffer can be dereferenced here. The host retains
         // its safe no-buffer policy instead of reproducing that fault.
         if self.buffer {
@@ -220,9 +211,6 @@ impl Node {
     }
 
     pub(super) fn output_play(&self, id: &[u8], host: &mut impl Host) -> Result<(), Fault> {
-        if !host.sound_output_enabled() {
-            return Ok(());
-        }
         if self.buffer {
             buffer(
                 host,
@@ -368,11 +356,12 @@ impl Runtime {
         Ok(result)
     }
 
-    pub(super) fn output_tick(&self, host: &mut impl Host) -> Result<(), Fault> {
+    pub(super) fn output_tick(&mut self, host: &mut impl Host) -> Result<(), Fault> {
+        self.output_attach(host)?;
         emit(host, SoundOutput::Advance { audio_ms: self.now })
     }
 
-    pub(super) fn output_attach(&mut self, host: &mut impl Host) -> Result<(), Fault> {
+    fn output_attach(&mut self, host: &mut impl Host) -> Result<(), Fault> {
         if !host.sound_output_enabled() || self.output_attached {
             return Ok(());
         }

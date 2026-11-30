@@ -512,7 +512,9 @@ marks, and synthesizes the adjacent blocks. WAV supports whole-frame reads from 
 frame or millisecond positions. Vorbis millisecond seeks use seconds as f64,
 as the native seek does. Valid streams match whole-file decoding sample for
 sample. Later CRC, sequence and audio errors surface when a read or seek
-reaches them; damaged-stream duration metadata is advisory. CLI DATA caches
+reaches them; damaged-stream duration metadata is advisory. Loading checks
+only the headers, as the native open does. Without `--sound`, nothing reads the
+later packets except DATA, so their damage goes unreported. CLI DATA caches
 four such sources under a 128 MiB resident-byte budget, retaining one oversized
 source when necessary. A sampled frame is shared between channel queries.
 

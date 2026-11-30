@@ -2,7 +2,7 @@ use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::num::NonZeroUsize;
 
-use super::{SoundAsset, SoundFile, SoundPosition, SoundSamplePosition};
+use super::{SoundAsset, SoundFile, SoundOutput, SoundPosition, SoundSamplePosition};
 use crate::vm::{Bytes, Effect, Fault, Host, Limits, Operands, Program, Site, State, Stop, Value};
 use crate::ybn::{
     Command, CommandArgument, Commands, Label, Labels, Script, Variable, VariableInitial,
@@ -2716,6 +2716,41 @@ fn a_busy_wait_reaches_the_end_of_a_long_sound() {
         );
         assert_eq!(host.lines, lines(&[0]), "{version}");
     }
+}
+
+#[test]
+fn a_busy_wait_moves_only_the_audio_clock_of_an_interval() {
+    #[derive(Default)]
+    struct Intervals(Vec<(i64, i64)>);
+    impl Host for Intervals {
+        fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+        fn effect(&mut self, _: &Command<'_>, _: &Script, _: &[crate::ybn::Argument]) -> Effect {
+            Effect::Ignore
+        }
+        fn sound_output_enabled(&self) -> bool {
+            true
+        }
+        fn sound_output(&mut self, event: SoundOutput<'_>) -> io::Result<()> {
+            if let SoundOutput::Interval { audio_ms, game_ms } = event {
+                self.0.push((audio_ms, game_ms));
+            }
+            Ok(())
+        }
+    }
+    Fixture::new(555).with_program(|program| {
+        let mut state = state_for_sound(program, 555);
+        let mut host = Intervals::default();
+        super::advance(&mut state, &mut host).unwrap();
+        super::work(&mut state);
+        super::work(&mut state);
+        super::advance(&mut state, &mut host).unwrap();
+        super::advance(&mut state, &mut host).unwrap();
+        state.clock_ms += 30;
+        super::advance(&mut state, &mut host).unwrap();
+        assert_eq!(host.0, [(0, 0), (2, 0), (32, 30)]);
+    });
 }
 
 #[test]
