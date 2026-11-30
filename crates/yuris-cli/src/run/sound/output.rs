@@ -49,6 +49,10 @@ struct Prepared {
     bytes: Vec<u8>,
 }
 
+/// Sixteen large sources at once, and no more than an ordinary machine has.
+#[cfg(any(windows, test))]
+const LIVE_DECODER_BUDGET: usize = 512 * 1024 * 1024;
+
 #[cfg(test)]
 impl Output {
     pub(in crate::run::sound) fn live_decoder_count(&self) -> usize {
@@ -143,7 +147,7 @@ impl SoundHost {
         source: u64,
         bytes: u64,
     ) -> io::Result<bool> {
-        self.output_read_buffer_with_budget(assets, id, name, source, bytes, 512 * 1024 * 1024)
+        self.output_read_buffer_with_budget(assets, id, name, source, bytes, LIVE_DECODER_BUDGET)
     }
 
     #[cfg(any(windows, test))]
@@ -163,9 +167,10 @@ impl SoundHost {
         {
             return self.output_read(assets, name, source, bytes);
         }
-        if !self.output.as_ref().unwrap().decoders.contains_key(id) {
-            let decoded =
-                self.read_decoder(assets, super::canonical_name(name)?, decoder_budget)?;
+        let file = super::canonical_name(name)?;
+        let decoders = &self.output.as_ref().unwrap().decoders;
+        if decoders.get(id).is_none_or(|old| old.name != file) {
+            let decoded = self.read_decoder(assets, file, decoder_budget)?;
             let output = self.output.as_mut().unwrap();
             output.decoders.insert(id.to_vec(), decoded);
             output.trim_live_decoders(id, decoder_budget)?;
@@ -750,6 +755,63 @@ mod tests {
         .unwrap();
         assert_eq!(host.cursor(b"b"), None);
         assert!(host.output.as_ref().unwrap().sources.is_empty());
+    }
+
+    #[test]
+    fn a_live_buffer_gives_its_decoder_back_and_follows_its_file() {
+        let (dir, mut host, mut assets, file) = fixture();
+        host.live_output().unwrap();
+        dir.loose("other.wav", &wave(1, 16, 1000, &[9, 8, 7, 6]));
+        let other = loaded(host.asset(&mut assets, b"other.wav").unwrap());
+        let prepared = |host: &mut SoundHost, assets: &mut Assets, file: &SoundFile| {
+            assert!(
+                host.output_read_buffer(assets, b"a", &file.name, 0, 2)
+                    .unwrap()
+            );
+            let output = host.output.as_mut().unwrap();
+            output.prepared_bytes = 0;
+            output.prepared.pop_front().unwrap().bytes
+        };
+        let buffer = |host: &mut SoundHost, operation| {
+            host.output(SoundOutput::Buffer {
+                id: b"a",
+                operation,
+            })
+            .unwrap();
+            host.output.as_ref().unwrap().live_decoder_count()
+        };
+        let first = prepared(&mut host, &mut assets, &file);
+        // Even a read that comes before the buffer is replaced.
+        assert_eq!(prepared(&mut host, &mut assets, &other), [9, 8]);
+        assert_eq!(prepared(&mut host, &mut assets, &file), first);
+        let create = SoundBuffer::Create {
+            file: &other,
+            bytes: 4,
+            private_wave: false,
+        };
+        assert_eq!(buffer(&mut host, create), 0);
+        prepared(&mut host, &mut assets, &other);
+        assert_eq!(buffer(&mut host, SoundBuffer::Release), 0);
+        prepared(&mut host, &mut assets, &other);
+        host.dispose_output(b"a");
+        assert_eq!(host.output.as_ref().unwrap().live_decoder_count(), 0);
+        assert_eq!(LIVE_DECODER_BUDGET, 0x2000_0000);
+    }
+
+    #[test]
+    fn a_window_may_play_longer_than_a_wave_file_can_be() {
+        let (_dir, mut host, _assets, _file) = fixture();
+        let late = SoundOutput::Interval {
+            audio_ms: 0,
+            game_ms: 40_000_000,
+        };
+        assert!(host.output(late).is_err());
+        host.live_output().unwrap();
+        let late = SoundOutput::Interval {
+            audio_ms: 0,
+            game_ms: 40_000_000,
+        };
+        host.output(late).unwrap();
     }
 
     #[test]

@@ -531,6 +531,80 @@ fn a_night_asleep_costs_one_second_of_mixing_and_sounds_resume() {
     assert_eq!(engine.now, 3940);
 }
 
+#[derive(Default)]
+struct Recorder {
+    pushed: Vec<usize>,
+    polls: Vec<i64>,
+    enabled: bool,
+}
+impl Sink for Recorder {
+    fn push(&mut self, pcm: &[u8]) -> io::Result<()> {
+        self.pushed.push(pcm.len() / 4);
+        Ok(())
+    }
+    fn poll(&mut self, now: i64) -> io::Result<()> {
+        self.polls.push(now);
+        Ok(())
+    }
+    fn enabled(&self) -> bool {
+        self.enabled
+    }
+}
+
+#[test]
+fn a_late_worker_hands_over_only_what_is_still_worth_playing() {
+    let scratch = fixture();
+    let window = window();
+    assert!(window.background.load(Ordering::Relaxed));
+    let sink = Recorder {
+        enabled: true,
+        ..Recorder::default()
+    };
+    let mut engine = Engine::new(481, Some(&config(481)), &scratch.0, sink).unwrap();
+    assert_eq!(engine.output.polls, [0], "@4 needs the first answer");
+    assert!(engine.initialized);
+    engine.tick(0, &window, || false).unwrap();
+    engine.output.pushed.clear();
+    engine.tick(1000, &window, || false).unwrap();
+    // 760, 780, ... 1000: the oldest is 240 ms old when it arrives.
+    assert_eq!(engine.output.pushed, [882; 13]);
+    assert_eq!(engine.output.polls, [0, 0, 1000]);
+    engine.tick(1007, &window, || false).unwrap();
+    assert_eq!(engine.output.pushed[13..], [309]);
+
+    let mut engine = Engine::new(481, Some(&[0; 0x50]), &scratch.0, Recorder::default()).unwrap();
+    engine.tick(1000, &window, || false).unwrap();
+    assert!(engine.output.polls.is_empty() && engine.output.pushed.is_empty());
+}
+
+#[test]
+fn a_stopped_thread_is_disabled_and_its_fault_is_not_lost() {
+    let live = start(|| ()).unwrap();
+    let enabled = live.enabled.clone();
+    assert!(enabled.load(Ordering::Relaxed));
+    drop(live);
+    assert!(!enabled.load(Ordering::Relaxed));
+
+    let mut sound = SoundHost::new(Some(&config(481)));
+    sound.live = Some(start(|| ()).unwrap());
+    sound.check_live().unwrap();
+    let live = sound.live.as_ref().unwrap();
+    live.tx.send(Message::Stop).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    while live.check().is_ok() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(1));
+    }
+    let error = sound.check_live().unwrap_err().to_string();
+    assert_eq!(error, "sound thread stopped");
+    let live = sound.live.as_mut().unwrap();
+    let error = live.request(SoundRequest::Remove(vec![])).unwrap_err();
+    assert!(format!("{error:?}").contains("sound thread stopped"));
+    *live.fault.lock().unwrap() = Some(Fault::Invalid("the reason"));
+    let error = sound.stop_live().unwrap_err().to_string();
+    assert!(error.contains("the reason"), "{error}");
+    assert!(sound.live.is_none());
+}
+
 #[test]
 fn disabled_configuration_never_opens_the_device_or_creates_private_sound() {
     let scratch = fixture();
