@@ -368,3 +368,100 @@ fn formats_extents_clocks_and_riff_bounds_are_checked_before_mutation() {
     assert!(PcmWaveWriter::new(Cursor::new(Vec::new()), 0).is_err());
     assert!(PcmWaveWriter::new(Cursor::new(Vec::new()), u32::MAX).is_err());
 }
+
+#[test]
+fn a_fresh_mixer_is_at_time_zero_and_a_buffer_at_full_volume() {
+    let mut mixer = AudioMixer::new(1000).unwrap();
+    let mut output = Vec::new();
+    mixer.advance(0, &mut output).unwrap();
+    assert!(mixer.advance(1, &mut output).is_err());
+    assert!(output.is_empty());
+    for (pan, expected) in [(-600, [10000, 5011]), (600, [5011, 10000])] {
+        let mut mixer = AudioMixer::new(1000).unwrap();
+        buffer(&mut mixer, b"pan", 1, &[10000]);
+        assert!(mixer.pan(b"pan", pan));
+        let mut output = Vec::new();
+        mixer.interval(1, 1).unwrap();
+        mixer.advance(1, &mut output).unwrap();
+        assert_eq!(samples(&output), expected);
+        let mut mixer = AudioMixer::new(1000).unwrap();
+        buffer(&mut mixer, b"volume", 1, &[10000]);
+        assert!(mixer.volume(b"volume", -600));
+        let mut output = Vec::new();
+        mixer.interval(1, 1).unwrap();
+        mixer.advance(1, &mut output).unwrap();
+        assert_eq!(samples(&output), [5011, 5011]);
+    }
+}
+
+#[test]
+fn game_time_without_audio_time_repeats_the_current_frame() {
+    let mut mixer = AudioMixer::new(44100).unwrap();
+    buffer(&mut mixer, b"x", 1, &[100, 200, 300, 400]);
+    let mut output = Vec::new();
+    mixer.interval(2, 2).unwrap();
+    mixer.advance(2, &mut output).unwrap();
+    assert_eq!(output.len(), 88 * 4);
+    output.clear();
+    mixer.interval(2, 9).unwrap();
+    mixer.advance(2, &mut output).unwrap();
+    assert_eq!(output.len(), (396 - 88) * 4);
+    assert!(samples(&output).iter().all(|&sample| sample == 300));
+    assert_eq!(mixer.cursor(b"x"), Some((4, 0)));
+}
+
+#[test]
+fn controls_refuse_missing_buffers_and_values_out_of_range() {
+    let mut mixer = AudioMixer::new(1000).unwrap();
+    assert!(!mixer.volume(b"x", 0) && !mixer.pan(b"x", 0) && !mixer.frequency(b"x", 1000));
+    buffer(&mut mixer, b"x", 1, &[1]);
+    for (volume, accepted) in [(-10_001, false), (-10_000, true), (0, true), (1, false)] {
+        assert_eq!(mixer.volume(b"x", volume), accepted, "{volume}");
+    }
+    for (pan, accepted) in [
+        (-10_001, false),
+        (-10_000, true),
+        (10_000, true),
+        (10_001, false),
+    ] {
+        assert_eq!(mixer.pan(b"x", pan), accepted, "{pan}");
+    }
+}
+
+#[test]
+fn replacing_a_buffer_returns_its_bytes_to_the_budget() {
+    let mut mixer = AudioMixer::new(1000).unwrap();
+    for _ in 0..3 {
+        mixer.create(b"x", 1000, 1, 8, MAX_BUFFER_BYTES).unwrap();
+    }
+    assert!(mixer.create(b"y", 1000, 1, 8, 1).is_err());
+    mixer.create(b"x", 1000, 1, 8, 1).unwrap();
+    let rest = MAX_BUFFER_BYTES - 1;
+    assert!(mixer.create(b"y", 1000, 1, 8, rest + 1).is_err());
+    mixer.create(b"y", 1000, 1, 8, rest).unwrap();
+    mixer.release(b"y");
+    mixer.create(b"y", 1000, 1, 8, rest).unwrap();
+}
+
+#[test]
+fn a_finished_wave_is_flushed_and_positioned_at_its_end() {
+    struct Failing;
+    impl Write for Failing {
+        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+            Ok(bytes.len())
+        }
+        fn flush(&mut self) -> io::Result<()> {
+            Err(io::Error::other("disk full"))
+        }
+    }
+    impl Seek for Failing {
+        fn seek(&mut self, _: SeekFrom) -> io::Result<u64> {
+            Ok(0)
+        }
+    }
+    assert!(PcmWaveWriter::new(Failing, 1).unwrap().finish().is_err());
+    assert!(PcmWaveWriter::new(Failing, 0).is_err());
+    let mut wave = PcmWaveWriter::new(Cursor::new(Vec::new()), 44100).unwrap();
+    wave.write_all(&[1; 8]).unwrap();
+    assert_eq!(wave.finish().unwrap().position(), 52);
+}

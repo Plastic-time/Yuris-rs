@@ -50,9 +50,8 @@ impl AudioDecoder {
         let info = self.info();
         let frame = match &self.decoder {
             Decoder::Wave(_) => {
-                let block = u128::from(info.channels) * u128::from(info.bits_per_sample / 8);
-                let bytes = u128::from(milliseconds) * u128::from(info.sample_rate) * block / 1000;
-                (bytes / block).min(u128::from(info.frames)) as u64
+                let frame = u128::from(milliseconds) * u128::from(info.sample_rate) / 1000;
+                frame.min(u128::from(info.frames)) as u64
             }
             Decoder::Vorbis(_) => {
                 ((milliseconds as f64 / 1000.0) * f64::from(info.sample_rate)).trunc() as u64
