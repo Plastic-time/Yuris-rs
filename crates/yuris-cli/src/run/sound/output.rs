@@ -1,9 +1,9 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
-use std::io::{self, BufWriter, Write};
+use std::io::{self, BufWriter};
 
 use yuris_core::vm::{SoundBuffer, SoundCursor, SoundFile, SoundOutput};
-use yuris_host::{AudioMixer, PcmWaveWriter};
+use yuris_host::{AudioMixer, AudioSink, PcmWaveWriter};
 
 use super::{Assets, Decoded, SoundHost};
 use crate::run::render::partial::Partial;
@@ -23,22 +23,15 @@ pub(super) struct Output {
 enum Sink {
     Wave(PcmWaveWriter<BufWriter<File>>),
     #[cfg(any(windows, test))]
-    Live(Vec<u8>),
+    Live(Vec<[f32; 2]>),
 }
 
-impl Write for Sink {
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+impl AudioSink for Sink {
+    fn frames(&mut self, frames: &[[f32; 2]]) -> io::Result<()> {
         match self {
-            Self::Wave(wave) => wave.write(bytes),
+            Self::Wave(wave) => wave.frames(frames),
             #[cfg(any(windows, test))]
-            Self::Live(pcm) => pcm.write(bytes),
-        }
-    }
-    fn flush(&mut self) -> io::Result<()> {
-        match self {
-            Self::Wave(wave) => wave.flush(),
-            #[cfg(any(windows, test))]
-            Self::Live(_) => Ok(()),
+            Self::Live(pcm) => pcm.frames(frames),
         }
     }
 }
@@ -131,7 +124,7 @@ impl SoundHost {
     }
 
     #[cfg(any(windows, test))]
-    pub(in crate::run) fn take_live_pcm(&mut self) -> Vec<u8> {
+    pub(in crate::run) fn take_live_pcm(&mut self) -> Vec<[f32; 2]> {
         match self.output.as_mut().map(|output| &mut output.wave) {
             Some(Sink::Live(pcm)) => std::mem::take(pcm),
             _ => Vec::new(),
@@ -646,7 +639,7 @@ mod tests {
         );
         played(&mut host, b"x", 1);
         let pcm = host.take_live_pcm();
-        assert_eq!(i16::from_le_bytes([pcm[0], pcm[1]]), 0x1235);
+        assert_eq!(pcm[0][0], 0x1235 as f32 / 32768.0);
         assert_eq!(
             host.output_read_buffer(&mut assets, b"missing", b"missing.wav", 0, 2)
                 .unwrap_err()

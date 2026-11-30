@@ -1,11 +1,92 @@
 //! Deterministic software buffers. No audio device is opened.
+//!
+//! Gains, their ramps and the resampling follow measurements of the system's
+//! DirectSound mixer, see docs/formats/sound.md.
 
 use std::collections::BTreeMap;
 use std::io::{self, Seek, SeekFrom, Write};
+use std::sync::Arc;
+
+mod kernel;
+use kernel::Kernel;
 
 const MAX_BUFFER_BYTES: usize = 64 * 1024 * 1024;
 const MAX_BUFFERS: usize = 4096;
-const ONE: i64 = 1 << 30;
+const BLOCK: usize = 512;
+/// A changed gain is reached in a straight line over this time.
+const RAMP_MS: u32 = 4;
+/// Kernels kept for source rates above the output's.
+const MAX_KERNELS: usize = 16;
+
+/// Stereo frames of a mix. Full scale is 1; a sum may go beyond it.
+pub trait AudioSink {
+    fn frames(&mut self, frames: &[[f32; 2]]) -> io::Result<()>;
+}
+
+impl AudioSink for Vec<[f32; 2]> {
+    fn frames(&mut self, frames: &[[f32; 2]]) -> io::Result<()> {
+        self.extend_from_slice(frames);
+        Ok(())
+    }
+}
+
+/// The source frames around the play cursor: `half - 1` before it, its own,
+/// and `half` after it. Stored twice, so that a window is always one slice.
+struct Window {
+    frames: Vec<[f32; 2]>,
+    half: usize,
+    head: usize,
+    /// The play cursor's frame, counted on past the end of the ring.
+    center: i128,
+}
+
+impl Window {
+    fn taps(&self) -> usize {
+        self.half * 2
+    }
+    fn new(half: usize, center: i128, read: impl Fn(i128) -> [f32; 2]) -> Self {
+        let mut window = Self {
+            frames: vec![[0.0; 2]; half * 4],
+            half,
+            head: 0,
+            center,
+        };
+        for at in 0..=half as i128 {
+            window.push(read(center + at));
+        }
+        window
+    }
+    fn push(&mut self, frame: [f32; 2]) {
+        let taps = self.taps();
+        self.frames[self.head] = frame;
+        self.frames[self.head + taps] = frame;
+        self.head = (self.head + 1) % taps;
+    }
+    fn slice(&self) -> &[[f32; 2]] {
+        &self.frames[self.head..self.head + self.taps()]
+    }
+    fn move_to(&mut self, center: i128, read: impl Fn(i128) -> [f32; 2]) {
+        let half = self.half as i128;
+        let moved = center - self.center;
+        let first = if (0..=2 * half).contains(&moved) {
+            self.center + half + 1
+        } else {
+            center - half + 1
+        };
+        for at in first..=center + half {
+            self.push(read(at));
+        }
+        self.center = center;
+    }
+    /// Reads what lies ahead again. What was heard stays.
+    fn refresh(&mut self, read: impl Fn(i128) -> [f32; 2]) {
+        let taps = self.taps();
+        self.head = (self.head + self.half) % taps;
+        for at in 1..=self.half as i128 {
+            self.push(read(self.center + at));
+        }
+    }
+}
 
 struct Buffer {
     bytes: Vec<u8>,
@@ -17,7 +98,16 @@ struct Buffer {
     phase: i128,
     volume: i32,
     pan: i32,
-    gains: [i64; 2],
+    gains: [f32; 2],
+    /// The gains of the next frame, on their way to `gains`.
+    level: [f32; 2],
+    step: [f32; 2],
+    ramp: u32,
+    mixed: bool,
+    /// A changed frequency is interpolated over four frames only.
+    cubic: bool,
+    window: Option<Window>,
+    refresh: bool,
     playing: bool,
 }
 
@@ -28,11 +118,21 @@ impl Buffer {
     fn period(&self) -> i128 {
         (self.bytes.len() / self.align()) as i128 * 1000
     }
-    fn gains(&mut self) {
-        self.gains = [
-            attenuation(self.volume.saturating_sub(self.pan.max(0))),
-            attenuation(self.volume.saturating_sub(self.pan.saturating_neg().max(0))),
+    fn gains(&mut self, ramp: u32) {
+        let gains = [
+            gain(self.volume.saturating_sub(self.pan.max(0))),
+            gain(self.volume.saturating_sub(self.pan.saturating_neg().max(0))),
         ];
+        if gains == self.gains {
+            return;
+        }
+        self.gains = gains;
+        if self.mixed {
+            self.ramp = ramp;
+            self.step = [0, 1].map(|at| (gains[at] - self.level[at]) / ramp as f32);
+        } else {
+            self.level = gains;
+        }
     }
     fn sample(&self, frame: i128, channel: usize) -> i16 {
         let frames = self.bytes.len() / self.align();
@@ -46,14 +146,82 @@ impl Buffer {
         let end = offset + usize::from(self.bits / 8);
         i16::from_le_bytes([self.bytes[end - 2], self.bytes[end - 1]])
     }
+    fn frame(&self, frame: i128) -> [f32; 2] {
+        [0, 1].map(|channel| f32::from(self.sample(frame, channel)) / 32768.0)
+    }
+
+    /// Adds the frames whose source positions start at `phase` / `scale` and
+    /// are `step` / `scale` apart.
+    fn mix(
+        &mut self,
+        out: &mut [[f32; 2]],
+        kernel: &Kernel,
+        phase: i128,
+        step: i128,
+        scale: i128,
+        start: i128,
+    ) {
+        self.mixed = true;
+        if self.ramp == 0 && self.level == [0.0; 2] {
+            return;
+        }
+        let mut window = self
+            .window
+            .take()
+            .filter(|window| window.half == kernel.half())
+            .unwrap_or_else(|| Window::new(kernel.half(), start, |at| self.frame(at)));
+        if std::mem::take(&mut self.refresh) {
+            window.refresh(|at| self.frame(at));
+        }
+        let exact = step == scale && !self.cubic || step == 0;
+        let (step_whole, step_rest) = (step / scale, step % scale);
+        let mut whole = phase.div_euclid(scale);
+        let mut rest = phase.rem_euclid(scale);
+        for out in out {
+            if whole != window.center {
+                window.move_to(whole, |at| self.frame(at));
+            }
+            let frames = window.slice();
+            let at = window.half - 1;
+            let frame = if exact {
+                frames[at]
+            } else {
+                let fraction = rest as f64 / scale as f64;
+                if self.cubic {
+                    kernel::cubic(&frames[at - 1..at + 3], fraction as f32)
+                } else {
+                    kernel.sample(frames, fraction)
+                }
+            };
+            if self.ramp != 0 {
+                self.ramp -= 1;
+                self.level = if self.ramp == 0 {
+                    self.gains
+                } else {
+                    [0, 1].map(|at| self.level[at] + self.step[at])
+                };
+            }
+            out[0] += frame[0] * self.level[0];
+            out[1] += frame[1] * self.level[1];
+            whole += step_whole;
+            rest += step_rest;
+            if rest >= scale {
+                rest -= scale;
+                whole += 1;
+            }
+        }
+        self.window = Some(window);
+    }
 }
 
-fn attenuation(db: i32) -> i64 {
-    if db <= -10_000 {
-        0
-    } else {
-        (10f64.powf(f64::from(db.min(0)) / 2000.0) * ONE as f64).round_ties_even() as i64
+/// Tenths of a decibel, then a 16-bit factor, as the system computes them.
+fn gain(db: i32) -> f32 {
+    if db >= 0 {
+        return 1.0;
     }
+    let tenths = ((db.saturating_neg() - 5) / 10).max(1);
+    let factor = (10f64.powf(f64::from(tenths) / -200.0) * 65536.0).floor();
+    (factor / 65535.0) as f32
 }
 
 /// PCM rings and their physical cursors. The caller preserves the native
@@ -62,6 +230,7 @@ pub struct AudioMixer {
     rate: u32,
     buffers: BTreeMap<Vec<u8>, Buffer>,
     bytes: usize,
+    kernels: Vec<(u32, Arc<Kernel>)>,
     audio_ms: i64,
     game_ms: i64,
     interval: (i64, i64, i64, i64),
@@ -77,6 +246,7 @@ impl AudioMixer {
             rate: sample_rate,
             buffers: BTreeMap::new(),
             bytes: 0,
+            kernels: Vec::new(),
             audio_ms: 0,
             game_ms: 0,
             interval: (0, 0, 0, 0),
@@ -127,7 +297,14 @@ impl AudioMixer {
                 phase: 0,
                 volume: 0,
                 pan: 0,
-                gains: [ONE; 2],
+                gains: [1.0; 2],
+                level: [1.0; 2],
+                step: [0.0; 2],
+                ramp: 0,
+                mixed: false,
+                cubic: false,
+                window: None,
+                refresh: false,
                 playing: false,
             },
         );
@@ -151,8 +328,12 @@ impl AudioMixer {
             .copy_from_slice(bytes);
         Ok(())
     }
+    fn ramp(&self) -> u32 {
+        (self.rate * RAMP_MS / 1000).max(1)
+    }
     /// Failed control requests preserve the previous device value.
     pub fn volume(&mut self, id: &[u8], db: i32) -> bool {
+        let ramp = self.ramp();
         let Some(b) = self.buffers.get_mut(id) else {
             return false;
         };
@@ -160,10 +341,11 @@ impl AudioMixer {
             return false;
         }
         b.volume = db;
-        b.gains();
+        b.gains(ramp);
         true
     }
     pub fn pan(&mut self, id: &[u8], db: i32) -> bool {
+        let ramp = self.ramp();
         let Some(b) = self.buffers.get_mut(id) else {
             return false;
         };
@@ -171,7 +353,7 @@ impl AudioMixer {
             return false;
         }
         b.pan = db;
-        b.gains();
+        b.gains(ramp);
         true
     }
     pub fn frequency(&mut self, id: &[u8], hz: u32) -> bool {
@@ -182,10 +364,12 @@ impl AudioMixer {
             return false;
         }
         b.frequency = if hz == 0 { b.rate } else { hz };
+        b.cubic |= b.playing || b.frequency != b.rate;
         true
     }
     pub fn play(&mut self, id: &[u8]) {
         if let Some(b) = self.buffers.get_mut(id) {
+            b.refresh |= !b.playing;
             b.playing = true;
         }
     }
@@ -212,9 +396,20 @@ impl AudioMixer {
         Ok(())
     }
 
-    /// Linear interpolation and integer truncation are offline policies.
-    /// DirectSound does not specify its internal resampling or quantization.
-    pub fn advance(&mut self, audio_ms: i64, out: &mut impl Write) -> io::Result<()> {
+    fn kernel(&mut self, source: u32) -> Arc<Kernel> {
+        let source = source.max(self.rate);
+        if let Some((_, kernel)) = self.kernels.iter().find(|(rate, _)| *rate == source) {
+            return kernel.clone();
+        }
+        if self.kernels.len() == MAX_KERNELS {
+            self.kernels.remove(0);
+        }
+        let kernel = Arc::new(Kernel::new(source, self.rate));
+        self.kernels.push((source, kernel.clone()));
+        kernel
+    }
+
+    pub fn advance(&mut self, audio_ms: i64, out: &mut impl AudioSink) -> io::Result<()> {
         let (a0, a1, g0, g1) = self.interval;
         if audio_ms < self.audio_ms || audio_ms > a1 {
             return Err(io::Error::other("mixer tick outside interval"));
@@ -231,46 +426,37 @@ impl AudioMixer {
         };
         let end = (time * i128::from(self.rate) + scale - 1) / scale;
         let end = u64::try_from(end).map_err(|_| io::Error::other("mixer output time overflow"))?;
-        let mut chunk = [0u8; 2048 * 4];
+        let denominator = (game_delta * i128::from(self.rate)).max(1);
+        let mut block = [[0f32; 2]; BLOCK];
         while self.written_frames < end {
-            let frames = (end - self.written_frames).min(2048) as usize;
-            let denominator = (game_delta * i128::from(self.rate)).max(1);
-            for (index, frame) in chunk[..frames * 4]
-                .as_chunks_mut::<4>()
-                .0
-                .iter_mut()
-                .enumerate()
-            {
-                let output_frame = i128::from(self.written_frames) + index as i128;
-                let time = i128::from(a0 - self.audio_ms) * denominator
-                    + (output_frame * 1000 - i128::from(g0) * i128::from(self.rate)) * delta;
-                let mut mixed = [0i64; 2];
-                for b in self.buffers.values().filter(|b| b.playing) {
-                    let phase = b.phase * denominator + time * i128::from(b.frequency);
-                    let scale = 1000 * denominator;
-                    let source = phase.div_euclid(scale);
-                    let fraction = phase.rem_euclid(scale);
-                    for (channel, sum) in mixed.iter_mut().enumerate() {
-                        let first = i128::from(b.sample(source, channel));
-                        let second = i128::from(b.sample(source + 1, channel));
-                        let sample = first * scale + (second - first) * fraction;
-                        *sum += (sample * i128::from(b.gains[channel]) / (scale * i128::from(ONE)))
-                            as i64;
-                    }
-                }
-                for (sample, dst) in mixed
-                    .into_iter()
-                    .zip(frame.as_chunks_mut::<2>().0.iter_mut())
-                {
-                    dst.copy_from_slice(&(sample.clamp(-32768, 32767) as i16).to_le_bytes());
-                }
+            let block = &mut block[..(end - self.written_frames).min(BLOCK as u64) as usize];
+            block.fill([0.0; 2]);
+            let time = i128::from(a0 - self.audio_ms) * denominator
+                + (i128::from(self.written_frames) * 1000 - i128::from(g0) * i128::from(self.rate))
+                    * delta;
+            let mut buffers = std::mem::take(&mut self.buffers);
+            for b in buffers.values_mut().filter(|b| b.playing) {
+                let kernel = self.kernel(b.rate);
+                b.mix(
+                    block,
+                    &kernel,
+                    b.phase * denominator + time * i128::from(b.frequency),
+                    1000 * delta * i128::from(b.frequency),
+                    1000 * denominator,
+                    b.phase / 1000,
+                );
             }
-            out.write_all(&chunk[..frames * 4])?;
-            self.written_frames += frames as u64;
+            self.buffers = buffers;
+            out.frames(block)?;
+            self.written_frames += block.len() as u64;
         }
         for b in self.buffers.values_mut().filter(|b| b.playing) {
-            b.phase = (b.phase + i128::from(audio_ms - self.audio_ms) * i128::from(b.frequency))
-                .rem_euclid(b.period());
+            let phase = b.phase + i128::from(audio_ms - self.audio_ms) * i128::from(b.frequency);
+            let period = b.period();
+            b.phase = phase.rem_euclid(period);
+            if let Some(window) = &mut b.window {
+                window.center -= (phase - b.phase) / 1000;
+            }
         }
         self.audio_ms = audio_ms;
         if audio_ms == a1 {
@@ -308,6 +494,26 @@ impl<W: Write + Seek> PcmWaveWriter<W> {
         self.output.seek(SeekFrom::End(0))?;
         self.output.flush()?;
         Ok(self.output)
+    }
+}
+
+/// Beyond full scale the file clips; a live device leaves that to the system.
+impl<W: Write + Seek> AudioSink for PcmWaveWriter<W> {
+    fn frames(&mut self, frames: &[[f32; 2]]) -> io::Result<()> {
+        let mut bytes = [0; BLOCK * 4];
+        for frames in frames.chunks(BLOCK) {
+            let bytes = &mut bytes[..frames.len() * 4];
+            for (bytes, sample) in bytes
+                .as_chunks_mut::<2>()
+                .0
+                .iter_mut()
+                .zip(frames.as_flattened())
+            {
+                *bytes = ((sample * 32768.0).round() as i16).to_le_bytes();
+            }
+            self.write_all(bytes)?;
+        }
+        Ok(())
     }
 }
 

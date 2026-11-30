@@ -12,7 +12,7 @@ use yuris_host::{AudioDevice, AudioOutput};
 
 /// Where the mixer leaves its output.
 pub(super) trait Sink {
-    fn push(&mut self, pcm: &[u8]) -> io::Result<()>;
+    fn push(&mut self, pcm: &[[f32; 2]]) -> io::Result<()>;
     /// Once per mixer wake-up, and once before the first one.
     fn poll(&mut self, now: i64) -> io::Result<()>;
     /// Whether the device is open now.
@@ -20,8 +20,9 @@ pub(super) trait Sink {
 }
 
 impl<D: AudioDevice> Sink for AudioOutput<D> {
-    fn push(&mut self, pcm: &[u8]) -> io::Result<()> {
-        AudioOutput::push(self, pcm)
+    fn push(&mut self, pcm: &[[f32; 2]]) -> io::Result<()> {
+        AudioOutput::push(self, pcm);
+        Ok(())
     }
     fn poll(&mut self, now: i64) -> io::Result<()> {
         AudioOutput::poll(self, now);
@@ -38,11 +39,13 @@ const POLL: Duration = Duration::from_millis(5);
 const FIRST_OPEN: Duration = Duration::from_secs(3);
 const CLOSE: Duration = Duration::from_secs(2);
 
+/// Consecutive frames of the mix.
+type Block = Vec<[f32; 2]>;
 type Factory<D> = Box<dyn FnOnce() -> D + Send>;
 
 pub(super) struct DeviceThread<D> {
     factory: Option<Factory<D>>,
-    blocks: Option<SyncSender<Vec<u8>>>,
+    blocks: Option<SyncSender<Block>>,
     thread: Option<JoinHandle<()>>,
     enabled: Arc<AtomicBool>,
 }
@@ -79,12 +82,7 @@ impl<D: AudioDevice + 'static> DeviceThread<D> {
     }
 }
 
-fn run<D: AudioDevice>(
-    device: D,
-    input: &Receiver<Vec<u8>>,
-    enabled: &AtomicBool,
-    ready: impl Fn(),
-) {
+fn run<D: AudioDevice>(device: D, input: &Receiver<Block>, enabled: &AtomicBool, ready: impl Fn()) {
     let origin = Instant::now();
     let clock = || origin.elapsed().as_millis() as i64;
     let mut output = AudioOutput::new(device);
@@ -102,8 +100,7 @@ fn run<D: AudioDevice>(
                 let blocks =
                     std::iter::once(block).chain(std::iter::from_fn(|| input.try_recv().ok()));
                 for block in blocks {
-                    // The mixer makes whole frames; nothing else can fail.
-                    let _ = output.push(&block);
+                    output.push(&block);
                 }
             }
             Err(RecvTimeoutError::Timeout) => {}
@@ -113,7 +110,7 @@ fn run<D: AudioDevice>(
 }
 
 impl<D: AudioDevice + 'static> Sink for DeviceThread<D> {
-    fn push(&mut self, pcm: &[u8]) -> io::Result<()> {
+    fn push(&mut self, pcm: &[[f32; 2]]) -> io::Result<()> {
         let Some(blocks) = &self.blocks else {
             return Ok(());
         };

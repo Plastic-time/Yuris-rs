@@ -5,7 +5,7 @@ use yuris_host::{AudioDeviceStatus, AudioOutput};
 
 #[derive(Default)]
 struct Metrics {
-    pcm: Vec<u8>,
+    pcm: Vec<[f32; 2]>,
     opens: usize,
     closes: usize,
     submitted: u64,
@@ -42,11 +42,11 @@ impl AudioDevice for Fake {
             writable_frames: 44100,
         })
     }
-    fn write(&mut self, pcm: &[u8]) -> io::Result<usize> {
+    fn write(&mut self, pcm: &[[f32; 2]]) -> io::Result<usize> {
         let mut metrics = self.metrics.lock().unwrap();
         metrics.pcm.extend(pcm);
-        metrics.submitted += (pcm.len() / 4) as u64;
-        Ok(pcm.len() / 4)
+        metrics.submitted += pcm.len() as u64;
+        Ok(pcm.len())
     }
     fn close(&mut self) {
         self.metrics.lock().unwrap().closes += 1;
@@ -149,10 +149,9 @@ fn command_to_output_latency_includes_120_ms_queue_and_worker_gain_tick() {
     let metrics = metrics.lock().unwrap();
     let first = metrics
         .pcm
-        .as_chunks::<4>()
-        .0
         .iter()
-        .position(|frame| *frame != [0, 0, 0, 0])
+        // The rate converter rings before it, below what 16 bits can hold.
+        .position(|frame| frame[0].abs() > 1e-4)
         .unwrap();
     assert_eq!(first, 6174, "44100*(120+20)/1000");
 }
@@ -675,8 +674,8 @@ struct Recorder {
     enabled: bool,
 }
 impl Sink for Recorder {
-    fn push(&mut self, pcm: &[u8]) -> io::Result<()> {
-        self.pushed.push(pcm.len() / 4);
+    fn push(&mut self, pcm: &[[f32; 2]]) -> io::Result<()> {
+        self.pushed.push(pcm.len());
         Ok(())
     }
     fn poll(&mut self, now: i64) -> io::Result<()> {
@@ -864,7 +863,7 @@ fn thread_runs_while_the_caller_is_idle_and_joins_before_device_drop() {
         fn status(&mut self) -> io::Result<AudioDeviceStatus> {
             self.0.status()
         }
-        fn write(&mut self, b: &[u8]) -> io::Result<usize> {
+        fn write(&mut self, b: &[[f32; 2]]) -> io::Result<usize> {
             self.0.write(b)
         }
         fn close(&mut self) {
@@ -898,11 +897,11 @@ fn thread_runs_while_the_caller_is_idle_and_joins_before_device_drop() {
     ))
     .unwrap();
     let deadline = Instant::now() + Duration::from_secs(2);
-    while !metrics.lock().unwrap().pcm.iter().any(|&v| v != 0) && Instant::now() < deadline {
+    while !metrics.lock().unwrap().pcm.iter().any(|&v| v != [0.0; 2]) && Instant::now() < deadline {
         clock.fetch_add(10, Ordering::Relaxed);
         thread::sleep(Duration::from_millis(10));
     }
-    assert!(metrics.lock().unwrap().pcm.iter().any(|&v| v != 0));
+    assert!(metrics.lock().unwrap().pcm.iter().any(|&v| v != [0.0; 2]));
     live.check().unwrap();
     drop(live);
     assert_eq!(closed.load(Ordering::Relaxed), 1);
@@ -939,7 +938,7 @@ fn a_sound_thread_that_panics_says_why_and_answers_nothing() {
                 writable_frames: 0,
             })
         }
-        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+        fn write(&mut self, _: &[[f32; 2]]) -> io::Result<usize> {
             Ok(0)
         }
         fn close(&mut self) {}
@@ -1297,9 +1296,9 @@ fn live_mixing_benchmark() {
                 writable_frames: 44100,
             })
         }
-        fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-            self.submitted += (bytes.len() / 4) as u64;
-            Ok(bytes.len() / 4)
+        fn write(&mut self, frames: &[[f32; 2]]) -> io::Result<usize> {
+            self.submitted += frames.len() as u64;
+            Ok(frames.len())
         }
         fn close(&mut self) {}
     }

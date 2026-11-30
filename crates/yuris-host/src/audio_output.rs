@@ -36,12 +36,12 @@ pub struct AudioDeviceStatus {
 
 /// All methods run on one thread. Position is consumption feedback, never a
 /// source of script time. Writes are at most 10 ms long and may accept any
-/// whole-frame prefix. A device that needs a slot per write must have enough of
+/// whole-frame prefix. Full scale is 1 and samples may exceed it. A device that needs a slot per write must have enough of
 /// them for 240 ms of short writes, or it accepts nothing until one is free.
 pub trait AudioDevice {
     fn open(&mut self) -> io::Result<()>;
     fn status(&mut self) -> io::Result<AudioDeviceStatus>;
-    fn write(&mut self, stereo16: &[u8]) -> io::Result<usize>;
+    fn write(&mut self, frames: &[[f32; 2]]) -> io::Result<usize>;
     fn close(&mut self);
 }
 
@@ -58,7 +58,7 @@ pub struct AudioOutput<D: AudioDevice> {
     error: f64,
     resampler: Resampler,
     /// Corrected frames the device has not taken yet.
-    pending: VecDeque<[u8; 4]>,
+    pending: VecDeque<[f32; 2]>,
     dropped_frames: u64,
 }
 
@@ -92,25 +92,18 @@ impl<D: AudioDevice> AudioOutput<D> {
 
     /// Takes the next stretch of the mix. Output made while disconnected is
     /// dropped, and so is the oldest part of what nobody came to collect.
-    pub fn push(&mut self, pcm: &[u8]) -> io::Result<()> {
-        if !pcm.len().is_multiple_of(4) {
-            return Err(io::Error::new(
-                io::ErrorKind::InvalidInput,
-                "partial output frame",
-            ));
-        }
+    pub fn push(&mut self, pcm: &[[f32; 2]]) {
         if !self.open {
-            self.dropped_frames += (pcm.len() / 4) as u64;
-            return Ok(());
+            self.dropped_frames += pcm.len() as u64;
+            return;
         }
-        for block in pcm.chunks(BLOCK_FRAMES * 4) {
+        for block in pcm.chunks(BLOCK_FRAMES) {
             let pending = &mut self.pending;
             self.resampler.push(block, |frame| pending.push_back(frame));
             if self.pending.len() > MAX_FRAMES {
                 self.skip(self.pending.len() - PRIME_FRAMES);
             }
         }
-        Ok(())
     }
 
     /// Drops the oldest frames the device does not hold yet. What follows
@@ -212,9 +205,9 @@ impl<D: AudioDevice> AudioOutput<D> {
         let excess = self.pending.len().saturating_sub(PRIME_FRAMES);
         self.pending.drain(..excess);
         self.dropped_frames += excess as u64;
-        fade(&mut self.pending, &[[0; 4]; FADE_FRAMES]);
+        fade(&mut self.pending, &[[0.0; 2]; FADE_FRAMES]);
         while self.pending.len() < PRIME_FRAMES {
-            self.pending.push_front([0; 4]);
+            self.pending.push_front([0.0; 2]);
         }
         self.error = 0.0;
     }
@@ -225,7 +218,7 @@ impl<D: AudioDevice> AudioOutput<D> {
         while available != 0 && !self.pending.is_empty() {
             let count = available.min(BLOCK_FRAMES).min(self.pending.len());
             let frames = &self.pending.make_contiguous()[..count];
-            let written = match self.device.write(frames.as_flattened()) {
+            let written = match self.device.write(frames) {
                 Ok(0) => break,
                 Ok(n) if n <= count => n,
                 _ => return false,
@@ -239,15 +232,12 @@ impl<D: AudioDevice> AudioOutput<D> {
 }
 
 /// Fades the front of `frames` in, and `old` out, in place.
-fn fade(frames: &mut VecDeque<[u8; 4]>, old: &[[u8; 4]]) {
-    let length = old.len().min(frames.len()) as i32;
+fn fade(frames: &mut VecDeque<[f32; 2]>, old: &[[f32; 2]]) {
+    let length = old.len().min(frames.len()) as f32;
+    // The last of them is the new frame itself.
     for (at, (frame, old)) in (1..).zip(frames.iter_mut().zip(old)) {
-        for sample in [0, 2] {
-            let new = i32::from(i16::from_le_bytes([frame[sample], frame[sample + 1]]));
-            let old = i32::from(i16::from_le_bytes([old[sample], old[sample + 1]]));
-            let mixed = old + (new - old) * at / length;
-            frame[sample..sample + 2].copy_from_slice(&(mixed as i16).to_le_bytes());
-        }
+        let new = at as f32 / length;
+        *frame = [0, 1].map(|ch| old[ch] * (1.0 - new) + frame[ch] * new);
     }
 }
 

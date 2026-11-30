@@ -1101,12 +1101,12 @@ fn finite_clock_flushes_and_decode_reads_finish_and_map_partial_intervals() {
         mixer.advance(0, &mut output).unwrap();
         mixer.advance(0, &mut output).unwrap();
         assert!(output.is_empty());
-        mixer.interval(4, 8).unwrap();
+        mixer.interval(4, 4).unwrap();
         mixer.advance(2, &mut output).unwrap();
-        assert_eq!(output.len(), 4 * 4);
-        assert!(mixer.volume(b"x", -10000));
+        assert_eq!(output.len(), 2);
+        mixer.stop(b"x");
         mixer.advance(4, &mut output).unwrap();
-        mixer.interval(4, 8).unwrap();
+        mixer.interval(4, 4).unwrap();
         mixer.advance(4, &mut output).unwrap();
         let mut decoder = AudioDecoder::new(silent_ogg(13, 2, 32003)).unwrap();
         let mut frame = [12345; 2];
@@ -1120,13 +1120,8 @@ fn finite_clock_flushes_and_decode_reads_finish_and_map_partial_intervals() {
         .recv_timeout(Duration::from_secs(5))
         .expect("finite audio request did not complete");
     worker.join().unwrap();
-    let expected = [
-        1000i16, 1000, 2000, 2000, 3000, 3000, 1000, 1000, 0, 0, 0, 0, 0, 0, 0, 0,
-    ]
-    .into_iter()
-    .flat_map(i16::to_le_bytes)
-    .collect::<Vec<_>>();
-    assert_eq!(result, (expected, Some((0, 0)), 1, [0, 0]));
+    let expected = [1000.0, 3000.0, 0.0, 0.0].map(|sample| [sample / 32768.0; 2]);
+    assert_eq!(result, (expected.to_vec(), Some((4, 0)), 1, [0, 0]));
 }
 
 #[test]

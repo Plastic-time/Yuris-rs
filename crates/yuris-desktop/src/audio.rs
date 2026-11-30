@@ -9,6 +9,7 @@ use std::time::{Duration, Instant};
 use windows_sys::Win32::Media::Audio::*;
 use windows_sys::Win32::Media::Multimedia::{
     DRV_QUERYFUNCTIONINSTANCEID, DRV_QUERYFUNCTIONINSTANCEIDSIZE, DRVM_MAPPER_PREFERRED_GET,
+    WAVE_FORMAT_IEEE_FLOAT,
 };
 use windows_sys::Win32::Media::{MMTIME, TIME_BYTES, TIME_MS, TIME_SAMPLES};
 use yuris_host::{AudioDevice, AudioDeviceStatus, OUTPUT_RATE};
@@ -30,6 +31,7 @@ pub fn configure_sound_thread(version: u32) {
 
 const FRAMES: usize = 441;
 const SLOTS: usize = 64;
+const FRAME_BYTES: usize = size_of::<[f32; 2]>();
 /// A position this much behind the last one is noise, not a restart: 100 ms.
 const MAX_JITTER: u64 = OUTPUT_RATE as u64 / 10;
 const HEADER_SIZE: u32 = size_of::<WAVEHDR>() as u32;
@@ -71,7 +73,7 @@ struct Header(UnsafeCell<WAVEHDR>);
 struct Packet {
     header: Box<Header>,
     // The driver reads this through the pointer in the header.
-    pcm: Box<UnsafeCell<[u8; FRAMES * 4]>>,
+    pcm: Box<UnsafeCell<[[f32; 2]; FRAMES]>>,
 }
 #[cfg(test)]
 impl Drop for Packet {
@@ -155,7 +157,7 @@ impl Stream {
 }
 
 /// An unplugged device whose driver refuses to close must not keep the next
-/// one from opening. Each of these holds 110 KB.
+/// one from opening. Each of these holds 220 KB.
 const MAX_ABANDONED: usize = 4;
 
 pub struct WaveOut {
@@ -204,12 +206,12 @@ impl AudioDevice for WaveOut {
         }
         let endpoint = (self.api.preferred)()?;
         let format = WAVEFORMATEX {
-            wFormatTag: WAVE_FORMAT_PCM as u16,
+            wFormatTag: WAVE_FORMAT_IEEE_FLOAT as u16,
             nChannels: 2,
             nSamplesPerSec: OUTPUT_RATE,
-            nAvgBytesPerSec: OUTPUT_RATE * 4,
-            nBlockAlign: 4,
-            wBitsPerSample: 16,
+            nAvgBytesPerSec: OUTPUT_RATE * FRAME_BYTES as u32,
+            nBlockAlign: FRAME_BYTES as u16,
+            wBitsPerSample: 32,
             cbSize: 0,
         };
         unsafe {
@@ -223,11 +225,11 @@ impl AudioDevice for WaveOut {
             ))?;
         }
         for _ in 0..SLOTS {
-            let pcm = Box::new(UnsafeCell::new([0; FRAMES * 4]));
+            let pcm = Box::new(UnsafeCell::new([[0.0; 2]; FRAMES]));
             let packet = Packet {
                 header: Box::new(Header(UnsafeCell::new(WAVEHDR {
                     lpData: pcm.get().cast(),
-                    dwBufferLength: (FRAMES * 4) as u32,
+                    dwBufferLength: (FRAMES * FRAME_BYTES) as u32,
                     ..WAVEHDR::default()
                 }))),
                 pcm,
@@ -278,14 +280,14 @@ impl AudioDevice for WaveOut {
             }
         };
         // A driver may return a different unit from the requested bytes.
-        // Extend that raw counter before conversion; bytes wrap every ~6.8 h.
+        // Extend that raw counter before conversion; bytes wrap every ~3.4 h.
         // Changing units mid-stream loses the comparable counter, so reopen.
         if self.position_type.is_some_and(|kind| kind != time.wType) {
             return Err(io::Error::other("audio position format changed"));
         }
         self.position_type = Some(time.wType);
         let frames = |units: u64| match time.wType {
-            TIME_BYTES => units / 4,
+            TIME_BYTES => units / FRAME_BYTES as u64,
             TIME_MS => units.saturating_mul(u64::from(OUTPUT_RATE)) / 1000,
             _ => units,
         };
@@ -307,8 +309,8 @@ impl AudioDevice for WaveOut {
         })
     }
 
-    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
-        if self.handle.is_null() || !bytes.len().is_multiple_of(4) {
+    fn write(&mut self, frames: &[[f32; 2]]) -> io::Result<usize> {
+        if self.handle.is_null() {
             return Err(io::Error::new(
                 io::ErrorKind::InvalidInput,
                 "invalid audio write",
@@ -318,20 +320,20 @@ impl AudioDevice for WaveOut {
             return Ok(0);
         };
         let pcm = packet.pcm.get_mut();
-        let count = bytes.len().min(pcm.len());
+        let count = frames.len().min(pcm.len());
         if count == 0 {
             return Ok(0);
         }
         if self.muted {
-            pcm[..count].fill(0);
+            pcm[..count].fill([0.0; 2]);
         } else {
-            pcm[..count].copy_from_slice(&bytes[..count]);
+            pcm[..count].copy_from_slice(&frames[..count]);
         }
         unsafe {
-            (*packet.pointer()).dwBufferLength = count as u32;
+            (*packet.pointer()).dwBufferLength = (count * FRAME_BYTES) as u32;
             checked((self.api.write)(self.handle, packet.pointer(), HEADER_SIZE))?;
         }
-        Ok(count / 4)
+        Ok(count)
     }
 
     fn close(&mut self) {

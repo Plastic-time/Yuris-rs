@@ -47,11 +47,11 @@ impl AudioDevice for Slow {
         assert!(!panic, "driver bug");
         Ok(status)
     }
-    fn write(&mut self, pcm: &[u8]) -> io::Result<usize> {
+    fn write(&mut self, pcm: &[[f32; 2]]) -> io::Result<usize> {
         let mut state = self.0.lock().unwrap();
-        state.written += (pcm.len() / 4) as u64;
-        state.nonzero += pcm.iter().filter(|&&b| b != 0).count() as u64;
-        Ok(pcm.len() / 4)
+        state.written += pcm.len() as u64;
+        state.nonzero += pcm.iter().filter(|&&frame| frame != [0.0; 2]).count() as u64;
+        Ok(pcm.len())
     }
     fn close(&mut self) {
         let wait = {
@@ -88,14 +88,14 @@ fn until(what: &str, mut done: impl FnMut() -> bool) {
 #[test]
 fn nothing_opens_before_the_first_poll_which_waits_for_the_result() {
     let (state, mut device) = device(150);
-    device.push(&[1; 400]).unwrap();
+    device.push(&[[0.5; 2]; 100]).unwrap();
     assert!(!device.enabled());
     assert_eq!(state.lock().unwrap().opens, 0);
     device.poll(0).unwrap();
     assert!(device.enabled());
     device.poll(5).unwrap();
-    device.push(&[1; 4000]).unwrap();
-    until("delivered", || state.lock().unwrap().nonzero > 3000);
+    device.push(&[[0.5; 2]; 1000]).unwrap();
+    until("delivered", || state.lock().unwrap().nonzero > 750);
     drop(device);
     let state = state.lock().unwrap();
     assert_eq!((state.opens, state.drops), (1, 1));
@@ -109,7 +109,7 @@ fn a_refused_first_open_reports_at_once() {
     device.poll(0).unwrap();
     assert!(start.elapsed() < Duration::from_secs(1));
     assert!(!device.enabled());
-    device.push(&[1; 400]).unwrap();
+    device.push(&[[0.5; 2]; 100]).unwrap();
     state.lock().unwrap().fail = false;
     until("reopened", || device.enabled());
     assert_eq!(state.lock().unwrap().nonzero, 0, "stale output was dropped");
@@ -129,7 +129,7 @@ fn a_blocked_reopen_neither_blocks_nor_queues_the_mixer() {
     until("reopening", || state.lock().unwrap().opens == 2);
     let start = Instant::now();
     for _ in 0..1000 {
-        device.push(&[1; 1764]).unwrap();
+        device.push(&[[0.5; 2]; 441]).unwrap();
         device.poll(0).unwrap();
     }
     assert!(start.elapsed() < Duration::from_millis(300));
@@ -138,8 +138,8 @@ fn a_blocked_reopen_neither_blocks_nor_queues_the_mixer() {
     until("open", || device.enabled());
     thread::sleep(Duration::from_millis(80));
     assert_eq!(state.lock().unwrap().nonzero, 0, "the queue was stale");
-    device.push(&[1; 4000]).unwrap();
-    until("sound again", || state.lock().unwrap().nonzero > 3000);
+    device.push(&[[0.5; 2]; 1000]).unwrap();
+    until("sound again", || state.lock().unwrap().nonzero > 750);
 }
 
 #[test]
@@ -152,11 +152,11 @@ fn a_driver_that_is_busy_for_100_ms_loses_nothing() {
             device.push(&[]).unwrap();
         }
         for _ in 0..20 {
-            device.push(&[1; 880]).unwrap();
+            device.push(&[[0.5; 2]; 220]).unwrap();
             thread::sleep(Duration::from_millis(2));
         }
     }
-    until("delivered", || state.lock().unwrap().nonzero > 17000);
+    until("delivered", || state.lock().unwrap().nonzero > 4250);
 }
 
 #[test]
@@ -164,7 +164,7 @@ fn a_driver_bug_is_reported() {
     let (state, mut device) = device(0);
     device.poll(0).unwrap();
     state.lock().unwrap().panic = true;
-    until("reported", || device.push(&[0; 4]).is_err());
+    until("reported", || device.push(&[[0.0; 2]]).is_err());
 }
 
 #[test]

@@ -5,7 +5,7 @@ use std::cell::RefCell;
 struct Fake {
     calls: Vec<&'static str>,
     headers: Vec<usize>,
-    pcm: Vec<u8>,
+    pcm: Vec<[f32; 2]>,
     prepares: usize,
     unavailable: bool,
     open_error: bool,
@@ -48,10 +48,10 @@ unsafe extern "system" fn open(
     assert_eq!((id, callback, instance, flags), (7, 0, 0, CALLBACK_NULL));
     let format = unsafe { *format };
     let (tag, channels, rate) = (format.wFormatTag, format.nChannels, format.nSamplesPerSec);
-    assert_eq!((tag, channels, rate), (1, 2, 44100));
+    assert_eq!((tag, channels, rate), (3, 2, 44100));
     let (bytes, align) = (format.nAvgBytesPerSec, format.nBlockAlign);
     let (bits, extra) = (format.wBitsPerSample, format.cbSize);
-    assert_eq!((bytes, align, bits, extra), (176400, 4, 16, 0));
+    assert_eq!((bytes, align, bits, extra), (352800, 8, 32, 0));
     DRIVER.with(|driver| {
         let mut state = driver.borrow_mut();
         state.calls.push("open");
@@ -107,8 +107,8 @@ unsafe extern "system" fn write(_: HWAVEOUT, header: *mut WAVEHDR, _: u32) -> u3
         unsafe {
             assert_ne!((*header).dwFlags & WHDR_PREPARED, 0);
             state.pcm.extend(std::slice::from_raw_parts(
-                (*header).lpData,
-                (*header).dwBufferLength as usize,
+                (*header).lpData.cast::<[f32; 2]>(),
+                (*header).dwBufferLength as usize / 8,
             ));
             (*header).dwFlags |= WHDR_INQUEUE;
         }
@@ -190,7 +190,7 @@ fn mute_zeroes_native_buffers_and_cleanup_returns_every_header_before_close() {
     for muted in [false, true] {
         let mut device = device(muted);
         device.open().unwrap();
-        assert_eq!(device.write(&[1, 2, 3, 4, 5, 6, 7, 8]).unwrap(), 2);
+        assert_eq!(device.write(&[[0.5, -0.25], [1.5, -2.5]]).unwrap(), 2);
         assert_eq!(
             device.status().unwrap().writable_frames,
             (SLOTS - 1) * FRAMES
@@ -199,9 +199,9 @@ fn mute_zeroes_native_buffers_and_cleanup_returns_every_header_before_close() {
             assert_eq!(
                 driver.borrow().pcm,
                 if muted {
-                    vec![0; 8]
+                    vec![[0.0; 2]; 2]
                 } else {
-                    vec![1, 2, 3, 4, 5, 6, 7, 8]
+                    vec![[0.5, -0.25], [1.5, -2.5]]
                 }
             )
         });
@@ -236,7 +236,7 @@ fn initialization_and_write_failures_release_partial_preparations() {
             assert!(device.handle.is_null() && device.packets.is_empty());
         } else {
             device.open().unwrap();
-            assert!(device.write(&[1, 2, 3, 4]).is_err());
+            assert!(device.write(&[[0.1, 0.2]]).is_err());
             device.close();
         }
         DRIVER.with(|driver| assert!(driver.borrow().headers.is_empty()));
@@ -254,7 +254,7 @@ fn get<T>(read: impl FnOnce(&Fake) -> T) -> T {
 fn a_device_that_cannot_be_closed_keeps_its_storage_and_lets_the_next_one_open() {
     let mut device = device(false);
     device.open().unwrap();
-    device.write(&[1, 2, 3, 4]).unwrap();
+    device.write(&[[0.1, 0.2]]).unwrap();
     let pointers: Vec<_> = device.packets.iter().map(Packet::pointer).collect();
     let pcm = unsafe { (*pointers[0]).lpData };
     set(|driver| driver.broken = vec![1]);
@@ -265,7 +265,7 @@ fn a_device_that_cannot_be_closed_keeps_its_storage_and_lets_the_next_one_open()
     device.open().unwrap();
     assert_eq!(device.handle as usize, 2);
     assert_eq!(device.packets.len(), SLOTS);
-    assert_eq!(device.write(&[5, 6, 7, 8]).unwrap(), 1);
+    assert_eq!(device.write(&[[0.3, 0.4]]).unwrap(), 1);
     assert_eq!(device.abandoned.len(), 1);
     let kept: Vec<_> = device.abandoned[0]
         .packets
@@ -273,8 +273,8 @@ fn a_device_that_cannot_be_closed_keeps_its_storage_and_lets_the_next_one_open()
         .map(Packet::pointer)
         .collect();
     assert_eq!(kept, pointers);
-    let bytes = unsafe { std::slice::from_raw_parts(pcm, 4) };
-    assert_eq!(bytes, [1, 2, 3, 4], "the driver may still be reading this");
+    let kept = unsafe { *pcm.cast::<[f32; 2]>() };
+    assert_eq!(kept, [0.1, 0.2], "the driver may still be reading this");
     // Once its driver answers again it goes away.
     set(|driver| driver.broken.clear());
     device.open().unwrap();
@@ -334,10 +334,10 @@ fn drop_closes_what_it_can_and_frees_nothing_a_driver_still_holds() {
         // Freed storage would not read back like this.
         let length = unsafe { (*header).dwBufferLength };
         let data = unsafe { (*header).lpData };
-        assert_eq!(length as usize, FRAMES * 4);
+        assert_eq!(length as usize, FRAMES * 8);
         assert_eq!(
-            unsafe { std::slice::from_raw_parts(data, FRAMES * 4) },
-            [0; FRAMES * 4]
+            unsafe { std::slice::from_raw_parts(data, FRAMES * 8) },
+            [0; FRAMES * 8]
         );
     }
 }
@@ -372,7 +372,7 @@ fn positions_are_asked_for_in_bytes_and_extended_before_converting() {
         set(|driver| driver.kind = kind);
         let mut total = 0u64;
         let frames = |units: u64| match kind {
-            0 | TIME_BYTES => units / 4,
+            0 | TIME_BYTES => units / 8,
             TIME_MS => units * 44100 / 1000,
             _ => units,
         };
@@ -391,7 +391,7 @@ fn positions_are_asked_for_in_bytes_and_extended_before_converting() {
 
 #[test]
 fn a_position_may_waver_but_not_go_back() {
-    for (kind, tenth) in [(TIME_BYTES, 17640), (TIME_MS, 100), (TIME_SAMPLES, 4410)] {
+    for (kind, tenth) in [(TIME_BYTES, 35280), (TIME_MS, 100), (TIME_SAMPLES, 4410)] {
         for base in [100_000u32, u32::MAX - 10, 5] {
             let mut device = device(false);
             device.open().unwrap();
@@ -409,7 +409,7 @@ fn a_position_may_waver_but_not_go_back() {
                 assert_eq!(
                     device.status().unwrap().played_frames,
                     match kind {
-                        TIME_BYTES => 1,
+                        TIME_BYTES => 0,
                         TIME_MS => 220,
                         _ => 5,
                     }
@@ -450,22 +450,21 @@ fn the_default_device_is_checked_once_a_second() {
 fn a_write_fills_one_block_at_most() {
     let mut device = device(false);
     device.open().unwrap();
-    let pcm: Vec<u8> = (0..FRAMES * 4 + 8).map(|i| i as u8).collect();
+    let pcm: Vec<_> = (0..FRAMES + 2).map(|i| [i as f32, 0.5]).collect();
     assert_eq!(device.write(&pcm).unwrap(), FRAMES);
-    assert_eq!(get(|driver| driver.pcm.clone()), pcm[..FRAMES * 4]);
+    assert_eq!(get(|driver| driver.pcm.clone()), pcm[..FRAMES]);
 }
 
 #[test]
 fn positions_default_changes_and_full_packet_pool_are_checked_without_hardware() {
     let mut device = device(false);
-    assert!(device.write(&[0; 4]).is_err());
+    assert!(device.write(&[[0.0; 2]]).is_err());
     device.open().unwrap();
-    assert!(device.write(&[0; 3]).is_err());
     assert_eq!(device.write(&[]).unwrap(), 0);
     for _ in 0..SLOTS {
-        assert_eq!(device.write(&[0; 4]).unwrap(), 1);
+        assert_eq!(device.write(&[[0.0; 2]]).unwrap(), 1);
     }
-    assert_eq!(device.write(&[0; 4]).unwrap(), 0);
+    assert_eq!(device.write(&[[0.0; 2]]).unwrap(), 0);
     assert_eq!(device.status().unwrap().writable_frames, 0);
     DRIVER.with(|driver| {
         let mut state = driver.borrow_mut();
@@ -493,7 +492,7 @@ fn positions_default_changes_and_full_packet_pool_are_checked_without_hardware()
 fn fallback_position_units_work_but_changing_units_requires_reopening() {
     for (kind, value, expected) in [
         (TIME_SAMPLES, 123, 123),
-        (TIME_BYTES, 492, 123),
+        (TIME_BYTES, 984, 123),
         (TIME_MS, 123, 5424),
     ] {
         let mut device = device(false);
@@ -524,7 +523,7 @@ fn fallback_position_units_work_but_changing_units_requires_reopening() {
 fn real_device_zero_pcm_smoke() {
     let mut device = WaveOut::new(true);
     device.open().unwrap();
-    assert_eq!(device.write(&[0; FRAMES * 4]).unwrap(), FRAMES);
+    assert_eq!(device.write(&[[0.0; 2]; FRAMES]).unwrap(), FRAMES);
     std::thread::sleep(Duration::from_millis(30));
     assert!(device.status().is_ok());
     device.close();

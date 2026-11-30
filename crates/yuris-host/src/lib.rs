@@ -34,7 +34,7 @@ pub use composite::{Blend, Rect, SoftwareBlend, blit, blit_native, merge_native}
 pub use effects::PixelEffect;
 pub use fixed_resize::{ResizeAxes, ResizePass};
 pub use font::{FontCharset, FontEntry, Fonts, GlyphPaint, TextStyle, TextVersion};
-pub use mixer::{AudioMixer, PcmWaveWriter};
+pub use mixer::{AudioMixer, AudioSink, PcmWaveWriter};
 pub use resample::ResizeFilter;
 pub use scene::{Bitmap, Layer, Scene, Stacking};
 pub use texture::{Texture, TextureDevice, TextureDraw, TextureTransform};

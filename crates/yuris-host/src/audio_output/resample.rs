@@ -11,7 +11,7 @@ pub(super) struct Resampler {
     /// One row per phase, plus the row of the next whole frame.
     table: Vec<[f32; TAPS]>,
     /// `HALF - 1` frames of history, then everything not consumed yet.
-    input: Vec<[i16; 2]>,
+    input: Vec<[f32; 2]>,
     /// Position past the last history frame, in 1/2^32 frames below one.
     fraction: u64,
     step: u64,
@@ -30,7 +30,7 @@ impl Resampler {
             .collect();
         Self {
             table,
-            input: vec![[0; 2]; HALF - 1],
+            input: vec![[0.0; 2]; HALF - 1],
             fraction: 0,
             step: ONE,
         }
@@ -38,7 +38,7 @@ impl Resampler {
 
     pub(super) fn reset(&mut self) {
         self.input.clear();
-        self.input.resize(HALF - 1, [0; 2]);
+        self.input.resize(HALF - 1, [0.0; 2]);
         self.fraction = 0;
         self.step = ONE;
     }
@@ -48,23 +48,16 @@ impl Resampler {
         self.step = ((1.0 + correction) * ONE as f64) as u64;
     }
 
-    pub(super) fn push(&mut self, pcm: &[u8], mut output: impl FnMut([u8; 4])) {
-        let (frames, _) = pcm.as_chunks::<4>();
-        self.input.extend(
-            frames
-                .iter()
-                .map(|f| [0, 2].map(|at| i16::from_le_bytes([f[at], f[at + 1]]))),
-        );
+    pub(super) fn push(&mut self, pcm: &[[f32; 2]], mut output: impl FnMut([f32; 2])) {
+        self.input.extend_from_slice(pcm);
         let mut first = 0;
         while first + TAPS <= self.input.len() {
             let window = &self.input[first..first + TAPS];
-            let frame = if self.fraction == 0 {
+            output(if self.fraction == 0 {
                 window[HALF - 1]
             } else {
                 self.sample(window)
-            };
-            let [l, r] = frame.map(i16::to_le_bytes);
-            output([l[0], l[1], r[0], r[1]]);
+            });
             let next = self.fraction + self.step;
             first += (next / ONE) as usize;
             self.fraction = next % ONE;
@@ -72,7 +65,7 @@ impl Resampler {
         self.input.drain(..first.min(self.input.len()));
     }
 
-    fn sample(&self, window: &[[i16; 2]]) -> [i16; 2] {
+    fn sample(&self, window: &[[f32; 2]]) -> [f32; 2] {
         let at = self.fraction as f64 / ONE as f64 * PHASES as f64;
         let row = at as usize;
         let blend = (at - row as f64) as f32;
@@ -82,11 +75,10 @@ impl Resampler {
             .zip(self.table[row].iter().zip(&self.table[row + 1]))
         {
             let weight = a + (b - a) * blend;
-            sum[0] += weight * f32::from(frame[0]);
-            sum[1] += weight * f32::from(frame[1]);
+            sum[0] += weight * frame[0];
+            sum[1] += weight * frame[1];
         }
-        // `as` saturates, which is the clipping a full-scale peak needs.
-        sum.map(|value| value.round() as i16)
+        sum
     }
 }
 
@@ -121,30 +113,21 @@ fn kaiser(x: f64) -> f64 {
 mod tests {
     use super::*;
 
-    fn convert(correction: f64, input: &[[i16; 2]], block: usize) -> Vec<[i16; 2]> {
+    fn convert(correction: f64, input: &[[f32; 2]], block: usize) -> Vec<[f32; 2]> {
         let mut resampler = Resampler::new();
         resampler.set_correction(correction);
-        let bytes: Vec<u8> = input
-            .iter()
-            .flat_map(|f| f.map(i16::to_le_bytes).into_iter().flatten())
-            .collect();
         let mut out = Vec::new();
-        for block in bytes.chunks(block * 4) {
-            resampler.push(block, |f| {
-                out.push([
-                    i16::from_le_bytes([f[0], f[1]]),
-                    i16::from_le_bytes([f[2], f[3]]),
-                ]);
-            });
+        for block in input.chunks(block) {
+            resampler.push(block, |frame| out.push(frame));
         }
         out
     }
 
-    fn sine(frequency: f64, rate: f64, count: usize) -> Vec<[i16; 2]> {
+    fn sine(frequency: f64, rate: f64, count: usize) -> Vec<[f32; 2]> {
         (0..count)
             .map(|i| {
                 let x = (i as f64 * frequency * std::f64::consts::TAU / rate).sin();
-                [(x * 20000.0).round() as i16, (x * -10000.0).round() as i16]
+                [(x * 1.6) as f32, (x * -0.8) as f32]
             })
             .collect()
     }
@@ -175,49 +158,37 @@ mod tests {
                     .zip(&expected[100..])
                     .map(|(a, b)| f64::from(a[0] - b[0]).powi(2))
                     .sum();
-                let noise = (error / (out.len() - 100) as f64).sqrt() / 14142.0;
-                assert!(noise < 1e-4, "{frequency} at {correction}: {noise}");
+                let noise = (error / (out.len() - 100) as f64).sqrt() / 1.6;
+                assert!(noise < 5e-5, "{frequency} at {correction}: {noise}");
                 assert!(
                     out.iter()
                         .zip(&expected)
                         .skip(100)
-                        .all(|(a, b)| (a[1] - b[1]).abs() < 4)
+                        .all(|(a, b)| (a[1] - b[1]).abs() < 1e-4)
                 );
             }
         }
     }
 
     #[test]
-    fn peaks_clip_instead_of_wrapping_and_reset_forgets_everything() {
-        let square: Vec<_> = (0..2000)
-            .map(|i| {
-                if i / 20 % 2 == 0 {
-                    [32767; 2]
-                } else {
-                    [-32768; 2]
-                }
-            })
-            .collect();
-        let out = convert(0.0031, &square, 441);
-        for (at, frame) in out.iter().enumerate().skip(40) {
-            let phase = at as f64 * 1.0031 / 20.0;
-            if (0.2..0.8).contains(&phase.fract()) {
-                assert_eq!(frame[0] > 0, (phase as usize).is_multiple_of(2), "{at}");
+    fn peaks_are_kept_and_reset_forgets_everything() {
+        for correction in [0.0, 0.0031] {
+            let out = convert(correction, &[[3.0, -3.0]; 2000], 441);
+            for frame in &out[40..] {
+                assert!((frame[0] - 3.0).abs() < 1e-3 && (frame[1] + 3.0).abs() < 1e-3);
             }
         }
         let mut resampler = Resampler::new();
         resampler.set_correction(0.004);
-        resampler.push(&[99; 400], |_| ());
+        resampler.push(&[[0.9; 2]; 100], |_| ());
         resampler.reset();
         let mut out = Vec::new();
-        resampler.push(&[7; 400], |f| out.push(f));
-        assert_eq!(out, vec![[7; 4]; 84]);
+        resampler.push(&[[0.7; 2]; 100], |f| out.push(f));
+        assert_eq!(out, [[0.7; 2]; 84]);
         resampler.reset();
         resampler.set_correction(0.004);
         let mut again = Vec::new();
-        resampler.push(&[7; 400], |f| again.extend([0, 2].map(|at| f[at])));
-        let fresh = convert(0.004, &[[0x0707; 2]; 100], 100);
-        let fresh: Vec<u8> = fresh.iter().flat_map(|f| f.map(|s| s as u8)).collect();
-        assert_eq!(again, fresh);
+        resampler.push(&[[0.7; 2]; 100], |f| again.push(f));
+        assert_eq!(again, convert(0.004, &[[0.7; 2]; 100], 100));
     }
 }

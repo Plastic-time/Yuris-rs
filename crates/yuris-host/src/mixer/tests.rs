@@ -1,13 +1,32 @@
 use super::*;
 use std::io::Cursor;
 
-fn samples(bytes: &[u8]) -> Vec<i16> {
-    bytes
-        .as_chunks::<2>()
-        .0
-        .iter()
-        .map(|b| i16::from_le_bytes([b[0], b[1]]))
-        .collect()
+/// On the 16-bit scale, so that the values of a ring read the same here.
+fn samples(frames: &[[f32; 2]]) -> Vec<f32> {
+    frames.as_flattened().iter().map(|s| s * 32768.0).collect()
+}
+fn left(frames: &[[f32; 2]]) -> Vec<f32> {
+    frames.iter().map(|frame| frame[0] * 32768.0).collect()
+}
+fn close(actual: &[f32], expected: &[f32], error: f32) {
+    assert_eq!(actual.len(), expected.len());
+    for (at, (a, b)) in actual.iter().zip(expected).enumerate() {
+        assert!((a - b).abs() <= error, "{at}: {a} {b}");
+    }
+}
+/// Lets `ms` pass on both clocks.
+fn pass(mixer: &mut AudioMixer, ms: i64) -> Vec<[f32; 2]> {
+    let now = mixer.audio_ms + ms;
+    let mut output = Vec::new();
+    mixer.interval(now, now).unwrap();
+    mixer.advance(now, &mut output).unwrap();
+    output
+}
+fn ring(mixer: &mut AudioMixer, rate: u32, pcm: &[i16]) {
+    mixer.create(b"x", rate, 1, 16, pcm.len() * 2).unwrap();
+    let bytes = pcm.iter().flat_map(|s| s.to_le_bytes()).collect::<Vec<_>>();
+    mixer.write(b"x", 0, &bytes).unwrap();
+    mixer.play(b"x");
 }
 fn buffer(mixer: &mut AudioMixer, id: &[u8], channels: u16, pcm: &[i16]) {
     mixer.create(id, 1000, channels, 16, pcm.len() * 2).unwrap();
@@ -17,14 +36,14 @@ fn buffer(mixer: &mut AudioMixer, id: &[u8], channels: u16, pcm: &[i16]) {
 }
 
 #[test]
-fn stereo_sum_clips_after_adding_and_mono_duplicates_to_both_channels() {
+fn a_sum_goes_beyond_full_scale_and_mono_is_heard_on_both_sides() {
     let mut mixer = AudioMixer::new(1000).unwrap();
     buffer(&mut mixer, b"stereo", 2, &[30001, -28003, 1007, -2011]);
     buffer(&mut mixer, b"mono", 1, &[4001, -5003]);
     let mut output = Vec::new();
     mixer.interval(2, 2).unwrap();
     mixer.advance(2, &mut output).unwrap();
-    assert_eq!(samples(&output), [32767, -24002, -3996, -7014]);
+    assert_eq!(samples(&output), [34002.0, -24002.0, -3996.0, -7014.0]);
     assert_eq!(mixer.cursor(b"stereo"), Some((0, 0)));
 }
 
@@ -38,20 +57,20 @@ fn eight_bit_zero_is_negative_amplitude_and_pan_keeps_the_other_channel() {
     let mut output = Vec::new();
     mixer.interval(3, 3).unwrap();
     mixer.advance(3, &mut output).unwrap();
-    assert_eq!(samples(&output), [-32768, 0, 0, 0, 32512, 0]);
+    assert_eq!(samples(&output), [-32768.0, 0.0, 0.0, 0.0, 32512.0, 0.0]);
 }
 
 #[test]
 fn a_new_ring_is_silent() {
     for bits in [8, 16, 24, 32] {
         for rate in [100, 200_000] {
-            let mut mixer = AudioMixer::new(1000).unwrap();
+            let mut mixer = AudioMixer::new(44100).unwrap();
             mixer.create(b"x", rate, 2, bits, 24).unwrap();
             mixer.play(b"x");
             let mut output = Vec::new();
             mixer.interval(4, 4).unwrap();
             mixer.advance(4, &mut output).unwrap();
-            assert_eq!(samples(&output), [0; 8], "{bits}");
+            assert_eq!(output, [[0.0; 2]; 177], "{bits}");
         }
     }
 }
@@ -79,7 +98,8 @@ fn wide_samples_are_mixed_with_their_high_sixteen_bits() {
         let mut output = Vec::new();
         mixer.interval(2, 2).unwrap();
         mixer.advance(2, &mut output).unwrap();
-        assert_eq!(samples(&output), [0x1235, -0x1268, -32768, 32767], "{bits}");
+        let expected = [0x1235, -0x1268, -32768, 32767].map(|s| s as f32);
+        assert_eq!(samples(&output), expected, "{bits}");
         assert_eq!(mixer.cursor(b"x"), Some((0, 0)));
     }
 }
@@ -94,30 +114,30 @@ fn resampling_crosses_the_ring_seam_and_keeps_fraction_between_ticks() {
         mixer.interval(tick, tick).unwrap();
         mixer.advance(tick, &mut output).unwrap();
     }
-    assert_eq!(
-        samples(&output)
-            .iter()
-            .step_by(2)
-            .copied()
-            .collect::<Vec<_>>(),
-        [1000, 2000, 3000, 1000, -1000, -2000, -3000, -1000]
+    // Between two frames: (9 * the two - the ones beside them) / 16.
+    close(
+        &left(&output),
+        &[
+            1000.0, 2312.5, 3000.0, 1250.0, -1000.0, -2500.0, -3000.0, -1250.0,
+        ],
+        0.01,
     );
     assert_eq!(mixer.cursor(b"x"), Some((0, 0)));
 }
 
 #[test]
 fn odd_rate_ticks_and_partial_frame_writes_match_one_continuous_interval() {
-    let render = |ticks: &[i64]| {
+    let render = |ticks: &[i64], hz: u32| {
         let mut mixer = AudioMixer::new(44100).unwrap();
-        mixer.create(b"x", 32003, 2, 16, 12).unwrap();
+        mixer.create(b"x", 32089, 2, 16, 12).unwrap();
         // The second write starts inside a 16-bit sample, as an unaligned
         // native half-ring or source interval can do.
         mixer.write(b"x", 0, &[0x35, 0x12, 0x98]).unwrap();
         mixer
             .write(b"x", 3, &[0xed, 7, 0, 0xf5, 0xff, 3, 0x80, 0xfc, 0x7f])
             .unwrap();
+        assert!(mixer.frequency(b"x", hz));
         mixer.play(b"x");
-        assert!(mixer.frequency(b"x", 32089));
         let mut output = Vec::new();
         mixer.interval(23, 23).unwrap();
         for &tick in ticks {
@@ -125,10 +145,13 @@ fn odd_rate_ticks_and_partial_frame_writes_match_one_continuous_interval() {
         }
         (output, mixer.cursor(b"x"))
     };
-    assert_eq!(render(&[23]), render(&[1, 3, 7, 11, 20, 23]));
-    assert_eq!(render(&[23]).0.len(), 1015 * 4);
+    // Interpolated by the long filter, by the short one, and not at all.
+    for hz in [32089, 32003, 44100] {
+        assert_eq!(render(&[23], hz), render(&[1, 3, 7, 11, 20, 23], hz));
+        assert_eq!(render(&[23], hz).0.len(), 1015);
+    }
     // 23*32089=738047 thousandths of a frame. Ring period=3 frames.
-    assert_eq!(render(&[23]).1, Some((0, 47)));
+    assert_eq!(render(&[23], 32089).1, Some((0, 47)));
 }
 
 #[test]
@@ -142,12 +165,12 @@ fn busy_poll_moves_sound_without_extending_duration_and_stop_freezes_cursor() {
     assert_eq!(mixer.cursor(b"x"), Some((4, 0)));
     mixer.interval(4, 2).unwrap();
     mixer.advance(4, &mut output).unwrap();
-    assert_eq!(samples(&output), [3007, 3007, 4009, 4009]);
+    assert_eq!(samples(&output), [3007.0, 3007.0, 4009.0, 4009.0]);
     mixer.stop(b"x");
     mixer.interval(7, 5).unwrap();
     mixer.advance(7, &mut output).unwrap();
-    assert_eq!(output.len(), 20);
-    assert_eq!(&output[8..], [0; 12]);
+    assert_eq!(output.len(), 5);
+    assert_eq!(&output[2..], [[0.0; 2]; 3]);
     assert_eq!(mixer.cursor(b"x"), Some((0, 0)));
 }
 
@@ -163,9 +186,12 @@ fn volume_and_pan_accumulate_and_invalid_controls_keep_previous_values() {
     let mut output = Vec::new();
     mixer.interval(1, 1).unwrap();
     mixer.advance(1, &mut output).unwrap();
-    // Q30: round_even(.01*2^30)=10737418, (.1*2^30)=107374182.
-    // The final signed products truncate toward zero.
-    assert_eq!(samples(&output), [299, -1999]);
+    // -4000 in all on the left: 662 of 65535. On the right 6629 of 65535.
+    close(
+        &samples(&output),
+        &[30000.0 * 662.0 / 65535.0, -20000.0 * 6629.0 / 65535.0],
+        0.01,
+    );
     for hz in [100, 200000, 0] {
         assert!(mixer.frequency(b"x", hz));
     }
@@ -211,23 +237,25 @@ fn frequency_acceptance_and_original_match_the_system_library_observation() {
 #[test]
 fn frames_before_a_refill_keep_the_bytes_that_were_playing() {
     let mut mixer = AudioMixer::new(44100).unwrap();
-    buffer(&mut mixer, b"x", 1, &[1009; 4]);
+    ring(&mut mixer, 44100, &[1009; 4096]);
     let mut output = Vec::new();
     for (interval, ticks) in [((10, 10), &[7, 10][..]), ((15, 15), &[11, 15])] {
         mixer.interval(interval.0, interval.1).unwrap();
         for &tick in ticks {
             mixer.advance(tick, &mut output).unwrap();
             // 1009 up to 7 ms, 1010 up to 10 ms, 1011 up to 11 ms.
-            let next = samples(&output).last().unwrap() + 1;
-            mixer.write(b"x", 0, &next.to_le_bytes().repeat(4)).unwrap();
+            let next = left(&output).last().unwrap() + 1.0;
+            let bytes = (next as i16).to_le_bytes().repeat(4096);
+            mixer.write(b"x", 0, &bytes).unwrap();
         }
     }
-    // 7*44.1=308.7, 10*44.1=441, 11*44.1=485.1, 15*44.1=661.5.
-    let mut expected = vec![1009i16; 309 * 2];
-    expected.extend([1010; (441 - 309) * 2]);
-    expected.extend([1011; (486 - 441) * 2]);
-    expected.extend([1012; (662 - 486) * 2]);
-    assert!(samples(&output) == expected, "{}", output.len() / 4);
+    // 7*44.1=308.7, 10*44.1=441, 11*44.1=485.1, 15*44.1=661.5. The 32 frames
+    // that the filter looks ahead were read before the refill.
+    let mut expected = vec![1009f32; 309 + 32];
+    expected.extend([1010.0; 441 - 309]);
+    expected.extend([1011.0; 486 - 441]);
+    expected.extend([1012.0; 662 - 486 - 32]);
+    assert!(left(&output) == expected, "{}", output.len());
 }
 
 #[test]
@@ -236,7 +264,7 @@ fn the_first_frame_after_play_or_resume_cannot_interpolate_before_it() {
     let mut output = Vec::new();
     mixer.interval(22, 22).unwrap();
     mixer.advance(22, &mut output).unwrap();
-    assert_eq!(output, vec![0; 971 * 4]);
+    assert_eq!(output, [[0.0; 2]; 971]);
     mixer.create(b"x", 44100, 1, 16, 2048).unwrap();
     mixer
         .write(b"x", 0, &1001i16.to_le_bytes().repeat(512))
@@ -244,7 +272,7 @@ fn the_first_frame_after_play_or_resume_cannot_interpolate_before_it() {
     mixer.play(b"x");
     mixer.interval(23, 23).unwrap();
     mixer.advance(23, &mut output).unwrap();
-    assert!(samples(&output[971 * 4..]).iter().all(|&s| s == 1001));
+    assert!(samples(&output[971..]).iter().all(|&s| s == 1001.0));
     mixer.stop(b"x");
     mixer.interval(24, 24).unwrap();
     mixer.advance(24, &mut output).unwrap();
@@ -257,7 +285,7 @@ fn the_first_frame_after_play_or_resume_cannot_interpolate_before_it() {
     mixer.play(b"x");
     mixer.interval(25, 25).unwrap();
     mixer.advance(25, &mut output).unwrap();
-    assert!(samples(&output[1059 * 4..]).iter().all(|&s| s == 2003));
+    assert!(samples(&output[1059..]).iter().all(|&s| s == 2003.0));
 }
 
 #[test]
@@ -272,19 +300,25 @@ fn control_endpoints_and_original_frequency_change_the_actual_output() {
     assert!(mixer.pan(b"x", 10000));
     mixer.interval(4, 4).unwrap();
     mixer.advance(4, &mut output).unwrap();
-    assert_eq!(
-        samples(&output),
-        [1000, 1000, 2000, 2000, 0, 3000, 0, -1000]
-    );
+    // At 1 kHz the 4 ms of a ramp are four frames.
+    let steps = [
+        [1000.0, 1000.0],
+        [2312.5, 2312.5],
+        [3000.0 * 0.75, 3000.0],
+        [-1000.0 * 0.5, -1000.0],
+    ];
+    close(&samples(&output), steps.as_flattened(), 0.01);
     assert!(mixer.volume(b"x", -10000));
-    mixer.interval(5, 5).unwrap();
-    mixer.advance(5, &mut output).unwrap();
-    assert_eq!(&output[16..], [0; 4]);
+    let output = pass(&mut mixer, 1);
+    close(&samples(&output), &[-3000.0 * 0.375, -3000.0 * 0.75], 0.01);
     assert!(mixer.volume(b"x", 0));
     assert!(mixer.pan(b"x", -10000));
-    mixer.interval(6, 6).unwrap();
-    mixer.advance(6, &mut output).unwrap();
-    assert_eq!(samples(&output[20..]), [1000, 0]);
+    let output = pass(&mut mixer, 1);
+    close(
+        &samples(&output),
+        &[1000.0 * 0.53125, 1000.0 * 0.5625],
+        0.01,
+    );
 }
 
 #[test]
@@ -311,7 +345,7 @@ fn buffer_count_and_byte_budget_allow_exact_limits_and_release_or_replacement() 
     let mut output = Vec::new();
     mixer.interval(1, 1).unwrap();
     mixer.advance(1, &mut output).unwrap();
-    assert_eq!(output, [0; 800]);
+    assert_eq!(output, [[0.0; 2]; 200]);
     assert_eq!(
         mixer.cursor(b"next"),
         Some((0, 0)),
@@ -398,21 +432,23 @@ fn a_fresh_mixer_is_at_time_zero_and_a_buffer_at_full_volume() {
     mixer.advance(0, &mut output).unwrap();
     assert!(mixer.advance(1, &mut output).is_err());
     assert!(output.is_empty());
-    for (pan, expected) in [(-600, [10000, 5011]), (600, [5011, 10000])] {
+    // 33226 of 65535.
+    const HALF: f32 = 5069.962;
+    for (pan, expected) in [(-600, [10000.0, HALF]), (600, [HALF, 10000.0])] {
         let mut mixer = AudioMixer::new(1000).unwrap();
         buffer(&mut mixer, b"pan", 1, &[10000]);
         assert!(mixer.pan(b"pan", pan));
         let mut output = Vec::new();
         mixer.interval(1, 1).unwrap();
         mixer.advance(1, &mut output).unwrap();
-        assert_eq!(samples(&output), expected);
+        close(&samples(&output), &expected, 0.01);
         let mut mixer = AudioMixer::new(1000).unwrap();
         buffer(&mut mixer, b"volume", 1, &[10000]);
         assert!(mixer.volume(b"volume", -600));
         let mut output = Vec::new();
         mixer.interval(1, 1).unwrap();
         mixer.advance(1, &mut output).unwrap();
-        assert_eq!(samples(&output), [5011, 5011]);
+        close(&samples(&output), &[HALF; 2], 0.01);
     }
 }
 
@@ -423,12 +459,12 @@ fn game_time_without_audio_time_repeats_the_current_frame() {
     let mut output = Vec::new();
     mixer.interval(2, 2).unwrap();
     mixer.advance(2, &mut output).unwrap();
-    assert_eq!(output.len(), 89 * 4);
+    assert_eq!(output.len(), 89);
     output.clear();
     mixer.interval(2, 9).unwrap();
     mixer.advance(2, &mut output).unwrap();
-    assert_eq!(output.len(), (397 - 89) * 4);
-    assert!(samples(&output).iter().all(|&sample| sample == 300));
+    assert_eq!(output.len(), 397 - 89);
+    assert!(samples(&output).iter().all(|&sample| sample == 300.0));
     assert_eq!(mixer.cursor(b"x"), Some((4, 0)));
 }
 
@@ -490,11 +526,13 @@ fn a_finished_wave_is_flushed_and_positioned_at_its_end() {
 
 #[test]
 fn an_advance_longer_than_the_write_buffer_matches_short_ones() {
-    let render = |ticks: &[i64]| {
+    let render = |ticks: &[i64], hz: u32| {
         let mut mixer = AudioMixer::new(44100).unwrap();
         let pcm: Vec<i16> = (0..997).map(|i| (i * 61 % 5003) as i16).collect();
         buffer(&mut mixer, b"x", 1, &pcm);
-        assert!(mixer.frequency(b"x", 44089));
+        if hz != 1000 {
+            assert!(mixer.frequency(b"x", hz));
+        }
         let mut output = Vec::new();
         mixer.interval(200, 200).unwrap();
         for &tick in ticks {
@@ -502,26 +540,373 @@ fn an_advance_longer_than_the_write_buffer_matches_short_ones() {
         }
         output
     };
-    let whole = render(&[200]);
-    assert_eq!(whole.len(), 8820 * 4);
     let ticks: Vec<_> = (1..=200).collect();
-    assert!(whole == render(&ticks));
+    for hz in [1000, 44089] {
+        let whole = render(&[200], hz);
+        assert_eq!(whole.len(), 8820);
+        assert!(whole == render(&ticks, hz));
+    }
 }
 
 #[test]
-fn gains_are_rounded_and_a_voice_is_truncated_once() {
-    for db in -9999..=0 {
-        let exact = 10f64.powf(f64::from(db) / 2000.0) * (1u64 << 30) as f64;
-        assert!((attenuation(db) as f64 - exact).abs() <= 0.5, "{db}");
+fn gains_are_the_measured_ones() {
+    for (db, factor) in [
+        (-1, 64785),
+        (-24, 64785),
+        (-25, 64044),
+        (-99, 59085),
+        (-600, 33226),
+        (-2000, 6629),
+        (-5000, 209),
+        (-9644, 1),
+        (-9645, 0),
+        (-10_000, 0),
+        (i32::MIN, 0),
+    ] {
+        assert_eq!(gain(db), factor as f32 / 65535.0, "{db}");
     }
-    // 213.5 * 10^-0.3 = 107.003. Truncating 213.5 first would give 106.
-    let mut mixer = AudioMixer::new(2000).unwrap();
-    buffer(&mut mixer, b"x", 1, &[213, 214]);
-    assert!(mixer.volume(b"x", -600));
-    let mut output = Vec::new();
-    mixer.interval(1, 1).unwrap();
-    mixer.advance(1, &mut output).unwrap();
-    assert_eq!(samples(&output), [106, 106, 107, 107]);
-    assert!(mixer.advance(0, &mut output).is_err());
-    assert_eq!(mixer.cursor(b"x"), Some((2, 0)));
+    assert_eq!((gain(0), gain(1)), (1.0, 1.0));
+}
+
+#[test]
+fn a_changed_gain_is_reached_in_a_straight_line_of_4_ms() {
+    let mut mixer = AudioMixer::new(48000).unwrap();
+    ring(&mut mixer, 48000, &[8000; 4096]);
+    // Nothing was heard yet, so there is nothing to fade from.
+    assert!(mixer.volume(b"x", -10_000));
+    assert_eq!(pass(&mut mixer, 1), [[0.0; 2]; 48]);
+    assert!(mixer.volume(b"x", 0));
+    let output = pass(&mut mixer, 1);
+    let line = |at: usize| 8000.0 * at as f32 / 192.0;
+    close(
+        &left(&output),
+        &(1..=48).map(line).collect::<Vec<_>>(),
+        0.05,
+    );
+    // The same value again does not start over.
+    assert!(mixer.volume(b"x", 0) && mixer.pan(b"x", 0));
+    let output = pass(&mut mixer, 4);
+    let rest: Vec<_> = (49..=240).map(|at| line(at.min(192))).collect();
+    close(&left(&output), &rest, 0.05);
+    assert!(left(&output)[143..].iter().all(|&s| s == 8000.0));
+    // Another value on the way starts from where the gain is now.
+    assert!(mixer.pan(b"x", 10_000));
+    let output = pass(&mut mixer, 2);
+    assert!((output[95][0] * 32768.0 - 4000.0).abs() < 0.1);
+    assert_eq!(output[95][1], 8000.0 / 32768.0);
+    assert!(mixer.pan(b"x", 0));
+    let output = pass(&mut mixer, 4);
+    assert!((output[0][0] * 32768.0 - 4000.0 - 4000.0 / 192.0).abs() < 0.1);
+    assert!((output[190][0] * 32768.0 - 8000.0 + 4000.0 / 192.0).abs() < 0.1);
+    assert_eq!(output[191], [8000.0 / 32768.0; 2]);
+}
+
+#[test]
+fn stop_and_play_are_hard_and_a_gain_ramps_across_them() {
+    let mut mixer = AudioMixer::new(1000).unwrap();
+    ring(&mut mixer, 1000, &[8000; 64]);
+    assert_eq!(left(&pass(&mut mixer, 2)), [8000.0; 2]);
+    mixer.stop(b"x");
+    assert!(mixer.volume(b"x", -10_000));
+    assert_eq!(left(&pass(&mut mixer, 2)), [0.0; 2]);
+    mixer.play(b"x");
+    let output = left(&pass(&mut mixer, 6));
+    assert_eq!(output, [6000.0, 4000.0, 2000.0, 0.0, 0.0, 0.0]);
+    mixer.stop(b"x");
+    assert!(mixer.volume(b"x", 0));
+    mixer.play(b"x");
+    let output = left(&pass(&mut mixer, 5));
+    assert_eq!(output, [2000.0, 4000.0, 6000.0, 8000.0, 8000.0]);
+}
+
+#[test]
+fn a_ramp_takes_a_frame_at_least() {
+    let mut mixer = AudioMixer::new(100).unwrap();
+    ring(&mut mixer, 100, &[8000; 64]);
+    assert_eq!(left(&pass(&mut mixer, 10)), [8000.0]);
+    assert!(mixer.volume(b"x", -10_000));
+    assert_eq!(left(&pass(&mut mixer, 10)), [0.0]);
+}
+
+#[test]
+fn an_impulse_comes_out_as_the_system_mixer_gives_it() {
+    // Read off the mix of a DirectSound buffer, at 48000 Hz.
+    for (rate, points) in [
+        (
+            22050,
+            [
+                (0.215625, 0.898586),
+                (0.5125, 0.620225),
+                (0.796875, 0.263291),
+                (1.296875, -0.173855),
+                (-2.703125, 0.106615),
+                (5.390625, -0.031230),
+                (-11.60625, -0.008650),
+                (19.30625, 0.001885),
+                (-27.184375, 0.000073),
+                (30.49375, -0.000008),
+            ],
+        ),
+        (
+            44100,
+            [
+                (0.1875, 0.914833),
+                (0.5125, 0.620221),
+                (0.8375, 0.213578),
+                (1.26875, -0.162267),
+                (-2.73125, 0.101748),
+                (5.43125, -0.035625),
+                (-11.59375, -0.008257),
+                (19.29375, 0.001929),
+                (-27.2125, 0.000077),
+                (30.50625, -0.000008),
+            ],
+        ),
+    ] {
+        let kernel = Kernel::new(rate, 48000);
+        for (t, expected) in points {
+            // The impulse is `t` frames before the position that is asked for.
+            let mut window = vec![[0.0; 2]; kernel.half() * 2];
+            let whole = f64::floor(t);
+            window[(kernel.half() as f64 - 1.0 - whole) as usize] = [1.0, -1.0];
+            let [l, r] = kernel.sample(&window, t - whole);
+            assert!(
+                (f64::from(l) - expected).abs() < 5e-6,
+                "{t}: {l} {expected}"
+            );
+            assert_eq!(l, -r);
+        }
+        // Through the mixer: the peak is at its time, neither early nor late.
+        let mut mixer = AudioMixer::new(48000).unwrap();
+        let mut pcm = vec![0; 1024];
+        pcm[100] = 16384;
+        ring(&mut mixer, rate, &pcm);
+        let output = pass(&mut mixer, 20);
+        for (at, frame) in output.iter().enumerate() {
+            let t = at as f64 * f64::from(rate) / 48000.0 - 100.0;
+            let whole = t.floor();
+            let mut window = vec![[0.0; 2]; kernel.half() * 2];
+            let place = kernel.half() as f64 - 1.0 - whole;
+            if (0.0..window.len() as f64).contains(&place) {
+                window[place as usize] = [0.5; 2];
+            }
+            let expected = kernel.sample(&window, t - whole)[0];
+            assert!(
+                (frame[0] - expected).abs() < 1e-6,
+                "{at}: {frame:?} {expected}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_kernel_keeps_the_level_at_every_phase() {
+    for (source, output) in [
+        (11025, 44100),
+        (44100, 44100),
+        (48000, 44100),
+        (200_000, 44100),
+    ] {
+        let kernel = Kernel::new(source, output);
+        let window = vec![[1.0, 0.5]; kernel.half() * 2];
+        for at in 0..=1000 {
+            let [l, r] = kernel.sample(&window, f64::from(at) / 1000.0);
+            assert!(
+                (l - 1.0).abs() < 1e-4 && (r - 0.5).abs() < 1e-4,
+                "{source} {at}: {l}"
+            );
+        }
+    }
+}
+
+#[test]
+fn what_the_output_cannot_hold_is_filtered_out() {
+    // 18 kHz passes at 48 kHz, 30 kHz would fold back to 14.1 kHz.
+    let tone = |hz: f64, rate: f64| -> Vec<i16> {
+        (0..rate as usize)
+            .map(|at| ((at as f64 * hz / rate * std::f64::consts::TAU).sin() * 20000.0) as i16)
+            .collect()
+    };
+    let level = |rate: u32, hz: f64| {
+        let mut mixer = AudioMixer::new(44100).unwrap();
+        ring(&mut mixer, rate, &tone(hz, f64::from(rate)));
+        let output = left(&pass(&mut mixer, 100));
+        let sum: f32 = output[1000..].iter().map(|s| s * s).sum();
+        (sum / (output.len() - 1000) as f32).sqrt() / 14142.0
+    };
+    assert!((level(48000, 18000.0) - 1.0).abs() < 0.01);
+    assert!(level(96000, 30000.0) < 1e-3);
+    assert!((level(22050, 8000.0) - 1.0).abs() < 0.01);
+}
+
+#[test]
+fn equal_rates_are_passed_through_and_a_changed_frequency_stays_cubic() {
+    let pcm: Vec<i16> = (0..1024).map(|at| (at * 7919 % 20011) as i16).collect();
+    let direct: Vec<_> = pcm.iter().map(|&s| f32::from(s)).collect();
+    let mut mixer = AudioMixer::new(44100).unwrap();
+    ring(&mut mixer, 44100, &pcm);
+    assert_eq!(left(&pass(&mut mixer, 10)), direct[..441]);
+
+    // The same frequency set while it plays changes nothing that is heard at
+    // this rate, but the buffer no longer takes the long filter.
+    let sample = |set: &dyn Fn(&mut AudioMixer)| {
+        let mut mixer = AudioMixer::new(44100).unwrap();
+        ring(&mut mixer, 22050, &pcm);
+        set(&mut mixer);
+        left(&pass(&mut mixer, 10))
+    };
+    let long = sample(&|_| ());
+    let cubic = sample(&|mixer| assert!(mixer.frequency(b"x", 22050)));
+    for at in (2..200).step_by(2) {
+        assert!((cubic[at] - direct[at / 2]).abs() < 0.01);
+        let p = &direct[at / 2 - 1..at / 2 + 3];
+        let expected = (9.0 * (p[1] + p[2]) - p[0] - p[3]) / 16.0;
+        assert!((cubic[at + 1] - expected).abs() < 0.01, "{at}");
+    }
+    assert!(long.iter().zip(&cubic).any(|(a, b)| (a - b).abs() > 100.0));
+    let stopped = |hz: u32| {
+        sample(&|mixer| {
+            mixer.stop(b"x");
+            assert!(mixer.frequency(b"x", hz));
+            assert!(mixer.frequency(b"x", 22050));
+            mixer.play(b"x");
+        })
+    };
+    assert_eq!(stopped(22050), long);
+    assert_eq!(stopped(0), long);
+    assert_eq!(stopped(22051), cubic);
+    // A new ring starts over.
+    let mut mixer = AudioMixer::new(44100).unwrap();
+    ring(&mut mixer, 22050, &pcm);
+    assert!(mixer.frequency(b"x", 1000));
+    ring(&mut mixer, 22050, &pcm);
+    assert_eq!(left(&pass(&mut mixer, 10)), long);
+}
+
+#[test]
+fn cubic_interpolation_is_exact_for_a_cubic() {
+    let f = |x: f32| 0.1 * x * x * x - 0.3 * x * x + 0.2 * x + 0.4;
+    let frames = [-1.0, 0.0, 1.0, 2.0].map(|x| [f(x), -f(x)]);
+    for at in 0..=16 {
+        let t = at as f32 / 16.0;
+        let [l, r] = kernel::cubic(&frames, t);
+        assert!((l - f(t)).abs() < 1e-6 && (r + f(t)).abs() < 1e-6, "{t}");
+    }
+}
+
+#[test]
+fn a_refill_cannot_change_what_was_heard() {
+    // The half that was left is overwritten while the filter still holds it.
+    let pcm: Vec<i16> = (0..256).map(|at| (at * 7919 % 20011) as i16).collect();
+    let render = |refill: bool| {
+        let mut mixer = AudioMixer::new(44100).unwrap();
+        ring(&mut mixer, 22050, &pcm);
+        // 6 ms are 132.3 frames.
+        let mut output = pass(&mut mixer, 6);
+        if refill {
+            mixer.write(b"x", 0, &[0x55; 200]).unwrap();
+        }
+        output.extend(pass(&mut mixer, 3));
+        output
+    };
+    assert_eq!(render(false), render(true));
+}
+
+#[test]
+fn playing_on_reads_what_lies_ahead_again() {
+    let mut mixer = AudioMixer::new(44100).unwrap();
+    ring(&mut mixer, 22050, &[5000; 1024]);
+    // 2 ms are 44.1 frames, the last one read is 44.
+    pass(&mut mixer, 2);
+    mixer.stop(b"x");
+    pass(&mut mixer, 1);
+    mixer.write(b"x", 90, &[0; 1958]).unwrap();
+    let mut other = AudioMixer::new(44100).unwrap();
+    let mut pcm = [0; 1024];
+    pcm[..45].fill(5000);
+    ring(&mut other, 22050, &pcm);
+    let expected = pass(&mut other, 4).split_off(89);
+    mixer.play(b"x");
+    let output = pass(&mut mixer, 2);
+    assert_eq!(output.len(), expected.len());
+    for (a, b) in output.iter().zip(&expected) {
+        // Half a frame apart at most: both start on a frame of the output.
+        assert!((a[0] - b[0]).abs() < 0.06, "{a:?} {b:?}");
+    }
+    assert!(output[60][0].abs() < 1e-4);
+}
+
+#[test]
+fn a_filter_that_was_left_behind_is_read_anew() {
+    let pcm: Vec<i16> = (0..4096).map(|at| (at * 7919 % 20011) as i16).collect();
+    // Time that is heard by nobody, 1 ms or far more than the filter's length.
+    for ms in [1, 100, 5000] {
+        let mut mixer = AudioMixer::new(44100).unwrap();
+        ring(&mut mixer, 22050, &pcm);
+        pass(&mut mixer, 10);
+        mixer.interval(10 + ms, 10).unwrap();
+        let mut output = Vec::new();
+        mixer.advance(10 + ms, &mut output).unwrap();
+        assert!(output.is_empty());
+        mixer.interval(30 + ms, 30).unwrap();
+        mixer.advance(30 + ms, &mut output).unwrap();
+        let mut other = AudioMixer::new(44100).unwrap();
+        ring(&mut other, 22050, &pcm);
+        other.interval(ms, 0).unwrap();
+        other.advance(ms, &mut Vec::new()).unwrap();
+        other.interval(30 + ms, 30).unwrap();
+        let mut whole = Vec::new();
+        other.advance(30 + ms, &mut whole).unwrap();
+        assert_eq!(output, whole[441..], "{ms}");
+    }
+    // The same for one that was too quiet to be mixed.
+    let mut mixer = AudioMixer::new(44100).unwrap();
+    ring(&mut mixer, 22050, &pcm);
+    assert!(mixer.volume(b"x", -10_000));
+    let mut output = pass(&mut mixer, 10);
+    assert!(output.iter().all(|&frame| frame == [0.0; 2]));
+    assert!(mixer.volume(b"x", 0));
+    output.extend(pass(&mut mixer, 20));
+    let mut other = AudioMixer::new(44100).unwrap();
+    ring(&mut other, 22050, &pcm);
+    let whole = pass(&mut other, 30);
+    assert_eq!(output[441 + 176..], whole[441 + 176..]);
+}
+
+#[test]
+fn a_ring_shorter_than_the_filter_repeats_inside_it() {
+    let mut mixer = AudioMixer::new(44100).unwrap();
+    ring(&mut mixer, 22050, &[3000]);
+    let output = left(&pass(&mut mixer, 50));
+    assert!(output[100..].iter().all(|s| (s - 3000.0).abs() < 1.0));
+}
+
+#[test]
+fn kernels_are_shared_and_their_number_is_bounded() {
+    let mut mixer = AudioMixer::new(44100).unwrap();
+    assert!(Arc::ptr_eq(&mixer.kernel(22050), &mixer.kernel(44100)));
+    let first = mixer.kernel(48000);
+    assert!(!Arc::ptr_eq(&first, &mixer.kernel(44100)));
+    for rate in 0..40 {
+        mixer.kernel(50_000 + rate);
+    }
+    assert_eq!(mixer.kernels.len(), MAX_KERNELS);
+    assert!(!Arc::ptr_eq(&first, &mixer.kernel(48000)));
+}
+
+#[test]
+fn a_wave_file_clips_what_goes_beyond_full_scale() {
+    let mut wave = PcmWaveWriter::new(Cursor::new(Vec::new()), 44100).unwrap();
+    let frames = [[1.5, -1.5], [0.25, -0.00002], [1.0, -1.0]];
+    wave.frames(&frames).unwrap();
+    wave.frames(&vec![[0.5; 2]; 1500]).unwrap();
+    let bytes = wave.finish().unwrap().into_inner();
+    let samples: Vec<_> = bytes[44..]
+        .as_chunks::<2>()
+        .0
+        .iter()
+        .map(|&s| i16::from_le_bytes(s))
+        .collect();
+    assert_eq!(samples[..6], [32767, -32768, 8192, -1, 32767, -32768]);
+    assert_eq!(samples[6..], [16384; 3000]);
 }
