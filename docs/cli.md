@@ -70,10 +70,11 @@ Focus loss continues sound by default. `SYSTEM BACKGROUNDEXEC=0` pauses it
 from version 290 onward; 247 has no such switch. Caption movement continues
 sound unless a 555 script enabled its caption-pause control. Minimize and
 resize have no separate sound toggle. Device errors leave the window running
-and retry the default device once a second. `@4` reports current availability;
-new SOUND requests are ignored while it is zero. Existing voices retain their
-software time across a device loss. Output has a 120 ms startup queue and a
-240 ms total queue limit, separate from script TIME and DATA.
+and the default device is tried again, at the latest after a second. `@4` is
+zero, and SOUND ignored, until a device opened once; losing it later changes
+neither, and voices keep their software time. Output is 120 ms behind script
+TIME and DATA, at most 240 ms, and follows the device's clock by a small rate
+correction. An internal error of the sound thread ends the game with a message.
 [Desktop graphics coverage](formats/graphics.md#windows-desktop)
 
 ## Headless frames

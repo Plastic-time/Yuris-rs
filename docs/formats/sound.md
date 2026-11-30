@@ -516,7 +516,7 @@ sample. A page with a wrong CRC is skipped. Sequence and audio errors surface
 when a read or seek reaches them; damaged-stream duration metadata is advisory. Loading checks
 only the headers, as the native open does. Without `--sound`, nothing reads the
 later packets except DATA, so their damage goes unreported. CLI DATA caches
-four such sources under a 128 MiB resident-byte budget, retaining one oversized
+sixteen such sources under a 128 MiB resident-byte budget, retaining one oversized
 source when necessary. A sampled frame is shared between channel queries.
 
 A seek to the advertised end discards buffered PCM without checking skipped
@@ -752,35 +752,52 @@ The authority is monotonic system time, sampled independently of game-clock
 caption/inactive compensation. Software ring cursors, worker-sampled TIME,
 loop counts, fades and instantaneous DATA follow it. Device position only
 reports consumption; it never changes those counters. The sink uses waveOut
-at 44100 Hz stereo16, with no function or window callback. Each feed is at
-most 10 ms. Startup queues 120 ms, and device plus pending output is capped at
-240 ms. Late output is discarded; a fast or starved device can underflow.
+at 44100 Hz stereo16, with no function or window callback. The device has a
+thread of its own, since opening or closing a driver can take seconds; startup
+waits at most three seconds for the first answer, exit two for the last.
+
+Each feed is at most 10 ms. Device and pending output together aim at 120 ms.
+The system clock and the device's crystal differ, so the rate is corrected by
+one part in 10000 per millisecond of averaged error, at most half a per cent,
+with a 32-tap windowed sinc. At zero correction the samples are unchanged. A
+device that runs dry gets its 120 ms back once, starting with silence. Over
+240 ms the oldest frames are skipped back to 120 ms. Both joins fade for 3 ms.
+A worker late by more than a second, as after sleep, mixes one second and goes
+on from there; the rest of that time does not count for sounds.
 Output latency therefore separates audible PCM from the current DATA cursor.
 This queue and drift policy is not native DirectSound behavior.
 
-The device is retried once a second after open, status, write, backward-position
-or stalled-position failure. Default endpoint identity is checked once a second.
-The WinMM raw counter is extended across its 32-bit wrap before converting
-samples, bytes or milliseconds into frames. A driver changing the returned
-unit during playback triggers a reopen, since the two counters cannot be
-compared. See [waveOutGetPosition](https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/nf-mmeapi-waveoutgetposition).
+The device is reopened after open, status, write, backward-position or
+stalled-position failure: at once if it had played for a second, otherwise a
+second later. A position stalls after 500 ms, or three seconds before its first
+frame. Default endpoint identity is checked once a second. The WinMM position
+is asked for in bytes and its raw counter is extended across the 32-bit wrap
+before converting bytes, samples or milliseconds into frames. Up to 100 ms
+backwards is noise. A driver changing the returned unit during playback
+triggers a reopen, since the two counters cannot be compared. See [waveOutGetPosition](https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/nf-mmeapi-waveoutgetposition).
 Reconnection retains the software mixer and every existing voice; it does not
 reattach buffers. Before the first successful device initialization, @4 is zero
 and the private voice is absent. First recovery initializes it at the current
-clock. Unlike the native initialization snapshot, live @4 tracks current
-availability. SOUND is still validated before its disabled early return.
-SOUNDEND and SOUNDINFO remain active. Commands skipped while unavailable are
-not replayed on recovery. `--mute` opens the same device and sends only zeros.
+clock. From then on @4 stays set, as the native initialization snapshot does:
+SOUND keeps working through a later loss and is heard from the recovery on.
+SOUND is still validated before its disabled early return. SOUNDEND and
+SOUNDINFO remain active. Commands skipped before the first initialization are
+not replayed. `--mute` opens the same device and sends only zeros.
 
 Active decoders are keyed by buffer ID, with a 512 MiB retained-byte admission
-budget, separate from the four-entry DATA cache. Encoded reads use the remaining
-budget before allocation; codec setup still has its own input-derived bounds.
+budget, separate from the sixteen-entry DATA cache. Buffers of one file share
+its encoded bytes, which count once. Over the budget other decoders are dropped
+and rebuilt when their buffer reads again; codec setup has its own
+input-derived bounds. A file is read on the sound thread when SOUND names it,
+so a very large one on a slow disk can outlast the 120 ms.
 Live catch-up mixes at most 20 ms per chunk and can be cancelled between chunks.
 Device shutdown resets queued blocks, unprepares their headers, then closes.
-A failed close retains its handle/storage for a later attempt and cannot
-allocate another set. If final close still fails, bounded driver-owned storage
-is retained until process exit to avoid freeing memory the driver may access.
-No callback or worker thread remains alive after join.
+A failed close retains its handle and storage for a later attempt. Up to four
+such devices are set aside so that the next one can open. If final close fails,
+bounded driver-owned storage is retained until process exit to avoid freeing
+memory the driver may access.
+No callback remains after that, and no thread except one whose driver has not
+returned from its close for two seconds.
 
 Public API references: [preferred endpoint query](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/drvm-mapper-preferred-get),
 [waveOutReset](https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/nf-mmeapi-waveoutreset),
