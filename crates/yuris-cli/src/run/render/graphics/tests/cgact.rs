@@ -99,6 +99,11 @@ fn cgact_text_without_a_string_skips_the_later_operations() {
             bench.stubs().iter().any(|stub| stub.contains("SETSTR")),
             "{version}"
         );
+        // The 247 engine opens the alpha plane before it reads SETSTR.
+        bench.layer("a").bitmap = Some(Bitmap::with_native_alpha(Pixels::new(2, 1), false));
+        bench.run(b"CGACT", &[("ID", "a")], &[("TEXT", 0)]).unwrap();
+        let alpha = bench.layer("a").bitmap.as_ref().unwrap().has_alpha();
+        assert_eq!(alpha, version == 247);
     }
 }
 

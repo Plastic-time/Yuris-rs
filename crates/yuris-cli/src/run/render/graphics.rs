@@ -422,15 +422,10 @@ impl Graphics {
         };
         let legacy_mask =
             if self.version == 247 && (mask_id.is_some() || cmd.operand(b"MNO").is_some()) {
-                Some(
-                    mask_id
-                        .as_deref()
-                        .filter(|name| !name.is_empty())
-                        .map(|name| {
-                            let (key, slot) = self.layer_key(name, int(cmd, b"MNO"));
-                            (key.to_string(), slot.unwrap_or_default())
-                        }),
-                )
+                // A number alone selects the empty name (247 `0x412c79`).
+                let name = mask_id.as_deref().unwrap_or_default();
+                let (key, slot) = self.layer_key(name, int(cmd, b"MNO"));
+                Some((!key.is_empty()).then(|| (key.to_string(), slot.unwrap_or_default())))
             } else {
                 None
             };
@@ -739,12 +734,6 @@ impl Graphics {
         self.ensure_others(cmd)?;
         let operations = self.fonts.start_cgact(cmd)?;
         if operations.prefix().any(|op| op == b"TEXT") {
-            if raw(cmd, b"SETSTR").is_none() {
-                // The handler returns before any later operation and keeps
-                // the bank (555 `0x427d35`, 481 `0x42d98d`, 500 `0x42566b`).
-                self.stub(site, "CGACT TEXT without SETSTR");
-                return Ok(());
-            }
             self.draw_text(
                 site,
                 cmd,
@@ -753,6 +742,12 @@ impl Graphics {
                 src_number,
                 vec![b"TEXT", b"ID", b"ID2", b"NO", b"NO2", b"IDNO", b"IDNO2"],
             )?;
+            if raw(cmd, b"SETSTR").is_none() {
+                // The handler returns before any later operation and keeps
+                // the bank (555 `0x427d35`, 481 `0x42d98d`, 500 `0x42566b`).
+                self.stub(site, "CGACT TEXT without SETSTR");
+                return Ok(());
+            }
         }
         let Some(op) = operations.terminal else {
             self.fonts.finish_cgact(operations);
@@ -1263,7 +1258,7 @@ pub(in crate::run) fn number(cmd: &VisualCommand<'_>, version: u32) -> Option<i6
 fn validate_layer_numbers(cmd: &VisualCommand<'_>, version: u32) -> io::Result<()> {
     for operand in &cmd.operands {
         let minimum = match (version, operand.name) {
-            (247 | 290, b"NO" | b"NO2" | b"TNO") => Some(1),
+            (247 | 290, b"NO" | b"NO2" | b"TNO" | b"MNO") => Some(1),
             (481 | 555, b"IDNO" | b"IDNO2" | b"IDNO3" | b"IDNO4") => Some(0),
             (555, b"NO") if cmd.name == b"CGINFO" => Some(0),
             _ => None,
@@ -1515,6 +1510,7 @@ mod tests {
                 assert!(bench.run(command, &[("ID", "a")], &[("NO", 0)]).is_err());
             }
             assert!(bench.cg(&[("ID", "a")], &[("TNO", 0)]).is_err());
+            assert!(bench.cg(&[("ID", "a")], &[("MNO", 0)]).is_err());
             assert!(bench.run(b"CGACT", &[("ID", "a")], &[("NO2", 0)]).is_err());
             bench.cg(&[("ID", "a")], &[("TNO", 3)]).unwrap();
             assert_eq!(bench.layer("a").transition.mask, Some((".3".into(), 0)));
@@ -1533,6 +1529,68 @@ mod tests {
         // 290 0x427aeb..0x427afa uses SET+1 as the second weight:
         // at SET=0 the first red byte is (255 * 255) >> 8 = 254.
         assert_eq!(bench.row("c.0", 0), [[254, 0, 0, 255]; 2]);
+    }
+
+    #[test]
+    fn layer_numbers_have_a_lower_bound_in_every_field() {
+        for (version, command, fields) in [
+            (
+                481,
+                b"CGACT".as_slice(),
+                &["IDNO", "IDNO2", "IDNO3", "IDNO4"][..],
+            ),
+            (555, b"CGACT", &["IDNO", "IDNO2", "IDNO3", "IDNO4"]),
+            (555, b"CGINFO", &["IDNO", "NO"]),
+        ] {
+            for field in fields {
+                for (value, valid) in [(-1, false), (0, true)] {
+                    let operand =
+                        VisualOperand::new(field.as_bytes(), VisualResult::Integer(value));
+                    let command = VisualCommand {
+                        name: command,
+                        operands: vec![operand],
+                    };
+                    let result = validate_layer_numbers(&command, version);
+                    assert_eq!(result.is_ok(), valid, "{version} {field} {value}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cgact_without_id2_writes_the_numbered_source_itself() {
+        for (version, field) in [(290, "NO"), (481, "IDNO"), (555, "IDNO")] {
+            let mut bench = Bench::new(version);
+            bench.put("a", 0, [61, 113, 191, 255]);
+            bench.put("a", 3, [11, 23, 47, 255]);
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "a")],
+                    &[(field, 3), ("RECTPAINT", 1), ("SET", 0x305070)],
+                )
+                .unwrap();
+            assert_eq!(bench.row("a", 0), [[61, 113, 191, 255]; 2], "{version}");
+            assert_ne!(bench.row("a", 3), [[11, 23, 47, 255]; 2], "{version}");
+        }
+    }
+
+    #[test]
+    fn a_247_mask_number_alone_selects_the_empty_name() {
+        for (name, number, expected) in [
+            (None, Some(3), Some((".3".to_owned(), 0))),
+            (Some(""), Some(3), Some((".3".to_owned(), 0))),
+            (Some(""), None, None),
+            (Some("m"), Some(3), Some(("m".to_owned(), 3))),
+        ] {
+            let mut bench = Bench::new(247);
+            bench.put("a", 0, [1, 2, 3, 255]);
+            let mut names = vec![("ID", "a")];
+            names.extend(name.map(|name| ("MID", name)));
+            let numbers: Vec<_> = number.map(|number| ("MNO", number)).into_iter().collect();
+            bench.cg(&names, &numbers).unwrap();
+            assert_eq!(bench.layer("a").dib_mask.id, expected, "{name:?}");
+        }
     }
 
     #[test]

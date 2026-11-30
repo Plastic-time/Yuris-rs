@@ -359,6 +359,7 @@ fn layer_number(name: &[u8]) -> bool {
             | b"NO2"
             | b"NO3"
             | b"NO4"
+            | b"MNO"
             | b"IDNO"
             | b"IDNO2"
             | b"IDNO3"
@@ -825,6 +826,8 @@ mod tests {
                 (247, b"CG".as_slice(), b"NO".as_slice(), 2, &[0][..]),
                 (290, b"CGEND", b"NO", 2, &[0]),
                 (290, b"CG", b"TNO", 2, &[0]),
+                (247, b"CG", b"MNO", 2, &[0]),
+                (290, b"CG", b"MNO", 2, &[0]),
                 (481, b"CGACT", b"IDNO2", 1, &[-1]),
                 (555, b"CGACT", b"IDNO3", 1, &[-1, 0]),
             ] {

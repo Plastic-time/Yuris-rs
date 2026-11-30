@@ -584,7 +584,8 @@ that ends with a slash is a diagnostic. `COPY`, `COPY2`, `SWAP` and `SWAP2`
 report a missing `ID2`. `TEXT` without `SETSTR` returns -1 after the bank
 was set: the bank stays selected, the later operations do not run and
 nothing is reported. The host does the same in both modes and only notes
-the skipped text. The 555 addresses are `0x426199` for `ID`, `0x4290d9`,
+the skipped text. 247 opens the alpha plane of `ID` first
+(`0x418998–0x418a1c`). The 555 addresses are `0x426199` for `ID`, `0x4290d9`,
 `0x42907f` and `0x429027` for the other names, and `0x427d35` for `TEXT`.
 
 **Observed and derived (481).** The `CGACT` dispatch checks argument

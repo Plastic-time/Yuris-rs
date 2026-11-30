@@ -107,6 +107,10 @@ FILE or FRAME requires ID. Missing ID in YMVEND is a no-op in 555; the native
 481 path dereferences null, which the host reports as an error. The host also
 reports other native null dereferences as errors.
 
+Without drawing the host reads the size from the header of the color plane
+and does not decode the frame. A frame with damaged pixel data only fails
+when it is drawn.
+
 ## Numbered CG identity
 
 **Observed.** Numbers form part of the native string name. Modern `ID="X",

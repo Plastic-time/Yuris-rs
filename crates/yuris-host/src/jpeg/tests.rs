@@ -621,6 +621,34 @@ fn entropy_codes_follow_their_own_rules() {
 }
 
 #[test]
+fn the_header_alone_gives_the_size_of_an_eight_bit_frame() {
+    let image = |kind: u8, precision: u8, channels: u8, before: &[u8]| {
+        let mut bytes = vec![0xff, 0xd8];
+        bytes.extend(before);
+        segment(&mut bytes, kind, &[precision, 0, 5, 0, 7, channels]);
+        bytes
+    };
+    for kind in 0xc0..=0xc2 {
+        for channels in [1, 3, 4] {
+            let size = header_size(&image(kind, 8, channels, &[])).unwrap();
+            assert_eq!(size, (7, 5, channels));
+        }
+        for channels in [0, 2, 5] {
+            assert!(header_size(&image(kind, 8, channels, &[])).is_err());
+        }
+        assert!(header_size(&image(kind, 12, 3, &[])).is_err());
+    }
+    assert!(header_size(&image(0xc3, 8, 3, &[])).is_err());
+    // A scan or the end of the image comes before any later frame header.
+    for before in [&[0xff, 0xda, 0, 2][..], &[0xff, 0xd9, 0, 2]] {
+        assert!(header_size(&image(0xc0, 8, 3, before)).is_err());
+    }
+    for before in [&[0xff, 0x01][..], &[0xff, 0xd0], &[0xff, 0xe0, 0, 2]] {
+        assert!(header_size(&image(0xc0, 8, 3, before)).is_ok());
+    }
+}
+
+#[test]
 fn chroma_with_a_quarter_of_the_rows_is_repeated() {
     // Luma 2x4 and chroma 1x1, two MCUs whose Cr differs.
     let frame = [8, 0, 32, 0, 32, 3, 1, 0x24, 0, 2, 17, 0, 3, 17, 0];

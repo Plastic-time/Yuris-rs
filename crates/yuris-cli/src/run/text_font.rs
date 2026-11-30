@@ -701,6 +701,33 @@ mod tests {
 
     #[cfg(windows)]
     #[test]
+    fn fontinfo_names_the_font_of_the_bank_that_cgact_left() {
+        for version in [481, 500, 555] {
+            let mut fonts = FontState::new(BTreeMap::new());
+            fonts.script_version(version);
+            let name = |fonts: &mut FontState| {
+                let query = command(b"FONTINFO", &[(b"NAME", 1)]);
+                let VisualResult::Text(name) = fonts.query(&query).unwrap() else {
+                    panic!("expected a name");
+                };
+                name
+            };
+            for (bank, number) in [(0, 1), (1, 2)] {
+                let fields = [(b"BNO".as_slice(), bank), (b"NO", number)];
+                fonts.command(&command(b"FONT", &fields)).unwrap();
+            }
+            let first = name(&mut fonts);
+            let act = command(b"CGACT", &[(b"BNO", 1), (b"COPY", 1)]);
+            fonts.cgact_without_drawing(&act).unwrap();
+            assert_ne!(name(&mut fonts), first, "{version}");
+            let act = command(b"CGACT", &[(b"BNO", 1)]);
+            fonts.cgact_without_drawing(&act).unwrap();
+            assert_eq!(name(&mut fonts), first, "{version}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
     fn fontinfo_measures_an_empty_string_as_one_byte() {
         let mut fonts = FontState::new(BTreeMap::new());
         for version in [247, 290, 481, 500, 555] {
