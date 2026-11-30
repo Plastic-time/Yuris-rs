@@ -420,6 +420,7 @@ fn file_info(name: &[u8], file_type: i8, streams: &[AudioInfo]) -> Option<SoundF
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::run::Partial;
     use std::fs;
     use std::path::PathBuf;
     use std::sync::atomic::{AtomicUsize, Ordering};
@@ -1199,7 +1200,8 @@ mod tests {
         let mut host = host(555, [1, 2, 0, 0], false);
         let file = loaded(host.asset(&mut assets, b"tone.wav").unwrap());
         let wav = dir.0.join("export.wav");
-        host.export(&wav).unwrap();
+        host.export(Partial::unchecked(wav.clone()).unwrap())
+            .unwrap();
         for operation in [
             SoundBuffer::Create {
                 file: &file,
@@ -1247,7 +1249,7 @@ mod tests {
         .unwrap();
         host.output(SoundOutput::Advance { audio_ms: 1 }).unwrap();
         assert_eq!(host.cursor(b"x").unwrap().bytes, 4);
-        host.finish_output().unwrap();
+        host.finish_output().unwrap().unwrap().keep().unwrap();
         let bytes = fs::read(wav).unwrap();
         assert_eq!(bytes.len(), 44 + 44 * 4);
         // Raw ring bytes are 12 98 ed 07 80 00, interpreted as signed16.
@@ -1282,7 +1284,8 @@ mod tests {
         assert_eq!(bad.frames, 91);
         assert!(host.prepare(&mut assets, &bad.name).unwrap());
         assert!(host.decoded.is_empty());
-        host.export(&dir.0.join("bad.wav")).unwrap();
+        host.export(Partial::unchecked(dir.0.join("bad.wav")).unwrap())
+            .unwrap();
         assert!(host.output_read(&mut assets, b"tone.wav", 0, 2).unwrap());
         assert!(!host.output_read(&mut assets, &bad.name, 0, 2).unwrap());
         let good = loaded(host.asset(&mut assets, b"tone.wav").unwrap());
@@ -1331,7 +1334,7 @@ mod tests {
             .unwrap();
             host.dispose_output(&id);
         }
-        host.finish_output().unwrap();
+        host.finish_output().unwrap().unwrap().keep().unwrap();
     }
 
     #[test]

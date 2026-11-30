@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 #[allow(unsafe_code)]
 mod files;
 #[cfg(windows)]
-pub use files::same_output_file;
+pub use files::same_file;
 
 #[cfg(windows)]
 #[allow(unsafe_code)]

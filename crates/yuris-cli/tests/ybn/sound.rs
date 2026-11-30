@@ -174,6 +174,7 @@ fn render_sound_rejects_output_aliases_before_creating_either_file() {
         let mut aliases = vec![folder.0.join("sub").join("..").join(name)];
         if cfg!(windows) {
             aliases.push(folder.0.join(name.to_uppercase()));
+            aliases.push(folder.0.join(format!("{name}::$DATA")));
         }
         for alias in aliases {
             let result = Command::new(env!("CARGO_BIN_EXE_yuris"))
@@ -185,7 +186,7 @@ fn render_sound_rejects_output_aliases_before_creating_either_file() {
                 .arg(&alias)
                 .output()
                 .unwrap();
-            assert!(!result.status.success());
+            assert!(!result.status.success(), "{alias:?}");
             assert!(String::from_utf8_lossy(&result.stderr).contains("different files"));
             if existing {
                 assert_eq!(fs::read(&out).unwrap(), b"keep this output");
@@ -193,6 +194,75 @@ fn render_sound_rejects_output_aliases_before_creating_either_file() {
                 assert!(!out.exists());
             }
         }
+    }
+}
+
+#[test]
+fn a_failed_render_leaves_no_sound_and_keeps_the_old_file() {
+    let names = |folder: &Temp| {
+        let mut names: Vec<_> = fs::read_dir(&folder.0)
+            .unwrap()
+            .map(|entry| entry.unwrap().file_name())
+            .collect();
+        names.sort();
+        names
+    };
+    for existing in [false, true] {
+        let folder = game(false);
+        let wav = folder.0.join("sound.wav");
+        if existing {
+            fs::write(&wav, b"old wave").unwrap();
+        }
+        let before = names(&folder);
+        // The target is not reached, or the PNG cannot be written.
+        for (at, out) in [("frame:99", "x.png"), ("frame:2", "missing/x.png")] {
+            let result = Command::new(env!("CARGO_BIN_EXE_yuris"))
+                .arg("render")
+                .arg(&folder.0)
+                .args(["--at", at, "--out"])
+                .arg(folder.0.join(out))
+                .arg("--sound")
+                .arg(&wav)
+                .output()
+                .unwrap();
+            assert!(!result.status.success());
+            assert_eq!(names(&folder), before, "{at}");
+            assert!(!existing || fs::read(&wav).unwrap() == b"old wave");
+        }
+        // The script faults.
+        fs::write(folder.0.join("tone.wav"), b"RIFF").unwrap();
+        let result = Command::new(env!("CARGO_BIN_EXE_yuris"))
+            .arg("render")
+            .arg(&folder.0)
+            .args(["--at", "frame:2", "--out"])
+            .arg(folder.0.join("x.png"))
+            .arg("--sound")
+            .arg(&wav)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("sound decoding"));
+        assert_eq!(names(&folder), before);
+        assert!(!existing || fs::read(&wav).unwrap() == b"old wave");
+    }
+}
+
+#[test]
+fn render_sound_needs_a_place_for_its_file() {
+    let folder = game(false);
+    fs::create_dir(folder.0.join("folder.wav")).unwrap();
+    for wav in ["folder.wav", "missing/sound.wav"] {
+        let result = Command::new(env!("CARGO_BIN_EXE_yuris"))
+            .arg("render")
+            .arg(&folder.0)
+            .args(["--at", "frame:2", "--out"])
+            .arg(folder.0.join("x.png"))
+            .arg("--sound")
+            .arg(folder.0.join(wav))
+            .output()
+            .unwrap();
+        assert!(!result.status.success(), "{wav}");
+        assert!(!folder.0.join("x.png").exists());
     }
 }
 

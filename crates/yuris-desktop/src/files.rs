@@ -1,9 +1,8 @@
 use std::fs::OpenOptions;
 use std::io;
-use std::os::windows::{ffi::OsStrExt, fs::OpenOptionsExt, io::AsRawHandle};
+use std::os::windows::{fs::OpenOptionsExt, io::AsRawHandle};
 use std::path::Path;
 
-use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
 use windows_sys::Win32::Storage::FileSystem::{
     BY_HANDLE_FILE_INFORMATION, FILE_READ_ATTRIBUTES, GetFileInformationByHandle,
 };
@@ -31,28 +30,9 @@ fn identity(path: &Path) -> io::Result<Option<(u32, u32, u32)>> {
     )))
 }
 
-/// Compare resolved output paths before either is created or truncated.
-/// Existing files use volume/file identity, including hard links. Missing
-/// targets use Windows ordinal case comparison on their resolved paths.
-pub fn same_output_file(left: &Path, right: &Path) -> io::Result<bool> {
-    if let (Some(left), Some(right)) = (identity(left)?, identity(right)?) {
-        return Ok(left == right);
-    }
-    let left = left.as_os_str().encode_wide().collect::<Vec<_>>();
-    let right = right.as_os_str().encode_wide().collect::<Vec<_>>();
-    let length = |n| i32::try_from(n).map_err(|_| io::Error::other("output path is too long"));
-    // SAFETY: Both slices stay alive, and their explicit lengths fit i32.
-    let result = unsafe {
-        CompareStringOrdinal(
-            left.as_ptr(),
-            length(left.len())?,
-            right.as_ptr(),
-            length(right.len())?,
-            1,
-        )
-    };
-    if result == 0 {
-        return Err(io::Error::last_os_error());
-    }
-    Ok(result == CSTR_EQUAL)
+/// Whether two paths open one file, by its volume and index. A missing file is
+/// not the same as any other.
+pub fn same_file(left: &Path, right: &Path) -> io::Result<bool> {
+    let left = identity(left)?;
+    Ok(left.is_some() && left == identity(right)?)
 }

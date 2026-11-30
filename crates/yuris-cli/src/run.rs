@@ -24,6 +24,7 @@ pub(crate) mod render;
 mod sound;
 mod text_font;
 use assets::Assets;
+use render::partial::Partial;
 
 #[cfg(windows)]
 pub(crate) use play::play_game;
@@ -92,7 +93,7 @@ fn execute(
     limits: Limits,
     choices: Option<VecDeque<NonZeroUsize>>,
     trace: bool,
-    output: Output,
+    mut output: Output,
 ) -> Result<()> {
     let pac = game.join("pac");
     let mut bundle = pac.join("bn.ypf");
@@ -140,10 +141,10 @@ fn execute(
         .map(|c| (i64::from(c.width), i64::from(c.height)))
         .unwrap_or_default();
     let mut sound = sound::SoundHost::new(config_bytes.as_deref());
-    if let Output::Capture(options) = &output
-        && let Some(path) = &options.sound
+    if let Output::Capture(options) = &mut output
+        && let Some(partial) = options.sound.take()
     {
-        sound.export(path)?;
+        sound.export(partial)?;
     }
     let mut host = TextHost {
         stdout: BufWriter::new(io::stdout().lock()),
@@ -177,10 +178,6 @@ fn execute(
         stubs: BTreeMap::new(),
     };
     let result = program.run(&mut host, limits);
-    let sound_result = host.sound.finish_output();
-    if result.is_ok() {
-        sound_result?;
-    }
     if let Some(display) = host.display {
         if matches!(display, Display::Capture(_)) {
             for (name, count) in &host.stubs {
@@ -188,7 +185,12 @@ fn execute(
             }
         }
         return match display {
-            Display::Capture(capture) => capture.finish(result?),
+            Display::Capture(capture) => {
+                let stop = result?;
+                let sound = host.sound.finish_output()?;
+                capture.finish(stop)?;
+                sound.map_or(Ok(()), Partial::keep).map_err(Into::into)
+            }
             #[cfg(windows)]
             Display::Desktop(play) => {
                 play.finish(host.words);

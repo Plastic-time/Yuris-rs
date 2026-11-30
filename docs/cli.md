@@ -76,9 +76,9 @@ The round in which the script ends is the last one.
 Use `--choices 1,2,1` to replay choices and `--font-substitute requested=installed` to choose a different installed face explicitly. The renderer prints the resolved faces and any stubbed graphics operands to stderr.
 
 `--sound` writes the software mix from the start through the captured virtual
-time as 44100 Hz stereo16 WAV. It uses the same deterministic script replay
-and opens no sound device. The WAV and PNG need separate paths. Without this
-option, rendering does not decode PCM for mixing. The native control formulas
+time as 44100 Hz stereo16 WAV. It opens no sound device. The WAV and PNG need
+separate paths, and a render that fails leaves an existing WAV as it was.
+Without this option, rendering does not decode PCM for mixing. The native control formulas
 and explicit offline resampling policies are in the [sound notes](formats/sound.md).
 [Graphics coverage](formats/graphics.md)
 

@@ -1,12 +1,12 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
 use std::io::{self, BufWriter};
-use std::path::Path;
 
 use yuris_core::vm::{SoundBuffer, SoundCursor, SoundFile, SoundOutput};
 use yuris_host::{AudioMixer, PcmWaveWriter};
 
 use super::{Assets, Decoded, SoundHost};
+use crate::run::render::partial::Partial;
 
 pub(super) struct Output {
     mixer: AudioMixer,
@@ -14,6 +14,8 @@ pub(super) struct Output {
     wave: PcmWaveWriter<BufWriter<File>>,
     prepared: VecDeque<Prepared>,
     prepared_bytes: usize,
+    // After the writer, which has the file open.
+    partial: Partial,
 }
 
 struct Prepared {
@@ -23,16 +25,17 @@ struct Prepared {
 }
 
 impl SoundHost {
-    pub(in crate::run) fn export(&mut self, path: &Path) -> io::Result<()> {
+    pub(in crate::run) fn export(&mut self, partial: Partial) -> io::Result<()> {
         // All five inspected versions leave the primary format to the system.
         // A fixed offline rate was selected as an explicit host policy.
         let rate = 44100;
         self.output = Some(Output {
             mixer: AudioMixer::new(rate).map_err(io::Error::other)?,
             sources: BTreeMap::new(),
-            wave: PcmWaveWriter::new(BufWriter::new(File::create(path)?), rate)?,
+            wave: PcmWaveWriter::new(BufWriter::new(partial.open()?), rate)?,
             prepared: VecDeque::new(),
             prepared_bytes: 0,
+            partial,
         });
         Ok(())
     }
@@ -99,11 +102,12 @@ impl SoundHost {
         }
     }
 
-    pub(in crate::run) fn finish_output(&mut self) -> io::Result<()> {
-        if let Some(output) = self.output.take() {
-            output.wave.finish()?;
-        }
-        Ok(())
+    pub(in crate::run) fn finish_output(&mut self) -> io::Result<Option<Partial>> {
+        let Some(output) = self.output.take() else {
+            return Ok(None);
+        };
+        output.wave.finish()?;
+        Ok(Some(output.partial))
     }
 }
 fn output_event(output: &mut Output, event: SoundOutput<'_>) -> io::Result<()> {
@@ -280,7 +284,8 @@ mod tests {
         let mut assets = Assets::new(&dir.0).unwrap();
         let mut host = host(555, [1, 2, 0, 0], false);
         let file = loaded(host.asset(&mut assets, b"tone.wav").unwrap());
-        host.export(&dir.0.join("out.wav")).unwrap();
+        host.export(Partial::unchecked(dir.0.join("out.wav")).unwrap())
+            .unwrap();
         (dir, host, assets, file)
     }
 
@@ -486,7 +491,7 @@ mod tests {
         })
         .unwrap();
         host.output(SoundOutput::Advance { audio_ms: 2 }).unwrap();
-        host.finish_output().unwrap();
+        host.finish_output().unwrap().unwrap().keep().unwrap();
         let wave = std::fs::read(dir.0.join("out.wav")).unwrap();
         assert_eq!(wave.len(), 44 + 88 * 4);
         for (index, frame) in wave[44..44 + 44 * 4].as_chunks::<4>().0.iter().enumerate() {
@@ -495,13 +500,6 @@ mod tests {
             assert_eq!(i16::from_le_bytes([frame[2], frame[3]]), expected);
         }
         assert!(wave[44 + 44 * 4..].iter().all(|&byte| byte == 0));
-    }
-
-    #[cfg(windows)]
-    #[test]
-    fn a_non_file_target_reports_the_native_file_identity_error() {
-        let (dir, _host, _assets, _file) = fixture();
-        assert!(yuris_desktop::same_output_file(Path::new("NUL"), &dir.0.join("out.wav")).is_err());
     }
 
     #[test]
@@ -560,7 +558,7 @@ mod tests {
             ] {
                 host.output(event).unwrap();
             }
-            host.finish_output().unwrap();
+            host.finish_output().unwrap().unwrap().keep().unwrap();
             let wave = std::fs::read(dir.0.join("out.wav")).unwrap();
             for (index, frame) in wave[44..].as_chunks::<4>().0.iter().enumerate() {
                 let expected = [0x1235_i16, -0x1268][index % 2].to_le_bytes();
