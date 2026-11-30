@@ -66,6 +66,9 @@ default audio device. `--mute` sends zero PCM to that device while retaining
 the same script timing and device-availability result. It can still open a
 device; offline rendering never does.
 
+Settings that a game stored in its `save` directory are not read yet. Volumes
+are those the scripts start with, usually the highest.
+
 Focus loss continues sound by default. `SYSTEM BACKGROUNDEXEC=0` pauses it
 from version 290 onward; 247 has no such switch. Caption movement continues
 sound unless a 555 script enabled its caption-pause control. Minimize and
