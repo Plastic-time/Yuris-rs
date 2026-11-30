@@ -34,9 +34,9 @@ copy of the game you own.
 
 > [!NOTE]
 > This is an early version. All nine tested games go from the title screen into
-> the story. There is no sound yet, saves do not work, and some image effects are
-> missing. It is not ready for a full playthrough. It is ready if you want to
-> unpack archives, read scripts, follow the progress or help.
+> the story. Nothing is audible yet, movies do not play and saves do not work.
+> It is not ready for a full playthrough. It is ready if you want to unpack
+> archives, read scripts, follow the progress or help.
 
 ## What works
 
@@ -46,8 +46,8 @@ copy of the game you own.
 | YBN scripts | Works | Disassembly for YSTB 247, 290, 481, 500 and 555 |
 | Text mode | Works | Run the story in a terminal and type the number of a choice |
 | Window | Preview | Windows, mouse, keyboard, 60 Hz pacing |
-| Graphics | Partial | Backgrounds, sprites, transitions, masks, text with outlines and shadows. Some image filters are in progress |
-| Sound | Partial | WAV and Ogg Vorbis decoding, script state and silent headless playback. Audible output is pending |
+| Graphics | Partial | Backgrounds, sprites, transitions, masks, filters, 3D layers, text with outlines and shadows. Some rare operands are still stubs |
+| Sound | Partial | WAV and Ogg Vorbis decoding, and the sound commands and queries of all five YSTB versions. Nothing is audible yet; mixing and output are in progress |
 | Movies | Not yet | |
 | Saves, menus, settings | Not yet | |
 | Other platforms | Not yet | Archives, scripts, text mode and headless rendering do not need the window. The preview window is Windows-only |
@@ -70,8 +70,10 @@ are in the [graphics notes](docs/formats/graphics.md#stubs-and-open-checks).
 | SACRIFICE VILLAINS (2023) | 555 | yes | yes |
 
 "Story" means that a headless render reaches line 500 with the first option taken
-at every choice. No game has been played to the end, and no frame has been
-compared with the original engine pixel by pixel. Some of these are adult games.
+at every choice. No game has been played to the end. Six title screens have been
+compared with the original engine pixel by pixel: five are identical, and in the
+sixth three pixels differ by one level. Story frames have not been compared that
+way. Some of these are adult games.
 Files and hashes of the tested builds are in [`docs/games/`](docs/games/).
 
 ## Quick start
@@ -123,8 +125,8 @@ is marked as observed, derived or inferred, with the versions it was checked on.
 - [x] M0 archives
 - [x] M1 scripts
 - [x] M2 text virtual machine
-- [ ] **M3 graphics and window** (in progress)
-- [ ] M4 sound and movies
+- [ ] M3 graphics and window (implemented, the window still needs hands-on testing)
+- [ ] **M4 sound and movies** (in progress: decoding and sound commands done, mixing and output next, then movies)
 - [ ] M5 saves, menus, settings
 - [ ] M6 a full playthrough of one game
 
