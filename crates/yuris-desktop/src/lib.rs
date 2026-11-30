@@ -4,6 +4,12 @@ use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
+mod files;
+#[cfg(windows)]
+pub use files::same_output_file;
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
 mod windows;
 #[cfg(all(windows, any(test, feature = "testing")))]
 pub use windows::testing;

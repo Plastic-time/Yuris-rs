@@ -160,3 +160,119 @@ fn render_sound_starts_resume_at_the_buffer_cursor_without_a_ring_tail_blip() {
     }
 }
 
+#[test]
+fn render_sound_rejects_output_aliases_before_creating_either_file() {
+    let folder = game(false);
+    fs::create_dir(folder.0.join("sub")).unwrap();
+    for existing in [false, true] {
+        let name = if existing { "existing.png" } else { "new.png" };
+        let out = folder.0.join(name);
+        if existing {
+            fs::write(&out, b"keep this output").unwrap();
+        }
+        let mut aliases = vec![folder.0.join("sub").join("..").join(name)];
+        if cfg!(windows) {
+            aliases.push(folder.0.join(name.to_uppercase()));
+        }
+        for alias in aliases {
+            let result = Command::new(env!("CARGO_BIN_EXE_yuris"))
+                .arg("render")
+                .arg(&folder.0)
+                .args(["--at", "frame:2", "--out"])
+                .arg(&out)
+                .arg("--sound")
+                .arg(&alias)
+                .output()
+                .unwrap();
+            assert!(!result.status.success());
+            assert!(String::from_utf8_lossy(&result.stderr).contains("different files"));
+            if existing {
+                assert_eq!(fs::read(&out).unwrap(), b"keep this output");
+            } else {
+                assert!(!out.exists());
+            }
+        }
+    }
+}
+
+#[test]
+fn render_sound_rejects_existing_hardlinks_without_truncating_the_file() {
+    let folder = game(false);
+    let png = folder.0.join("hard-a.png");
+    let wav = folder.0.join("hard-b.wav");
+    fs::write(&png, b"keep the hard-linked output").unwrap();
+    fs::hard_link(&png, &wav).unwrap();
+    let result = Command::new(env!("CARGO_BIN_EXE_yuris"))
+        .arg("render")
+        .arg(&folder.0)
+        .args(["--at", "frame:2", "--out"])
+        .arg(&png)
+        .arg("--sound")
+        .arg(&wav)
+        .output()
+        .unwrap();
+    assert!(!result.status.success());
+    assert!(String::from_utf8_lossy(&result.stderr).contains("different files"));
+    assert_eq!(fs::read(png).unwrap(), b"keep the hard-linked output");
+    assert_eq!(fs::read(wav).unwrap(), b"keep the hard-linked output");
+}
+
+#[test]
+fn render_sound_accepts_distinct_files_when_either_or_both_already_exist() {
+    let folder = game(false);
+    for (index, (png_exists, wav_exists)) in [(true, true), (true, false), (false, true)]
+        .into_iter()
+        .enumerate()
+    {
+        let png = folder.0.join(format!("distinct-{index}.png"));
+        let wav = folder.0.join(format!("distinct-{index}.wav"));
+        if png_exists {
+            fs::write(&png, b"old png").unwrap();
+        }
+        if wav_exists {
+            fs::write(&wav, b"old wav").unwrap();
+        }
+        success(
+            Command::new(env!("CARGO_BIN_EXE_yuris"))
+                .arg("render")
+                .arg(&folder.0)
+                .args(["--at", "frame:2", "--out"])
+                .arg(&png)
+                .arg("--sound")
+                .arg(&wav)
+                .output()
+                .unwrap(),
+        );
+        assert!(fs::read(png).unwrap().starts_with(b"\x89PNG"));
+        assert!(fs::read(wav).unwrap().starts_with(b"RIFF"));
+    }
+}
+
+#[cfg(windows)]
+#[test]
+fn render_sound_rejects_non_ascii_case_aliases_before_creating_outputs() {
+    for existing in [false, true] {
+        let folder = game(false);
+        let png = folder.0.join("Å.png");
+        let wav = folder.0.join("å.png");
+        if existing {
+            fs::write(&png, b"keep the unicode output").unwrap();
+        }
+        let result = Command::new(env!("CARGO_BIN_EXE_yuris"))
+            .arg("render")
+            .arg(&folder.0)
+            .args(["--at", "frame:2", "--out"])
+            .arg(&png)
+            .arg("--sound")
+            .arg(&wav)
+            .output()
+            .unwrap();
+        assert!(!result.status.success());
+        assert!(String::from_utf8_lossy(&result.stderr).contains("different files"));
+        if existing {
+            assert_eq!(fs::read(png).unwrap(), b"keep the unicode output");
+        } else {
+            assert!(!png.exists());
+        }
+    }
+}

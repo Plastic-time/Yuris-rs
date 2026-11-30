@@ -69,8 +69,24 @@ pub(crate) fn render(game: &Path, options: &[OsString]) -> Result<()> {
         limits.max_lines = line.checked_add(256).ok_or("line number is too large")?;
     }
     let out = out.ok_or("render requires --out <file.png>")?;
-    if sound.as_ref() == Some(&out) {
-        return Err("--sound and --out require different files".into());
+    if let Some(sound) = &sound {
+        let png = output_path(&out)?;
+        let wav = output_path(sound)?;
+        #[cfg(windows)]
+        let same = yuris_desktop::same_output_file(&png, &wav)?;
+        #[cfg(unix)]
+        let same = {
+            use std::os::unix::fs::MetadataExt;
+            match (png.metadata(), wav.metadata()) {
+                (Ok(a), Ok(b)) => (a.dev(), a.ino()) == (b.dev(), b.ino()),
+                _ => png == wav,
+            }
+        };
+        #[cfg(not(any(windows, unix)))]
+        let same = png == wav;
+        if same {
+            return Err("--sound and --out require different files".into());
+        }
     }
     execute(
         game,
@@ -84,6 +100,24 @@ pub(crate) fn render(game: &Path, options: &[OsString]) -> Result<()> {
             sound,
         }),
     )
+}
+
+fn output_path(path: &Path) -> io::Result<PathBuf> {
+    let path = std::path::absolute(path)?;
+    match path.canonicalize() {
+        Ok(path) => Ok(path),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => {
+            let name = path
+                .file_name()
+                .ok_or_else(|| io::Error::other("missing output filename"))?;
+            Ok(path
+                .parent()
+                .unwrap_or(Path::new("."))
+                .canonicalize()?
+                .join(name))
+        }
+        Err(error) => Err(error),
+    }
 }
 
 pub(super) fn add_font_substitute(
