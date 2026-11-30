@@ -1153,65 +1153,150 @@ fn streaming_page_prefix() -> Vec<u8> {
     bytes
 }
 
+/// A page whose checksum is wrong in place of the one that follows the
+/// prefix, then the last page.
+fn streaming_damaged_middle(flags: u8) -> Vec<u8> {
+    let mut bytes = streaming_page_prefix();
+    let mut tail = page(13, 5, flags, 160, &[1, 1], &[0, 0]);
+    tail[22] ^= 1;
+    bytes.extend_from_slice(&tail);
+    bytes.extend_from_slice(&page(13, 6, 4, 224, &[1, 1], &[0, 0]));
+    bytes
+}
+
+const DISCONTINUOUS: &str = "discontinuous or multiplexed Ogg stream";
+
 #[test]
-fn streaming_ogg_crc_and_page_gaps_are_deferred_until_the_read_reaches_them() {
-    for gap in [false, true] {
-        let mut bytes = streaming_page_prefix();
-        let mut tail = page(13, if gap { 6 } else { 5 }, 4, 160, &[1, 1], &[0, 0]);
-        if !gap {
-            tail[22] ^= 1;
-        }
-        bytes.extend_from_slice(&tail);
-        let mut decoder = AudioDecoder::new(bytes).unwrap();
-        let mut output = [12345; 64];
-        for _ in 0..3 {
-            assert_eq!(decoder.read_frames(&mut output).unwrap(), 32);
-            assert_eq!(output, [0; 64]);
-        }
-        assert_eq!(decoder.position(), 96);
-        assert!(decoder.read_frames(&mut output).is_err());
-        assert_eq!(decoder.position(), 96);
+fn streaming_ogg_gaps_are_deferred_and_keep_the_length_of_the_last_granule() {
+    // The EOS and BOS flags of a page with a wrong checksum mean nothing.
+    for flags in [0, 1, 2, 4, 6] {
+        let bytes = streaming_damaged_middle(flags);
+        assert_eq!(probe_stream_audio(&bytes).unwrap().frames, 224);
+        assert_streaming_prefix_then_error(bytes, 96, DISCONTINUOUS);
     }
+    let mut bytes = streaming_page_prefix();
+    bytes.extend_from_slice(&page(13, 6, 4, 224, &[1, 1], &[0, 0]));
+    assert_eq!(probe_stream_audio(&bytes).unwrap().frames, 224);
+    assert_streaming_prefix_then_error(bytes, 96, DISCONTINUOUS);
+    // Nothing can be read before the gap. The first granule is the origin.
+    let mut bytes = streaming_headers_with_setup(&setup_silence());
+    bytes.extend_from_slice(&page(13, 4, 0, 96, &[1, 1], &[0, 0]));
+    bytes.extend_from_slice(&page(13, 5, 4, 160, &[1, 1], &[0, 0]));
+    assert_eq!(probe_stream_audio(&bytes).unwrap().frames, 96);
+    let mut decoder = AudioDecoder::new(bytes.clone()).unwrap();
+    for _ in 0..2 {
+        let error = decoder.read_frames(&mut [0; 2]).unwrap_err();
+        assert_eq!(error, DISCONTINUOUS);
+        assert_eq!(decoder.position(), 0);
+    }
+    bytes.extend_from_slice(&page(13, 6, 0, 999, &[1], &[0]));
+    assert_eq!(probe_stream_audio(&bytes).unwrap().frames, 96);
+    // No length is shorter than what can be read.
+    let mut bytes = streaming_page_prefix();
+    bytes.extend_from_slice(&page(13, 6, 4, 0, &[1, 1], &[0, 0]));
+    assert_eq!(probe_stream_audio(&bytes).unwrap().frames, 96);
+    assert_streaming_prefix_then_error(bytes, 96, DISCONTINUOUS);
 }
 
 #[test]
-fn a_damaged_bos_flag_cannot_turn_a_late_checksum_error_into_an_open_error() {
-    for flags in [4, 6] {
+fn lengths_after_a_gap_drop_the_packet_that_the_gap_has_cut() {
+    for (laces, granule, frames) in [
+        // The rest of a lost packet, two whole packets.
+        (&[255u8, 3, 1, 1][..], 224, 224),
+        // Nothing but the rest of a lost packet. The granule still counts.
+        (&[255, 255, 3], 224, 224),
+        // The rest of a lost packet that the next page still continues.
+        (&[255, 255], u64::MAX, 96),
+    ] {
         let mut bytes = streaming_page_prefix();
-        let mut tail = page(13, 5, flags, 160, &[1, 1], &[0, 0]);
-        tail[22] ^= 1;
-        bytes.extend_from_slice(&tail);
-        assert!(probe_stream_audio(&bytes).is_ok());
-        let mut decoder = AudioDecoder::new(bytes).unwrap();
-        let mut output = [12345; 64];
-        for _ in 0..3 {
-            assert_eq!(decoder.read_frames(&mut output).unwrap(), 32);
-        }
-        assert_eq!(decoder.position(), 96);
+        let body = vec![0; laces.iter().map(|&lace| usize::from(lace)).sum()];
+        bytes.extend_from_slice(&page(13, 6, 1, granule, laces, &body));
         assert_eq!(
-            decoder.read_frames(&mut output).unwrap_err(),
-            "invalid Ogg page checksum"
+            probe_stream_audio(&bytes).unwrap().frames,
+            frames,
+            "{laces:?}"
         );
+        assert_streaming_prefix_then_error(bytes, 96, DISCONTINUOUS);
     }
+    // An unfinished packet before the gap does not join the one after it.
+    let mut bytes = streaming_page_prefix();
+    bytes.extend_from_slice(&page(13, 5, 0, u64::MAX, &[255], &[1; 255]));
+    bytes.extend_from_slice(&page(13, 7, 4, 224, &[1, 1], &[0, 0]));
+    assert_eq!(probe_stream_audio(&bytes).unwrap().frames, 224);
+    assert_streaming_prefix_then_error(bytes, 96, DISCONTINUOUS);
 }
 
 #[test]
-fn seeking_to_a_damaged_block_boundary_reports_the_error_without_moving_position() {
+fn streaming_skips_pages_with_a_wrong_checksum_as_the_page_sync_does() {
+    let whole = silent_ogg(13, 2, 32003);
+    let audio = whole.len() - 33;
+    let first = 27 + 1 + 30;
+    for flags in [0, 2, 4, 6] {
+        for sequence in [0, 1, 3, 4, 999] {
+            let mut fake = page(13, sequence, flags, 9999, &[1; 9], &[0; 9]);
+            fake[22] ^= 1;
+            for at in [0, first, audio, whole.len()] {
+                let mut bytes = whole.clone();
+                bytes.splice(at..at, fake.iter().copied());
+                assert_eq!(probe_stream_audio(&bytes).unwrap().frames, 91, "{at}");
+                assert_streams_silence(bytes, 91);
+            }
+        }
+    }
+    // The last page is lost. Nothing shows that there was one.
     let mut bytes = streaming_page_prefix();
     let mut tail = page(13, 5, 4, 160, &[1, 1], &[0, 0]);
     tail[22] ^= 1;
     bytes.extend_from_slice(&tail);
-    let mut decoder = AudioDecoder::new(bytes).unwrap();
-    assert_eq!(decoder.info().frames, 160);
+    assert_eq!(probe_stream_audio(&bytes).unwrap().frames, 96);
+    assert_streams_silence(bytes, 96);
+    // The page that a wrong checksum hides is found inside the damaged one.
+    let inner = page(13, 5, 4, 160, &[1, 1], &[0, 0]);
+    let mut bytes = streaming_page_prefix();
+    let mut outer = page(13, 5, 0, 9, &[inner.len() as u8], &inner);
+    outer[22] ^= 1;
+    bytes.extend_from_slice(&outer);
+    assert_streams_silence(bytes, 160);
+}
+
+#[test]
+fn many_damaged_pages_bound_the_work_of_a_read() {
+    let mut bytes = streaming_page_prefix();
+    let mut fake = page(13, 5, 0, 0, &[255; 255], &[0; 255 * 255]);
+    let header = page(13, 5, 0, 0, &[255; 255], &[0; 255 * 255])[..282].to_vec();
+    for slot in fake[282..].as_chunks_mut::<282>().0 {
+        slot.copy_from_slice(&header);
+    }
+    fake[22] ^= 1;
+    for _ in 0..4 {
+        bytes.extend_from_slice(&fake);
+    }
+    assert_eq!(probe_stream_audio(&bytes).unwrap().frames, 96);
+    assert_streaming_prefix_then_error(bytes, 96, "too many damaged Ogg pages");
+}
+
+#[test]
+fn seeking_to_a_damaged_block_boundary_reports_the_error_without_moving_position() {
+    let mut decoder = AudioDecoder::new(streaming_damaged_middle(0)).unwrap();
+    assert_eq!(decoder.info().frames, 224);
     // 96 is a block boundary before the advisory EOF, not the EOF shortcut.
-    assert_eq!(
-        decoder.seek_frame(96).unwrap_err(),
-        "invalid Ogg page checksum"
-    );
+    assert_eq!(decoder.seek_frame(96).unwrap_err(), DISCONTINUOUS);
     assert_eq!(decoder.position(), 0);
     let mut frame = [12345; 2];
     assert_eq!(decoder.read_frames(&mut frame).unwrap(), 1);
     assert_eq!(frame, [0, 0]);
+}
+
+fn assert_streams_silence(bytes: Vec<u8>, frames: usize) {
+    let mut decoder = AudioDecoder::new(bytes).unwrap();
+    assert_eq!(decoder.info().frames, frames as u64);
+    let mut output = vec![12345; (frames + 17) * 2];
+    assert_eq!(decoder.read_frames(&mut output).unwrap(), frames);
+    assert!(output[..frames * 2].iter().all(|&value| value == 0));
+    for _ in 0..2 {
+        assert_eq!(decoder.read_frames(&mut output).unwrap(), 0);
+        assert_eq!(decoder.position(), frames as u64);
+    }
 }
 
 fn assert_streaming_prefix_then_error(bytes: Vec<u8>, frames: usize, expected: &str) {
@@ -1319,9 +1404,12 @@ fn streaming_bos_chain_detection_requires_each_valid_boundary_condition() {
             "{condition}"
         );
         let error = match condition {
-            "crc" => "invalid Ogg page checksum",
+            "crc" => {
+                assert_streams_silence(bytes, 91);
+                continue;
+            }
             "version" => "unknown Ogg page version",
-            _ => expected,
+            _ => "invalid Ogg beginning of stream",
         };
         assert_streaming_prefix_then_error(bytes, 91, error);
     }
@@ -1350,7 +1438,6 @@ fn streaming_initial_bos_checks_version_continuation_and_sequence_before_headers
 
 #[test]
 fn streaming_late_container_guards_return_partial_pcm_then_repeat_the_same_error() {
-    let discontinuous = "discontinuous or multiplexed Ogg stream";
     for condition in ["version", "serial", "unexpected_continuation", "after_eos"] {
         let mut bytes = streaming_page_prefix();
         if condition == "after_eos" {
@@ -1377,7 +1464,7 @@ fn streaming_late_container_guards_return_partial_pcm_then_repeat_the_same_error
         let error = if condition == "version" {
             "unknown Ogg page version"
         } else {
-            discontinuous
+            DISCONTINUOUS
         };
         assert_streaming_prefix_then_error(bytes, frames, error);
     }
@@ -1385,34 +1472,10 @@ fn streaming_late_container_guards_return_partial_pcm_then_repeat_the_same_error
     prefix.extend_from_slice(&page(13, 5, 0, u64::MAX, &[255], &[0; 255]));
     let mut missing_flag = prefix.clone();
     missing_flag.extend_from_slice(&page(13, 6, 4, 128, &[1], &[0]));
-    assert_streaming_prefix_then_error(missing_flag, 96, discontinuous);
+    assert_streaming_prefix_then_error(missing_flag, 96, DISCONTINUOUS);
     prefix.extend_from_slice(&page(13, 6, 5, 128, &[1], &[0]));
     assert_eq!(probe_stream_audio(&prefix).unwrap().frames, 128);
     assert_stream_matches(prefix, 0x2345_6789);
-    for condition in ["crc", "sequence"] {
-        let mut bytes = streaming_page_prefix();
-        let mut tail = page(
-            13,
-            if condition == "sequence" { 6 } else { 5 },
-            4,
-            160,
-            &[1, 1],
-            &[0, 0],
-        );
-        if condition == "crc" {
-            tail[22] ^= 1;
-        }
-        bytes.extend_from_slice(&tail);
-        assert_streaming_prefix_then_error(
-            bytes,
-            96,
-            if condition == "crc" {
-                "invalid Ogg page checksum"
-            } else {
-                discontinuous
-            },
-        );
-    }
 }
 
 #[test]
@@ -1458,9 +1521,11 @@ fn streaming_long_block_lookahead_defers_crc_sequence_and_mode_errors() {
             tail[22] ^= 1;
         }
         bytes.extend_from_slice(&tail);
+        if condition == "crc" {
+            bytes.extend_from_slice(&page(13, 6, 4, 144, &[1], &[0]));
+        }
         let expected = match condition {
-            "crc" => "invalid Ogg page checksum",
-            "sequence" => "discontinuous or multiplexed Ogg stream",
+            "crc" | "sequence" => DISCONTINUOUS,
             _ => "invalid Vorbis packet mode",
         };
         assert_streaming_prefix_then_error(bytes, 48, expected);
@@ -1473,14 +1538,10 @@ fn streaming_long_block_lookahead_defers_crc_sequence_and_mode_errors() {
 }
 
 #[test]
-fn streaming_eof_seek_only_positions_without_validating_a_skipped_crc_error() {
-    let mut bytes = streaming_page_prefix();
-    let mut tail = page(13, 5, 4, 160, &[1, 1], &[0, 0]);
-    tail[22] ^= 1;
-    bytes.extend_from_slice(&tail);
-    let mut decoder = AudioDecoder::new(bytes).unwrap();
+fn streaming_eof_seek_only_positions_without_validating_a_skipped_gap() {
+    let mut decoder = AudioDecoder::new(streaming_damaged_middle(0)).unwrap();
     let eof = decoder.info().frames;
-    assert_eq!(eof, 160);
+    assert_eq!(eof, 224);
     decoder.seek_frame(eof).unwrap();
     assert_eq!(decoder.position(), eof);
     assert_eq!(decoder.read_frames(&mut [12345; 2]).unwrap(), 0);
@@ -1488,10 +1549,7 @@ fn streaming_eof_seek_only_positions_without_validating_a_skipped_crc_error() {
     let mut output = [12345; 256];
     assert_eq!(decoder.read_frames(&mut output).unwrap(), 96);
     assert_eq!(decoder.position(), 96);
-    assert_eq!(
-        decoder.read_frames(&mut output).unwrap_err(),
-        "invalid Ogg page checksum"
-    );
+    assert_eq!(decoder.read_frames(&mut output).unwrap_err(), DISCONTINUOUS);
 }
 
 #[test]

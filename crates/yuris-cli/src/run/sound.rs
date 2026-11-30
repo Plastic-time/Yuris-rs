@@ -1275,16 +1275,21 @@ mod tests {
     }
 
     #[test]
-    fn sound_output_defers_bad_crc_and_distinguishes_codec_failure_from_asset_io() {
+    fn sound_output_defers_damage_and_distinguishes_codec_failure_from_asset_io() {
         use yuris_core::vm::{SoundBuffer, SoundOutput};
         let dir = Scratch::new();
         dir.loose("tone.wav", &wave(1, 16, 1000, &73i16.to_le_bytes()));
+        // The last header page is repeated, so its number is out of order.
         let mut broken = OGG.to_vec();
-        let page = broken
+        let starts: Vec<usize> = broken
             .windows(4)
-            .rposition(|bytes| bytes == b"OggS")
-            .unwrap();
-        broken[page + 22] ^= 1;
+            .enumerate()
+            .filter_map(|(at, bytes)| (bytes == b"OggS").then_some(at))
+            .collect();
+        let [.., header, audio] = starts[..] else {
+            unreachable!()
+        };
+        broken.splice(audio..audio, OGG[header..audio].iter().copied());
         dir.loose("broken.ogg", &broken);
         let mut assets = Assets::new(&dir.0).unwrap();
         let mut host = host(555, [1, 2, 0, 0], false);

@@ -512,8 +512,8 @@ the nearest packet that an earlier read or seek passed, from at most 1024 kept
 marks, and synthesizes the adjacent blocks. WAV supports whole-frame reads from arbitrary
 frame or millisecond positions. Vorbis millisecond seeks use seconds as f64,
 as the native seek does. Valid streams match whole-file decoding sample for
-sample. Later CRC, sequence and audio errors surface when a read or seek
-reaches them; damaged-stream duration metadata is advisory. Loading checks
+sample. A page with a wrong CRC is skipped. Sequence and audio errors surface
+when a read or seek reaches them; damaged-stream duration metadata is advisory. Loading checks
 only the headers, as the native open does. Without `--sound`, nothing reads the
 later packets except DATA, so their damage goes unreported. CLI DATA caches
 four such sources under a 128 MiB resident-byte budget, retaining one oversized
@@ -521,8 +521,8 @@ source when necessary. A sampled frame is shared between channel queries.
 
 A seek to the advertised end discards buffered PCM without checking skipped
 packets or their decoding-work budget. It is a positioning operation, not a
-stream validation. Damaged-file metadata may end before the damaged packet;
-a sequential read still reports that packet's error.
+stream validation. The length of a file with missing pages runs from its first
+granule to its last; a sequential read still reports the gap.
 
 ## Files, configuration and decoding
 
@@ -633,12 +633,17 @@ end of its block, unless its page leaves a packet unfinished. Neither
 reaches past that block, and neither adds frames. A packet without audio
 forgets the position. A long block is shaped by its neighbors' sizes.
 
-A bad CRC or a missing page opens, but the read that meets it returns -3,
-which the caller `0x41e17a` treats as an error. **Host policy.** Whole-file
-decoding skips damaged pages and can retain a completed prefix when the bad
-page is at EOF; a resulting sequence gap is an error. Streaming reads report
-the error at the damaged boundary. Inconsistent continuation flags and multiplexed streams remain
-errors. `TOTALTIME` counts the frames that can be read for valid streams.
+The page sync skips a page with a wrong CRC and searches on from inside it.
+When it was the last page, the stream ends before it. Otherwise the file
+opens, and the read that meets the gap returns -3, which the caller `0x41e17a`
+treats as an error. The same holds for a missing page and for one of another
+version. The length is the last page's granule less the origin of the first
+one, so that it counts the frames of lost pages in between.
+**Host policy.** A sequence gap fails whole-file decoding. Streaming keeps
+these rules and reports the gap at each read or seek that meets it, where the
+original's next read goes on. Inconsistent continuation flags, pages after the
+EOS page and multiplexed streams are errors, where the original drops the cut
+packet, plays on, and returns -137. `TOTALTIME` counts the frames that can be read for valid streams.
 
 ## Text and voice metadata
 

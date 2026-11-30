@@ -55,9 +55,13 @@ fn open(bytes: &[u8]) -> Result<(Headers, Reader), String> {
 }
 
 fn metadata(bytes: &[u8], headers: &Headers, reader: &Reader) -> Result<AudioInfo, String> {
-    let mut reader = reader.metadata();
+    let mut reader = reader.resync();
     let mut trim = Trim::default();
     let mut frames = 0u64;
+    // The original takes the length from the first and last granules, which
+    // still count the pages that a gap has lost.
+    let mut first = None;
+    let mut whole = None;
     loop {
         let packet = match reader.next(bytes) {
             Ok(Some(packet)) => packet,
@@ -67,6 +71,10 @@ fn metadata(bytes: &[u8], headers: &Headers, reader: &Reader) -> Result<AudioInf
             // the headers; a real read will report the error at its own cursor.
             Err(_) => break,
         };
+        if reader.take_gap() {
+            whole.get_or_insert(frames);
+            trim.skip();
+        }
         match headers.audio_header(&mut Bits::new(&packet.data)) {
             Ok(Some(frame)) => {
                 frames += trim.block(frame.n, packet.granule, packet.eos).len() as u64
@@ -74,6 +82,17 @@ fn metadata(bytes: &[u8], headers: &Headers, reader: &Reader) -> Result<AudioInf
             Ok(None) => trim.skip(),
             Err(_) => trim.skip(),
         }
+        if let Some(position) = trim.position {
+            first.get_or_insert(position - i128::from(frames));
+        }
+    }
+    if reader.take_gap() {
+        whole.get_or_insert(frames);
+    }
+    if let Some(whole) = whole {
+        let last = reader.granule().map(i128::from);
+        let counted = first.zip(last).map_or(0, |(first, last)| last - first);
+        frames = whole.max(u64::try_from(counted).unwrap_or(0));
     }
     Ok(AudioInfo {
         sample_rate: headers.identification.rate,

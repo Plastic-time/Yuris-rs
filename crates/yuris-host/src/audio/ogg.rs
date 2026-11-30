@@ -25,7 +25,10 @@ pub(super) struct Reader {
     continued: bool,
     pending: Vec<u8>,
     summed: usize,
-    verify: bool,
+    /// Continue after a gap, for lengths, instead of reporting it.
+    resync: bool,
+    gap: bool,
+    granule: Option<i64>,
 }
 
 #[derive(Clone)]
@@ -52,14 +55,26 @@ impl Reader {
             continued: false,
             pending: Vec::new(),
             summed: bytes.len().saturating_mul(4),
-            verify: true,
+            resync: false,
+            gap: false,
+            granule: None,
         }
     }
 
-    pub(super) fn metadata(&self) -> Self {
+    pub(super) fn resync(&self) -> Self {
         let mut reader = self.clone();
-        reader.verify = false;
+        reader.resync = true;
         reader
+    }
+
+    /// The granule that the newest page with one states.
+    pub(super) fn granule(&self) -> Option<i64> {
+        self.granule
+    }
+
+    /// Whether pages were lost before the packet that was returned last.
+    pub(super) fn take_gap(&mut self) -> bool {
+        std::mem::take(&mut self.gap)
     }
 
     pub(super) fn resident_bytes(&self) -> usize {
@@ -108,83 +123,71 @@ impl Reader {
     }
 
     fn load_page(&mut self, bytes: &[u8]) -> Result<bool, String> {
-        let Some(skipped) = bytes[self.cursor..].windows(4).position(|w| w == b"OggS") else {
-            self.cursor = bytes.len();
-            return Ok(false);
-        };
-        let start = self.cursor + skipped;
-        let Some(header) = bytes.get(start..start + 27) else {
-            self.cursor = bytes.len();
-            return Ok(false);
-        };
-        let count = usize::from(header[26]);
-        let Some(laces) = bytes.get(start + 27..start + 27 + count) else {
-            self.cursor = bytes.len();
-            return Ok(false);
-        };
-        let size = 27 + count + laces.iter().map(|&lace| usize::from(lace)).sum::<usize>();
-        let Some(page) = bytes.get(start..start + size) else {
-            self.cursor = bytes.len();
-            return Ok(false);
-        };
-        self.cursor = start + size;
-        self.summed = self
-            .summed
-            .checked_sub(size)
-            .ok_or("too many damaged Ogg pages")?;
-        if self.verify && checksum(page) != u32le(header, 22)? {
-            return Err("invalid Ogg page checksum".into());
+        while let Some(page) = next_page(bytes, &mut self.cursor, &mut self.summed)? {
+            let start = self.cursor - page.len();
+            match self.accept(page, start) {
+                Err(error) if error != CHAINED_STREAM && self.resync => {}
+                result => return result.map(|()| true),
+            }
         }
-        if self.verify && header[4] != 0 {
+        self.cursor = bytes.len();
+        Ok(false)
+    }
+
+    fn accept(&mut self, page: &[u8], start: usize) -> Result<(), String> {
+        let header = &page[..27];
+        if header[4] != 0 {
             return Err("unknown Ogg page version".into());
         }
         let flags = header[5];
         let serial = u32le(header, 14)?;
         let sequence = u32le(header, 18)?;
         if flags & 2 != 0 {
-            if self.started {
-                // Metadata may skip CRC work on ordinary pages. A BOS bit
-                // from a damaged page cannot establish an unsupported chain.
-                if !self.verify
-                    && (checksum(page) != u32le(header, 22)?
-                        || header[4] != 0
-                        || flags & 1 != 0
-                        || sequence != 0
-                        || !self.ended
-                        || self.serial == Some(serial))
-                {
-                    return Err("invalid Ogg beginning of stream".into());
-                }
-                return Err(CHAINED_STREAM.into());
-            }
             if flags & 1 != 0 || sequence != 0 {
                 return Err("invalid Ogg beginning of stream".into());
+            }
+            if self.started {
+                return Err(if self.ended && self.serial != Some(serial) {
+                    CHAINED_STREAM.into()
+                } else {
+                    "invalid Ogg beginning of stream".into()
+                });
             }
             self.serial = Some(serial);
             self.started = true;
         }
-        if self.verify
-            && (self.ended
-                || self.serial != Some(serial)
-                || sequence != self.sequence
-                || (flags & 1 != 0) != self.continued)
-        {
+        let count = usize::from(header[26]);
+        let laces = &page[27..27 + count];
+        let mut index = 0;
+        let joined = sequence == self.sequence && (flags & 1 != 0) == self.continued;
+        if self.ended || self.serial != Some(serial) || !joined && !self.resync {
             return Err("discontinuous or multiplexed Ogg stream".into());
+        }
+        if !joined {
+            self.gap = true;
+            self.pending.clear();
+            if flags & 1 != 0 {
+                let whole = laces.iter().position(|&lace| lace < 255);
+                index = whole.map_or(count, |last| last + 1);
+            }
         }
         self.sequence = sequence.wrapping_add(1);
         let raw_granule =
             i64::from_le_bytes(header[6..14].try_into().map_err(|_| "Ogg granule width")?);
+        let granule = (raw_granule != -1).then_some(raw_granule);
+        self.granule = granule.or(self.granule);
+        let skipped = laces[..index].iter().map(|&lace| usize::from(lace));
         self.page = Some(Page {
             laces: start + 27,
             count,
-            index: 0,
-            body: start + 27 + count,
+            index,
+            body: start + 27 + count + skipped.sum::<usize>(),
             last_complete: laces.iter().rposition(|&lace| lace < 255),
-            granule: (raw_granule != -1).then_some(raw_granule),
+            granule,
             eos: flags & 4 != 0,
             unfinished: laces.last() == Some(&255),
         });
-        Ok(true)
+        Ok(())
     }
 }
 
@@ -358,27 +361,40 @@ fn next_page<'a>(
 }
 
 pub(super) fn checksum(page: &[u8]) -> u32 {
-    static TABLE: OnceLock<[u32; 256]> = OnceLock::new();
-    let table = TABLE.get_or_init(|| {
-        std::array::from_fn(|index| {
-            let mut value = (index as u32) << 24;
+    // Entry `[k][v]` is the remainder of byte `v` followed by `k` zero bytes.
+    static TABLES: OnceLock<[[u32; 256]; 8]> = OnceLock::new();
+    let tables = TABLES.get_or_init(|| {
+        let mut tables = [[0u32; 256]; 8];
+        for (value, entry) in (0u32..).zip(&mut tables[0]) {
+            let mut crc = value << 24;
             for _ in 0..8 {
-                value = (value << 1)
-                    ^ if value & 0x8000_0000 != 0 {
-                        0x04c1_1db7
-                    } else {
-                        0
-                    };
+                crc = (crc << 1) ^ if crc >> 31 != 0 { 0x04c1_1db7 } else { 0 };
             }
-            value
-        })
+            *entry = crc;
+        }
+        for index in 1..8 {
+            for value in 0..256 {
+                let crc = tables[index - 1][value];
+                tables[index][value] = (crc << 8) ^ tables[0][(crc >> 24) as usize];
+            }
+        }
+        tables
     });
-    let mut crc = 0u32;
-    for (index, &byte) in page.iter().enumerate() {
-        let value = if (22..26).contains(&index) { 0 } else { byte };
-        crc = (crc << 8) ^ table[((crc >> 24) as u8 ^ value) as usize];
+    let step = |crc: u32, byte: u8| (crc << 8) ^ tables[0][((crc >> 24) as u8 ^ byte) as usize];
+    let (head, body) = page.split_at(page.len().min(26));
+    let mut crc = 0;
+    for (index, &byte) in head.iter().enumerate() {
+        crc = step(crc, if index < 22 { byte } else { 0 });
     }
-    crc
+    let (words, rest) = body.as_chunks::<8>();
+    for word in words {
+        let first = crc.to_be_bytes();
+        crc = (0..8).fold(0, |sum, index| {
+            let byte = word[index] ^ first.get(index).copied().unwrap_or(0);
+            sum ^ tables[7 - index][usize::from(byte)]
+        });
+    }
+    rest.iter().fold(crc, |crc, &byte| step(crc, byte))
 }
 
 pub(super) fn probe(bytes: &[u8]) -> Result<Vec<AudioInfo>, String> {
@@ -410,6 +426,24 @@ fn decode_with_limit(bytes: &[u8], limit: usize) -> Result<Audio, String> {
 mod tests {
     use super::*;
     use crate::audio::tests::{page, silent_ogg};
+
+    #[test]
+    fn checksums_match_the_bitwise_definition_at_every_length() {
+        let bytes: Vec<u8> = (0..400u32).map(|i| (i * i * 7 + i / 3) as u8).collect();
+        for length in (27..80).chain([255, 400]) {
+            let mut crc = 0u32;
+            for (index, &byte) in bytes[..length].iter().enumerate() {
+                if !(22..26).contains(&index) {
+                    crc ^= u32::from(byte) << 24;
+                }
+                for _ in 0..8 {
+                    let high = crc >> 31;
+                    crc = (crc << 1) ^ (high * 0x04c1_1db7);
+                }
+            }
+            assert_eq!(checksum(&bytes[..length]), crc, "{length}");
+        }
+    }
 
     #[test]
     fn packet_metadata_is_charged_before_allocation() {
