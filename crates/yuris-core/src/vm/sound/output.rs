@@ -455,10 +455,6 @@ impl Runtime {
                 .get_mut(&id)
                 .ok_or(Fault::Invalid("sound output node"))?;
             let (volume, had_buffer) = (node.volume, node.buffer);
-            if self.global_paused {
-                node.freeze_fade(self.now);
-                continue;
-            }
             let changed = node.fade(self.now, self.version).0;
             let released = had_buffer && !node.buffer;
             if let Some(value) = changed {

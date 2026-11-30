@@ -788,6 +788,49 @@ fn an_own_pause_stops_refills() {
 
 struct Silent;
 
+#[test]
+fn global_pause_freezes_virtual_fades_and_time_then_resumes_without_own_pause() {
+    for version in [290, 481, 500, 555] {
+        let mut runtime = Runtime::new(version, false).unwrap();
+        let mut node = wave(2000);
+        node.pitch = 256;
+        node.volume = 0;
+        node.set_fade(0, 0, 173, 1000, 2).unwrap();
+        start(&mut runtime, b"voice", node);
+        runtime.window_state(true, true, false);
+        runtime.advance(200, &mut Silent).unwrap();
+        assert_eq!(runtime.nodes[b"voice".as_slice()].volume, 34);
+        runtime.window_state(false, false, false);
+        runtime.advance(220, &mut Silent).unwrap();
+        // Global pause runs before the 220 ms fade. The last gain was 34 at 200 ms.
+        assert_eq!(
+            (
+                runtime.nodes[b"voice".as_slice()].time(),
+                runtime.nodes[b"voice".as_slice()].volume
+            ),
+            (220, 34)
+        );
+        runtime.advance(12240, &mut Silent).unwrap();
+        let node = &runtime.nodes[b"voice".as_slice()];
+        assert_eq!(
+            (node.time(), node.volume, node.paused),
+            (220, 34, false),
+            "{version}"
+        );
+        runtime.window_state(false, true, false);
+        runtime.advance(12260, &mut Silent).unwrap();
+        let resumed = runtime.nodes[b"voice".as_slice()].time();
+        runtime.advance(12460, &mut Silent).unwrap();
+        let node = &runtime.nodes[b"voice".as_slice()];
+        assert_eq!(
+            node.time(),
+            resumed + 200,
+            "{version}: resumed at {resumed}"
+        );
+        assert!(node.volume > 38);
+    }
+}
+
 impl Host for Silent {
     fn word(&mut self, _: crate::vm::Site, _: &[u8]) -> std::io::Result<()> {
         Ok(())

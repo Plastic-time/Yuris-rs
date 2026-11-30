@@ -594,6 +594,14 @@ impl Runtime {
     /// The rest of a worker iteration.
     fn update(&mut self, host: &mut impl Host) -> Result<(), Fault> {
         self.last_update = self.now;
+        if self.global_paused {
+            for id in &self.active {
+                if let Some(node) = self.nodes.get_mut(id) {
+                    node.freeze_fade(self.now);
+                }
+            }
+            return Ok(());
+        }
         if host.sound_output_enabled() {
             self.output_fades(host)?;
         } else {
@@ -602,9 +610,6 @@ impl Runtime {
                     node.fade(self.now, self.version);
                 }
             }
-        }
-        if self.global_paused {
-            return Ok(());
         }
         let skipped = self.skipped()?;
         let ordered = if host.sound_output_enabled() {
