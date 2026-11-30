@@ -229,7 +229,7 @@ impl Decoded {
         let channels = usize::from(decoder.info().channels);
         let width = usize::from(decoder.info().bits_per_sample / 8);
         let align = channels * width;
-        if align == 0 || !matches!(width, 1 | 2) {
+        if align == 0 || !matches!(width, 1..=4) {
             return Err("unsupported sound ring format".into());
         }
         let frame = byte / align as u64;
@@ -249,12 +249,13 @@ impl Decoded {
                 return Err("sound source ended inside a ring write".into());
             }
             for sample in pcm[..frames * channels].iter().copied() {
-                let raw = if width == 1 {
-                    [(sample / 256 + 128) as u8, 0]
-                } else {
-                    sample.to_le_bytes()
+                // The decoder keeps the high 16 bits of wider samples.
+                let [low, high] = sample.to_le_bytes();
+                let raw = match width {
+                    1 => [0, 0, 0, high ^ 0x80],
+                    _ => [0, 0, low, high],
                 };
-                for value in &raw[..width] {
+                for value in &raw[4 - width..] {
                     if skip != 0 {
                         skip -= 1;
                     } else if let Some(place) = output.get_mut(destination) {
@@ -504,18 +505,68 @@ mod tests {
     }
 
     #[test]
-    fn unsupported_ring_widths_return_codec_failure_before_copying_pcm() {
-        let (dir, mut host, mut assets, _file) = fixture();
+    fn wide_rings_hold_the_high_bytes_of_the_decoded_samples() {
         for bits in [24_u16, 32] {
-            let name = format!("wide-{bits}.wav");
-            let bytes = vec![0x35; usize::from(bits / 8)];
-            dir.loose(&name, &wave(1, bits, 1000, &bytes));
-            assert!(
-                !host
-                    .output_read(&mut assets, name.as_bytes(), 0, bytes.len() as u64)
-                    .unwrap()
-            );
-            assert!(host.output.as_ref().unwrap().prepared.is_empty());
+            let (dir, mut host, mut assets, _file) = fixture();
+            let width = usize::from(bits / 8);
+            // Two frames of 0x1235 and -0x1268 with low bytes that are lost.
+            let mut bytes = vec![0x55; width * 2];
+            bytes[width - 2..width].copy_from_slice(&[0x35, 0x12]);
+            bytes[width * 2 - 2..].copy_from_slice(&[0x98, 0xed]);
+            dir.loose("wide.wav", &wave(1, bits, 44100, &bytes));
+            let file = loaded(host.asset(&mut assets, b"wide.wav").unwrap());
+            let length = bytes.len() as u64;
+            host.output(SoundOutput::Buffer {
+                id: b"x",
+                operation: SoundBuffer::Create {
+                    file: &file,
+                    bytes: length,
+                    private_wave: false,
+                },
+            })
+            .unwrap();
+            // The two reads meet inside the first sample.
+            for (from, to) in [(0, 2), (2, length)] {
+                assert!(
+                    host.output_read(&mut assets, &file.name, from, to - from)
+                        .unwrap()
+                );
+                host.output(SoundOutput::Buffer {
+                    id: b"x",
+                    operation: SoundBuffer::Write {
+                        offset: from,
+                        source: Some(from),
+                        bytes: to - from,
+                    },
+                })
+                .unwrap();
+            }
+            assert_eq!(host.output.as_ref().unwrap().prepared_bytes, 0);
+            host.output(SoundOutput::Buffer {
+                id: b"x",
+                operation: SoundBuffer::Play {
+                    reserved: 0,
+                    priority: 0,
+                    flags: 1,
+                },
+            })
+            .unwrap();
+            for event in [
+                SoundOutput::Interval {
+                    audio_ms: 1,
+                    game_ms: 1,
+                },
+                SoundOutput::Advance { audio_ms: 1 },
+            ] {
+                host.output(event).unwrap();
+            }
+            host.finish_output().unwrap();
+            let wave = std::fs::read(dir.0.join("out.wav")).unwrap();
+            for (index, frame) in wave[44..].as_chunks::<4>().0.iter().enumerate() {
+                let expected = [0x1235_i16, -0x1268][index % 2].to_le_bytes();
+                assert_eq!(frame[..2], expected, "{bits} {index}");
+                assert_eq!(frame[2..], expected, "{bits} {index}");
+            }
         }
     }
 }

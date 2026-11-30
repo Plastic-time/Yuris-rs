@@ -23,6 +23,13 @@ impl Host for Files {
             b"b" => (22050, 2, 16, 30001),
             b"c" => (11025, 1, 16, 5000),
             b"d" => (8000, 1, 8, 700),
+            b"six-channels" => (44100, 6, 16, 5000),
+            b"odd-width" => (44100, 1, 12, 5000),
+            b"slow" => (99, 1, 16, 99),
+            b"fast" => (200_001, 1, 16, 5000),
+            b"slowest" => (100, 1, 8, 250),
+            b"fastest" => (200_000, 2, 32, 5000),
+            b"packed" => (44100, 2, 24, 5000),
             _ => return Ok(SoundAsset::Missing),
         };
         Ok(SoundAsset::Loaded(SoundFile {
@@ -376,6 +383,72 @@ fn run_calls(version: u32, lines: &[&str]) {
         assert_eq!(runtime.order, silent.order, "{line}");
         for (id, node) in &runtime.nodes {
             assert!(*id == host.private || *node == silent.nodes[id], "{line}");
+        }
+    }
+}
+
+/// CreateSoundBuffer of the measured system library takes one or two channels,
+/// 8, 16, 24 or 32 bits and 100 to 200000 Hz. The originals end on any failure
+/// in FILE, except 555, whose object stays without a buffer.
+#[test]
+fn a_source_that_directsound_rejects_fails_where_the_originals_fail() {
+    for version in [247, 290, 481, 500, 555] {
+        for output in [false, true] {
+            let run = |words: &str, runtime: &mut Runtime, host: &mut Calls| {
+                let command = parse(words);
+                let name = command.name(version).unwrap();
+                if output {
+                    runtime.command(&name, &command, host)
+                } else {
+                    runtime.command(&name, &command, &mut Files)
+                }
+            };
+            for (file, total) in [("slowest", 2500), ("fastest", 25), ("packed", 113)] {
+                let mut runtime = Runtime::new(version, true).unwrap();
+                let mut host = Calls::default();
+                let words = format!("ID=x FILE={file}");
+                run(&words, &mut runtime, &mut host).unwrap();
+                run("ID=x PLAY=1", &mut runtime, &mut host).unwrap();
+                let name = names::normalize(version, b"x", None).unwrap();
+                assert_eq!(runtime.nodes[&name].state, 2, "{version} {file}");
+                assert_eq!(runtime.nodes[&name].file.total_ms, total);
+                assert_eq!(host.log.iter().any(|call| call == "play 0 0 0 1"), output);
+            }
+            for (file, channels, total) in [
+                ("six-channels", 6, 113),
+                ("odd-width", 1, 113),
+                ("slow", 1, 1000),
+                ("fast", 1, 24),
+            ] {
+                let mut runtime = Runtime::new(version, true).unwrap();
+                let mut host = Calls::default();
+                let words = format!("ID=x FILE={file} VOLUME=73 END=9");
+                let result = run(&words, &mut runtime, &mut host);
+                let name = names::normalize(version, b"x", None).unwrap();
+                assert!(host.log.is_empty(), "{version} {file}: {:?}", host.log);
+                if version != 555 {
+                    assert!(
+                        matches!(result, Err(Fault::Invalid("sound decoding"))),
+                        "{version} {file}"
+                    );
+                    continue;
+                }
+                result.unwrap();
+                run("ID=x PLAY=1", &mut runtime, &mut host).unwrap();
+                run("ID=x FILE=a", &mut runtime, &mut host).unwrap();
+                run("ID=x PLAY=1", &mut runtime, &mut host).unwrap();
+                assert!(host.log.is_empty(), "{file}: {:?}", host.log);
+                let mut query = |field: &[u8]| runtime.query(&name, field, &mut Files).unwrap();
+                assert_eq!(query(b"EXIST"), 1);
+                assert_eq!(query(b"PLAY"), 0);
+                assert_eq!(query(b"VOLUME"), 73);
+                assert_eq!(query(b"END"), 0, "FILE clears it and the loader fails");
+                assert_eq!(query(b"CHANNEL"), channels);
+                assert_eq!(query(b"TOTALTIME"), total);
+                runtime.remove(&name, &mut Files).unwrap();
+                run("ID=x FILE=d", &mut runtime, &mut host).unwrap();
+                assert_eq!(runtime.nodes[&name].state, 1, "{file}");
+            }
         }
     }
 }

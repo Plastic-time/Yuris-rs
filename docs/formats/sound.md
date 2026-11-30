@@ -424,6 +424,15 @@ S_OK and restored the buffer's own source rate. The offline mixer adopts
 this acceptance range. This observation does not establish every historical
 DirectSound implementation's range.
 
+**Observed on a system library, not engine behavior.** The same library's
+CreateSoundBuffer accepted PCM with one or two channels, 8, 16, 24 or 32 bits
+and 100..200000 Hz. Three to eight channels, 99 Hz and 200001 Hz returned
+`0x80070057`. **Observed.** FILE loads the metadata first. When the buffer
+then fails, the helpers of 247, 290, 481 and 500 return a negative code, which
+ends the worker. 555 continues: the object keeps the new metadata and its
+source in state 0, so a later FILE or PLAY does nothing until SOUNDEND. The VM
+applies the measured range in every mode, also without `--sound`.
+
 **Observed.** Half-ring writes call
 `Lock(offset, half_bytes, &p1, &n1, &p2, &n2, 0)`, copy both returned parts,
 then Unlock. Stop and Unlock results are ignored. Position calls for TIME,
@@ -448,6 +457,8 @@ primary format. The software mixer retains the last accepted buffer controls,
 combines volume and pan attenuation, rounds gains to Q30, linearly resamples,
 truncates each scaled voice toward zero, adds voices, then clips to signed16.
 The -10000 endpoint is silent. Mono duplicates into left/right before pan.
+Of 24-bit and 32-bit samples the high 16 bits are mixed. The host accepts at
+most 4096 buffers and 64 MiB of rings, and reports an error beyond that.
 These kernel choices are deterministic host policies. DirectSound's exact
 resampling filter, accumulator precision and final quantization remain Open.
 

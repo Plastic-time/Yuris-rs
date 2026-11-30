@@ -41,10 +41,11 @@ impl Buffer {
         let channel = if self.channels == 1 { 0 } else { channel };
         let offset = frame * self.align() + channel * usize::from(self.bits / 8);
         if self.bits == 8 {
-            (i16::from(self.bytes[offset]) - 128) << 8
-        } else {
-            i16::from_le_bytes([self.bytes[offset], self.bytes[offset + 1]])
+            return (i16::from(self.bytes[offset]) - 128) << 8;
         }
+        // The low bits of wider samples are not mixed.
+        let end = offset + usize::from(self.bits / 8);
+        i16::from_le_bytes([self.bytes[end - 2], self.bytes[end - 1]])
     }
 }
 
@@ -95,7 +96,10 @@ impl AudioMixer {
         bits: u16,
         bytes: usize,
     ) -> Result<(), String> {
-        if rate == 0 || !matches!(channels, 1 | 2) || !matches!(bits, 8 | 16) {
+        if !(100..=200_000).contains(&rate)
+            || !matches!(channels, 1 | 2)
+            || !matches!(bits, 8 | 16 | 24 | 32)
+        {
             return Err("unsupported mixer buffer format".into());
         }
         let align = usize::from(channels) * usize::from(bits / 8);

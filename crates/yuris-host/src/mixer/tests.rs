@@ -42,6 +42,49 @@ fn eight_bit_zero_is_negative_amplitude_and_pan_keeps_the_other_channel() {
 }
 
 #[test]
+fn a_new_ring_is_silent() {
+    for bits in [16, 24, 32] {
+        for rate in [100, 200_000] {
+            let mut mixer = AudioMixer::new(1000).unwrap();
+            mixer.create(b"x", rate, 2, bits, 24).unwrap();
+            mixer.play(b"x");
+            let mut output = Vec::new();
+            mixer.interval(4, 4).unwrap();
+            mixer.advance(4, &mut output).unwrap();
+            assert_eq!(samples(&output), [0; 8], "{bits}");
+        }
+    }
+}
+
+#[test]
+fn wide_samples_are_mixed_with_their_high_sixteen_bits() {
+    for (bits, bytes) in [
+        (
+            24,
+            &[
+                0xff, 0x35, 0x12, 0x80, 0x98, 0xed, 1, 0, 0x80, 0, 0xff, 0x7f,
+            ][..],
+        ),
+        (
+            32,
+            &[
+                9, 0xff, 0x35, 0x12, 0x80, 0x80, 0x98, 0xed, 0, 1, 0, 0x80, 0, 0, 0xff, 0x7f,
+            ],
+        ),
+    ] {
+        let mut mixer = AudioMixer::new(1000).unwrap();
+        mixer.create(b"x", 1000, 2, bits, bytes.len()).unwrap();
+        mixer.write(b"x", 0, bytes).unwrap();
+        mixer.play(b"x");
+        let mut output = Vec::new();
+        mixer.interval(2, 2).unwrap();
+        mixer.advance(2, &mut output).unwrap();
+        assert_eq!(samples(&output), [0x1235, -0x1268, -32768, 32767], "{bits}");
+        assert_eq!(mixer.cursor(b"x"), Some((0, 0)));
+    }
+}
+
+#[test]
 fn resampling_crosses_the_ring_seam_and_keeps_fraction_between_ticks() {
     let mut mixer = AudioMixer::new(1000).unwrap();
     buffer(&mut mixer, b"x", 1, &[1000, 3000, -1000, -3000]);
@@ -292,8 +335,13 @@ fn formats_extents_clocks_and_riff_bounds_are_checked_before_mutation() {
     let mut mixer = AudioMixer::new(1000).unwrap();
     for (rate, channels, bits, size) in [
         (0, 1, 16, 4),
+        (99, 1, 16, 4),
+        (200_001, 1, 16, 4),
         (1000, 3, 16, 6),
-        (1000, 1, 24, 3),
+        (1000, 0, 16, 6),
+        (1000, 1, 12, 4),
+        (1000, 1, 64, 8),
+        (1000, 1, 24, 4),
         (1000, 2, 16, 3),
         (1000, 1, 16, 0),
         (1000, 1, 16, MAX_BUFFER_BYTES + 2),

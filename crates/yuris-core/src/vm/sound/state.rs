@@ -133,6 +133,13 @@ impl Node {
         self.private_uid && (version != 247 || self.file.file_type != 1)
     }
 
+    /// Whether the system creates a DirectSound buffer for the source.
+    fn creatable(&self) -> bool {
+        matches!(self.file.channels, 1 | 2)
+            && matches!(self.file.bits_per_sample, 8 | 16 | 24 | 32)
+            && (100..=200_000).contains(&self.file.sample_rate)
+    }
+
     fn byte_rate(&self) -> i64 {
         i64::from((self.block_align() as u32).wrapping_mul(self.file.sample_rate))
     }
@@ -1110,6 +1117,13 @@ impl Runtime {
                 SoundAsset::Loaded(file) => {
                     node.end = file.total_ms as i32;
                     node.file = file;
+                    if !node.creatable() {
+                        node.source_failed = true;
+                        if self.version != 555 {
+                            return Err(Fault::Invalid("sound decoding"));
+                        }
+                        return self.arguments(id, input, host);
+                    }
                     node.state = 1;
                     node.buffer = true;
                     node.output_create(id, self.version, host)?;
@@ -1128,6 +1142,16 @@ impl Runtime {
                 SoundAsset::Missing => unreachable!(),
             }
         }
+        self.arguments(id, input, host)
+    }
+
+    /// The arguments after FILE.
+    fn arguments(
+        &mut self,
+        id: &[u8],
+        input: &Decoded<'_>,
+        host: &mut impl Host,
+    ) -> Result<(), Fault> {
         if let Some(value) = input.int(b"E") {
             let node = self
                 .nodes
