@@ -32,7 +32,10 @@ mod ymv;
 use calls::Parameters;
 use control::Blocks;
 use interaction::{Input, Interaction};
-pub use layer::{LayerChange, LayerOperation, VisualCommand, VisualOperand};
+pub use layer::{
+    CgActPlan, LayerChange, LayerOperation, VisualCommand, VisualOperand, cgact_field,
+    cgact_operations,
+};
 use native::Operands;
 pub use native_text::{NativeTextActions, NativeTextState};
 use realtime::{CaptionClock, Live};
@@ -1555,6 +1558,7 @@ impl<'a> Program<'a> {
                         );
                     let set_font = command.name == b"FONT";
                     if set_font
+                        || command.name == b"CGACT"
                         || live_command
                         || draws && matches!(command.name, b"CG" | b"CGACT" | b"CGEND" | b"WINDOW")
                         || matches!(command.name, b"WINDOW" | b"SYSTEM")

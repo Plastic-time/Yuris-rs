@@ -560,6 +560,19 @@ uses `0x41ee57` for the empty bitmap. The file-load workers replace RGB
 in zero-alpha pixels with 128. The empty bitmap's alpha flag is clear.
 The software painter keeps this flag separately from the fourth byte.
 
+**Observed (247/290/481/500/555).** `CGACT` selects operations by native
+presence order, including supplied zeroes. The text VM and renderer share
+that selection. `SIZE*` precedes the pixel effects; `MERGE*` precedes
+`TRANSITION*`, then `XOR/AND/TRIM/RESIZE`, `COPY*`, `SWAP*` and texture copies.
+`TEXT` draws and continues to the later operations in all five versions.
+The modern `BNO` immediately before `TEXT` also continues. An earlier
+terminal skips both. A later terminal retains the selected bank; the
+modern default exit resets it to zero. A successful `FONT` also resets
+the bank. The handler ranges are `0x417b50–0x418db8` (247),
+`0x41bd4c–0x41dda4` (290), `0x42bccc–0x42ed98` (481),
+`0x4240d8–0x42666c` (500) and `0x426088–0x42913c` (555).
+The native-derived test matrix covers all 3,383 legal selector pairs.
+
 **Observed and derived (481).** The `CGACT` dispatch checks argument
 slots 36 and 37 at `0x42db58` and `0x42dbcc`. The native
 argument decoder accepts 0 and 1, and either supplied value selects
@@ -578,9 +591,11 @@ lookup precision. The two endpoints copy a source. In between,
 alone, and that of 555 has both. **Observed (555).** `TRANSITION2` returns
 success without drawing in all three checked builds: Drapri and Sacrifice
 `0x427f5f–0x427f7e`, Neko-nin `0x4278e3–0x427902`. The command resolves
-`ID`, `ID2` and `ID3` (Drapri `0x4261fa–0x426541`). Only `ID` has to be
-there; there is no `ID4`. The branch then returns without a pixel call or a
-bitmap check. The host keeps the destination unchanged for 555; ordinary `TRANSITION`
+`ID` and the supplied sources through `ID4` (Drapri `0x4261fa–0x426541`).
+At least `ID2` is required. The highest supplied source sets the count, so
+all earlier sources must resolve. The branch rejects zero sources at
+`0x427f6a → 0x428bb4`. With valid sources it returns without a pixel call
+or a bitmap check. The host keeps the destination unchanged for 555; ordinary `TRANSITION`
 still draws. The 481 masked row and its lookup builder were checked at
 Erewhon `0x43b898/0x43b9a4`, Maggot Baits `0x43b5f8/0x43b704`, and
 Fraternité HD `0x43b898/0x43b9a4`, including signed precision extremes.

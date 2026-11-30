@@ -575,6 +575,8 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
             None => {
                 if command.name == b"FONT" {
                     self.fonts.command(&command)?;
+                } else if command.name == b"CGACT" && command.operand(b"ID").is_some() {
+                    self.fonts.cgact_without_drawing(&command)?;
                 }
                 Ok(())
             }

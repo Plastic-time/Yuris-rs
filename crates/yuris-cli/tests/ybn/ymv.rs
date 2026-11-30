@@ -390,6 +390,8 @@ fn ymv_swap_flags_are_guarded_even_when_copy_would_take_priority() {
             for field in ["SWAP", "SWAP2"] {
                 for copy in [false, true] {
                     let mut vm = fixture();
+                    vm.argument_flags
+                        .extend([("CGACT", "SWAP", 3), ("CGACT", "SWAP2", 3)]);
                     let mut fields = vec![
                         ("ID", string("plane")),
                         ("ID2", string("other")),
@@ -401,7 +403,7 @@ fn ymv_swap_flags_are_guarded_even_when_copy_would_take_priority() {
                     vm.emit("CGACT", &fields);
                     let (result, _) = vm.execute_version(version, render);
                     assert!(!result.status.success(), "{version} {field} COPY={copy}");
-                    assert!(String::from_utf8_lossy(&result.stderr).contains("SWAP"));
+                    assert!(String::from_utf8_lossy(&result.stderr).contains("CGACT"));
                 }
             }
         }
@@ -500,6 +502,135 @@ fn ymv_nested_source_prefix_is_not_resolved_again_as_a_storage_key() {
         for render in [false, true] {
             for destination in ["new", ":/W0/:/W0/new"] {
                 nested_swap(":/W0/:/W0/source", destination, version, render);
+            }
+        }
+    }
+}
+
+#[test]
+fn ymv_cgact_earlier_native_terminals_prevent_swapping_sources() {
+    for version in [481, 555] {
+        for first in ["SIZE", "TRANSITION", "TRANSITION2"] {
+            for swap in ["SWAP", "SWAP2"] {
+                for value in [0, 1, 0x1_0000_0001, i64::MIN] {
+                    for render in [false, true] {
+                        let mut vm = fixture();
+                        vm.argument_flags.extend([
+                            ("CGACT", first, if first == "SIZE" { 5 } else { 3 }),
+                            ("CGACT", swap, 3),
+                        ]);
+                        vm.assets.push((
+                            "short.ymv".into(),
+                            support::movie(0, &[(support::jpeg((1, 1), &[73]), vec![])]),
+                        ));
+                        for id in ["other", "third", "fourth"] {
+                            vm.emit("CG", &[("ID", string(id)), ("FILE", string(""))]);
+                        }
+                        for (id, file) in [("plane", "clip.ymv"), ("other", "short.ymv")] {
+                            vm.emit("YMV", &[("ID", string(id)), ("FILE", string(file))]);
+                        }
+                        vm.emit(
+                            "CGACT",
+                            &[
+                                ("ID", string("plane")),
+                                ("ID2", string("other")),
+                                ("ID3", string("third")),
+                                ("ID4", string("fourth")),
+                                (first, integer(value)),
+                                (swap, integer(1)),
+                                ("SX", integer(2)),
+                                ("SY", integer(2)),
+                                ("SET", integer(0)),
+                            ],
+                        );
+                        for (id, dimension) in [("plane", "SX"), ("other", "SY")] {
+                            vm.emit(
+                                "YMVINFO",
+                                &[("ID", string(id)), ("NUM", integer(1)), ("LET", output())],
+                            );
+                            if render {
+                                vm.emit("SYSTEM", &[(dimension, output())]);
+                            } else {
+                                vm.emit("_", &[("", output())]);
+                            }
+                        }
+                        let (result, pixels) = vm.execute_version(version, render);
+                        let actual = success(result);
+                        if render {
+                            assert_eq!(
+                                pixels.unwrap().dimensions(),
+                                (2, 1),
+                                "{version} {first} {swap}"
+                            );
+                        } else {
+                            assert_eq!(actual, "2\n1\n", "{version} {first} {swap}");
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cgact_font_bank_survives_terminal_operations_and_resets_on_default_exit() {
+    for version in [481, 500, 555] {
+        for action in ["terminal", "default", "earlier"] {
+            for render in [false, true] {
+                let probe = |explicit| {
+                    let mut vm = fixture();
+                    vm.emit("CG", &[("ID", string("other")), ("FILE", string(""))]);
+                    for (bank, color) in [(0, 11), (1, 23)] {
+                        vm.emit("FONT", &[("BNO", integer(bank)), ("COLOR", integer(color))]);
+                    }
+                    if action == "default" {
+                        vm.emit("CGACT", &[("ID", string("plane")), ("BNO", integer(1))]);
+                    } else {
+                        vm.emit(
+                            "CGACT",
+                            &[
+                                ("ID", string("plane")),
+                                ("ID2", string("other")),
+                                ("BNO", integer(1)),
+                                ("COPY", integer(1)),
+                            ],
+                        );
+                        if action == "earlier" {
+                            vm.emit(
+                                "CGACT",
+                                &[
+                                    ("ID", string("plane")),
+                                    ("ID2", string("other")),
+                                    ("BNO", integer(0)),
+                                    ("SIZE", integer(1)),
+                                    ("SX", integer(2)),
+                                    ("SY", integer(2)),
+                                ],
+                            );
+                        }
+                    }
+                    let mut fields = vec![("COLOR", integer(37))];
+                    if explicit {
+                        fields.push(("BNO", integer(i64::from(action != "default"))));
+                    }
+                    vm.emit("FONT", &fields);
+                    vm.emit("FONTINFO", &[("COLOR", integer(1)), ("LET", output())]);
+                    if render {
+                        vm.emit("SYSTEM", &[("SX", output()), ("SY", integer(1))]);
+                    } else {
+                        vm.emit("_", &[("", output())]);
+                    }
+                    let (result, pixels) = vm.execute_version(version, render);
+                    (success(result), pixels.map(|pixels| pixels.dimensions()))
+                };
+                // Native FONT without BNO uses the bank left by CGACT. An
+                // explicit bank is the reference, independent of which FONTINFO
+                // numeric properties read the shared renderer object.
+                assert_eq!(
+                    probe(false),
+                    probe(true),
+                    "{version} {action} render={render}"
+                );
             }
         }
     }

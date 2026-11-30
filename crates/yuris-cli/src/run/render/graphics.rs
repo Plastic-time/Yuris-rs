@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io;
 
 use encoding_rs::SHIFT_JIS;
-use yuris_core::vm::{Site, VisualCommand};
+use yuris_core::vm::{Site, VisualCommand, cgact_field, cgact_operations};
 use yuris_host::{
     Bitmap, BitmapFade, Blend, Blur5, Layer, PixelEffect, Pixels, Rect, ResizeAxes, ResizeFilter,
     ResizePass, Scene, Stacking, Texture, dimensions, merge_native,
@@ -283,7 +283,16 @@ impl Graphics {
     }
 
     pub fn unused(&mut self, site: Site, cmd: &VisualCommand<'_>, used: &[&[u8]]) {
-        self.report_unused(site, cmd, |name| used.contains(&name));
+        let version = self.version;
+        let text = cmd.name == b"CGACT"
+            && cgact_operations(self.version, |field| cmd.operand(field).is_some())
+                .prefix()
+                .any(|op| op == b"TEXT");
+        self.report_unused(site, cmd, |name| {
+            used.contains(&name)
+                || cmd.name == b"CGACT" && cgact_field(version, name)
+                || text && matches!(name, b"SETSTR" | b"SET" | b"X" | b"Y")
+        });
     }
 
     fn report_unused(&mut self, site: Site, cmd: &VisualCommand<'_>, used: impl Fn(&[u8]) -> bool) {
@@ -569,7 +578,14 @@ impl Graphics {
         self.budget()
     }
 
-    fn fade_bitmaps(&mut self, site: Site, cmd: &VisualCommand<'_>, op: &[u8]) -> io::Result<()> {
+    fn fade_bitmaps(
+        &mut self,
+        site: Site,
+        cmd: &VisualCommand<'_>,
+        op: &[u8],
+        first: (&str, i64),
+        second: Option<(&str, i64)>,
+    ) -> io::Result<()> {
         let named = |field: &[u8], number: Option<i64>| {
             let value = raw(cmd, field).or_else(|| {
                 (matches!(self.version, 247 | 290) && number.is_some()).then_some(b"".as_slice())
@@ -585,13 +601,29 @@ impl Graphics {
         };
         let masked = op == b"TRANSITION2";
         if self.version == 555 && masked {
-            // It resolves the names and returns (0x4261fa-0x426541, 0x427f5f
-            // in Drapri).
-            let mut names = vec![named(b"ID", number(cmd, self.version))?];
-            for (field, number, old) in [(b"ID2", b"IDNO2", b"NO2"), (b"ID3", b"IDNO3", b"NO3")] {
-                if raw(cmd, field).is_some() {
-                    names.push(named(field, int(cmd, number).or_else(|| int(cmd, old)))?);
-                }
+            // The highest supplied ID2/3/4 sets the source count. All earlier
+            // sources must resolve before the no-pixel return (Drapri
+            // 0x4262a7-0x4264ee, 0x427f5f-0x427f7e).
+            let mut names = vec![(first.0.to_owned(), first.1)];
+            let count = if raw(cmd, b"ID4").is_some() {
+                3
+            } else if raw(cmd, b"ID3").is_some() {
+                2
+            } else if second.is_some() {
+                1
+            } else {
+                return Err(invalid("CGACT TRANSITION2 requires an additional source"));
+            };
+            let second = second.ok_or_else(|| invalid("CGACT TRANSITION2 requires ID2"))?;
+            names.push((second.0.to_owned(), second.1));
+            for (field, number, old) in [
+                (b"ID3".as_slice(), b"IDNO3".as_slice(), b"NO3".as_slice()),
+                (b"ID4", b"IDNO4", b"NO4"),
+            ]
+            .into_iter()
+            .take(count - 1)
+            {
+                names.push(named(field, int(cmd, number).or_else(|| int(cmd, old)))?);
             }
             if names
                 .iter()
@@ -601,8 +633,9 @@ impl Graphics {
             }
             return Ok(());
         }
-        let first = named(b"ID", number(cmd, self.version))?;
-        let second = named(b"ID2", int(cmd, b"IDNO2").or_else(|| int(cmd, b"NO2")))?;
+        let first = (first.0.to_owned(), first.1);
+        let second = second.ok_or_else(|| invalid("CGACT TRANSITION requires ID2"))?;
+        let second = (second.0.to_owned(), second.1);
         let third = named(b"ID3", int(cmd, b"IDNO3").or_else(|| int(cmd, b"NO3")))?;
         let destination = if masked {
             named(b"ID4", int(cmd, b"IDNO4").or_else(|| int(cmd, b"NO4")))?
@@ -664,18 +697,6 @@ impl Graphics {
     }
 
     fn act(&mut self, site: Site, cmd: &VisualCommand<'_>, assets: &Assets) -> io::Result<()> {
-        for op in [b"TRANSITION".as_slice(), b"TRANSITION2"] {
-            match int(cmd, op) {
-                None => {}
-                Some(0 | 1) => return self.fade_bitmaps(site, cmd, op),
-                Some(value) => {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        format!("CGACT {} expects 0 or 1 (got {value})", op.escape_ascii()),
-                    ));
-                }
-            }
-        }
         let src_id = command_id(cmd)?;
         let (src_id, src_number) = self.layer_key(&src_id, number(cmd, self.version));
         let src_number = src_number.unwrap_or_default();
@@ -689,70 +710,49 @@ impl Graphics {
             (src_id.clone(), Some(src_number))
         };
         let dst_number = dst_number.unwrap_or_default();
-        let ops: &[&[u8]] = &[
-            b"COPY",
-            b"COPY2",
-            b"SWAP",
-            b"SWAP2",
-            b"SIZE",
-            b"SIZE2",
-            b"SIZE3",
-            b"SIZE4",
-            b"SIZE5",
-            b"ROTATION",
-            b"ROTATION2",
-            b"SAIDO",
-            b"MEIDO",
-            b"AKARUSA",
-            b"MOSAIC",
-            b"RESIZE",
-            b"RECTPAINT",
-            b"RECTPAINT2",
-            b"RECTPAINT3",
-            b"REVERSE",
-            b"MERGE",
-            b"MERGE2",
-            b"TEXT",
-            b"GRADATION",
-            b"BLUR6",
-            b"TEXCOPY",
-            b"TEXSSCOPY",
-        ];
-        let blur = int(cmd, b"BLUR5").filter(|_| matches!(self.version, 481 | 555));
-        if blur.is_some_and(|value| !matches!(value, 0 | 1)) {
-            return Err(invalid("CGACT BLUR5 expects 0 or 1"));
-        }
-        let Some(op) = ops
-            .iter()
-            .copied()
-            .find(|&op| {
-                let present = cmd.operand(op).is_some();
-                match op {
-                    b"GRADATION" => self.version == 555 && present,
-                    b"BLUR6" => matches!(self.version, 481 | 555) && present,
-                    b"SIZE4" | b"SIZE5" => self.version != 247 && present,
-                    b"ROTATION2" => self.version == 555 && present,
-                    b"RECTPAINT2" | b"RECTPAINT3" | b"MERGE2" => self.version != 247 && present,
-                    b"TEXCOPY" => self.version >= 481 && present,
-                    b"TEXSSCOPY" => matches!(self.version, 481 | 555) && present,
-                    _ => present,
-                }
-            })
-            .or_else(|| blur.map(|_| b"BLUR5".as_slice()))
-        else {
-            let mut used: Vec<&[u8]> = vec![b"ID", b"ID2", b"NO", b"NO2", b"IDNO", b"IDNO2"];
-            if self.version == 481 && cmd.operand(b"ROTATION2").is_some() {
-                used.extend([b"ROTATION2".as_slice(), b"SET"]);
+        for op in [b"TRANSITION".as_slice(), b"TRANSITION2", b"BLUR5"] {
+            if cgact_field(self.version, op)
+                && let Some(value) = int(cmd, op)
+                && !matches!(value, 0 | 1)
+            {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    format!("CGACT {} expects 0 or 1 (got {value})", op.escape_ascii()),
+                ));
             }
-            self.unused(site, cmd, &used);
+        }
+        let operations = self.fonts.start_cgact(cmd)?;
+        if operations.prefix().any(|op| op == b"TEXT") {
+            self.draw_text(
+                site,
+                cmd,
+                assets,
+                &src_id,
+                src_number,
+                vec![b"TEXT", b"ID", b"ID2", b"NO", b"NO2", b"IDNO", b"IDNO2"],
+            )?;
+        }
+        let Some(op) = operations.terminal else {
+            self.fonts.finish_cgact(operations);
+            self.unused(
+                site,
+                cmd,
+                &[b"ID", b"ID2", b"NO", b"NO2", b"IDNO", b"IDNO2", b"SET"],
+            );
             return Ok(());
         };
+        if matches!(op, b"TRANSITION" | b"TRANSITION2") {
+            return self.fade_bitmaps(
+                site,
+                cmd,
+                op,
+                (&src_id, src_number),
+                named_destination.then_some((&dst_id, dst_number)),
+            );
+        }
         let mut used: Vec<&[u8]> = vec![op, b"ID", b"ID2", b"NO", b"NO2", b"IDNO", b"IDNO2"];
         if self.version == 481 {
             used.push(b"ROTATION2");
-        }
-        if op == b"TEXT" {
-            return self.draw_text(site, cmd, assets, &src_id, src_number, used);
         }
         let Some(source) = self.scene.get(&src_id, src_number).cloned() else {
             return Ok(());
@@ -1121,7 +1121,14 @@ impl Graphics {
                 };
                 bitmap = bitmap.blur5(area, radius, kernel)?;
             }
-            _ => (),
+            _ => {
+                self.stub(
+                    site,
+                    format!("CGACT {} is not implemented", op.escape_ascii()),
+                );
+                self.unused(site, cmd, &used);
+                return Ok(());
+            }
         }
         if matches!(op, b"SIZE" | b"SIZE2" | b"SIZE3" | b"SIZE4" | b"SIZE5") {
             let keep_flag = matches!(self.version, 290 | 481 | 500);
@@ -1397,6 +1404,7 @@ fn invalid(message: &'static str) -> io::Error {
 
 #[cfg(test)]
 mod tests {
+    mod cgact;
     use super::*;
     use yuris_core::vm::{VisualOperand, VisualResult};
 
@@ -3925,15 +3933,27 @@ mod tests {
             let operands = [("TRANSITION2", 1), ("SET", level)];
             bench.run(b"CGACT", names, &operands).is_ok()
         };
-        assert!(run(&[("ID", "a")], 255));
+        assert!(!run(&[("ID", "a")], 255));
+        assert!(run(&[("ID", "a"), ("ID2", "b")], 255));
         assert!(run(&[("ID", "b"), ("ID2", "b"), ("ID3", "a")], -1));
         assert!(!run(&[], 255));
         for field in ["ID", "ID2", "ID3"] {
             let names = [("ID", "a"), (field, "missing")];
             assert!(!run(&names[usize::from(field == "ID")..], 255), "{field}");
         }
-        // There is no fourth name.
-        assert!(run(&[("ID", "a"), ("ID4", "missing")], 255));
+        let names = [("ID", "a"), ("ID2", "b"), ("ID3", "a"), ("ID4", "b")];
+        assert!(run(&names, 255));
+        for field in ["ID2", "ID3", "ID4"] {
+            let mut missing = names;
+            missing
+                .iter_mut()
+                .find(|(name, _)| *name == field)
+                .unwrap()
+                .1 = "missing";
+            assert!(!run(&missing, 255), "{field}");
+        }
+        assert!(!run(&[("ID", "a"), ("ID3", "a")], 255));
+        assert!(!run(&[("ID", "a"), ("ID2", "b"), ("ID4", "a")], 255));
     }
 
     #[test]

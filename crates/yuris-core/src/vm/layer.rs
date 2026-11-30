@@ -2,6 +2,9 @@ use super::native::Operands;
 use super::value::{Bytes, Value};
 use super::{Fault, Host, Program, State, VisualResult, destination_bytes};
 
+mod cgact;
+pub use cgact::{CgActPlan, cgact_field, cgact_operations};
+
 /// The part of a graphical layer that headless scripts can query.
 #[derive(Default)]
 pub struct LayerChange {
@@ -88,11 +91,24 @@ pub(super) fn visual<'a>(
         } else {
             None
         };
-        if layer_command(input.command.name) && layer_number(name) {
+        let boolean = input.command.name == b"CGACT"
+            && cgact_field(input.script.header.version, name)
+            && definition.is_some_and(|definition| definition.flags == 3);
+        if layer_command(input.command.name) && layer_number(name) || boolean {
             if let (Some(definition), Some(value)) = (definition, value.as_mut()) {
                 let integer = layer_integer(value)?;
-                check_layer_number(definition.flags, integer)?;
-                *value = Value::Integer(integer);
+                if boolean {
+                    if integer as u32 > 1 {
+                        return Err(Fault::Invalid("CGACT boolean operand range"));
+                    }
+                } else {
+                    check_layer_number(definition.flags, integer)?;
+                }
+                *value = Value::Integer(if boolean {
+                    i64::from(integer as u32)
+                } else {
+                    integer
+                });
             }
             operands.retain(|operand: &VisualOperand<'_>| operand.name != name);
         }
@@ -115,21 +131,12 @@ pub(super) fn graphics<'a>(
     host: &mut impl Host,
 ) -> Result<bool, Fault> {
     for arg in input.args {
-        if let Some(definition) = input.command.arguments.get(usize::from(arg.id)) {
-            let swap = input.command.name == b"CGACT"
-                && matches!(definition.name, b"SWAP" | b"SWAP2");
-            if !layer_number(definition.name) && !swap {
-                continue;
-            }
+        if let Some(definition) = input.command.arguments.get(usize::from(arg.id))
+            && layer_number(definition.name)
+        {
             let value = program.evaluate(state, input.id, destination_bytes(input.script, arg)?)?;
             let integer = layer_integer(&value)?;
-            if swap {
-                if integer as u32 > 1 {
-                    return Err(Fault::Invalid("CGACT SWAP operand range"));
-                }
-            } else {
-                check_layer_number(definition.flags, integer)?;
-            }
+            check_layer_number(definition.flags, integer)?;
         }
     }
     if input.argument(b"ID").is_none() {
@@ -144,11 +151,12 @@ pub(super) fn graphics<'a>(
     };
     let resolved = resolved_name(program, state, input, b"ID", field)?;
     let query = |name: &[u8]| input.argument(name).is_some();
-    if input.command.name == b"CGACT"
-        && !query(b"COPY")
-        && !query(b"COPY2")
-        && (query(b"SWAP") || query(b"SWAP2"))
-    {
+    let operations = if input.command.name == b"CGACT" {
+        cgact_operations(input.script.header.version, query)
+    } else {
+        CgActPlan::default()
+    };
+    if input.command.name == b"CGACT" && matches!(operations.terminal, Some(b"SWAP" | b"SWAP2")) {
         let legacy = matches!(input.script.header.version, 247 | 290);
         if !query(b"ID2") && !(legacy && query(b"NO2")) {
             return Err(Fault::Invalid("CGACT SWAP requires ID2"));
@@ -164,7 +172,7 @@ pub(super) fn graphics<'a>(
             0,
             LayerOperation::Swap {
                 destination: &destination,
-                restore_presentation: !query(b"SWAP"),
+                restore_presentation: operations.terminal == Some(b"SWAP2"),
             },
         )
         .map_err(Fault::Host)?;
@@ -186,18 +194,26 @@ pub(super) fn graphics<'a>(
             enabled: operand(b"E")?,
         }),
         b"CGACT" => LayerOperation::Change(LayerChange {
-            create: [
-                b"SIZE".as_slice(),
-                b"SIZE2",
-                b"SIZE4",
-                b"COPY",
-                b"COPY2",
-                b"TEXT",
-            ]
-            .into_iter()
-            .any(query),
-            width: operand(b"SX")?,
-            height: operand(b"SY")?,
+            create: matches!(
+                operations.terminal,
+                Some(b"SIZE" | b"SIZE2" | b"SIZE3" | b"SIZE4" | b"SIZE5" | b"COPY" | b"COPY2")
+            ) || operations.prefix().any(|op| op == b"TEXT"),
+            width: if matches!(
+                operations.terminal,
+                Some(b"SIZE" | b"SIZE2" | b"SIZE3" | b"SIZE4" | b"SIZE5")
+            ) {
+                operand(b"SX")?
+            } else {
+                None
+            },
+            height: if matches!(
+                operations.terminal,
+                Some(b"SIZE" | b"SIZE2" | b"SIZE3" | b"SIZE4" | b"SIZE5")
+            ) {
+                operand(b"SY")?
+            } else {
+                None
+            },
             ..LayerChange::default()
         }),
         b"CGEND" => LayerOperation::Remove,

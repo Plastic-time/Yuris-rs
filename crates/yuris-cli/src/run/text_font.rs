@@ -1,7 +1,7 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 
-use yuris_core::vm::{VisualCommand, VisualResult};
+use yuris_core::vm::{CgActPlan, VisualCommand, VisualResult, cgact_operations};
 use yuris_host::{Bitmap, FontEntry, Fonts, TextStyle, TextVersion};
 
 use super::render::graphics::decode_text;
@@ -55,6 +55,7 @@ const ROTATABLE_FONT: &[&[u8]] = &[
 pub(super) struct FontState {
     fonts: Fonts,
     banks: [Bank; 8],
+    current_bank: usize,
     version: u32,
     base_color2: i32,
     substitutes: BTreeMap<String, String>,
@@ -134,6 +135,7 @@ impl FontState {
         Self {
             fonts: Fonts::windows(),
             banks: std::array::from_fn(|_| Bank::new(0)),
+            current_bank: 0,
             version: 0,
             base_color2: -1,
             substitutes,
@@ -145,6 +147,7 @@ impl FontState {
         self.version = version;
         self.base_color2 = -1;
         self.banks = std::array::from_fn(|_| Bank::new(version));
+        self.current_bank = 0;
     }
 
     pub(super) fn builtin_style(&self) -> BuiltinGlyphStyle {
@@ -241,17 +244,47 @@ impl FontState {
         let bank = if matches!(self.version, 247 | 290) {
             0
         } else {
-            number(cmd, b"BNO").unwrap_or(0)
+            number(cmd, b"BNO").unwrap_or(self.current_bank as i64)
         };
+        self.checked_bank(bank)
+    }
+
+    fn checked_bank(&self, bank: i64) -> io::Result<usize> {
         usize::try_from(bank)
             .ok()
             .filter(|&bank| bank < self.banks.len())
             .ok_or_else(|| invalid("font BNO must be in 0..=7"))
     }
 
+    pub(super) fn start_cgact(&mut self, cmd: &VisualCommand<'_>) -> io::Result<CgActPlan> {
+        let plan = cgact_operations(self.version, |field| cmd.operand(field).is_some());
+        if plan.prefix().any(|op| op == b"BNO") {
+            let bank =
+                number(cmd, b"BNO").ok_or_else(|| invalid("font BNO requires an integer"))?;
+            self.current_bank = self.checked_bank(bank)?;
+        }
+        Ok(plan)
+    }
+
+    pub(super) fn finish_cgact(&mut self, plan: CgActPlan) {
+        if plan.reset_bank {
+            self.current_bank = 0;
+        }
+    }
+
+    pub(super) fn cgact_without_drawing(&mut self, cmd: &VisualCommand<'_>) -> io::Result<()> {
+        let plan = self.start_cgact(cmd)?;
+        if plan.prefix().any(|op| op == b"TEXT") {
+            text_operand(cmd)?;
+        }
+        self.finish_cgact(plan);
+        Ok(())
+    }
+
     pub(super) fn command(&mut self, cmd: &VisualCommand<'_>) -> io::Result<Vec<&'static [u8]>> {
         let mut used = self.properties().to_vec();
         let bank = self.bank(cmd)?;
+        self.current_bank = bank;
         let old = &self.banks[0];
         let mut next = self.banks[bank].clone();
         // Only Windows enumerates fonts. Without records NO selects nothing.
@@ -329,6 +362,7 @@ impl FontState {
             self.base_color2 = next.color2;
         }
         self.banks[bank] = next;
+        self.current_bank = 0;
         Ok(used)
     }
 
@@ -386,10 +420,7 @@ impl FontState {
         cmd: &VisualCommand<'_>,
         cross: bool,
     ) -> io::Result<()> {
-        let text = cmd
-            .operand(b"SETSTR")
-            .and_then(|value| value.text())
-            .unwrap_or_default();
+        let text = text_operand(cmd)?;
         if text.first().is_none_or(|&byte| byte == 0) {
             return Ok(());
         }
@@ -473,7 +504,7 @@ impl FontState {
             }
             let entry = match number(cmd, b"NO") {
                 Some(index) => &catalog[valid_index(index, catalog.len())?],
-                None => selected_entry(catalog, base)
+                None => selected_entry(catalog, &self.banks[self.current_bank])
                     .ok_or_else(|| invalid("font NO is outside the enumerated catalog"))?,
             };
             return Ok(if flag(b"NAME") {
@@ -592,6 +623,12 @@ fn assign(previous: i32, value: i64, assignment: u8, maximum: i64) -> i32 {
         _ => base,
     };
     value as i32
+}
+
+fn text_operand<'a>(cmd: &'a VisualCommand<'_>) -> io::Result<&'a [u8]> {
+    cmd.operand(b"SETSTR")
+        .and_then(|value| value.text())
+        .ok_or_else(|| invalid("CGACT TEXT requires SETSTR"))
 }
 
 fn invalid(message: &'static str) -> io::Error {
