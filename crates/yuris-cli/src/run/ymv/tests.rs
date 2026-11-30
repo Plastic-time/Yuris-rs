@@ -305,3 +305,149 @@ fn ymv_copy_keeps_destination_attachment_swap_moves_it_and_cg_file_keeps_it() {
         }
     }
 }
+
+fn alpha_snapshot(harness: &Harness) -> ((i64, i64), bool, Vec<u8>) {
+    let bitmap = harness
+        .graphics
+        .scene
+        .get("p", 0)
+        .unwrap()
+        .bitmap
+        .as_ref()
+        .unwrap();
+    let mut image = bitmap.clone();
+    (
+        bitmap.size(),
+        bitmap.has_alpha(),
+        image.pixels_mut().unwrap().as_raw().to_vec(),
+    )
+}
+
+fn old_alpha_harness(version: u32) -> Harness {
+    let mut harness = Harness::new(version);
+    fs::write(
+        harness.root.join("old-alpha.ymv"),
+        support::movie(
+            1,
+            &[(
+                support::jpeg((9, 3), &[11, 23, 47]),
+                support::jpeg((9, 3), &[81]),
+            )],
+        ),
+    )
+    .unwrap();
+    harness
+        .run(version, Some("p"), YmvOperation::Load(b"old-alpha.ymv"))
+        .unwrap();
+    harness
+        .run(version, Some("p"), YmvOperation::Frame(0))
+        .unwrap();
+    let old = alpha_snapshot(&harness);
+    assert_eq!(old.0, (9, 3));
+    assert!(old.1);
+    assert!(old.2.chunks_exact(4).all(|pixel| pixel == [11, 23, 47, 81]));
+    harness
+}
+
+#[test]
+fn ymv_alpha_mode_zero_rewrites_old_alpha_on_same_and_resized_frames() {
+    for version in [481, 500, 555] {
+        for size in [(9, 3), (7, 5)] {
+            let mut harness = old_alpha_harness(version);
+            fs::write(
+                harness.root.join("next-alpha.ymv"),
+                support::movie(0, &[(support::jpeg(size, &[61, 113, 191]), Vec::new())]),
+            )
+            .unwrap();
+            harness
+                .run(version, Some("p"), YmvOperation::Load(b"next-alpha.ymv"))
+                .unwrap();
+            harness
+                .run(version, Some("p"), YmvOperation::Frame(0))
+                .unwrap();
+            let next = alpha_snapshot(&harness);
+            assert_eq!(next.0, (i64::from(size.0), i64::from(size.1)), "{version}");
+            assert!(!next.1, "{version} mode0 flag {size:?}");
+            assert!(
+                next.2
+                    .chunks_exact(4)
+                    .all(|pixel| pixel == [61, 113, 191, 255]),
+                "{version} mode0 failed to overwrite old alpha {size:?}"
+            );
+        }
+    }
+}
+
+#[test]
+fn ymv_alpha_nonzero_modes_replace_every_old_alpha_but_only_mode_one_marks_it() {
+    for version in [481, 500, 555] {
+        for size in [(9, 3), (7, 5)] {
+            for mode in [1, 2, u32::MAX] {
+                let mut harness = old_alpha_harness(version);
+                fs::write(
+                    harness.root.join("next-alpha.ymv"),
+                    support::movie(
+                        mode,
+                        &[(
+                            support::jpeg(size, &[61, 113, 191]),
+                            support::jpeg(size, &[37]),
+                        )],
+                    ),
+                )
+                .unwrap();
+                harness
+                    .run(version, Some("p"), YmvOperation::Load(b"next-alpha.ymv"))
+                    .unwrap();
+                harness
+                    .run(version, Some("p"), YmvOperation::Frame(0))
+                    .unwrap();
+                let next = alpha_snapshot(&harness);
+                assert_eq!(next.0, (i64::from(size.0), i64::from(size.1)), "{version}");
+                assert_eq!(next.1, mode == 1, "{version} mode{mode} flag {size:?}");
+                assert!(
+                    next.2
+                        .chunks_exact(4)
+                        .all(|pixel| pixel == [61, 113, 191, 37]),
+                    "{version} mode{mode} failed to overwrite old alpha {size:?}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn ymv_alpha_bad_or_nonmono_mask_keeps_the_complete_previous_host_bitmap() {
+    for version in [481, 500, 555] {
+        for size in [(9, 3), (7, 5)] {
+            for mode in [1, 2, u32::MAX] {
+                for (kind, mask) in [
+                    ("damaged", vec![0, 0]),
+                    ("nonmono", support::jpeg(size, &[17, 31, 53])),
+                ] {
+                    let mut harness = old_alpha_harness(version);
+                    let before = alpha_snapshot(&harness);
+                    fs::write(
+                        harness.root.join("next-alpha.ymv"),
+                        support::movie(mode, &[(support::jpeg(size, &[61, 113, 191]), mask)]),
+                    )
+                    .unwrap();
+                    harness
+                        .run(version, Some("p"), YmvOperation::Load(b"next-alpha.ymv"))
+                        .unwrap();
+                    assert!(
+                        harness
+                            .run(version, Some("p"), YmvOperation::Frame(0))
+                            .is_err(),
+                        "{version} mode{mode} accepted {kind} mask {size:?}"
+                    );
+                    // This is the host's atomic error boundary. Native IJG
+                    // partial writes and nonlocal error jumps are not emulated.
+                    assert!(
+                        alpha_snapshot(&harness) == before,
+                        "{version} mode{mode} {kind} mask replaced the prior bitmap {size:?}"
+                    );
+                }
+            }
+        }
+    }
+}

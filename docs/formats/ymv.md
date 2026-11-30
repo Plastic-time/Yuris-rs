@@ -152,8 +152,16 @@ Nonzero alpha mode decodes a one-component JPEG and copies its grayscale
 bytes directly to alpha, without inversion or premultiplication. Other alpha
 component counts cause a decode error: native finish rejects their unread
 scanlines (`481: 0x48e857`; `500: 0x4790ef`; `555: 0x49269f`). The host returns an
-error and keeps the last complete bitmap. Only mode exactly one sets the native bitmap
-alpha flag. The two tests differ in all three native versions:
+error and keeps the last complete bitmap. Only mode exactly one sets the
+native bitmap alpha flag.
+
+Each successful color decode writes every RGBA pixel, with alpha initialized
+to 255. A valid nonzero-mode grayscale mask then overwrites every alpha byte.
+Previous bitmap alpha is never reused, including when the dimensions stay the
+same. Mode zero therefore replaces an alpha-bearing bitmap with opaque pixels
+and clears its native alpha flag. This also holds after a size change.
+
+The alpha decode and alpha flag predicates differ in all three native versions:
 
 | Version | Frame clamp / flag | Alpha scanline helper |
 | --- | --- | --- |
