@@ -657,6 +657,131 @@ TASKINFO reads that stored signed value. It is independent of current
 playback, not a search for a future SOUND command. 247 has no NEXTVOICE
 operand. See [the text VM](vm.md).
 
+## Live output and window lifetime
+
+**Observed, static evidence.** These are five separate executable layouts;
+500 is the selected `d5c7579a122a` build. Thread startup and loop entries are:
+
+| Version | Startup | Wrapper / loop | Sleep requests | Priority request on this chain |
+| ---: | --- | --- | --- | --- |
+| 247 | `0x4300d7` | `0x40d604 / 0x40d650` | 20 ms | None found |
+| 290 | `0x44684e` | `0x40d79c / 0x40d7ec` | 20 ms | Ideal processor, not priority |
+| 481 | `0x461148` | `0x42259c / 0x4225e8` | Pending 3 ms, idle 20 ms | `SetThreadPriority(-1)` at `0x46116c` |
+| 500 | `0x44f38a` | `0x41785c / 0x4178ac` | Pending 3 ms, idle 20 ms | None found |
+| 555 | `0x464eb0` | `0x41c4a0 / 0x41c6e8` | Pending 3 ms, idle 20 ms | None found |
+
+The CRT creates suspended threads and resumes them. Native done flags are
+published before CRT thread exit; they are not OS joins. All five clear
+reachable sound buffers before releasing the device. 555 releases its device
+on the sound thread (`0x41c4fd -> 0x41e808`), before publishing done. The
+other main shutdown paths wait for sound done, then release the device:
+247 `0x405ee8 -> 0x4060b0`, 290 `0x407720 -> 0x408234`,
+481 `0x41b780 -> 0x41cf48`, 500 `0x410d58 -> 0x4123c4`.
+
+**Observed.** 247 has no BACKGROUNDEXEC operand or automatic focus pause in
+its inspected sound loop. Later versions default `SYSTEM BACKGROUNDEXEC`
+to 1. Its setter runs only while the main window is active. The sound worker
+reads the main window's WM_ACTIVATE state, not WM_ACTIVATEAPP. The relevant
+window, worker gate and recursive pause entries are:
+
+| Version | WM_ACTIVATE | Worker gate | Recursive pause / resume |
+| ---: | --- | --- | --- |
+| 247 | `0x42c4e4` | No focus gate on inspected loop | Not present |
+| 290 | `0x442b8c` | `0x40d80e` | `0x40d930` |
+| 481 | `0x45c8cc` | `0x422620` | `0x422a78` |
+| 500 | `0x449790` | `0x4178e4` | `0x417a74` |
+| 555 | `0x45d2b4` | `0x41c754` | `0x41c8c8` |
+
+With BACKGROUNDEXEC=0, focus loss releases playing buffers and saves TIME.
+It preserves each object's own PAUSE query. The queue still runs; global
+pause freezes fades and skips natural-end/refill work. A normal resume
+rebuilds buffers and restores gain, pan and pitch. Failures stop the recursive
+visit; the worker has already cleared the latch and ignores that result.
+Unlike an ordinary pre-555 PAUSE request's safe-host rebuild, a global resume
+does not replace a buffer loaded during the pause. Later siblings can stay
+paused after that failure. In 290, turning BACKGROUNDEXEC on skips the whole
+focus gate, including resume of an existing global pause.
+
+**Observed (481, 500, 555).** A separate global pause also gates the worker.
+With background execution enabled it is latched. With background execution
+disabled, a forced pause revisits the tree each iteration. New queued PLAY
+requests are still allowed. A paused fade can set pauseTick on such a new
+buffer before a later pause visit, which then skips that buffer. Freeze work
+moves fade origin on each paused tick; resume does not compensate the final
+interval again. The software runtime preserves these combinations.
+
+**Observed.** WM_SIZE, maximize and ordinary caption movement have no direct
+sound stop in the inspected main dispatchers. 555 PRODUCT 20011/20012 can
+enable/disable caption pause. WM_NCLBUTTONDOWN on the caption then sets the
+global pause; caption release/WM_EXITSIZEMOVE clears it. The corresponding
+481/500 caption controls have no direct writer in the inspected executables.
+The five dispatchers have no dedicated WM_POWERBROADCAST or
+WM_WTSSESSION_CHANGE case. This does not establish Windows' device or
+activation messages during lock, sleep, RDP or a device switch. Close behavior
+depends on the script's window mode and confirmation result; shutdown follows
+the normal exit request, rather than every close message directly stopping
+sound.
+
+**Observed.** DirectSoundCreate/GetCaps failure returns disabled in 247/290/500.
+Cooperative-level failure attempts diagnostic `0x1adba`, then disables sound.
+481 also has messages for five known creation HRESULTs; request 2 can fail
+initialization. 555 initializes on its sound thread and acknowledges the
+attempt to its main thread. It distinguishes request 1/2 diagnostics and
+sets the sound-enabled byte to zero on failure. No inspected chain retries
+the device. The versioned initialization entries above retain their precise
+failure checks; this is not a claim about a modern driver running them.
+
+CreateSoundBuffer failure is different: 247/290/481/500 report a worker error
+and request exit without acknowledging the failed synchronous FILE. The
+caller polls only ACK, so it can remain waiting; this is not a normal error
+return to SOUND. 555 acknowledges the failed operation and retains its
+versioned failed-load state. Neither path clears @4. These are static
+consumer-chain results, not injected-error runtime measurements.
+
+**Inferred: live host policy.** `play` owns a SoundRuntime, assets, per-buffer
+decoders and AudioMixer on one independent sound thread. It uses the same
+software buffer operations as export. A window thread sends evaluated,
+validated requests and waits for synchronous results. No sound callback or
+sound lock waits for the window. WM_ACTIVATE and caption state reach the worker
+through atomics even during a native modal loop. Output initialization failure
+leaves the picture running. On end, error or close the host cancels catch-up,
+joins the sound thread, then destroys its windows. The 481 thread requests
+BELOW_NORMAL; affinity is left to Windows.
+
+The authority is monotonic system time, sampled independently of game-clock
+caption/inactive compensation. Software ring cursors, worker-sampled TIME,
+loop counts, fades and instantaneous DATA follow it. Device position only
+reports consumption; it never changes those counters. The sink uses waveOut
+at 44100 Hz stereo16, with no function or window callback. Each feed is at
+most 10 ms. Startup queues 120 ms, and device plus pending output is capped at
+240 ms. Late output is discarded; a fast or starved device can underflow.
+Output latency therefore separates audible PCM from the current DATA cursor.
+This queue and drift policy is not native DirectSound behavior.
+
+The device is retried once a second after open, status, write, backward-position
+or stalled-position failure. Default endpoint identity is checked once a second.
+Reconnection retains the software mixer and every existing voice; it does not
+reattach buffers. Before the first successful device initialization, @4 is zero
+and the private voice is absent. First recovery initializes it at the current
+clock. Unlike the native initialization snapshot, live @4 tracks current
+availability. SOUND is still validated before its disabled early return.
+SOUNDEND and SOUNDINFO remain active. Commands skipped while unavailable are
+not replayed on recovery. `--mute` opens the same device and sends only zeros.
+
+Active decoders are keyed by buffer ID, with a 512 MiB retained-byte admission
+budget, separate from the four-entry DATA cache. Encoded reads use the remaining
+budget before allocation; codec setup still has its own input-derived bounds.
+Live catch-up mixes at most 20 ms per chunk and can be cancelled between chunks.
+Device shutdown resets queued blocks, unprepares their headers, then closes.
+A failed close retains its handle/storage for a later attempt and cannot
+allocate another set. If final close still fails, bounded driver-owned storage
+is retained until process exit to avoid freeing memory the driver may access.
+No callback or worker thread remains alive after join.
+
+Public API references: [preferred endpoint query](https://learn.microsoft.com/en-us/windows-hardware/drivers/audio/drvm-mapper-preferred-get),
+[waveOutReset](https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/nf-mmeapi-waveoutreset),
+[waveOutClose](https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/nf-mmeapi-waveoutclose).
+
 ## Open
 
 **Inferred: deterministic scheduling.** Headless playback uses a separate
@@ -718,7 +843,7 @@ memory resources, embedded EXE resources and additional pack-root
 registration have no entry point in this host. Ordinary archive-name
 collisions fail when the affected sound is first requested; the original
 detects them during initialization. Cached sources are assumed immutable.
-The virtual device reports enabled for a positive signed configuration
+The headless virtual device reports enabled for a positive signed configuration
 request byte. It opens no physical sound device.
 The asset interface still probes replacement headers. A private WAV UID
 ignores that WAV codec result; host I/O errors remain VM faults.
@@ -731,7 +856,7 @@ rounding as a static derivation. The original worker control word has
 not been measured. Non-ASCII resource-name comparison can depend on the
 native CRT locale. General INFO result writes to system string slots need
 separate auditing; ordinary LET's restrictions do not prove their rules.
-Live device output and window suspension belong to the next sound stage.
+Native device-loss, RDP and power-transition timing remain unmeasured.
 Offline mixing opens no audio device.
 
 **Observed.** All corpus WAV files use PCM tag 1. The selected 500 native

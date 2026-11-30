@@ -54,12 +54,26 @@ choice; `--idle-limit N` changes that bound.
 
 ```powershell
 cargo run --release --bin yuris -- play 'game-data-dir'
+cargo run --release --bin yuris -- play 'game-data-dir' --mute
 ```
 
 Open the directory containing `pac/bn.ypf` or `pac/ysbin.ypf`.
 The preview runs the game's title and dialogue scripts with a real clock,
 mouse and keyboard. `--font-substitute requested=installed` overrides the
 installed font selected for a requested face.
+Sound runs on its own thread through the software mixer and the Windows
+default audio device. `--mute` sends zero PCM to that device while retaining
+the same script timing and device-availability result. It can still open a
+device; offline rendering never does.
+
+Focus loss continues sound by default. `SYSTEM BACKGROUNDEXEC=0` pauses it
+from version 290 onward; 247 has no such switch. Caption movement continues
+sound unless a 555 script enabled its caption-pause control. Minimize and
+resize have no separate sound toggle. Device errors leave the window running
+and retry the default device once a second. `@4` reports current availability;
+new SOUND requests are ignored while it is zero. Existing voices retain their
+software time across a device loss. Output has a 120 ms startup queue and a
+240 ms total queue limit, separate from script TIME and DATA.
 [Desktop graphics coverage](formats/graphics.md#windows-desktop)
 
 ## Headless frames

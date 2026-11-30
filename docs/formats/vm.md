@@ -216,7 +216,7 @@ second. `@1[0]` reads the system tick count. `@1[1]` uses the game clock.
 
 **Observed and derived (481).** Native caption movement records a u32
 `timeGetTime` interval at `0x45bd10` and `0x45bcac` while the byte at
-`0x8092f4` is set. No instruction sets it, and 500 (`0x7d336c`) never does
+`0x8092f4` is set. No instruction sets it, and selected 500 (`0x7d236c`) never does
 either. 555 keeps it at `0x8721f4`: `PRODUCT COM=20011` sets it (`0x459ace`)
 and `COM=20012` clears it (`0x459ac2`). Drapri and Neko-nin do so around
 their credits. While it is set, the host subtracts the interval from
