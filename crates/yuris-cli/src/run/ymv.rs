@@ -104,7 +104,7 @@ impl Global {
                     self.info.frames = 0;
                 }
                 let bytes = assets
-                    .read_sound(name, MAX_FILE_BYTES, version, pack_first)?
+                    .read_native_resource(name, MAX_FILE_BYTES, version, pack_first)?
                     .bytes;
                 let source = Ymv::new(bytes)?;
                 if version == 500 {

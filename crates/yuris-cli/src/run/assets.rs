@@ -11,13 +11,13 @@ const MAX_ARCHIVES: usize = 128;
 const MAX_MEMBERS: usize = 250_000;
 const MAX_DIRECTORY_FILES: usize = 1024;
 
-pub(super) struct SoundData {
+pub(super) struct ResourceData {
     pub(super) bytes: Vec<u8>,
     pub(super) archive_type: Option<u8>,
 }
 
 #[derive(Clone, Copy)]
-struct SoundMember {
+struct ResourceMember {
     archive: usize,
     index: usize,
     update: u8,
@@ -29,7 +29,7 @@ pub(super) struct Assets {
     root: PathBuf,
     packs: Vec<Archive<File>>,
     members: BTreeMap<String, (usize, usize)>,
-    sound_members: BTreeMap<String, SoundMember>,
+    resource_members: BTreeMap<String, ResourceMember>,
     indexed: bool,
 }
 
@@ -39,7 +39,7 @@ impl Assets {
             root: root.canonicalize()?,
             packs: Vec::new(),
             members: BTreeMap::new(),
-            sound_members: BTreeMap::new(),
+            resource_members: BTreeMap::new(),
             indexed: false,
         })
     }
@@ -76,7 +76,7 @@ impl Assets {
         }
         paths.sort_unstable();
         for path in paths {
-            let update = sound_update(&path);
+            let update = resource_update(&path);
             let mut file = File::open(path)?;
             let mut magic = [0; 4];
             if file.read(&mut magic)? != 4 || &magic != b"YPF\0" {
@@ -95,7 +95,7 @@ impl Assets {
                     self.members
                         .entry(key.clone())
                         .or_insert((self.packs.len(), index));
-                    self.sound_members
+                    self.resource_members
                         .entry(key)
                         .and_modify(|member| {
                             member.duplicate = true;
@@ -107,7 +107,7 @@ impl Assets {
                                 member.update = update;
                             }
                         })
-                        .or_insert(SoundMember {
+                        .or_insert(ResourceMember {
                             archive: self.packs.len(),
                             index,
                             update,
@@ -203,85 +203,93 @@ impl Assets {
         Ok(data)
     }
 
-    pub(super) fn read_sound(
+    // Shared native FILE lookup for SOUND and YMV. This only indexes/reads
+    // resources; it never decodes audio, records playback, or opens a device.
+    pub(super) fn read_native_resource(
         &mut self,
         raw: &[u8],
         limit: usize,
         version: u32,
         pack_first: bool,
-    ) -> io::Result<SoundData> {
-        let path = name(raw).ok_or_else(|| invalid("invalid sound asset path"))?;
+    ) -> io::Result<ResourceData> {
+        let path = name(raw).ok_or_else(|| invalid("invalid native resource path"))?;
         // Registered native resource tables, memory caches and embedded EXE
         // sources have no registration path in this filesystem host.
-        if pack_first && let Some(data) = self.sound_pack(&path, limit, version)? {
+        if pack_first && let Some(data) = self.resource_pack(&path, limit, version)? {
             return Ok(data);
         }
-        if let Some(path) = self.sound_loose_path(&path)?
+        if let Some(path) = self.resource_loose_path(&path)?
             && path.is_file()
         {
             let mut file = File::open(path)?;
             if file.metadata()?.len() > limit as u64 {
-                return Err(invalid("sound asset exceeds the byte limit"));
+                return Err(invalid("native resource exceeds the byte limit"));
             }
             let mut bytes = Vec::new();
             file.by_ref()
                 .take(limit as u64 + 1)
                 .read_to_end(&mut bytes)?;
             if bytes.len() > limit {
-                return Err(invalid("sound asset exceeds the byte limit"));
+                return Err(invalid("native resource exceeds the byte limit"));
             }
-            return Ok(SoundData {
+            return Ok(ResourceData {
                 bytes,
                 archive_type: None,
             });
         }
-        if !pack_first && let Some(data) = self.sound_pack(&path, limit, version)? {
+        if !pack_first && let Some(data) = self.resource_pack(&path, limit, version)? {
             return Ok(data);
         }
         Err(io::Error::new(
             io::ErrorKind::NotFound,
-            "sound asset was not found",
+            "native resource was not found",
         ))
     }
 
-    fn sound_pack(
+    fn resource_pack(
         &mut self,
         path: &str,
         limit: usize,
         version: u32,
-    ) -> io::Result<Option<SoundData>> {
+    ) -> io::Result<Option<ResourceData>> {
         if !self.indexed && !self.root.join("pac").try_exists()? {
             return Ok(None);
         }
         self.index()?;
-        let Some(member) = self.sound_members.get(&path.to_ascii_lowercase()).copied() else {
+        let Some(member) = self
+            .resource_members
+            .get(&path.to_ascii_lowercase())
+            .copied()
+        else {
             return Ok(None);
         };
         if version == 247 && member.duplicate || member.base_count > 1 {
-            return Err(invalid("duplicate sound member in ordinary archives"));
+            return Err(invalid(
+                "duplicate native resource member in ordinary archives",
+            ));
         }
         let archive = &mut self.packs[member.archive];
         let entry = &archive.entries()[member.index];
         let archive_type = Some(entry.file_type);
         let length = entry.unpacked_size as usize;
         if length > limit {
-            return Err(invalid("sound asset exceeds the byte limit"));
+            return Err(invalid("native resource exceeds the byte limit"));
         }
         let mut bytes = Vec::new();
         bytes.try_reserve_exact(length).map_err(io::Error::other)?;
         archive
             .write_entry(member.index, &mut bytes)
             .map_err(io::Error::other)?;
-        Ok(Some(SoundData {
+        Ok(Some(ResourceData {
             bytes,
             archive_type,
         }))
     }
 
-    fn sound_loose_path(&self, path: &str) -> io::Result<Option<PathBuf>> {
+    fn resource_loose_path(&self, path: &str) -> io::Result<Option<PathBuf>> {
         match self.root.join(path).canonicalize() {
             Ok(path) if path.starts_with(&self.root) => return Ok(Some(path)),
-            Ok(_) => return Err(invalid("sound asset is outside the game directory")),
+            Ok(_) => return Err(invalid("native resource is outside the game directory")),
             Err(error)
                 if matches!(
                     error.kind(),
@@ -317,7 +325,7 @@ impl Assets {
                     .is_some_and(|name| name.eq_ignore_ascii_case(part))
                 {
                     if found.is_some() {
-                        return Err(invalid("ambiguous sound asset path"));
+                        return Err(invalid("ambiguous native resource path"));
                     }
                     found = Some(entry.path());
                 }
@@ -327,7 +335,7 @@ impl Assets {
             };
             current = path.canonicalize()?;
             if !current.starts_with(&self.root) {
-                return Err(invalid("sound asset is outside the game directory"));
+                return Err(invalid("native resource is outside the game directory"));
             }
         }
         Ok(Some(current))
@@ -427,7 +435,7 @@ fn name(bytes: &[u8]) -> Option<String> {
     (!path.is_empty()).then_some(path)
 }
 
-fn sound_update(path: &Path) -> u8 {
+fn resource_update(path: &Path) -> u8 {
     let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
         return 0;
     };

@@ -5,7 +5,7 @@ use encoding_rs::SHIFT_JIS;
 use yuris_core::vm::{SoundAsset, SoundFile};
 use yuris_host::{AudioDecoder, AudioInfo, probe_stream_audio};
 
-use super::assets::{Assets, SoundData};
+use super::assets::{Assets, ResourceData};
 
 const MAX_AUDIO_BYTES: usize = 512 * 1024 * 1024;
 const MAX_DECODED_ENTRIES: usize = 16;
@@ -24,7 +24,7 @@ pub(super) struct SoundHost {
     /// Most recently used first.
     decoded: Vec<Decoded>,
     /// The file `asset` read last. Whoever plays it need not read it again.
-    last: Option<(Vec<u8>, SoundData)>,
+    last: Option<(Vec<u8>, ResourceData)>,
     output: Option<output::Output>,
     #[cfg(any(windows, test))]
     live: Option<live::LiveSound>,
@@ -133,7 +133,7 @@ impl SoundHost {
             if candidate.is_empty() {
                 continue;
             }
-            let data = match assets.read_sound(
+            let data = match assets.read_native_resource(
                 &candidate,
                 MAX_AUDIO_BYTES,
                 self.version,
@@ -165,7 +165,7 @@ impl SoundHost {
         Ok(asset)
     }
 
-    fn file_type(&self, name: &[u8], data: &SoundData) -> i8 {
+    fn file_type(&self, name: &[u8], data: &ResourceData) -> i8 {
         match (self.version, data.archive_type) {
             (247 | 290, Some(6)) | (481 | 500 | 555, Some(5)) => 2,
             (247 | 290, Some(7)) | (481 | 500 | 555, Some(6)) => 1,
@@ -253,7 +253,7 @@ impl SoundHost {
         let last = self.last.take().filter(|(last, _)| *last == name);
         let data = match last {
             Some((_, data)) if data.bytes.len() <= limit => data,
-            _ => assets.read_sound(&name, limit, self.version, self.pack_first())?,
+            _ => assets.read_native_resource(&name, limit, self.version, self.pack_first())?,
         };
         let file_type = self.file_type(&name, &data);
         let decoder = if source_format(&data.bytes, file_type) {
@@ -974,10 +974,14 @@ mod tests {
         dir.pack("pack.ypf", &[(b"packed.wav", &pcm), (b"folder.wav", &pcm)]);
         let mut assets = Assets::new(&dir.0).unwrap();
         for name in [b"loose.wav".as_slice(), b"packed.wav"] {
-            assert!(assets.read_sound(name, pcm.len(), 555, false).is_ok());
+            assert!(
+                assets
+                    .read_native_resource(name, pcm.len(), 555, false)
+                    .is_ok()
+            );
             assert_eq!(
                 assets
-                    .read_sound(name, pcm.len() - 1, 555, false)
+                    .read_native_resource(name, pcm.len() - 1, 555, false)
                     .err()
                     .unwrap()
                     .kind(),
@@ -985,7 +989,7 @@ mod tests {
             );
         }
         // A directory does not hide the packed file.
-        let found = assets.read_sound(b"folder.wav", pcm.len(), 555, false);
+        let found = assets.read_native_resource(b"folder.wav", pcm.len(), 555, false);
         assert_eq!(found.unwrap().archive_type, Some(5));
     }
 

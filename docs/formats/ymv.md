@@ -58,6 +58,13 @@ It does not open the native diagnostic dialog or perform a same-command
 FRAME after that error. This is an explicit host boundary: the last complete
 bitmap survives instead of reproducing native partial writes.
 
+SOUND and YMV share the host's native resource lookup. It applies the native
+loose/pack priority, update archive and duplicate-member rules. The first pack
+lookup builds a shared index and retains archive handles; subsequent reads may
+move their file cursors. Lookup does not decode sound, change playback counters,
+emit sound logs, or open an output device. YMV uses the configured pack priority
+without entering the sound command or mixer paths.
+
 YMVEND releases only encoded data and the cached frame. The layer's currently
 displayed bitmap and all its attributes survive. In 500 only count is reset;
 the other query metadata survives. Ending or recreating a CG image removes
