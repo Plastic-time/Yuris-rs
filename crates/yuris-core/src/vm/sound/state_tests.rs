@@ -869,6 +869,30 @@ fn a_long_wait_ends_in_the_same_state_as_many_short_ones() {
 }
 
 #[test]
+fn a_long_wait_without_sounds_postpones_no_update() {
+    for (version, frames) in [(247, 0), (555, 0), (290, 10_500), (555, 10_500)] {
+        let mut long = Runtime::new(version, false).unwrap();
+        let mut short = Runtime::new(version, false).unwrap();
+        for runtime in [&mut long, &mut short] {
+            if frames == 0 {
+                // A command for no object starts the worker once.
+                runtime.enqueue(b"x", Operation::Speed).unwrap();
+            } else {
+                // The sound ends in the middle of the wait.
+                let mut node = wave(frames);
+                node.loops = 1;
+                node.decoder_loops = 1;
+                start(runtime, b"x", node);
+            }
+        }
+        advance_both(&mut long, &mut short, 25_228);
+        assert!(long.active.is_empty());
+        long.flush(&mut Silent).unwrap();
+        assert_eq!(long.last_update, 25_228, "{version} {frames}");
+    }
+}
+
+#[test]
 fn long_waits_of_many_sounds_end_like_short_ones() {
     let mut seed = 1_u32;
     let mut next = |limit: i32| {
