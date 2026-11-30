@@ -1,8 +1,11 @@
 use super::{Bytes, Fault, Host, Operands, Place, Program, State, Value, destination_bytes, value};
 
+mod driver;
 mod names;
 mod spans;
 mod state;
+
+pub use driver::{SoundDriver, SoundReply, SoundRequest, SoundRuntime, SoundValue};
 
 pub use state::output::{SoundBuffer, SoundCursor, SoundOutput};
 
@@ -112,6 +115,10 @@ fn decode<'a>(
 }
 
 pub(super) fn advance(state: &mut State<'_>, host: &mut impl Host) -> Result<(), Fault> {
+    if host.sound_driver().is_some() {
+        state.sound.runtime.enabled = host.sound_enabled();
+        return Ok(());
+    }
     let now = if let Some(live) = &state.live {
         if !state.sound.live_origin_set {
             state.sound.runtime.clock_origin(live.time.system_ms);
@@ -168,6 +175,52 @@ pub(super) fn execute<'a>(
         return Ok(());
     }
     let name = decoded.name(version)?;
+    if let Some(driver) = host.sound_driver() {
+        let request = match input.command.name {
+            b"SOUND" => SoundRequest::Set {
+                id: name,
+                file: decoded.file.as_ref().map(|file| file.get().to_vec()),
+                numbers: decoded
+                    .numbers
+                    .iter()
+                    .map(|(key, value)| (key.to_vec(), *value))
+                    .collect(),
+            },
+            b"SOUNDEND" => SoundRequest::Remove(name),
+            b"SOUNDINFO" => SoundRequest::Query {
+                id: name,
+                fields: query_fields(&decoded, version),
+            },
+            _ => return Err(Fault::Unsupported("sound command")),
+        };
+        let requests = match request {
+            SoundRequest::Query { id, fields } if fields.len() > 1 => fields
+                .into_iter()
+                .map(|field| SoundRequest::Query {
+                    id: id.clone(),
+                    fields: vec![field],
+                })
+                .collect(),
+            request => vec![request],
+        };
+        for request in requests {
+            let reply = driver.request(request)?;
+            let missing = reply.iter().any(Option::is_none);
+            for value in reply {
+                let value = value
+                    .map(|value| match value {
+                        SoundValue::Integer(value) => Ok(Value::Integer(value)),
+                        SoundValue::File(bytes) => Bytes::owned(bytes).map(Value::String),
+                    })
+                    .transpose()?;
+                write_result(program, state, input.id, decoded.output.as_ref(), value)?;
+            }
+            if missing {
+                break;
+            }
+        }
+        return Ok(());
+    }
     match input.command.name {
         b"SOUND" => state.sound.runtime.command(&name, &decoded, host),
         b"SOUNDEND" => state.sound.runtime.remove(&name, host),
@@ -229,6 +282,46 @@ pub(super) fn execute<'a>(
         }
         _ => Err(Fault::Unsupported("sound command")),
     }
+}
+
+fn query_fields(decoded: &Decoded<'_>, version: u32) -> Vec<Vec<u8>> {
+    for field in [
+        b"EXIST".as_slice(),
+        b"E",
+        b"PLAY",
+        b"PAUSE",
+        b"VOLUME",
+        b"PAN",
+        b"PITCH",
+    ] {
+        if field == b"PAUSE" && version == 247 {
+            continue;
+        }
+        if decoded.int(field).is_some() {
+            return vec![field.to_vec()];
+        }
+    }
+    [
+        b"FILETYPE".as_slice(),
+        b"FILE",
+        b"START",
+        b"RESTART",
+        b"END",
+        b"LOOP",
+        b"LOOPCOUNT",
+        b"TIME",
+        b"TOTALTIME",
+        b"CHANNEL",
+        b"BIT",
+        b"SAMPLING",
+        b"DATALEFT",
+        b"DATARIGHT",
+        b"CODEC",
+    ]
+    .into_iter()
+    .filter(|field| decoded.int(field).is_some())
+    .map(<[u8]>::to_vec)
+    .collect()
 }
 
 fn write_result<'a>(

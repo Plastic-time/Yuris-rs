@@ -37,8 +37,8 @@ pub use native_text::{NativeTextActions, NativeTextState};
 use realtime::{CaptionClock, Live};
 pub use realtime::{INPUT_KEYS, InputFrame, Time};
 pub use sound::{
-    SoundAsset, SoundBuffer, SoundCursor, SoundFile, SoundOutput, SoundPosition,
-    SoundSamplePosition,
+    SoundAsset, SoundBuffer, SoundCursor, SoundDriver, SoundFile, SoundOutput, SoundPosition,
+    SoundReply, SoundRequest, SoundRuntime, SoundSamplePosition, SoundValue,
 };
 use storage::{Declarations, Variable};
 use tasks::{Context, Scheduler, Task, Wake};
@@ -139,6 +139,9 @@ pub trait Host {
         0
     }
 
+    /// 555 PRODUCT 20011/20012 also gates native sound pause during caption moves.
+    fn caption_pause_enabled(&mut self, _enabled: bool) {}
+
     /// Headless replay uses a repeatable seed. A live host supplies the
     /// engine's timeGetTime seed before executing the first instruction.
     fn random_seed(&mut self) -> u32 {
@@ -233,6 +236,11 @@ pub trait Host {
         true
     }
 
+    /// A live host can service sound independently of window/VM scheduling.
+    fn sound_driver(&mut self) -> Option<&mut dyn SoundDriver> {
+        None
+    }
+
     /// Whether this host consumes native buffer operations and owns its cursors.
     fn sound_output_enabled(&self) -> bool {
         false
@@ -247,6 +255,17 @@ pub trait Host {
     /// I/O error remains a host fault. Successful reads are reused by Write.
     fn sound_output_read(&mut self, _name: &[u8], _source: u64, _bytes: u64) -> io::Result<bool> {
         Ok(true)
+    }
+
+    /// Live hosts keep a separate decoder for each buffer, even for one file.
+    fn sound_output_read_buffer(
+        &mut self,
+        _id: &[u8],
+        name: &[u8],
+        source: u64,
+        bytes: u64,
+    ) -> io::Result<bool> {
+        self.sound_output_read(name, source, bytes)
     }
 
     /// Reclaim output resources when an object is removed. This is a host
@@ -1547,6 +1566,7 @@ impl<'a> Program<'a> {
                             input.int(self, &state, b"COM", -1).map_err(at)?
                     {
                         state.caption_clock.enabled = com == 20011;
+                        host.caption_pause_enabled(com == 20011);
                         continue;
                     }
                     if command.name == b"PRODUCT"
@@ -2418,6 +2438,7 @@ impl<'a> State<'a> {
                 .sample(input.time, host.caption_pause_ms());
             self.clock_ms = input.time.game_ms;
             live.advance(input);
+            sound::advance(self, host)?;
         };
         if self.live.is_none() {
             self.clock_ms = self.clock_ms.max(next.wake.millis);
@@ -2923,6 +2944,63 @@ mod tests {
         let mut busy = host(true, false, 1);
         assert_eq!(rounds(290, &live, &mut busy), Stop::End);
         assert!(busy.frames.is_empty());
+    }
+
+    #[test]
+    fn live_text_wait_advances_sound_without_another_instruction() {
+        struct TextWait {
+            frames: usize,
+            sound_ms: i64,
+        }
+        impl Host for TextWait {
+            fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
+                Ok(())
+            }
+            fn draws(&self) -> bool {
+                true
+            }
+            fn real_time(&self) -> bool {
+                true
+            }
+            fn native_text_frame(&mut self, _: i64, _: bool, _: bool) -> io::Result<u8> {
+                Ok(1)
+            }
+            fn next_frame(&mut self) -> io::Result<Option<InputFrame>> {
+                self.frames += 1;
+                Ok((self.frames <= 5).then(|| InputFrame {
+                    time: Time {
+                        elapsed_ms: self.frames as i64 * 20,
+                        game_ms: self.frames as i64 * 7,
+                        system_ms: 1000 + self.frames as i64 * 20,
+                    },
+                    display_size: (800, 600),
+                    cursors: [(0, 0, false); 4],
+                    keys: [false; INPUT_KEYS],
+                    key_pressed: None,
+                    mouse_pressed: None,
+                    close_requested: false,
+                    maximize_requested: None,
+                    minimize_requested: None,
+                }))
+            }
+            fn sound_output_enabled(&self) -> bool {
+                true
+            }
+            fn sound_output(&mut self, event: SoundOutput<'_>) -> io::Result<()> {
+                if let SoundOutput::Advance { audio_ms } = event {
+                    self.sound_ms = audio_ms;
+                }
+                Ok(())
+            }
+        }
+        for version in [481, 500, 555] {
+            let mut host = TextWait {
+                frames: 0,
+                sound_ms: 0,
+            };
+            rounds(version, &[3, 1], &mut host);
+            assert_eq!(host.sound_ms, 1100, "version {version}");
+        }
     }
 
     #[test]

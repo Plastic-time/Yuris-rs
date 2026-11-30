@@ -461,6 +461,110 @@ impl Fixture {
     }
 }
 
+#[test]
+fn live_driver_receives_validated_normalized_commands_and_ordered_results() {
+    use super::{SoundDriver, SoundReply, SoundRequest, SoundValue};
+    #[derive(Default)]
+    struct Driver {
+        requests: Vec<SoundRequest>,
+        lines: Vec<Vec<u8>>,
+        enabled: bool,
+    }
+    impl SoundDriver for Driver {
+        fn request(&mut self, request: SoundRequest) -> Result<SoundReply, Fault> {
+            let reply = match &request {
+                SoundRequest::Query { fields, .. } => fields
+                    .iter()
+                    .map(|field| {
+                        Some(if field == b"FILE" {
+                            SoundValue::File(b"native.wav".to_vec())
+                        } else {
+                            SoundValue::Integer(314)
+                        })
+                    })
+                    .collect(),
+                _ => Vec::new(),
+            };
+            self.requests.push(request);
+            Ok(reply)
+        }
+    }
+    impl Host for Driver {
+        fn word(&mut self, _: Site, bytes: &[u8]) -> io::Result<()> {
+            self.lines.push(bytes.to_vec());
+            Ok(())
+        }
+        fn sound_enabled(&self) -> bool {
+            self.enabled
+        }
+        fn sound_driver(&mut self) -> Option<&mut dyn SoundDriver> {
+            Some(self)
+        }
+    }
+    for version in [247, 290, 481, 500, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"tone");
+        fixture.sound(b"voice", &[(b"PLAY", 1), (b"PAN", 128)]);
+        fixture.query(b"voice", b"PLAY");
+        fixture.query(b"voice", b"FILE");
+        fixture.command(1, &[(b"ID", string(b"voice"), 3)]);
+        let mut driver = Driver {
+            enabled: true,
+            ..Driver::default()
+        };
+        fixture.run(&mut driver).unwrap();
+        assert_eq!(driver.lines, [b"314".as_slice(), b"native.wav"]);
+        assert_eq!(driver.requests.len(), 5);
+        let expected = if version == 247 {
+            b"voice".as_slice()
+        } else {
+            b"S0/voice"
+        };
+        match &driver.requests[0] {
+            SoundRequest::Set { id, file, .. } => {
+                assert_eq!(id, expected);
+                assert_eq!(file.as_deref(), Some(b"tone".as_slice()));
+            }
+            _ => panic!("missing FILE"),
+        }
+        match &driver.requests[1] {
+            SoundRequest::Set { id, numbers, .. } => {
+                assert_eq!(id, expected);
+                assert_eq!(numbers, &[(b"PLAY".to_vec(), 1), (b"PAN".to_vec(), 128)]);
+            }
+            _ => panic!("missing PLAY"),
+        }
+        assert!(matches!(&driver.requests[4],SoundRequest::Remove(id) if id==expected));
+        let mut fixture = Fixture::new(version);
+        fixture.sound(b"missing", &[(b"PAN", 513)]);
+        let mut disabled = Driver::default();
+        assert!(fixture.run(&mut disabled).is_err());
+        assert!(disabled.requests.is_empty());
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"missing");
+        fixture.query(b"voice", b"PLAY");
+        fixture.run(&mut disabled).unwrap();
+        assert_eq!(
+            disabled.requests.len(),
+            1,
+            "disabled SOUND still allows SOUNDINFO"
+        );
+        let mut fixture = Fixture::new(version);
+        fixture.selectors(b"voice", &[b"FILE", b"DATALEFT"]);
+        let mut driver = Driver {
+            enabled: true,
+            ..Driver::default()
+        };
+        let error = fixture.run(&mut driver).unwrap_err();
+        assert!(matches!(error.fault, Fault::Invalid("sound result type")));
+        assert_eq!(
+            driver.requests.len(),
+            1,
+            "later queries must not run after a result type fault"
+        );
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Recording {
     pub(super) lines: Vec<Vec<u8>>,

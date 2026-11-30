@@ -220,10 +220,7 @@ impl Node {
         }
         let tick = now as u32;
         if self.paused {
-            self.fade_start = self
-                .fade_start
-                .wrapping_add(tick.wrapping_sub(self.pause_tick));
-            self.pause_tick = tick;
+            self.freeze_fade(now);
             return FadeOutput(None);
         }
         let elapsed = tick.wrapping_sub(self.fade_start) as i32;
@@ -260,6 +257,16 @@ impl Node {
             self.cleanup();
         }
         FadeOutput(Some(output))
+    }
+
+    fn freeze_fade(&mut self, now: i64) {
+        if matches!(self.state, 2 | 4) {
+            let tick = now as u32;
+            self.fade_start = self
+                .fade_start
+                .wrapping_add(tick.wrapping_sub(self.pause_tick));
+            self.pause_tick = tick;
+        }
     }
 
     fn set_fade(
@@ -485,6 +492,8 @@ pub(super) struct Runtime {
     next_worker: i64,
     last_update: i64,
     output_attached: bool,
+    global_paused: bool,
+    window: Option<(bool, bool, bool)>,
 }
 
 impl Runtime {
@@ -500,6 +509,8 @@ impl Runtime {
             next_worker: 20,
             last_update: 0,
             output_attached: false,
+            global_paused: false,
+            window: None,
         };
         if version != 247 {
             result.insert(b"S0/")?;
@@ -573,6 +584,7 @@ impl Runtime {
                 node.observe_cursor(id, self.now, self.version, host)?;
             }
         }
+        self.window_pause(host);
         while let Some(pending) = self.queue.pop_front() {
             self.apply(&pending.id, pending.operation, host)?;
         }
@@ -590,6 +602,9 @@ impl Runtime {
                     node.fade(self.now, self.version);
                 }
             }
+        }
+        if self.global_paused {
+            return Ok(());
         }
         let skipped = self.skipped()?;
         let ordered = if host.sound_output_enabled() {
@@ -934,12 +949,21 @@ impl Runtime {
             return Ok(());
         };
         node.paused = pause;
+        self.pause_visit(Some(id), pause, host)
+    }
+
+    fn pause_visit(
+        &mut self,
+        id: Option<&[u8]>,
+        pause: bool,
+        host: &mut impl Host,
+    ) -> Result<(), Fault> {
         let mut targets = Vec::new();
         targets
             .try_reserve(self.nodes.len())
             .map_err(Fault::Allocation)?;
         for key in &self.order {
-            if key == id || descendant(key, id) {
+            if id.is_none_or(|id| key == id || descendant(key, id)) {
                 targets.push(names::bytes(key)?);
             }
         }
@@ -1032,6 +1056,35 @@ impl Runtime {
             }
         }
         Ok(())
+    }
+
+    pub(super) fn window_state(&mut self, background: bool, active: bool, forced: bool) {
+        self.window = Some((background, active, forced));
+    }
+
+    fn window_pause(&mut self, host: &mut impl Host) {
+        if self.version == 247 {
+            return;
+        }
+        let Some((background, active, forced)) = self.window else {
+            return;
+        };
+        if self.version == 290 && background {
+            return;
+        }
+        let paused = if self.version == 290 {
+            !active
+        } else {
+            forced || !background && !active
+        };
+        // With background execution disabled, forced pause revisits the tree
+        // each iteration. Inactive-only pause and background mode are latched.
+        if paused != self.global_paused || self.version != 290 && !background && forced {
+            self.global_paused = paused;
+            // Native workers discard this recursive helper's failure after
+            // changing the latch. A failed resume is not retried every tick.
+            let _ = self.pause_visit(None, paused, host);
+        }
     }
 
     pub(super) fn command(
