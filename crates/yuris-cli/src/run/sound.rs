@@ -1259,7 +1259,7 @@ mod tests {
         assert_eq!(host.cursor(b"x").unwrap().bytes, 4);
         host.finish_output().unwrap().unwrap().keep().unwrap();
         let bytes = fs::read(wav).unwrap();
-        assert_eq!(bytes.len(), 44 + 44 * 4);
+        assert_eq!(bytes.len(), 44 + 45 * 4);
         // Raw ring bytes are 12 98 ed 07 80 00, interpreted as signed16.
         let expected = [-26606i16, 2029, 128];
         for (index, frame) in bytes[44..].as_chunks::<4>().0.iter().enumerate() {

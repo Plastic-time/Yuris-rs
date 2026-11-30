@@ -126,7 +126,7 @@ fn odd_rate_ticks_and_partial_frame_writes_match_one_continuous_interval() {
         (output, mixer.cursor(b"x"))
     };
     assert_eq!(render(&[23]), render(&[1, 3, 7, 11, 20, 23]));
-    assert_eq!(render(&[23]).0.len(), 1014 * 4);
+    assert_eq!(render(&[23]).0.len(), 1015 * 4);
     // 23*32089=738047 thousandths of a frame. Ring period=3 frames.
     assert_eq!(render(&[23]).1, Some((0, 47)));
 }
@@ -209,12 +209,34 @@ fn frequency_acceptance_and_original_match_the_system_library_observation() {
 }
 
 #[test]
-fn a_floored_start_frame_cannot_interpolate_before_play_or_resume() {
+fn frames_before_a_refill_keep_the_bytes_that_were_playing() {
+    let mut mixer = AudioMixer::new(44100).unwrap();
+    buffer(&mut mixer, b"x", 1, &[1009; 4]);
+    let mut output = Vec::new();
+    for (interval, ticks) in [((10, 10), &[7, 10][..]), ((15, 15), &[11, 15])] {
+        mixer.interval(interval.0, interval.1).unwrap();
+        for &tick in ticks {
+            mixer.advance(tick, &mut output).unwrap();
+            // 1009 up to 7 ms, 1010 up to 10 ms, 1011 up to 11 ms.
+            let next = samples(&output).last().unwrap() + 1;
+            mixer.write(b"x", 0, &next.to_le_bytes().repeat(4)).unwrap();
+        }
+    }
+    // 7*44.1=308.7, 10*44.1=441, 11*44.1=485.1, 15*44.1=661.5.
+    let mut expected = vec![1009i16; 309 * 2];
+    expected.extend([1010; (441 - 309) * 2]);
+    expected.extend([1011; (486 - 441) * 2]);
+    expected.extend([1012; (662 - 486) * 2]);
+    assert!(samples(&output) == expected, "{}", output.len() / 4);
+}
+
+#[test]
+fn the_first_frame_after_play_or_resume_cannot_interpolate_before_it() {
     let mut mixer = AudioMixer::new(44100).unwrap();
     let mut output = Vec::new();
     mixer.interval(22, 22).unwrap();
     mixer.advance(22, &mut output).unwrap();
-    assert_eq!(output, vec![0; 970 * 4]);
+    assert_eq!(output, vec![0; 971 * 4]);
     mixer.create(b"x", 44100, 1, 16, 2048).unwrap();
     mixer
         .write(b"x", 0, &1001i16.to_le_bytes().repeat(512))
@@ -222,7 +244,7 @@ fn a_floored_start_frame_cannot_interpolate_before_play_or_resume() {
     mixer.play(b"x");
     mixer.interval(23, 23).unwrap();
     mixer.advance(23, &mut output).unwrap();
-    assert!(samples(&output[970 * 4..]).iter().all(|&s| s == 1001));
+    assert!(samples(&output[971 * 4..]).iter().all(|&s| s == 1001));
     mixer.stop(b"x");
     mixer.interval(24, 24).unwrap();
     mixer.advance(24, &mut output).unwrap();
@@ -235,7 +257,7 @@ fn a_floored_start_frame_cannot_interpolate_before_play_or_resume() {
     mixer.play(b"x");
     mixer.interval(25, 25).unwrap();
     mixer.advance(25, &mut output).unwrap();
-    assert!(samples(&output[1058 * 4..]).iter().all(|&s| s == 2003));
+    assert!(samples(&output[1059 * 4..]).iter().all(|&s| s == 2003));
 }
 
 #[test]
@@ -298,7 +320,7 @@ fn buffer_count_and_byte_budget_allow_exact_limits_and_release_or_replacement() 
 }
 
 #[test]
-fn duration_is_floored_and_wav_header_and_bytes_repeat_exactly() {
+fn duration_covers_every_started_frame_and_wav_header_and_bytes_repeat_exactly() {
     let render = || {
         let mut mixer = AudioMixer::new(44100).unwrap();
         let mut wave = PcmWaveWriter::new(Cursor::new(Vec::new()), 44100).unwrap();
@@ -310,12 +332,12 @@ fn duration_is_floored_and_wav_header_and_bytes_repeat_exactly() {
     };
     let first = render();
     assert_eq!(first, render());
-    assert_eq!(first.len(), 44 + 1367 * 4);
+    assert_eq!(first.len(), 44 + 1368 * 4);
     assert_eq!(&first[..4], b"RIFF");
     assert_eq!(&first[8..24], b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
     assert_eq!(
         u32::from_le_bytes(first[4..8].try_into().unwrap()),
-        36 + 1367 * 4
+        36 + 1368 * 4
     );
     assert_eq!(u32::from_le_bytes(first[24..28].try_into().unwrap()), 44100);
     // Stereo16 stores four bytes per frame: 44100 * 2 * 2 = 176400.
@@ -326,7 +348,7 @@ fn duration_is_floored_and_wav_header_and_bytes_repeat_exactly() {
     assert_eq!(&first[32..36], [4, 0, 16, 0]);
     assert_eq!(
         u32::from_le_bytes(first[40..44].try_into().unwrap()),
-        1367 * 4
+        1368 * 4
     );
 }
 
@@ -401,11 +423,11 @@ fn game_time_without_audio_time_repeats_the_current_frame() {
     let mut output = Vec::new();
     mixer.interval(2, 2).unwrap();
     mixer.advance(2, &mut output).unwrap();
-    assert_eq!(output.len(), 88 * 4);
+    assert_eq!(output.len(), 89 * 4);
     output.clear();
     mixer.interval(2, 9).unwrap();
     mixer.advance(2, &mut output).unwrap();
-    assert_eq!(output.len(), (396 - 88) * 4);
+    assert_eq!(output.len(), (397 - 89) * 4);
     assert!(samples(&output).iter().all(|&sample| sample == 300));
     assert_eq!(mixer.cursor(b"x"), Some((4, 0)));
 }

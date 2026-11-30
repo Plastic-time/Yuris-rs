@@ -101,13 +101,13 @@ fn render_sound_exports_the_captured_time_and_preserves_png_without_a_device() {
     assert_eq!(pngs[0], pngs[2]);
     assert_eq!(waves[0], waves[1]);
     let wave = &waves[0];
-    // Frame 1 covers t=0, frame 2 covers t=37. floor(37*44100/1000)=1631.
-    assert_eq!(wave.len(), 44 + 1631 * 4);
+    // Frame 1 covers t=0, frame 2 covers t=37. ceil(37*44100/1000)=1632.
+    assert_eq!(wave.len(), 44 + 1632 * 4);
     assert_eq!(&wave[..4], b"RIFF");
     assert_eq!(u32::from_le_bytes(wave[24..28].try_into().unwrap()), 44100);
     assert_eq!(
         u32::from_le_bytes(wave[40..44].try_into().unwrap()),
-        1631 * 4
+        1632 * 4
     );
     // PLAY starts the buffer muted; the first worker fade at 20 ms sends 0 dB.
     assert!(wave[44..44 + 882 * 4].iter().all(|&byte| byte == 0));
@@ -152,10 +152,10 @@ fn render_sound_starts_resume_at_the_buffer_cursor_without_a_ring_tail_blip() {
             .unwrap(),
     );
     let wave = fs::read(wav).unwrap();
-    assert_eq!(wave.len(), 44 + 2734 * 4); // t=62 ms.
-    // Resume at 22 ms starts at floor(22*44.1)=970, with no interpolation
+    assert_eq!(wave.len(), 44 + 2735 * 4); // t=62 ms.
+    // Resume at 22 ms starts at ceil(22*44.1)=971, with no interpolation
     // against the zero-filled ring tail before the new buffer's first frame.
-    for frame in wave[44 + 970 * 4..].as_chunks::<4>().0 {
+    for frame in wave[44 + 971 * 4..].as_chunks::<4>().0 {
         assert_eq!(i16::from_le_bytes([frame[0], frame[1]]), 1001);
         assert_eq!(i16::from_le_bytes([frame[2], frame[3]]), -2003);
     }

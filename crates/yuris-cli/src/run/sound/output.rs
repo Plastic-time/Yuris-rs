@@ -115,7 +115,7 @@ fn output_event(output: &mut Output, event: SoundOutput<'_>) -> io::Result<()> {
             let frames = u64::try_from(game_ms)
                 .ok()
                 .and_then(|ms| ms.checked_mul(u64::from(output.mixer.sample_rate())))
-                .map(|samples| samples / 1000);
+                .map(|samples| samples.div_ceil(1000));
             if frames.is_none_or(|frames| frames > u64::from(u32::MAX - 36) / 4) {
                 return Err(io::Error::other(
                     "sound export exceeds the RIFF duration limit",
@@ -492,13 +492,13 @@ mod tests {
         host.output(SoundOutput::Advance { audio_ms: 2 }).unwrap();
         host.finish_output().unwrap().unwrap().keep().unwrap();
         let wave = std::fs::read(dir.0.join("out.wav")).unwrap();
-        assert_eq!(wave.len(), 44 + 88 * 4);
-        for (index, frame) in wave[44..44 + 44 * 4].as_chunks::<4>().0.iter().enumerate() {
+        assert_eq!(wave.len(), 44 + 89 * 4);
+        for (index, frame) in wave[44..44 + 45 * 4].as_chunks::<4>().0.iter().enumerate() {
             let expected = [-32768i16, 0, 32512, -32768][index % 4];
             assert_eq!(i16::from_le_bytes([frame[0], frame[1]]), expected);
             assert_eq!(i16::from_le_bytes([frame[2], frame[3]]), expected);
         }
-        assert!(wave[44 + 44 * 4..].iter().all(|&byte| byte == 0));
+        assert!(wave[44 + 45 * 4..].iter().all(|&byte| byte == 0));
     }
 
     fn played(host: &mut SoundHost, id: &[u8], ms: i64) {

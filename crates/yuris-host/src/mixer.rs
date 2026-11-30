@@ -19,7 +19,6 @@ struct Buffer {
     pan: i32,
     gains: [i64; 2],
     playing: bool,
-    play_ms: i64,
 }
 
 impl Buffer {
@@ -130,7 +129,6 @@ impl AudioMixer {
                 pan: 0,
                 gains: [ONE; 2],
                 playing: false,
-                play_ms: 0,
             },
         );
         self.bytes = used + bytes;
@@ -188,9 +186,6 @@ impl AudioMixer {
     }
     pub fn play(&mut self, id: &[u8]) {
         if let Some(b) = self.buffers.get_mut(id) {
-            if !b.playing {
-                b.play_ms = self.audio_ms;
-            }
             b.playing = true;
         }
     }
@@ -226,13 +221,15 @@ impl AudioMixer {
         }
         let delta = i128::from(a1 - a0);
         let game_delta = i128::from(g1 - g0);
-        let end = if delta == 0 {
-            i128::from(g1) * i128::from(self.rate) / 1000
+        // Every frame before the tick is written here: a refill, Play or Stop
+        // at the tick must not reach back to the frame that precedes it.
+        let (time, scale) = if delta == 0 {
+            (i128::from(g1), 1000)
         } else {
-            (i128::from(g0) * delta + i128::from(audio_ms - a0) * game_delta)
-                * i128::from(self.rate)
-                / (delta * 1000)
+            let time = i128::from(g0) * delta + i128::from(audio_ms - a0) * game_delta;
+            (time, delta * 1000)
         };
+        let end = (time * i128::from(self.rate) + scale - 1) / scale;
         let end = u64::try_from(end).map_err(|_| io::Error::other("mixer output time overflow"))?;
         let mut chunk = [0u8; 2048 * 4];
         while self.written_frames < end {
@@ -249,9 +246,6 @@ impl AudioMixer {
                     + (output_frame * 1000 - i128::from(g0) * i128::from(self.rate)) * delta;
                 let mut mixed = [0i64; 2];
                 for b in self.buffers.values().filter(|b| b.playing) {
-                    // The floored control frame can precede Play by a fraction
-                    // of a frame. Never interpolate into its unplayed prefix.
-                    let time = time.max(i128::from(b.play_ms - self.audio_ms) * denominator);
                     let phase = b.phase * denominator + time * i128::from(b.frequency);
                     let scale = 1000 * denominator;
                     let source = phase.div_euclid(scale);

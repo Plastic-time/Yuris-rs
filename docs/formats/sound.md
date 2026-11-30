@@ -496,9 +496,10 @@ codec failures safely. These are explicit host boundaries.
 
 The audio virtual clock can move during busy polling while script time is
 unchanged. Such intervals advance the software cursor without appending WAV
-frames. Other intervals map script time to audio time. Controls take effect
-at the floored output-frame boundary. The export contains
-`floor(render_virtual_ms * 44100 / 1000)` frames, with no device access.
+frames. Other intervals map script time to audio time. A control takes effect
+at the first output frame that is not before it: every frame before a tick is
+mixed from the bytes and controls that precede the tick. The export contains
+`ceil(render_virtual_ms * 44100 / 1000)` frames, with no device access.
 The headless write cursor equals play as an explicit replay policy; a real
 DirectSound write lead has not been measured. Without `--sound`, no PCM rings,
 mixing work or output event streams are created and the original virtual
