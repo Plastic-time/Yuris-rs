@@ -30,6 +30,8 @@ pub fn configure_sound_thread(version: u32) {
 
 const FRAMES: usize = 441;
 const SLOTS: usize = 64;
+/// A position this much behind the last one is noise, not a restart: 100 ms.
+const MAX_JITTER: u64 = OUTPUT_RATE as u64 / 10;
 const HEADER_SIZE: u32 = size_of::<WAVEHDR>() as u32;
 
 type HeaderCall = unsafe extern "system" fn(HWAVEOUT, *mut WAVEHDR, u32) -> u32;
@@ -68,7 +70,8 @@ const SYSTEM: Api = Api {
 struct Header(UnsafeCell<WAVEHDR>);
 struct Packet {
     header: Box<Header>,
-    pcm: Box<[u8; FRAMES * 4]>,
+    // The driver reads this through the pointer in the header.
+    pcm: Box<UnsafeCell<[u8; FRAMES * 4]>>,
 }
 impl Packet {
     fn pointer(&self) -> *mut WAVEHDR {
@@ -76,7 +79,10 @@ impl Packet {
     }
     fn queued(&self) -> bool {
         // The driver changes these flags until it returns this prepared block.
-        unsafe { std::ptr::read_volatile(addr_of!((*self.pointer()).dwFlags)) & WHDR_INQUEUE != 0 }
+        let flags = unsafe { std::ptr::read_volatile(addr_of!((*self.pointer()).dwFlags)) };
+        // What the driver did with the block happened before it gave it back.
+        std::sync::atomic::fence(std::sync::atomic::Ordering::Acquire);
+        flags & WHDR_INQUEUE != 0
     }
 }
 
@@ -122,15 +128,44 @@ fn preferred() -> io::Result<(u32, Vec<u16>)> {
     }
 }
 
+/// An open handle and the blocks its driver may still touch.
+struct Stream {
+    handle: HWAVEOUT,
+    packets: Vec<Packet>,
+}
+
+impl Stream {
+    /// Reset returns all pending blocks. Unprepare before their storage is
+    /// freed, then close. No function or window callback was installed. On
+    /// failure keep both for the next attempt.
+    fn close(&mut self, api: &Api) -> bool {
+        unsafe {
+            let _ = (api.reset)(self.handle);
+            self.packets
+                .retain(|packet| (api.unprepare)(self.handle, packet.pointer(), HEADER_SIZE) != 0);
+            let closed = (api.close)(self.handle) == 0;
+            if closed {
+                self.packets.clear();
+            }
+            closed
+        }
+    }
+}
+
+/// An unplugged device whose driver refuses to close must not keep the next
+/// one from opening. Each of these holds 110 KB.
+const MAX_ABANDONED: usize = 4;
+
 pub struct WaveOut {
     api: Api,
     handle: HWAVEOUT,
     packets: Vec<Packet>,
+    abandoned: Vec<Stream>,
     endpoint: Option<(u32, Vec<u16>)>,
     check_at: Instant,
     position_type: Option<u32>,
     last_position: u32,
-    position_epoch: u64,
+    position: u64,
     muted: bool,
 }
 
@@ -140,11 +175,12 @@ impl WaveOut {
             api: SYSTEM,
             handle: null_mut(),
             packets: Vec::new(),
+            abandoned: Vec::new(),
             endpoint: None,
             check_at: Instant::now(),
             position_type: None,
             last_position: 0,
-            position_epoch: 0,
+            position: 0,
             muted,
         }
     }
@@ -153,8 +189,16 @@ impl WaveOut {
 impl AudioDevice for WaveOut {
     fn open(&mut self) -> io::Result<()> {
         self.close();
+        let api = self.api;
+        self.abandoned.retain_mut(|stream| !stream.close(&api));
         if !self.handle.is_null() {
-            return Err(io::Error::other("audio driver did not release its buffers"));
+            if self.abandoned.len() == MAX_ABANDONED {
+                return Err(io::Error::other("audio driver did not release its buffers"));
+            }
+            self.abandoned.push(Stream {
+                handle: std::mem::replace(&mut self.handle, null_mut()),
+                packets: std::mem::take(&mut self.packets),
+            });
         }
         let endpoint = (self.api.preferred)()?;
         let format = WAVEFORMATEX {
@@ -177,10 +221,10 @@ impl AudioDevice for WaveOut {
             ))?;
         }
         for _ in 0..SLOTS {
-            let mut pcm = Box::new([0; FRAMES * 4]);
+            let pcm = Box::new(UnsafeCell::new([0; FRAMES * 4]));
             let packet = Packet {
                 header: Box::new(Header(UnsafeCell::new(WAVEHDR {
-                    lpData: pcm.as_mut_ptr(),
+                    lpData: pcm.get().cast(),
                     dwBufferLength: (FRAMES * 4) as u32,
                     ..WAVEHDR::default()
                 }))),
@@ -198,7 +242,7 @@ impl AudioDevice for WaveOut {
         self.check_at = Instant::now() + Duration::from_secs(1);
         self.position_type = None;
         self.last_position = 0;
-        self.position_epoch = 0;
+        self.position = 0;
         Ok(())
     }
 
@@ -212,8 +256,10 @@ impl AudioDevice for WaveOut {
                 return Err(io::Error::other("default audio device changed"));
             }
         }
+        // Some drivers wrap the sample count well before 2^32, because they
+        // derive it from another counter. Bytes wrap where a DWORD does.
         let mut time = MMTIME {
-            wType: TIME_SAMPLES,
+            wType: TIME_BYTES,
             ..MMTIME::default()
         };
         let position = unsafe {
@@ -229,30 +275,27 @@ impl AudioDevice for WaveOut {
                 _ => return Err(io::Error::other("unsupported audio position format")),
             }
         };
-        // A driver may return a different unit from the requested samples.
+        // A driver may return a different unit from the requested bytes.
         // Extend that raw counter before conversion; bytes wrap every ~6.8 h.
         // Changing units mid-stream loses the comparable counter, so reopen.
         if self.position_type.is_some_and(|kind| kind != time.wType) {
             return Err(io::Error::other("audio position format changed"));
         }
         self.position_type = Some(time.wType);
-        if position < self.last_position && self.last_position - position > 0x8000_0000 {
-            self.position_epoch += 1u64 << 32;
-        }
-        self.last_position = position;
-        let position = self.position_epoch + u64::from(position);
-        let played_frames = match time.wType {
-            TIME_BYTES => position / 4,
-            TIME_MS => {
-                position
-                    .checked_mul(u64::from(OUTPUT_RATE))
-                    .ok_or_else(|| io::Error::other("audio position overflow"))?
-                    / 1000
-            }
-            _ => position,
+        let frames = |units: u64| match time.wType {
+            TIME_BYTES => units / 4,
+            TIME_MS => units.saturating_mul(u64::from(OUTPUT_RATE)) / 1000,
+            _ => units,
         };
+        let moved = position.wrapping_sub(self.last_position) as i32;
+        if moved >= 0 {
+            self.last_position = position;
+            self.position += moved as u64;
+        } else if frames(u64::from(moved.unsigned_abs())) > MAX_JITTER {
+            return Err(io::Error::other("audio position moved backwards"));
+        }
         Ok(AudioDeviceStatus {
-            played_frames,
+            played_frames: frames(self.position),
             writable_frames: self
                 .packets
                 .iter()
@@ -272,14 +315,15 @@ impl AudioDevice for WaveOut {
         let Some(packet) = self.packets.iter_mut().find(|packet| !packet.queued()) else {
             return Ok(0);
         };
-        let count = bytes.len().min(packet.pcm.len());
+        let pcm = packet.pcm.get_mut();
+        let count = bytes.len().min(pcm.len());
         if count == 0 {
             return Ok(0);
         }
         if self.muted {
-            packet.pcm[..count].fill(0);
+            pcm[..count].fill(0);
         } else {
-            packet.pcm[..count].copy_from_slice(&bytes[..count]);
+            pcm[..count].copy_from_slice(&bytes[..count]);
         }
         unsafe {
             (*packet.pointer()).dwBufferLength = count as u32;
@@ -292,21 +336,14 @@ impl AudioDevice for WaveOut {
         if self.handle.is_null() {
             return;
         }
-        unsafe {
-            // Reset returns all pending blocks. Unprepare before their storage
-            // is freed, then close. No function or window callback was installed.
-            let _ = (self.api.reset)(self.handle);
-            self.packets.retain(|packet| {
-                (self.api.unprepare)(self.handle, packet.pointer(), HEADER_SIZE) != 0
-            });
-            let closed = (self.api.close)(self.handle);
-            if closed == 0 {
-                self.handle = null_mut();
-                self.packets.clear();
-            }
+        let mut stream = Stream {
+            handle: std::mem::replace(&mut self.handle, null_mut()),
+            packets: std::mem::take(&mut self.packets),
+        };
+        if !stream.close(&self.api) {
+            self.handle = stream.handle;
+            self.packets = stream.packets;
         }
-        // On failure keep both handle and driver-owned blocks for the next
-        // close attempt. Open cannot allocate another set while this one lives.
         self.endpoint = None;
     }
 }
@@ -314,13 +351,12 @@ impl AudioDevice for WaveOut {
 impl Drop for WaveOut {
     fn drop(&mut self) {
         self.close();
-        if !self.handle.is_null() {
-            // The final close may fail on a broken driver. There is no callback
-            // or thread to retain; its bounded PCM/header storage must stay valid.
-            for packet in self.packets.drain(..) {
-                Box::leak(Box::new(packet));
-            }
-        }
+        let api = self.api;
+        self.abandoned.retain_mut(|stream| !stream.close(&api));
+        // The final close may fail on a broken driver. There is no callback
+        // or thread to retain; its bounded PCM/header storage must stay valid.
+        std::mem::forget(std::mem::take(&mut self.packets));
+        std::mem::forget(std::mem::take(&mut self.abandoned));
     }
 }
 
