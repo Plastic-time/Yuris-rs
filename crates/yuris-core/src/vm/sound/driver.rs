@@ -78,6 +78,17 @@ mod tests {
         runtime.advance(200, &mut host).unwrap();
         runtime.window_state(false, false, false);
         runtime.advance(220, &mut host).unwrap();
+        fade_voice(&mut runtime, &mut host);
+        if short {
+            for now in (240..=12440).step_by(20) {
+                runtime.advance(now, &mut host).unwrap();
+            }
+        } else {
+            runtime.advance(12440, &mut host).unwrap();
+        }
+        snapshot(&mut runtime, &mut host)
+    }
+    fn fade_voice(runtime: &mut SoundRuntime, host: &mut Silent) {
         runtime
             .request(
                 SoundRequest::Set {
@@ -88,17 +99,27 @@ mod tests {
                         .map(|(k, v)| (k.to_vec(), v))
                         .collect(),
                 },
-                &mut host,
+                host,
             )
             .unwrap();
-        if short {
-            for now in (240..=12440).step_by(20) {
-                runtime.advance(now, &mut host).unwrap();
-            }
-        } else {
-            runtime.advance(12440, &mut host).unwrap();
+    }
+    #[test]
+    fn default_background_execution_keeps_time_and_fade_running_while_inactive() {
+        for version in [247, 290, 481, 500, 555] {
+            let mut runtime = SoundRuntime::new(version, true).unwrap();
+            let mut host = Silent::default();
+            runtime.window_state(true, true, false);
+            fade_voice(&mut runtime, &mut host);
+            runtime.advance(200, &mut host).unwrap();
+            runtime.window_state(true, false, false);
+            runtime.advance(420, &mut host).unwrap();
+            // slope=trunc(173*1024/1000)=177; trunc(420*177/1024)=72.
+            assert_eq!(
+                snapshot(&mut runtime, &mut host),
+                [420, 72, 0, 1].map(|n| Some(SoundValue::Integer(n))),
+                "{version}"
+            );
         }
-        snapshot(&mut runtime, &mut host)
     }
     fn compare_paused_new_play(version: u32) {
         let short = paused_new_play(version, true);
