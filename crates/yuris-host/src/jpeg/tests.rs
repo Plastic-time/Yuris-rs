@@ -1,5 +1,7 @@
 use super::*;
 
+mod rows;
+
 fn segment(image: &mut Vec<u8>, marker: u8, data: &[u8]) {
     image.extend([0xff, marker]);
     image.extend((data.len() as u16 + 2).to_be_bytes());

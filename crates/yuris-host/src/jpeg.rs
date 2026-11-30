@@ -7,7 +7,7 @@ mod tests;
 use std::io;
 
 use crate::{Pixels, dimensions};
-use pixels::{ColorSpace, Plane, expand_row, inverse_dct, raw_cmyk, rgba};
+use pixels::{ColorSpace, Plane, expand_row, inverse_dct, raw_cmyk, rgba_row};
 
 const ZIGZAG: [usize; 64] = [
     0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
@@ -272,6 +272,31 @@ struct Component {
     blocks: Vec<[i16; 64]>,
 }
 
+impl Component {
+    fn decoded(&self, packed: bool) -> io::Result<Vec<u8>> {
+        if self.stages[0].is_none() {
+            return Err(invalid("is missing a DC scan"));
+        }
+        let quantization = self
+            .quantization
+            .ok_or_else(|| invalid("component has no quantization table"))?;
+        let mut values = storage(self.width * self.height, 0u8)?;
+        for by in (0..self.height).step_by(8) {
+            for bx in (0..self.width).step_by(8) {
+                let block = &self.blocks[(by / 8) * self.stride + bx / 8];
+                let decoded = inverse_dct(block, &quantization, packed);
+                let copy = (self.width - bx).min(8);
+                for ny in 0..(self.height - by).min(8) {
+                    let dest = (by + ny) * self.width + bx;
+                    let src = ny * 8;
+                    values[dest..dest + copy].copy_from_slice(&decoded[src..src + copy]);
+                }
+            }
+        }
+        Ok(values)
+    }
+}
+
 struct Frame {
     progressive: bool,
     width: usize,
@@ -514,27 +539,8 @@ impl Frame {
         };
         let mut samples = Vec::with_capacity(self.components.len());
         for component in self.components {
-            if component.stages[0].is_none() {
-                return Err(invalid("is missing a DC scan"));
-            }
-            let quantization = component
-                .quantization
-                .ok_or_else(|| invalid("component has no quantization table"))?;
             let (width, height) = (component.width, component.height);
-            let mut values = storage(width * height, 0u8)?;
-            for by in (0..height).step_by(8) {
-                for bx in (0..width).step_by(8) {
-                    let block = &component.blocks[(by / 8) * component.stride + bx / 8];
-                    let decoded =
-                        inverse_dct(block, &quantization, version.is_some_and(|v| v > 247));
-                    let copy = (width - bx).min(8);
-                    for ny in 0..(height - by).min(8) {
-                        let dest = (by + ny) * width + bx;
-                        let src = ny * 8;
-                        values[dest..dest + copy].copy_from_slice(&decoded[src..src + copy]);
-                    }
-                }
-            }
+            let values = component.decoded(version.is_some_and(|v| v > 247))?;
             samples.push((values, width, height, component.h, component.v));
         }
         let planes: Vec<_> = samples
@@ -572,9 +578,7 @@ impl Frame {
                     }
                 }
             } else {
-                for (pixel, &sample) in pixels.iter_mut().zip(&channels) {
-                    *pixel = rgba(sample, color);
-                }
+                rgba_row(pixels, &channels, color);
             }
         }
         Pixels::from_raw(self.width as u32, self.height as u32, output)
@@ -696,6 +700,21 @@ fn ac_refine(
 }
 
 pub(crate) fn decode(bytes: &[u8], version: Option<u32>) -> io::Result<Pixels> {
+    let (frame, jfif, adobe) = read_frame(bytes)?;
+    frame.render(jfif, adobe, version)
+}
+
+pub(crate) fn decode_gray(bytes: &[u8], version: Option<u32>) -> io::Result<image::GrayImage> {
+    if header_size(bytes)?.2 != 1 {
+        return Err(invalid("alpha plane is not grayscale"));
+    }
+    let (frame, _, _) = read_frame(bytes)?;
+    let values = frame.components[0].decoded(version.is_some_and(|v| v > 247))?;
+    image::GrayImage::from_raw(frame.width as u32, frame.height as u32, values)
+        .ok_or_else(|| invalid("could not form grayscale output"))
+}
+
+fn read_frame(bytes: &[u8]) -> io::Result<(Frame, bool, Option<u8>)> {
     let mut data = bytes
         .strip_prefix(&[0xff, 0xd8])
         .ok_or_else(|| invalid("is missing SOI"))?;
@@ -749,7 +768,9 @@ pub(crate) fn decode(bytes: &[u8], version: Option<u32>) -> io::Result<Pixels> {
             _ => return Err(invalid("uses an unsupported marker")),
         }
     }
-    frame
-        .ok_or_else(|| invalid("is missing a frame"))?
-        .render(jfif, adobe, version)
+    Ok((
+        frame.ok_or_else(|| invalid("is missing a frame"))?,
+        jfif,
+        adobe,
+    ))
 }

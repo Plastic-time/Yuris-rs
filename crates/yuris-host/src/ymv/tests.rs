@@ -79,7 +79,10 @@ fn frame_dimensions_come_from_jpeg_and_bad_masks_fail_safely() {
     ))
     .unwrap();
     for version in [481, 500, 555] {
-        assert!(input.frame(0, version).is_err(), "RGB alpha must fail in {version}");
+        assert!(
+            input.frame(0, version).is_err(),
+            "RGB alpha must fail in {version}"
+        );
     }
 }
 
@@ -101,6 +104,27 @@ fn cache_holds_one_frame_and_clones_share_encoded_storage() {
     assert_eq!(input.retained_bytes(), encoded + 9 * 3 * 4);
     input.frame(0, 481).unwrap();
     assert_eq!(input.retained_bytes(), encoded + 9 * 3 * 4);
+}
+
+#[test]
+fn cache_key_includes_the_decode_version_for_overflowing_alpha() {
+    let mut alpha = jpeg((8, 8), &[192]);
+    // DC 512 times quantizer 8 is the independently checked overflow case:
+    // the scalar output is 0 and the packed native output is 255.
+    assert_eq!(&alpha[2..8], &[255, 219, 0, 67, 0, 1]);
+    alpha[7] = 8;
+    let mut input = Ymv::new(movie(1, &[(jpeg((8, 8), &[33, 97, 171]), alpha)])).unwrap();
+    for (version, expected) in [(247, 0), (481, 255), (500, 255), (555, 255), (247, 0)] {
+        let Bitmap::Image { pixels, .. } = input.frame(0, version).unwrap() else {
+            panic!("no image")
+        };
+        assert!(
+            pixels
+                .pixels()
+                .all(|pixel| pixel.0 == [33, 97, 171, expected]),
+            "{version} reused another decoder's alpha"
+        );
+    }
 }
 
 #[test]

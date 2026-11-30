@@ -135,6 +135,12 @@ pub(super) fn expand_row(
     let v_expand = max_v / plane.v;
     let row = |y: usize| &plane.samples[y.min(plane.height - 1) * plane.stride..][..plane.width];
     let near = row(y / v_expand);
+    if h_expand == 1 {
+        for (x, &value) in near.iter().take(width).enumerate() {
+            write(x, value);
+        }
+        return;
+    }
     if h_expand != 2 || plane.width <= 2 || v_expand > 2 {
         for x in 0..width {
             write(x, near[x / h_expand]);
@@ -146,22 +152,39 @@ pub(super) fn expand_row(
     } else {
         y / 2 + 1
     });
-    for x in 0..width {
-        let left = x.is_multiple_of(2);
-        let column = x / 2;
-        let other = if left {
-            column.saturating_sub(1)
+    if v_expand == 1 {
+        fancy_row::<false>(near, near, width, write);
+    } else {
+        fancy_row::<true>(near, far, width, write);
+    }
+}
+
+#[inline]
+fn fancy_row<const VERTICAL: bool>(
+    near: &[u8],
+    far: &[u8],
+    width: usize,
+    mut write: impl FnMut(usize, u8),
+) {
+    let combine = |(&a, &b): (&u8, &u8)| {
+        if VERTICAL {
+            3 * u16::from(a) + u16::from(b)
         } else {
-            (column + 1).min(plane.width - 1)
-        };
-        let value = if v_expand == 1 {
-            (3 * u16::from(near[column]) + u16::from(near[other]) + if left { 1 } else { 2 }) >> 2
-        } else {
-            let [center, side] =
-                [column, other].map(|x| 3 * u16::from(near[x]) + u16::from(far[x]));
-            (3 * center + side + if left { 8 } else { 7 }) >> 4
-        };
-        write(x, value as u8);
+            u16::from(a)
+        }
+    };
+    let mut source = near.iter().zip(far).map(combine);
+    let mut center = source.next().unwrap();
+    let mut left = center;
+    for column in 0..width.div_ceil(2) {
+        let right = source.next().unwrap_or(center);
+        let (shift, even, odd) = if VERTICAL { (4, 8, 7) } else { (2, 1, 2) };
+        write(2 * column, ((3 * center + left + even) >> shift) as u8);
+        if 2 * column + 1 < width {
+            write(2 * column + 1, ((3 * center + right + odd) >> shift) as u8);
+        }
+        left = center;
+        center = right;
     }
 }
 
@@ -174,6 +197,32 @@ pub(super) enum ColorSpace {
     Ycck,
 }
 
+pub(super) fn rgba_row(output: &mut [[u8; 4]], samples: &[[u8; 4]], space: ColorSpace) {
+    match space {
+        ColorSpace::Gray => {
+            for (pixel, sample) in output.iter_mut().zip(samples) {
+                *pixel = [sample[0], sample[0], sample[0], 255];
+            }
+        }
+        ColorSpace::Rgb => {
+            for (pixel, sample) in output.iter_mut().zip(samples) {
+                *pixel = [sample[0], sample[1], sample[2], 255];
+            }
+        }
+        ColorSpace::YCbCr => {
+            for (pixel, sample) in output.iter_mut().zip(samples) {
+                *pixel = rgba(*sample, ColorSpace::YCbCr);
+            }
+        }
+        _ => {
+            for (pixel, sample) in output.iter_mut().zip(samples) {
+                *pixel = rgba(*sample, space);
+            }
+        }
+    }
+}
+
+#[inline(always)]
 pub(super) fn rgba([a, b, c, d]: [u8; 4], space: ColorSpace) -> [u8; 4] {
     let [r, g, b] = match space {
         ColorSpace::Gray => [a; 3],
@@ -187,6 +236,7 @@ pub(super) fn rgba([a, b, c, d]: [u8; 4], space: ColorSpace) -> [u8; 4] {
     [r, g, b, 255]
 }
 
+#[inline(always)]
 pub(super) fn raw_cmyk([a, b, c, d]: [u8; 4], space: ColorSpace) -> [u8; 4] {
     if matches!(space, ColorSpace::Ycck) {
         let [r, g, b] = ycc_to_rgb(a, b, c);
@@ -196,6 +246,7 @@ pub(super) fn raw_cmyk([a, b, c, d]: [u8; 4], space: ColorSpace) -> [u8; 4] {
     }
 }
 
+#[inline(always)]
 fn ycc_to_rgb(y: u8, cb: u8, cr: u8) -> [u8; 3] {
     let y = i32::from(y);
     let cb = i32::from(cb) - 128;

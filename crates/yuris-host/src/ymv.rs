@@ -162,13 +162,8 @@ impl Ymv {
         let mut pixels = jpeg::decode(&color, Some(version))?;
         if self.source.alpha_mode != 0 {
             let alpha = self.plane(frame, true)?;
-            let (_, _, channels) = jpeg::header_size(&alpha)?;
-            if channels != 1 {
-                // The native wrapper finishes without reading these scanlines,
-                // which enters the JPEG error path instead of ignoring the mask.
-                return Err(invalid("alpha JPEG is not grayscale"));
-            }
-            let mask = jpeg::decode(&alpha, Some(version))?;
+            // Native finish rejects unread multi-component scanlines.
+            let mask = jpeg::decode_gray(&alpha, Some(version))?;
             if pixels.dimensions() != mask.dimensions() {
                 return Err(invalid("alpha dimensions differ from the color plane"));
             }
