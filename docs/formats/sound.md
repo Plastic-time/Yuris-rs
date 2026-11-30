@@ -494,8 +494,9 @@ cursor and long-wait fast-forward remain in use.
 
 **Inferred: streaming host policy.** The single-stream `AudioDecoder` keeps
 encoded bytes, codec setup, a previous MDCT block and the current output block.
-PCM storage is independent of duration. Seeking traverses packet headers and
-synthesizes the adjacent blocks. WAV supports whole-frame reads from arbitrary
+PCM storage is independent of duration. Seeking traverses packet headers from
+the nearest packet that an earlier read or seek passed, from at most 1024 kept
+marks, and synthesizes the adjacent blocks. WAV supports whole-frame reads from arbitrary
 frame or millisecond positions. Vorbis millisecond seeks use seconds as f64,
 as the native seek does. Valid streams match whole-file decoding sample for
 sample. Later CRC, sequence and audio errors surface when a read or seek
