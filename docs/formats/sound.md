@@ -416,6 +416,14 @@ visits children before the group. SetVolume, SetPan and SetFrequency are
 not deduplicated, and their HRESULTs are ignored. Invalid frequency requests
 are sent unchanged; the device can retain its previous accepted frequency.
 
+**Observed on a system library, not engine behavior.** Windows 11's system
+`dsound.dll` accepted 100..200000 Hz inclusive on silent secondary buffers
+with 44100 and 96000 Hz source formats. Requests 99, 200001 and 0x80000000
+returned `0x80070057` and retained the accepted frequency. Request 0 returned
+S_OK and restored the buffer's own source rate. The offline mixer adopts
+this acceptance range. This observation does not establish every historical
+DirectSound implementation's range.
+
 **Observed.** Half-ring writes call
 `Lock(offset, half_bytes, &p1, &n1, &p2, &n2, 0)`, copy both returned parts,
 then Unlock. Stop and Unlock results are ignored. Position calls for TIME,
@@ -460,6 +468,12 @@ failure ends its sibling list while a caller can continue at its own siblings.
 Older workers report the decoding fault. Failed fills retain the previous
 physical ring contents and source map.
 
+Object removal also sends `sound_output_dispose`, a separate host lifetime
+notification. This reclaims software rings even after a failed 555 state-zero
+reload. Native SOUNDEND skips Stop/Release in that state (`0x41f4f0..0x41f505`);
+the unlink/free path (`0x44eb5d..0x44ebc4`) has no additional buffer release.
+The lifetime notification adds no native method calls to the trace.
+
 **Observed / Open (555 `0x41e14d..0x41e176`).** A negative decoder read frees
 the temporary scratch allocation without releasing the source or buffer.
 The worker ignores a refill failure, retaining its newly selected phase and
@@ -488,6 +502,11 @@ sample. Later CRC, sequence and audio errors surface when a read or seek
 reaches them; damaged-stream duration metadata is advisory. CLI DATA caches
 four such sources under a 128 MiB resident-byte budget, retaining one oversized
 source when necessary. A sampled frame is shared between channel queries.
+
+A seek to the advertised end discards buffered PCM without checking skipped
+packets or their decoding-work budget. It is a positioning operation, not a
+stream validation. Damaged-file metadata may end before the damaged packet;
+a sequential read still reports that packet's error.
 
 ## Files, configuration and decoding
 
@@ -600,8 +619,9 @@ forgets the position. A long block is shaped by its neighbors' sizes.
 
 A bad CRC or a missing page opens, but the read that meets it returns -3,
 which the caller `0x41e17a` treats as an error. **Host policy.** Whole-file
-decoding rejects such a file; streaming reads defer the error to its damaged
-boundary. Inconsistent continuation flags and multiplexed streams remain
+decoding skips damaged pages and can retain a completed prefix when the bad
+page is at EOF; a resulting sequence gap is an error. Streaming reads report
+the error at the damaged boundary. Inconsistent continuation flags and multiplexed streams remain
 errors. `TOTALTIME` counts the frames that can be read for valid streams.
 
 ## Text and voice metadata
