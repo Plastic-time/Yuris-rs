@@ -132,7 +132,7 @@ is marked as observed, derived or inferred, with the versions it was checked on.
 - [x] M0 archives
 - [x] M1 scripts
 - [x] M2 text virtual machine
-- [ ] M3 graphics and window (implemented, the window still needs hands-on testing)
+- [x] M3 graphics and window (implemented, the window still needs hands-on testing)
 - [ ] **M4 sound and movies** (live sound implemented and corrected after two listening rounds, more listening and movies remain)
 - [ ] M5 saves, menus, settings
 - [ ] M6 a full playthrough of one game
