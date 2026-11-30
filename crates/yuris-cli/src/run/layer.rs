@@ -269,13 +269,13 @@ mod tests {
         }
         assert_eq!(layers.count, 2);
         // A numbered name alone does not make the group.
-        for name in [b"n/.2".as_slice(), b"n/a"] {
+        for (name, number) in [(b"n/".as_slice(), 2), (b"n/a", 0)] {
             let change = LayerChange {
                 create: true,
                 ..LayerChange::default()
             };
             layers
-                .apply(name, 0, LayerOperation::Change(change), (1, 1))
+                .apply(name, number, LayerOperation::Change(change), (1, 1))
                 .unwrap();
         }
         layers

@@ -641,21 +641,19 @@ fn cgact_stops_at_text_without_a_string_and_keeps_the_bank() {
     for version in [481, 500, 555] {
         for render in [false, true] {
             // What FONT writes next, with the bank it names or is left with.
-            let probe = |id: &str, font: bool, bank: Option<i64>| {
+            let probe = |id: &str, font: bool, copy: bool, bank: Option<i64>| {
                 let mut vm = fixture();
                 for (bank, color) in [(0, 11), (1, 23)] {
                     vm.emit("FONT", &[("BNO", integer(bank)), ("COLOR", integer(color))]);
                 }
-                vm.emit(
-                    "CGACT",
-                    &[
-                        ("ID", string(id)),
-                        ("ID2", string("other")),
-                        ("BNO", integer(1)),
-                        ("TEXT", integer(1)),
-                        ("COPY", integer(1)),
-                    ],
-                );
+                let mut fields = vec![
+                    ("ID", string(id)),
+                    ("ID2", string("other")),
+                    ("BNO", integer(1)),
+                    ("TEXT", integer(1)),
+                ];
+                fields.extend(copy.then(|| ("COPY", integer(1))));
+                vm.emit("CGACT", &fields);
                 if font {
                     vm.emit("FONT", &[("SPACE", integer(0))]);
                 }
@@ -672,7 +670,7 @@ fn cgact_stops_at_text_without_a_string_and_keeps_the_bank() {
                 let (result, pixels) = vm.execute_version(version, render);
                 (success(result), pixels.map(|pixels| pixels.dimensions()))
             };
-            let [first, second] = [0, 1].map(|bank| probe("plane", false, Some(bank)));
+            let [first, second] = [0, 1].map(|bank| probe("plane", false, true, Some(bank)));
             assert_ne!(first, second, "{version} {render}");
             for (id, font, expected) in [
                 ("plane", false, &second),
@@ -681,11 +679,13 @@ fn cgact_stops_at_text_without_a_string_and_keeps_the_bank() {
                 // CGACT does nothing without its image.
                 ("missing", false, &first),
             ] {
-                assert_eq!(
-                    &probe(id, font, None),
-                    expected,
-                    "{version} {render} {id} {font}"
-                );
+                for copy in [false, true] {
+                    assert_eq!(
+                        &probe(id, font, copy, None),
+                        expected,
+                        "{version} {render} {id} {font} {copy}"
+                    );
+                }
             }
         }
     }

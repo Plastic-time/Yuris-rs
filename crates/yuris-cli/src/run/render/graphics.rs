@@ -603,7 +603,7 @@ impl Graphics {
         if self.version == 555 && masked {
             // Every named source exists by now. Only the absence of all of
             // them is an error (Drapri `0x427f5f-0x427f7e`, `0x427f6a`).
-            if second.is_none() && cmd.operand(b"ID3").is_none() && cmd.operand(b"ID4").is_none() {
+            if second.is_none() {
                 return Err(invalid("CGACT TRANSITION2 requires an additional source"));
             }
             return Ok(());

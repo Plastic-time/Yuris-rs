@@ -130,6 +130,13 @@ fn cgact_creates_the_images_it_names() {
         assert!(bench.graphics.scene.get("d", 0).is_some(), "{version}");
         let empty = bench.graphics.scene.get("", 0).is_some();
         assert_eq!(empty, !legacy, "{version}");
+        // The empty name is then also the destination.
+        let names = [("ID", "a"), ("ID3", "d")];
+        let copied = bench.run(b"CGACT", &names, &[("COPY", 1)]);
+        assert_eq!(copied.is_ok(), !legacy, "{version}");
+        if !legacy {
+            assert_eq!(bench.row("", 0), [[61, 113, 191, 255]; 2], "{version}");
+        }
         for field in ["ID2", "ID3", "ID4"] {
             let names = [("ID", "a"), (field, "g/")];
             assert!(bench.run(b"CGACT", &names, &[]).is_err(), "{version}");
