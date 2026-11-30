@@ -8,7 +8,7 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use yuris_host::{AudioDevice, AudioOutput};
+use yuris_host::{AudioDevice, AudioOutput, Limiter};
 
 /// Where the mixer leaves its output.
 pub(super) trait Sink {
@@ -86,6 +86,7 @@ fn run<D: AudioDevice>(device: D, input: &Receiver<Block>, enabled: &AtomicBool,
     let origin = Instant::now();
     let clock = || origin.elapsed().as_millis() as i64;
     let mut output = AudioOutput::new(device);
+    let mut limiter = Limiter::default();
     loop {
         let was_open = output.enabled();
         output.poll_at(clock);
@@ -99,7 +100,8 @@ fn run<D: AudioDevice>(device: D, input: &Receiver<Block>, enabled: &AtomicBool,
             Ok(block) => {
                 let blocks =
                     std::iter::once(block).chain(std::iter::from_fn(|| input.try_recv().ok()));
-                for block in blocks {
+                for mut block in blocks {
+                    limiter.apply(&mut block);
                     output.push(&block);
                 }
             }

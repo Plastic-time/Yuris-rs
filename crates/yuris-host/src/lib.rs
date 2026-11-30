@@ -1,6 +1,7 @@
 //! Bounded image decoding and software drawing for a YU-RIS host.
 
 mod audio;
+mod audio_limiter;
 mod audio_output;
 mod bitmap;
 mod blur;
@@ -21,6 +22,7 @@ mod transition;
 pub use audio::{
     Audio, AudioDecoder, AudioInfo, Pcm, decode_audio, probe_audio, probe_stream_audio,
 };
+pub use audio_limiter::Limiter;
 pub use audio_output::{
     AudioDevice, AudioDeviceStatus, AudioOutput, OUTPUT_LATENCY_MS, OUTPUT_MAX_LATENCY_MS,
     OUTPUT_RATE,
