@@ -6,8 +6,7 @@ use std::path::PathBuf;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use yuris_core::vm::{Host, VisualOperand, YmvOperation, YmvTarget};
 
-#[path = "../../../../yuris-host/tests/support/ymv.rs"]
-mod support;
+use crate::run::ymv_support as support;
 
 struct Fixture(PathBuf);
 

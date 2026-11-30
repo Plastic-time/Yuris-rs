@@ -6,8 +6,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use yuris_core::vm::{Site, VisualCommand, VisualOperand, VisualResult};
 use yuris_host::Bitmap;
 
-#[path = "../../../../yuris-host/tests/support/ymv.rs"]
-mod support;
+use crate::run::ymv_support as support;
 
 struct Harness {
     root: PathBuf,
@@ -345,7 +344,13 @@ fn old_alpha_harness(version: u32) -> Harness {
     let old = alpha_snapshot(&harness);
     assert_eq!(old.0, (9, 3));
     assert!(old.1);
-    assert!(old.2.chunks_exact(4).all(|pixel| pixel == [11, 23, 47, 81]));
+    assert!(
+        old.2
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .all(|pixel| *pixel == [11, 23, 47, 81])
+    );
     harness
 }
 
@@ -370,8 +375,10 @@ fn ymv_alpha_mode_zero_rewrites_old_alpha_on_same_and_resized_frames() {
             assert!(!next.1, "{version} mode0 flag {size:?}");
             assert!(
                 next.2
-                    .chunks_exact(4)
-                    .all(|pixel| pixel == [61, 113, 191, 255]),
+                    .as_chunks::<4>()
+                    .0
+                    .iter()
+                    .all(|pixel| *pixel == [61, 113, 191, 255]),
                 "{version} mode0 failed to overwrite old alpha {size:?}"
             );
         }
@@ -406,8 +413,10 @@ fn ymv_alpha_nonzero_modes_replace_every_old_alpha_but_only_mode_one_marks_it() 
                 assert_eq!(next.1, mode == 1, "{version} mode{mode} flag {size:?}");
                 assert!(
                     next.2
-                        .chunks_exact(4)
-                        .all(|pixel| pixel == [61, 113, 191, 37]),
+                        .as_chunks::<4>()
+                        .0
+                        .iter()
+                        .all(|pixel| *pixel == [61, 113, 191, 37]),
                     "{version} mode{mode} failed to overwrite old alpha {size:?}"
                 );
             }

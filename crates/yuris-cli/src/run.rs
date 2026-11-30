@@ -24,6 +24,9 @@ pub(crate) mod render;
 mod sound;
 mod text_font;
 mod ymv;
+#[cfg(test)]
+#[path = "../../yuris-host/tests/support/ymv.rs"]
+mod ymv_support;
 use assets::Assets;
 use render::partial::Partial;
 

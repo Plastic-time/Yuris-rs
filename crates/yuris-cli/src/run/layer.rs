@@ -88,14 +88,14 @@ impl Layers {
                 if update.create {
                     self.create_layer(name, number, dimensions)?;
                 }
-                if let Some(group) = self.groups.get_mut(name) {
-                    if let Some(layer) = group.get_mut(&number) {
-                        layer.x = update.x.unwrap_or(layer.x);
-                        layer.y = update.y.unwrap_or(layer.y);
-                        layer.width = update.width.unwrap_or(layer.width);
-                        layer.height = update.height.unwrap_or(layer.height);
-                        layer.enabled = update.enabled.unwrap_or(layer.enabled);
-                    }
+                if let Some(group) = self.groups.get_mut(name)
+                    && let Some(layer) = group.get_mut(&number)
+                {
+                    layer.x = update.x.unwrap_or(layer.x);
+                    layer.y = update.y.unwrap_or(layer.y);
+                    layer.width = update.width.unwrap_or(layer.width);
+                    layer.height = update.height.unwrap_or(layer.height);
+                    layer.enabled = update.enabled.unwrap_or(layer.enabled);
                 }
                 Ok(None)
             }
