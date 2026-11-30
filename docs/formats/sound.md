@@ -337,8 +337,8 @@ The corresponding helpers are `0x40f1c4`, `0x40e9b8`, `0x4239fc`,
 resume on the buffer that it builds (290 `0x40dc93`, 481 `0x422deb`,
 500 `0x417deb`, 555 `0x41cc3b`). PLAY from state 0 builds a buffer without
 calling them, so a replay runs at the source's rate while the PITCH query
-keeps its value. The virtual cursor follows the buffer. DirectSound failure
-handling and output resampling belong to the next stage.
+keeps its value. The virtual cursor follows the buffer. The output host retains
+the accepted frequency; its offline resampling policy is described below.
 
 ## Software output and native buffer controls
 
