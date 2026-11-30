@@ -5,6 +5,7 @@ struct Wave<'a> {
     channels: u16,
     rate: u32,
     bits: u16,
+    data_offset: usize,
     data: &'a [u8],
 }
 
@@ -31,7 +32,7 @@ fn parse(bytes: &[u8]) -> Result<Wave<'_>, String> {
         let body = bytes.get(start..next).ok_or("WAV chunk exceeds the file")?;
         match &header[..4] {
             b"fmt " if format.is_none() => format = Some(body),
-            b"data" if data.is_none() => data = Some(body),
+            b"data" if data.is_none() => data = Some((start, body)),
             _ => {}
         }
         position = next.checked_add(size & 1).ok_or("WAV padding overflow")?;
@@ -70,13 +71,14 @@ fn parse(bytes: &[u8]) -> Result<Wave<'_>, String> {
     if u32::from(block) != expected {
         return Err("inconsistent WAV block alignment".into());
     }
-    let data = data.ok_or("WAV has no data chunk")?;
+    let (data_offset, data) = data.ok_or("WAV has no data chunk")?;
     let data = &data[..data.len() - data.len() % usize::from(block)];
     Ok(Wave {
         format: encoding,
         channels,
         rate,
         bits,
+        data_offset,
         data,
     })
 }
@@ -101,28 +103,7 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Pcm, String> {
     }
     let mut samples = allocated(count)?;
     for sample in wave.data.chunks_exact(width) {
-        let value = match (wave.format, wave.bits) {
-            (1, 8) => (i16::from(sample[0]) - 128) << 8,
-            (1, 16) => i16::from_le_bytes([sample[0], sample[1]]),
-            (1, 24) => i16::from_le_bytes([sample[1], sample[2]]),
-            (1, 32) => i16::from_le_bytes([sample[2], sample[3]]),
-            (3, 32) => {
-                let value = f32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]);
-                if !value.is_finite() {
-                    return Err("non-finite WAV sample".into());
-                }
-                quantize(f64::from(value))
-            }
-            (3, 64) => {
-                let value = f64::from_le_bytes(sample.try_into().map_err(|_| "WAV float width")?);
-                if !value.is_finite() {
-                    return Err("non-finite WAV sample".into());
-                }
-                quantize(value)
-            }
-            _ => return Err("unsupported WAV sample".into()),
-        };
-        samples.push(value);
+        samples.push(sample_value(wave.format, wave.bits, sample)?);
     }
     Ok(Pcm {
         sample_rate: wave.rate,
@@ -131,4 +112,79 @@ pub(super) fn decode(bytes: &[u8]) -> Result<Pcm, String> {
         samples,
         comments: Vec::new(),
     })
+}
+
+fn sample_value(format: u16, bits: u16, sample: &[u8]) -> Result<i16, String> {
+    Ok(match (format, bits) {
+        (1, 8) => (i16::from(sample[0]) - 128) << 8,
+        (1, 16) => i16::from_le_bytes([sample[0], sample[1]]),
+        (1, 24) => i16::from_le_bytes([sample[1], sample[2]]),
+        (1, 32) => i16::from_le_bytes([sample[2], sample[3]]),
+        (3, 32) => {
+            let value = f32::from_le_bytes([sample[0], sample[1], sample[2], sample[3]]);
+            if !value.is_finite() {
+                return Err("non-finite WAV sample".into());
+            }
+            quantize(f64::from(value))
+        }
+        (3, 64) => {
+            let value = f64::from_le_bytes(sample.try_into().map_err(|_| "WAV float width")?);
+            if !value.is_finite() {
+                return Err("non-finite WAV sample".into());
+            }
+            quantize(value)
+        }
+        _ => return Err("unsupported WAV sample".into()),
+    })
+}
+
+pub(super) struct Stream {
+    info: AudioInfo,
+    format: u16,
+    offset: usize,
+    position: u64,
+}
+
+impl Stream {
+    pub(super) fn new(bytes: &[u8]) -> Result<Self, String> {
+        let wave = parse(bytes)?;
+        Ok(Self {
+            info: probe(bytes)?,
+            format: wave.format,
+            offset: wave.data_offset,
+            position: 0,
+        })
+    }
+
+    pub(super) fn info(&self) -> &AudioInfo {
+        &self.info
+    }
+    pub(super) fn position(&self) -> u64 {
+        self.position
+    }
+    pub(super) fn seek(&mut self, frame: u64) {
+        self.position = frame;
+    }
+
+    pub(super) fn read(&mut self, bytes: &[u8], output: &mut [i16]) -> Result<usize, String> {
+        let channels = usize::from(self.info.channels);
+        let width = usize::from(self.info.bits_per_sample / 8);
+        let frames = (output.len() / channels).min((self.info.frames - self.position) as usize);
+        let start = self.offset + self.position as usize * channels * width;
+        for (index, frame) in output[..frames * channels]
+            .chunks_exact_mut(channels)
+            .enumerate()
+        {
+            for (channel, out) in frame.iter_mut().enumerate() {
+                let at = start + (index * channels + channel) * width;
+                *out = sample_value(
+                    self.format,
+                    self.info.bits_per_sample,
+                    &bytes[at..at + width],
+                )?;
+            }
+            self.position += 1;
+        }
+        Ok(frames)
+    }
 }

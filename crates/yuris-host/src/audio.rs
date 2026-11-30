@@ -1,8 +1,11 @@
-//! In-memory WAV and Ogg Vorbis decoding. No device access is performed here.
+//! WAV and Ogg Vorbis decoding. No device access is performed here.
 
 mod ogg;
+mod stream;
 mod vorbis;
 mod wav;
+
+pub use stream::{AudioDecoder, probe_stream_audio};
 
 /// A physical file may contain several chained Vorbis logical streams.
 #[derive(Debug)]

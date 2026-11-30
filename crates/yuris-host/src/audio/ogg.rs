@@ -10,6 +10,183 @@ pub(super) struct Packet<'a> {
     pub eos: bool,
 }
 
+pub(super) const CHAINED_STREAM: &str = "streaming audio does not support chained Ogg streams";
+
+/// A page/packet cursor. The only copied encoded data is a packet continued
+/// across pages; ordinary packets borrow directly from the owned input.
+#[derive(Clone)]
+pub(super) struct Reader {
+    cursor: usize,
+    page: Option<Page>,
+    serial: Option<u32>,
+    sequence: u32,
+    started: bool,
+    ended: bool,
+    continued: bool,
+    pending: Vec<u8>,
+    summed: usize,
+    verify: bool,
+}
+
+#[derive(Clone)]
+struct Page {
+    laces: usize,
+    count: usize,
+    index: usize,
+    body: usize,
+    last_complete: Option<usize>,
+    granule: Option<i64>,
+    eos: bool,
+    unfinished: bool,
+}
+
+impl Reader {
+    pub(super) fn new(bytes: &[u8]) -> Self {
+        Self {
+            cursor: 0,
+            page: None,
+            serial: None,
+            sequence: 0,
+            started: false,
+            ended: false,
+            continued: false,
+            pending: Vec::new(),
+            summed: bytes.len().saturating_mul(4),
+            verify: true,
+        }
+    }
+
+    pub(super) fn metadata(&self) -> Self {
+        let mut reader = self.clone();
+        reader.verify = false;
+        reader
+    }
+
+    pub(super) fn resident_bytes(&self) -> usize {
+        self.pending.capacity()
+    }
+
+    pub(super) fn next<'a>(&mut self, bytes: &'a [u8]) -> Result<Option<Packet<'a>>, String> {
+        loop {
+            if self.page.is_none() && !self.load_page(bytes)? {
+                self.pending.clear();
+                return Ok(None);
+            }
+            let page = self.page.as_mut().ok_or("missing Ogg page")?;
+            let start = page.body;
+            while page.index < page.count {
+                let index = page.index;
+                let lace = bytes[page.laces + index];
+                page.index += 1;
+                page.body += usize::from(lace);
+                self.continued = lace == 255;
+                if self.continued {
+                    continue;
+                }
+                let tail = &bytes[start..page.body];
+                let data = if self.pending.is_empty() {
+                    Cow::Borrowed(tail)
+                } else {
+                    append_packet(&mut self.pending, tail)?;
+                    Cow::Owned(std::mem::take(&mut self.pending))
+                };
+                let last = page.last_complete == Some(index);
+                return Ok(Some(Packet {
+                    data,
+                    granule: if last { page.granule } else { None },
+                    eos: last && page.eos && !page.unfinished,
+                }));
+            }
+            append_packet(&mut self.pending, &bytes[start..page.body])?;
+            if page.eos {
+                self.ended = true;
+                self.pending.clear();
+                self.continued = false;
+            }
+            self.page = None;
+        }
+    }
+
+    fn load_page(&mut self, bytes: &[u8]) -> Result<bool, String> {
+        let Some(skipped) = bytes[self.cursor..].windows(4).position(|w| w == b"OggS") else {
+            self.cursor = bytes.len();
+            return Ok(false);
+        };
+        let start = self.cursor + skipped;
+        let Some(header) = bytes.get(start..start + 27) else {
+            self.cursor = bytes.len();
+            return Ok(false);
+        };
+        let count = usize::from(header[26]);
+        let Some(laces) = bytes.get(start + 27..start + 27 + count) else {
+            self.cursor = bytes.len();
+            return Ok(false);
+        };
+        let size = 27 + count + laces.iter().map(|&lace| usize::from(lace)).sum::<usize>();
+        let Some(page) = bytes.get(start..start + size) else {
+            self.cursor = bytes.len();
+            return Ok(false);
+        };
+        self.cursor = start + size;
+        self.summed = self
+            .summed
+            .checked_sub(size)
+            .ok_or("too many damaged Ogg pages")?;
+        if self.verify && checksum(page) != u32le(header, 22)? {
+            return Err("invalid Ogg page checksum".into());
+        }
+        if self.verify && header[4] != 0 {
+            return Err("unknown Ogg page version".into());
+        }
+        let flags = header[5];
+        let serial = u32le(header, 14)?;
+        let sequence = u32le(header, 18)?;
+        if flags & 2 != 0 {
+            if self.started {
+                return Err(CHAINED_STREAM.into());
+            }
+            if flags & 1 != 0 || sequence != 0 {
+                return Err("invalid Ogg beginning of stream".into());
+            }
+            self.serial = Some(serial);
+            self.started = true;
+        }
+        if self.verify
+            && (self.ended
+                || self.serial != Some(serial)
+                || sequence != self.sequence
+                || (flags & 1 != 0) != self.continued)
+        {
+            return Err("discontinuous or multiplexed Ogg stream".into());
+        }
+        self.sequence = sequence.wrapping_add(1);
+        let raw_granule =
+            i64::from_le_bytes(header[6..14].try_into().map_err(|_| "Ogg granule width")?);
+        self.page = Some(Page {
+            laces: start + 27,
+            count,
+            index: 0,
+            body: start + 27 + count,
+            last_complete: laces.iter().rposition(|&lace| lace < 255),
+            granule: (raw_granule != -1).then_some(raw_granule),
+            eos: flags & 4 != 0,
+            unfinished: laces.last() == Some(&255),
+        });
+        Ok(true)
+    }
+}
+
+fn append_packet(pending: &mut Vec<u8>, tail: &[u8]) -> Result<(), String> {
+    if pending.len().saturating_add(tail.len()) > super::MAX_FILE_BYTES {
+        return Err("Ogg packet exceeds the byte limit".into());
+    }
+    pending
+        .try_reserve(tail.len())
+        .map_err(|_| "Ogg packet allocation failed")?;
+    pending.extend_from_slice(tail);
+    Ok(())
+}
+
 fn packets(bytes: &[u8]) -> Result<Vec<Vec<Packet<'_>>>, String> {
     // Every completed packet needs at least one lacing byte. Account for the
     // descriptor representation as well as amortized Vec capacity.

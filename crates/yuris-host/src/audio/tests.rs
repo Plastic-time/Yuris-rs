@@ -327,7 +327,12 @@ fn setup_with(changes: &[(&str, u32)]) -> Vec<u8> {
         put("mapping.residue", 0, 8);
     }
     put("mode.count", 1, 6);
-    for long in [0, 1] {
+    let last_mode = changes
+        .iter()
+        .find(|(name, _)| *name == "mode.count")
+        .map_or(1, |(_, value)| *value);
+    for index in 0..=last_mode {
+        let long = index % 2;
         put("mode.long", long, 1);
         put("mode.window", 0, 16);
         put("mode.transform", 0, 16);
@@ -398,6 +403,10 @@ fn silent_ogg_with_setup(serial: u32, channels: u8, rate: u32, mut setup: Vec<u8
 /// A three-channel setup with two submaps, two coupling steps, two floors and
 /// two residues, so that every stage of a packet changes the output.
 fn busy_setup() -> Vec<u8> {
+    busy_setup_channels(3)
+}
+
+fn busy_setup_channels(channels: u8) -> Vec<u8> {
     let mut b = BitWriter::default();
     let mut put = |value: u32, width| b.put(value, width);
     let book = |put: &mut dyn FnMut(u32, u32), dimensions, bits: u32| {
@@ -485,12 +494,17 @@ fn busy_setup() -> Vec<u8> {
     put(1, 1);
     put(1, 4); // Two submaps.
     put(1, 1);
-    put(1, 8); // Two coupling steps that share channel 1.
-    for channel in [0, 1, 2, 1] {
-        put(channel, 2);
+    put(u32::from(channels - 2), 8);
+    let coupled = if channels == 3 {
+        &[0, 1, 2, 1][..]
+    } else {
+        &[0, 1][..]
+    };
+    for &channel in coupled {
+        put(channel, if channels == 3 { 2 } else { 1 });
     }
     put(0, 2);
-    for submap in [0, 1, 0] {
+    for &submap in &[0, 1, 0][..usize::from(channels)] {
         put(submap, 4);
     }
     for index in [0, 1] {
@@ -514,6 +528,10 @@ fn busy_setup() -> Vec<u8> {
 /// Random bits are valid audio, so packets only fix their type, block size
 /// and window flags.
 fn busy_ogg(seed: u32, heads: [u8; 6]) -> Vec<u8> {
+    busy_ogg_channels(seed, heads, 3)
+}
+
+fn busy_ogg_channels(seed: u32, heads: [u8; 6], channels: u8) -> Vec<u8> {
     let mut random = seed;
     let mut sizes = [96, 160, 160, 23, 96, 96].into_iter();
     let packets = heads.map(|head| {
@@ -533,8 +551,12 @@ fn busy_ogg(seed: u32, heads: [u8; 6]) -> Vec<u8> {
     let mut comment = b"\x03vorbis".to_vec();
     comment.extend_from_slice(&[0; 8]);
     comment.push(1);
-    let setup = busy_setup();
-    let id = identification(3, 32003);
+    let setup = if channels == 3 {
+        busy_setup()
+    } else {
+        busy_setup_channels(channels)
+    };
+    let id = identification(channels, 32003);
     let mut out = page(13, 0, 2, 0, &[id.len() as u8], &id);
     let mut laces = vec![comment.len() as u8, setup.len() as u8];
     let mut body = comment;
@@ -913,4 +935,332 @@ fn malformed_audio_never_panics_or_allocates_from_unframed_counts() {
             assert!(std::panic::catch_unwind(|| probe_audio(&bytes)).is_ok());
         }
     }
+}
+
+fn assert_stream_matches(bytes: Vec<u8>, seed: u32) {
+    let eager = decode_audio(&bytes).unwrap().streams.remove(0);
+    let info = probe_audio(&bytes).unwrap().remove(0);
+    assert_eq!(probe_stream_audio(&bytes).unwrap(), info);
+    let mut decoder = AudioDecoder::new(bytes).unwrap();
+    assert_eq!(decoder.info(), &info);
+    assert_eq!(decoder.position(), 0);
+    let channels = usize::from(info.channels);
+    let mut random = seed;
+    let mut actual = Vec::new();
+    loop {
+        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let mut output = vec![12345; (random as usize % 67 + 1) * channels];
+        let frames = decoder.read_frames(&mut output).unwrap();
+        actual.extend_from_slice(&output[..frames * channels]);
+        assert!(
+            output[frames * channels..]
+                .iter()
+                .all(|&value| value == 12345)
+        );
+        assert!(decoder.buffered_samples() <= channels * (8192 + 4096));
+        assert_eq!(decoder.position(), actual.len() as u64 / channels as u64);
+        if frames == 0 {
+            break;
+        }
+    }
+    assert_eq!(actual, eager.samples);
+    for _ in 0..100 {
+        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let at = u64::from(random) % (info.frames + 3);
+        decoder.seek_frame(at).unwrap();
+        let at = at.min(info.frames);
+        assert_eq!(decoder.position(), at);
+        random = random.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let count = random as usize % 91 + 1;
+        let mut output = vec![12345; count * channels];
+        let frames = decoder.read_frames(&mut output).unwrap();
+        let expected = count.min((info.frames - at) as usize);
+        assert_eq!(frames, expected);
+        let start = at as usize * channels;
+        assert_eq!(
+            &output[..frames * channels],
+            &eager.samples[start..start + frames * channels]
+        );
+    }
+    decoder.seek_frame(u64::MAX).unwrap();
+    assert_eq!(decoder.position(), info.frames);
+    assert_eq!(decoder.read_frames(&mut vec![0; channels]).unwrap(), 0);
+    assert_eq!(decoder.read_frames(&mut []).unwrap(), 0);
+    if channels > 1 {
+        assert!(decoder.read_frames(&mut [0]).is_err());
+    }
+}
+
+#[test]
+fn streaming_wav_all_widths_random_reads_and_seeks_match_eager() {
+    for (format, bits) in [(1, 8), (1, 16), (1, 24), (1, 32), (3, 32), (3, 64)] {
+        let mut data = Vec::new();
+        for index in 0..842_u32 {
+            let signed = ((index.wrapping_mul(7919) & 0xffff) as i32 - 32768) as i16;
+            match (format, bits) {
+                (1, 8) => data.push(index.wrapping_mul(53) as u8),
+                (1, 16) => data.extend_from_slice(&signed.to_le_bytes()),
+                (1, 24) => {
+                    data.push(index as u8);
+                    data.extend_from_slice(&signed.to_le_bytes());
+                }
+                (1, 32) => {
+                    data.extend_from_slice(&(i32::from(signed) << 16 | index as i32).to_le_bytes())
+                }
+                (3, 32) => data.extend_from_slice(&(f32::from(signed) / 32768.0).to_le_bytes()),
+                (3, 64) => data.extend_from_slice(&(f64::from(signed) / 32768.0).to_le_bytes()),
+                _ => unreachable!(),
+            }
+        }
+        assert_stream_matches(wav(format, 2, bits, &data), 0x35ab_0791);
+    }
+}
+
+#[test]
+fn streaming_vorbis_nonzero_stereo_multichannel_and_windows_match_eager() {
+    for channels in [2, 3] {
+        for heads in [[0, 10, 14, 6, 0, 0], [2, 0, 2, 0, 2, 0], [0, 2, 0, 2, 0, 2]] {
+            for seed in [1, 0x35ab_0791, 0x8765_4321] {
+                let bytes = busy_ogg_channels(seed, heads, channels);
+                assert!(
+                    decode_audio(&bytes).unwrap().streams[0]
+                        .samples
+                        .iter()
+                        .any(|&value| value != 0)
+                );
+                assert_stream_matches(bytes, seed);
+            }
+        }
+    }
+    assert_stream_matches(silent_ogg(13, 2, 32003), 0x1234_5678);
+}
+
+#[test]
+fn streaming_millisecond_seek_uses_codec_specific_rounding_and_eof() {
+    let bytes = wav(1, 2, 24, &vec![0x35; 8000]);
+    let mut decoder = AudioDecoder::new(bytes).unwrap();
+    for ms in [0, 1, 7, 13, 31, u64::MAX] {
+        decoder.seek_ms(ms).unwrap();
+        let bytes = u128::from(ms) * 32003 * 6 / 1000;
+        assert_eq!(
+            decoder.position(),
+            (bytes / 6).min(u128::from(decoder.info().frames)) as u64
+        );
+    }
+    let mut decoder = AudioDecoder::new(busy_ogg(0x35ab_0791, [0, 10, 14, 6, 0, 0])).unwrap();
+    for ms in [0, 1, 3, 7, 8, 1000, u64::MAX] {
+        decoder.seek_ms(ms).unwrap();
+        let frame = ((ms as f64 / 1000.0) * 32003.0).trunc() as u64;
+        assert_eq!(decoder.position(), frame.min(decoder.info().frames));
+    }
+}
+
+#[test]
+fn streaming_wav_bad_samples_are_reported_only_when_read() {
+    let mut data = 0.25f32.to_le_bytes().to_vec();
+    data.extend_from_slice(&f32::NAN.to_le_bytes());
+    let mut decoder = AudioDecoder::new(wav(3, 1, 32, &data)).unwrap();
+    assert_eq!(decoder.info().frames, 2);
+    let mut out = [12345];
+    assert_eq!(decoder.read_frames(&mut out).unwrap(), 1);
+    assert_eq!(out, [8192]);
+    assert_eq!(decoder.read_frames(&mut []).unwrap(), 0);
+    assert!(decoder.read_frames(&mut out).is_err());
+    assert_eq!(decoder.position(), 1);
+    decoder.seek_frame(0).unwrap();
+    assert_eq!(decoder.read_frames(&mut out).unwrap(), 1);
+}
+
+fn streaming_page_prefix() -> Vec<u8> {
+    let mut bytes = silent_ogg(13, 2, 32003);
+    bytes.truncate(bytes.len() - 33);
+    bytes.extend_from_slice(&page(13, 3, 0, 32, &[1, 1], &[0, 0]));
+    bytes.extend_from_slice(&page(13, 4, 0, 96, &[1, 1], &[0, 0]));
+    bytes
+}
+
+#[test]
+fn streaming_ogg_crc_and_page_gaps_are_deferred_until_the_read_reaches_them() {
+    for gap in [false, true] {
+        let mut bytes = streaming_page_prefix();
+        let mut tail = page(13, if gap { 6 } else { 5 }, 4, 160, &[1, 1], &[0, 0]);
+        if !gap {
+            tail[22] ^= 1;
+        }
+        bytes.extend_from_slice(&tail);
+        let mut decoder = AudioDecoder::new(bytes).unwrap();
+        let mut output = [12345; 64];
+        for _ in 0..3 {
+            assert_eq!(decoder.read_frames(&mut output).unwrap(), 32);
+            assert_eq!(output, [0; 64]);
+        }
+        assert_eq!(decoder.position(), 96);
+        assert!(decoder.read_frames(&mut output).is_err());
+        assert_eq!(decoder.position(), 96);
+    }
+}
+
+#[test]
+fn streaming_rejects_chains_and_header_errors() {
+    let mut chained = silent_ogg(13, 2, 32003);
+    chained.extend_from_slice(&silent_ogg(29, 1, 22051));
+    assert!(AudioDecoder::new(chained.clone()).is_err());
+    assert!(probe_stream_audio(&chained).is_err());
+    for bytes in [Vec::new(), b"not audio".to_vec(), silent_ogg(13, 0, 32003)] {
+        assert!(AudioDecoder::new(bytes).is_err());
+    }
+}
+
+#[test]
+fn streaming_ogg_invalid_late_audio_mode_is_not_an_open_error() {
+    let id = identification(2, 32003);
+    let mut comment = b"\x03vorbis".to_vec();
+    comment.extend_from_slice(&[0; 8]);
+    comment.push(1);
+    let setup = setup_with(&[("mode.count", 2)]);
+    let mut bytes = page(13, 0, 2, 0, &[id.len() as u8], &id);
+    let mut body = comment.clone();
+    body.extend_from_slice(&setup);
+    bytes.extend_from_slice(&page(
+        13,
+        1,
+        0,
+        0,
+        &[comment.len() as u8, setup.len() as u8],
+        &body,
+    ));
+    bytes.extend_from_slice(&page(13, 2, 0, 32, &[1, 1], &[0, 0]));
+    bytes.extend_from_slice(&page(13, 3, 4, 64, &[1], &[6])); // Framed mode 3, only 0..2 exist.
+    let mut decoder = AudioDecoder::new(bytes).unwrap();
+    let mut output = [12345; 64];
+    assert_eq!(decoder.read_frames(&mut output).unwrap(), 32);
+    assert_eq!(output, [0; 64]);
+    assert_eq!(decoder.position(), 32);
+    assert!(decoder.read_frames(&mut output).is_err());
+    assert_eq!(decoder.position(), 32);
+    assert!(decoder.read_frames(&mut output).is_err());
+    decoder.seek_frame(0).unwrap();
+    assert_eq!(decoder.read_frames(&mut output).unwrap(), 32);
+}
+
+#[test]
+fn streaming_vorbis_eof_granule_and_nonaudio_rules_match_eager() {
+    let mut prefix = silent_ogg(13, 2, 32003);
+    prefix.truncate(prefix.len() - 33);
+    for pages in [
+        [(0, -5_i64), (8, 43), (0xf4, 91)],
+        [(0, 0), (0, -5), (4, 43)],
+        [(0, 0), (0, 48), (4, -5)],
+        [(0, 0), (0, -1), (4, 91)],
+    ] {
+        let mut bytes = prefix.clone();
+        for (index, (flags, granule)) in pages.into_iter().enumerate() {
+            bytes.extend_from_slice(&page(
+                13,
+                3 + index as u32,
+                flags,
+                granule as u64,
+                &[1],
+                &[[0u8], [2], [0]][index],
+            ));
+        }
+        assert_stream_matches(bytes, 0x13ab_0791);
+    }
+    let mut bytes = prefix.clone();
+    bytes.extend_from_slice(&page(13, 3, 0, 48, &[1, 1], &[0, 2]));
+    bytes.extend_from_slice(&page(13, 4, 4, 91, &[1, 1], &[1, 0]));
+    assert_stream_matches(bytes, 0x13ab_0791);
+    let mut bytes = prefix.clone();
+    bytes.extend_from_slice(&page(13, 3, 0, 96, &[1, 1, 1], &[0, 2, 0]));
+    bytes.extend_from_slice(&page(13, 4, 4, 91, &[], &[]));
+    assert_stream_matches(bytes.clone(), 0x13ab_0791);
+    bytes.truncate(bytes.len() - 1);
+    assert_stream_matches(bytes, 0x13ab_0791);
+    let mut bytes = prefix;
+    let mut body = vec![0, 2, 0];
+    body.extend_from_slice(&[6; 255]);
+    bytes.extend_from_slice(&page(13, 3, 4, 91, &[1, 1, 1, 255], &body));
+    assert_stream_matches(bytes, 0x13ab_0791);
+}
+
+#[test]
+fn streaming_vorbis_pcm_memory_does_not_grow_with_duration() {
+    let mut bytes = silent_ogg(13, 2, 32003);
+    bytes.truncate(bytes.len() - 33);
+    for index in 0..100_u32 {
+        bytes.extend_from_slice(&page(
+            13,
+            3 + index,
+            if index == 99 { 4 } else { 0 },
+            u64::from((index + 1) * 200 - 1) * 32,
+            &[1; 200],
+            &[0; 200],
+        ));
+    }
+    let expected = probe_audio(&bytes).unwrap()[0].frames;
+    let mut decoder = AudioDecoder::new(bytes).unwrap();
+    assert_eq!(decoder.info().frames, expected);
+    let mut total = 0;
+    let mut out = [12345; 62];
+    loop {
+        let read = decoder.read_frames(&mut out).unwrap();
+        if read == 0 {
+            break;
+        }
+        total += read as u64;
+        assert!(decoder.buffered_samples() <= 2 * (128 + 64));
+    }
+    assert_eq!(total, expected);
+}
+
+#[test]
+fn streaming_seek_obeys_the_raw_work_limit_without_synthesizing_the_prefix() {
+    let mut id = identification(1, 32003);
+    id[28] = 0xdd; // Both blocks are 8192 samples.
+    let mut comment = b"\x03vorbis".to_vec();
+    comment.extend_from_slice(&[0; 8]);
+    comment.push(1);
+    let setup = setup_silence();
+    let mut bytes = page(13, 0, 2, 0, &[id.len() as u8], &id);
+    let mut body = comment.clone();
+    body.extend_from_slice(&setup);
+    bytes.extend_from_slice(&page(
+        13,
+        1,
+        0,
+        0,
+        &[comment.len() as u8, setup.len() as u8],
+        &body,
+    ));
+    let packets = MAX_PCM_SAMPLES / 4096 + 3;
+    let mut remaining = packets;
+    let mut sequence = 2;
+    while remaining != 0 {
+        let count = remaining.min(255);
+        remaining -= count;
+        bytes.extend_from_slice(&page(
+            13,
+            sequence,
+            if remaining == 0 { 4 } else { 0 },
+            if remaining == 0 {
+                (packets as u64 - 1) * 4096
+            } else {
+                u64::MAX
+            },
+            &vec![1; count],
+            &vec![0; count],
+        ));
+        sequence += 1;
+    }
+    let mut decoder = AudioDecoder::new(bytes.clone()).unwrap();
+    assert_eq!(decoder.buffered_samples(), 0);
+    assert!(decoder.seek_frame(MAX_PCM_SAMPLES as u64 + 1).is_err());
+    assert_eq!(decoder.position(), 0);
+    assert_eq!(decoder.buffered_samples(), 0);
+    decoder.seek_frame(MAX_PCM_SAMPLES as u64 - 1).unwrap();
+    assert!(decoder.buffered_samples() <= 8192 + 4096);
+    assert!(decoder.resident_bytes() >= bytes.len() + decoder.buffered_samples() * 2);
+    assert_eq!(decoder.read_frames(&mut [12345]).unwrap(), 1);
+    assert_eq!(decoder.position(), MAX_PCM_SAMPLES as u64);
+    assert!(decoder.read_frames(&mut [12345]).is_err());
 }

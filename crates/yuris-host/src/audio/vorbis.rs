@@ -5,6 +5,10 @@ mod book;
 mod floor;
 mod mdct;
 mod residue;
+#[path = "stream_vorbis.rs"]
+mod stream;
+
+pub(super) use stream::Stream;
 
 use std::ops::Range;
 
@@ -42,8 +46,10 @@ struct Setup {
     residues: Vec<Residue>,
     mappings: Vec<Mapping>,
     modes: Vec<Mode>,
+    allocation_bound: usize,
 }
 
+#[derive(Clone)]
 struct FrameHeader {
     mode: usize,
     n: usize,
@@ -130,7 +136,8 @@ impl Setup {
         let result = (|| -> bits::Result<Self> {
             // A compact setup may declare millions of entries. Charge the actual
             // representation before allocation instead of trusting those counts.
-            let mut budget = bytes.len().saturating_mul(128).min(64 * 1024 * 1024);
+            let initial_budget = bytes.len().saturating_mul(128).min(64 * 1024 * 1024);
+            let mut budget = initial_budget;
             let count = bits.read(8)? as usize + 1;
             let mut books = Vec::with_capacity(count);
             for _ in 0..count {
@@ -224,12 +231,19 @@ impl Setup {
             if !bits.flag()? {
                 return Err(Error::Invalid("missing Vorbis setup framing bit"));
             }
+            // Codebook allocation is charged above. Other setup arrays are
+            // bounded by their encoded fields and cost at most 128 bytes per
+            // setup byte. Book structs also contain an inline lookup table.
+            let allocation_bound = initial_budget - budget
+                + books.capacity() * std::mem::size_of::<Book>()
+                + bytes.len().saturating_mul(128);
             Ok(Self {
                 books,
                 floors,
                 residues,
                 mappings,
                 modes,
+                allocation_bound,
             })
         })();
         result.map_err(|error| error.to_string())
@@ -372,7 +386,7 @@ fn headers(packets: &[Packet<'_>]) -> Result<Headers, String> {
 /// Which frames of each decoded block are played. Observed in 555 `0x488c87`
 /// (block input): the first granule trims the start, an end-of-stream granule
 /// trims the end, and other granules only move the position.
-#[derive(Default)]
+#[derive(Clone, Default)]
 struct Trim {
     previous: Option<usize>,
     raw_frames: u64,
@@ -578,6 +592,7 @@ mod tests {
             },
             comments: Vec::new(),
             setup: Setup {
+                allocation_bound: 0,
                 books: Vec::new(),
                 floors: Vec::new(),
                 residues: Vec::new(),
