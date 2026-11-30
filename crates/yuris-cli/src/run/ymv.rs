@@ -65,6 +65,15 @@ impl Global {
         layers: &mut Layers,
     ) -> io::Result<Outcome> {
         let (assets, pack_first) = assets;
+        // The name loses a trailing separator before the image lookup
+        // (481 `0x45a7a4`, `0x414779`).
+        let target = target.map(|target| YmvTarget {
+            id: match (target.number, target.id) {
+                (None, [name @ .., b'/']) => name,
+                (_, name) => name,
+            },
+            ..target
+        });
         let mut graphics = graphics;
         let mut selected = if let Some(target) = target {
             if let Some(graphics) = graphics.as_deref_mut() {

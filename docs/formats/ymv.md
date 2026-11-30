@@ -99,7 +99,9 @@ LET uses the shared numeric result convention: metadata slot zero/flat zero
 by default, integer or real output, and a type error for an in-bounds string
 destination. Out-of-bounds flat cells discard the result before type checking.
 
-An explicit missing CG target is an error. A bare YMV does nothing. In 500,
+An explicit missing CG target is an error. A trailing slash is removed before
+the lookup, so `ID="a/"` selects the image `a` (481 `0x45a7a4`, `0x414779`);
+a group is never a target. A bare YMV does nothing. In 500,
 FILE without ID is valid and FRAME without ID does nothing. Modern YMV with
 FILE or FRAME requires ID. Missing ID in YMVEND is a no-op in 555; the native
 481 path dereferences null, which the host reports as an error. The host also
