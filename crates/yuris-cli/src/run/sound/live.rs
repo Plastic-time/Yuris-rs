@@ -21,6 +21,9 @@ pub(in crate::run) struct WindowState {
     pub active: Arc<AtomicBool>,
     pub background: Arc<AtomicBool>,
     pub forced: Arc<AtomicBool>,
+    /// Set when the sound thread is gone; a window that waits for activation
+    /// must not keep the reason to itself.
+    pub failed: Arc<AtomicBool>,
 }
 
 impl WindowState {
@@ -29,6 +32,7 @@ impl WindowState {
             active,
             background: Arc::new(AtomicBool::new(true)),
             forced: Arc::new(AtomicBool::new(false)),
+            failed: Arc::new(AtomicBool::new(false)),
         }
     }
 }
@@ -222,6 +226,7 @@ impl LiveSound {
         let fault = Arc::new(Mutex::new(None));
         let stopped = Arc::new(AtomicBool::new(false));
         let state = (enabled.clone(), fault.clone(), stopped.clone());
+        let failed = window.failed.clone();
         let thread = thread::Builder::new()
             .name("yuris-sound".into())
             .spawn(move || {
@@ -266,6 +271,7 @@ impl LiveSound {
                 // reads the reason instead of a closed channel.
                 if let Err(error) = result {
                     *fault.lock().unwrap_or_else(|p| p.into_inner()) = Some(error);
+                    failed.store(true, Ordering::Release);
                 }
             })?;
         let mut result = Self {

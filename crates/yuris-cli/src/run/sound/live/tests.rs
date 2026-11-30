@@ -731,11 +731,13 @@ fn a_sound_thread_that_panics_says_why_and_answers_nothing() {
     let scratch = fixture();
     let bug = Arc::new(AtomicBool::new(false));
     let trigger = bug.clone();
+    let window = window();
+    let failed = window.failed.clone();
     let mut live = LiveSound::start(
         481,
         Some(config(481)),
         scratch.0.clone(),
-        window(),
+        window,
         || (),
         move || Bug(trigger),
     )
@@ -761,6 +763,9 @@ fn a_sound_thread_that_panics_says_why_and_answers_nothing() {
             .to_string()
             .contains("audio thread")
     );
+    while !failed.load(Ordering::Acquire) {
+        assert!(Instant::now() < deadline);
+    }
 }
 
 #[test]
@@ -985,7 +990,10 @@ fn sound_commands_work_during_a_device_loss() {
     bytes.extend(descriptors);
     bytes.extend(resources);
     bytes.extend(lines);
-    let scripts = HashMap::from([(1, Script::read(bytes, &commands, Some(0)).unwrap())]);
+    let mut other = bytes.clone();
+    other[4..8].copy_from_slice(&555u32.to_le_bytes());
+    let mut scripts = HashMap::from([(1, Script::read(bytes, &commands, Some(0)).unwrap())]);
+    scripts.insert(2, Script::read(other, &commands, Some(0)).unwrap());
     let labels = Labels {
         buckets: [0; 256],
         labels: vec![Label {
@@ -1014,6 +1022,10 @@ fn sound_commands_work_during_a_device_loss() {
         variables: &variables,
         script_index: None,
     };
+    for _ in 0..20 {
+        // Not the version of whichever script happens to come first.
+        assert_eq!(program.version(), Some(481));
+    }
     let scratch = fixture();
     let fake = fake();
     let fail = fake.fail.clone();

@@ -180,8 +180,9 @@ fn execute(
         stubs: BTreeMap::new(),
     };
     #[cfg(windows)]
-    if let Some(Display::Desktop(play)) = &host.display {
-        let version = scripts.values().next().ok_or("no scripts")?.header.version;
+    if let Some(Display::Desktop(play)) = &host.display
+        && let Some(version) = program.version()
+    {
         host.sound.start_live(
             version,
             config_bytes.as_deref(),

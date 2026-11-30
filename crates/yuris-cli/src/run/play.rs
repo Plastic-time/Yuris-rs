@@ -275,7 +275,12 @@ impl Play {
         self.pump()?;
         if !self.run_in_background && !self.active() && !self.close_requested && !self.closed {
             let paused_at = Instant::now();
-            while !self.active() && !self.close_requested && !self.closed {
+            let failed = self.sound_window.failed.clone();
+            while !self.active()
+                && !self.close_requested
+                && !self.closed
+                && !failed.load(std::sync::atomic::Ordering::Acquire)
+            {
                 std::thread::sleep(Duration::from_millis(16));
                 self.pump()?;
             }
@@ -1199,7 +1204,8 @@ mod tests {
     #[test]
     fn sound_background_switch_uses_the_main_window_and_low_byte() {
         yuris_desktop::testing::on_hidden_desktop(move || {
-            use std::sync::atomic::Ordering;
+            use std::sync::{Arc, atomic::Ordering};
+            use std::time::Duration;
             let mut play =
                 Play::new(Options::default(), (320, 200), b"Sound background", false).unwrap();
             yuris_desktop::testing::set_active(&play.views[0].as_ref().unwrap().native, false);
@@ -1212,6 +1218,27 @@ mod tests {
             assert!(play.sound_window.background.load(Ordering::Relaxed));
             play.caption_pause_enabled(true);
             play.caption_pause_enabled(false);
+
+            // The sound thread reads the state of this very window.
+            let native = &play.views[0].as_ref().unwrap().native;
+            assert!(Arc::ptr_eq(
+                &play.sound_window.active,
+                &native.sound_activity()
+            ));
+            assert!(Arc::ptr_eq(
+                &play.sound_window.forced,
+                &native.sound_pause()
+            ));
+            // Waiting for activation ends when the sound thread does.
+            yuris_desktop::testing::set_active(native, false);
+            play.run_in_background = false;
+            let failed = play.sound_window.failed.clone();
+            std::thread::spawn(move || {
+                std::thread::sleep(Duration::from_millis(60));
+                failed.store(true, Ordering::Release);
+            });
+            assert!(play.poll().unwrap().is_some());
+            assert!(play.sound_window.failed.load(Ordering::Acquire));
         });
     }
 

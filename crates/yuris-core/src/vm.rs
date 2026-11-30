@@ -1589,6 +1589,12 @@ impl<'a> Program<'a> {
         }
     }
 
+    /// The version of the script that runs first, which decides the engine's.
+    pub fn version(&self) -> Option<u32> {
+        let script = self.label(b"SYSTEM_START").ok()?.script_id;
+        Some(self.scripts.get(&script.into())?.header.version)
+    }
+
     fn label(&self, name: &[u8]) -> Result<&Label<'a>, Fault> {
         let mut exact = self.labels.labels.iter().filter(|label| label.name == name);
         match (exact.next(), exact.next()) {
