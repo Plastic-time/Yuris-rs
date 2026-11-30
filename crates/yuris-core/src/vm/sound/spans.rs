@@ -14,6 +14,8 @@ struct Span {
     part: Part,
 }
 
+pub(super) struct Ring(Vec<Span>);
+
 /// Source-byte intervals only. PCM remains owned by the host.
 #[derive(Clone, Default, PartialEq)]
 pub(super) struct Window {
@@ -23,6 +25,19 @@ pub(super) struct Window {
 }
 
 impl Window {
+    pub(super) fn snapshot_ring(&self) -> Result<Ring, Fault> {
+        let mut spans = Vec::new();
+        spans
+            .try_reserve_exact(self.ring.len())
+            .map_err(Fault::Allocation)?;
+        spans.extend(self.ring.iter().cloned());
+        Ok(Ring(spans))
+    }
+
+    pub(super) fn restore_ring(&mut self, ring: Ring) {
+        self.ring = ring.0;
+    }
+
     pub(super) fn clear(&mut self) {
         self.forget_pending();
         self.ring.clear();
@@ -108,6 +123,31 @@ impl Window {
             .iter()
             .find(|span| byte >= span.offset && byte < span.offset + span.part.length)?;
         Some(span.part.source.map(|source| source + byte - span.offset))
+    }
+
+    pub(super) fn visit(
+        &self,
+        offset: i64,
+        length: i64,
+        mut visit: impl FnMut(u64, Option<u64>, u64) -> Result<(), Fault>,
+    ) -> Result<(), Fault> {
+        let end = offset
+            .checked_add(length)
+            .ok_or(Fault::Invalid("sound PCM output extent"))?;
+        for span in &self.ring {
+            let first = offset.max(span.offset);
+            let last = end.min(span.offset + span.part.length);
+            if first < last {
+                visit(
+                    first as u64,
+                    span.part
+                        .source
+                        .map(|source| (source + first - span.offset) as u64),
+                    (last - first) as u64,
+                )?;
+            }
+        }
+        Ok(())
     }
 }
 

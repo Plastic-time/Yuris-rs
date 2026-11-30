@@ -4,6 +4,8 @@ mod names;
 mod spans;
 mod state;
 
+pub use state::output::{SoundBuffer, SoundCursor, SoundOutput};
+
 pub(super) struct Sound {
     version: u32,
     runtime: state::Runtime,
@@ -12,6 +14,7 @@ pub(super) struct Sound {
     // Calls of `work` since the game's clock moved.
     spins: i64,
     live_origin_set: bool,
+    last_output_interval: Option<(i64, i64)>,
 }
 
 impl Sound {
@@ -23,6 +26,7 @@ impl Sound {
             last_game_ms: 0,
             spins: 0,
             live_origin_set: false,
+            last_output_interval: None,
         })
     }
 
@@ -124,6 +128,18 @@ pub(super) fn advance(state: &mut State<'_>, host: &mut impl Host) -> Result<(),
         sound.last_game_ms = state.clock_ms;
         sound.virtual_ms
     };
+    if host.sound_output_enabled()
+        && state.sound.last_output_interval != Some((now, state.clock_ms))
+    {
+        state::output::emit(
+            host,
+            SoundOutput::Interval {
+                audio_ms: now,
+                game_ms: state.clock_ms,
+            },
+        )?;
+        state.sound.last_output_interval = Some((now, state.clock_ms));
+    }
     state.sound.runtime.advance(now, host)
 }
 

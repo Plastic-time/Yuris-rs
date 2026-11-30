@@ -4,6 +4,9 @@ use super::super::{Fault, Host};
 use super::names;
 use super::{Decoded, SoundAsset, SoundFile, SoundSamplePosition};
 
+#[path = "output.rs"]
+pub(super) mod output;
+
 #[derive(Clone, Copy)]
 enum Operation {
     Start(i32),
@@ -24,6 +27,8 @@ struct Pending {
     id: Vec<u8>,
     operation: Operation,
 }
+
+struct FadeOutput(Option<i32>);
 
 #[derive(Clone, PartialEq)]
 struct Node {
@@ -202,9 +207,9 @@ impl Node {
         self.pcm.clear();
     }
 
-    fn fade(&mut self, now: i64, version: u32) {
+    fn fade(&mut self, now: i64, version: u32) -> FadeOutput {
         if !matches!(self.state, 2 | 4) {
-            return;
+            return FadeOutput(None);
         }
         let tick = now as u32;
         if self.paused {
@@ -212,11 +217,11 @@ impl Node {
                 .fade_start
                 .wrapping_add(tick.wrapping_sub(self.pause_tick));
             self.pause_tick = tick;
-            return;
+            return FadeOutput(None);
         }
         let elapsed = tick.wrapping_sub(self.fade_start) as i32;
         if self.state == 2 && elapsed < 0 {
-            return;
+            return FadeOutput(Some(2));
         }
         let current = self
             .origin
@@ -227,11 +232,12 @@ impl Node {
             current <= self.target
         };
         self.volume = if complete { self.target } else { current };
+        let output = self.volume;
         if complete {
             self.completed = tick;
         }
         if self.completed == 0 {
-            return;
+            return FadeOutput(Some(output));
         }
         self.completed = 0;
         if self.state == 2 {
@@ -246,6 +252,7 @@ impl Node {
             self.state = 0;
             self.cleanup();
         }
+        FadeOutput(Some(output))
     }
 
     fn set_fade(
@@ -310,9 +317,18 @@ impl Node {
         version: u32,
         host: &mut impl Host,
     ) -> Result<bool, Fault> {
+        output::buffer(
+            host,
+            id,
+            output::SoundBuffer::GetCurrentPosition {
+                play: true,
+                write: true,
+            },
+        )?;
         let moved = self.ring_position - self.counted_position;
         self.counted_position = self.ring_position;
-        if !self.uses_private_wave(version)
+        if !host.sound_output_enabled()
+            && !self.uses_private_wave(version)
             && let Some(position) = host.sound_position(id).map_err(Fault::Host)?
         {
             self.position = position.time_bytes;
@@ -461,6 +477,7 @@ pub(super) struct Runtime {
     now: i64,
     next_worker: i64,
     last_update: i64,
+    output_attached: bool,
 }
 
 impl Runtime {
@@ -475,6 +492,7 @@ impl Runtime {
             now: 0,
             next_worker: 20,
             last_update: 0,
+            output_attached: false,
         };
         if version != 247 {
             result.insert(b"S0/")?;
@@ -542,9 +560,11 @@ impl Runtime {
 
     /// Consume the queue at the current time, with every cursor up to date.
     fn consume(&mut self, host: &mut impl Host) -> Result<(), Fault> {
+        self.output_attach(host)?;
+        self.output_tick(host)?;
         for id in &self.active {
             if let Some(node) = self.nodes.get_mut(id) {
-                node.advance_cursor(self.now, self.version)?;
+                node.observe_cursor(id, self.now, self.version, host)?;
             }
         }
         while let Some(pending) = self.queue.pop_front() {
@@ -556,21 +576,75 @@ impl Runtime {
     /// The rest of a worker iteration.
     fn update(&mut self, host: &mut impl Host) -> Result<(), Fault> {
         self.last_update = self.now;
-        for id in &self.active {
-            if let Some(node) = self.nodes.get_mut(id) {
-                node.fade(self.now, self.version);
+        if host.sound_output_enabled() {
+            self.output_fades(host)?;
+        } else {
+            for id in &self.active {
+                if let Some(node) = self.nodes.get_mut(id) {
+                    node.fade(self.now, self.version);
+                }
             }
         }
         let skipped = self.skipped()?;
+        let ordered = if host.sound_output_enabled() {
+            self.output_order(|id| self.active.iter().any(|active| active == id))?
+        } else {
+            Vec::new()
+        };
+        let active = if host.sound_output_enabled() {
+            &ordered
+        } else {
+            &self.active
+        };
         let updated = |id: &&Vec<u8>| !skipped.contains(id);
-        for id in self.active.iter().filter(updated) {
+        for id in active.iter().filter(updated) {
             if let Some(node) = self.nodes.get_mut(id) {
+                let had_buffer = node.buffer;
                 node.natural_end(id, self.version, host)?;
+                if had_buffer && !node.buffer {
+                    output::stop_release(host, id)?;
+                }
             }
         }
-        for id in self.active.iter().filter(updated) {
+        let mut refill_failures = Vec::new();
+        for id in active.iter().filter(updated) {
+            if self.output_unreached(id, &refill_failures) {
+                continue;
+            }
             if let Some(node) = self.nodes.get_mut(id) {
+                if node.playing() && node.buffer && !node.paused {
+                    output::buffer(
+                        host,
+                        id,
+                        output::SoundBuffer::GetCurrentPosition {
+                            play: true,
+                            write: true,
+                        },
+                    )?;
+                }
+                let half = node.refill_half;
+                let old_ring = host
+                    .sound_output_enabled()
+                    .then(|| node.pcm.snapshot_ring())
+                    .transpose()?;
                 node.refill(self.version)?;
+                if node.refill_half != half {
+                    let offset = if node.refill_half == 2 {
+                        node.ring_bytes(self.version) / 2
+                    } else {
+                        0
+                    };
+                    if !node.output_half(id, self.version, offset, host)? {
+                        if let Some(ring) = old_ring {
+                            node.pcm.restore_ring(ring);
+                        }
+                        if self.version != 555 {
+                            return Err(Fault::Invalid("sound decoding"));
+                        }
+                        refill_failures.try_reserve(1).map_err(Fault::Allocation)?;
+                        refill_failures.push(names::bytes(id)?);
+                    }
+                }
             }
         }
         self.active
@@ -615,6 +689,7 @@ impl Runtime {
         if now < self.now {
             return Err(Fault::Invalid("sound clock moved backwards"));
         }
+        self.output_attach(host)?;
         // The clock saturates, so the last iteration can repeat its time.
         while self.next_worker <= now
             && (!self.queue.is_empty() || !self.active.is_empty())
@@ -630,12 +705,15 @@ impl Runtime {
                     } else {
                         3
                     });
-            cycle::run(self, now, host)?;
+            if !host.sound_output_enabled() {
+                cycle::run(self, now, host)?;
+            }
         }
         self.now = now;
         if self.active.is_empty() && self.queue.is_empty() {
             self.next_worker = now.saturating_add(20);
         }
+        self.output_tick(host)?;
         Ok(())
     }
 
@@ -680,6 +758,17 @@ impl Runtime {
         if let Operation::Pause(pause) = operation {
             return self.pause(id, pause, host);
         }
+        if host.sound_output_enabled()
+            && matches!(operation, Operation::Play(_))
+            && self.nodes.get(id).is_some_and(|node| node.state == 4)
+        {
+            self.output_apply_volume(id, 0, None, false, host)?;
+            if self.nodes[id].buffer {
+                output::stop_release(host, id)?;
+            }
+        }
+        let mut volume_request = None;
+        let mut started = false;
         let Some(node) = self.nodes.get_mut(id) else {
             return Ok(());
         };
@@ -706,15 +795,20 @@ impl Runtime {
                 }
             }
             Operation::Loop(value) if node.state != 0 => node.decoder_loops = value,
-            Operation::Pan(value) if node.state != 0 => node.pan = value,
+            Operation::Pan(value) if node.state != 0 => {
+                node.pan = value;
+                node.output_pan(id, host)?;
+            }
             Operation::Pitch(value) if node.state != 0 => {
                 node.pitch = value;
                 node.buffer_pitch = value;
+                node.output_frequency(id, host)?;
             }
             Operation::Volume(value) => {
                 node.volume = value;
                 node.target = value;
                 node.reference = value;
+                volume_request = Some(value);
             }
             Operation::Target(value) => {
                 node.reference = node.target;
@@ -741,6 +835,7 @@ impl Runtime {
                         if node.source_failed {
                             return Ok(());
                         }
+                        let create = node.state == 0 || !node.buffer;
                         if node.state == 0 {
                             node.buffer_pitch = 256;
                             node.start = 0;
@@ -763,9 +858,28 @@ impl Runtime {
                         node.buffer = true;
                         node.prepared = true;
                         node.position_tick = self.now;
+                        if create {
+                            node.output_create(id, self.version, host)?;
+                        }
+                        let old_ring = host
+                            .sound_output_enabled()
+                            .then(|| node.pcm.snapshot_ring())
+                            .transpose()?;
                         node.prefill(self.version)?;
+                        if !node.output_half(id, self.version, 0, host)? {
+                            if let Some(ring) = old_ring {
+                                node.pcm.restore_ring(ring);
+                            }
+                            node.prepared = false;
+                            if self.version == 555 {
+                                node.source_failed = node.state == 0;
+                                return Ok(());
+                            }
+                            return Err(Fault::Invalid("sound decoding"));
+                        }
                         node.set_fade(self.now, 0, node.target, fade, 2)?;
                         node.origin = 0;
+                        started = true;
                     }
                     2 => node.set_fade(self.now, node.reference, node.target, fade, 2)?,
                     3 => node.set_fade(self.now, node.volume, node.target, fade, 2)?,
@@ -784,6 +898,12 @@ impl Runtime {
                 node.set_fade(self.now, base, 0, fade, 4)?;
             }
             _ => {}
+        }
+        if let Some(volume) = volume_request {
+            self.output_apply_volume(id, volume, None, false, host)?;
+        }
+        if started {
+            self.output_start(id, false, host)?;
         }
         Ok(())
     }
@@ -826,12 +946,14 @@ impl Runtime {
             let Some(node) = self.nodes.get_mut(&key) else {
                 continue;
             };
+            let mut resumed = false;
             if !node.playing() {
                 continue;
             }
             if pause {
                 if node.pause_tick == 0 && node.buffer {
                     node.count_position(&key, self.version, host)?;
+                    output::stop_release(host, &key)?;
                     node.buffer = false;
                     node.prepared = false;
                     node.pause_tick = self.now as u32;
@@ -841,6 +963,7 @@ impl Runtime {
                     }
                 }
             } else if enabled == 1 && !paused && node.pause_tick != 0 {
+                let pause_tick = node.pause_tick;
                 node.start = node.time() as i32;
                 node.position = 0;
                 node.counted_position = 0;
@@ -868,12 +991,35 @@ impl Runtime {
                     return Err(Fault::Invalid("sound decoding"));
                 }
                 node.seek(node.start);
+                if node.buffer {
+                    output::stop_release(host, &key)?;
+                }
                 node.buffer = true;
                 node.prepared = true;
                 node.buffer_pitch = node.pitch;
                 node.pause_tick = 0;
                 node.position_tick = self.now;
+                node.output_create(&key, self.version, host)?;
+                let old_ring = host
+                    .sound_output_enabled()
+                    .then(|| node.pcm.snapshot_ring())
+                    .transpose()?;
                 node.prefill(self.version)?;
+                if !node.output_half(&key, self.version, 0, host)? {
+                    if let Some(ring) = old_ring {
+                        node.pcm.restore_ring(ring);
+                    }
+                    node.prepared = false;
+                    node.pause_tick = pause_tick;
+                    if self.version == 555 {
+                        return Ok(());
+                    }
+                    return Err(Fault::Invalid("sound decoding"));
+                }
+                resumed = true;
+            }
+            if resumed {
+                self.output_start(&key, true, host)?;
             }
         }
         Ok(())
@@ -885,6 +1031,8 @@ impl Runtime {
         input: &Decoded<'_>,
         host: &mut impl Host,
     ) -> Result<(), Fault> {
+        self.output_attach(host)?;
+        self.output_tick(host)?;
         let group = names::is_group(id);
         if self.version == 247 && group {
             return Err(Fault::Invalid("sound group request"));
@@ -900,6 +1048,12 @@ impl Runtime {
         }
         if let Some(file) = &input.file {
             self.flush(host)?;
+            if self.nodes.get(id).is_some_and(|node| node.state != 0) {
+                self.output_apply_volume(id, 0, None, false, host)?;
+                if self.nodes[id].buffer {
+                    output::stop_release(host, id)?;
+                }
+            }
             if let Some(node) = self.nodes.get_mut(id) {
                 node.delete_file();
             }
@@ -954,6 +1108,7 @@ impl Runtime {
                     node.file = file;
                     node.state = 1;
                     node.buffer = true;
+                    node.output_create(id, self.version, host)?;
                 }
                 SoundAsset::Invalid { name, file_type } => {
                     node.file.name = name;
@@ -1035,6 +1190,7 @@ impl Runtime {
 
     pub(super) fn remove(&mut self, id: &[u8], host: &mut impl Host) -> Result<(), Fault> {
         self.flush(host)?;
+        self.output_remove(id, host)?;
         self.nodes
             .retain(|key, _| key != id && !descendant(key, id));
         self.order.retain(|id| self.nodes.contains_key(id));
@@ -1096,7 +1252,7 @@ impl Runtime {
                 } else {
                     0
                 };
-                if node.uses_private_wave(self.version) {
+                if node.uses_private_wave(self.version) && !host.sound_output_enabled() {
                     return Ok(match (node.buffer, node.prepared) {
                         (true, true) => 0,
                         (true, false) => empty,
@@ -1113,7 +1269,18 @@ impl Runtime {
                 } else {
                     0
                 };
-                let source = if let Some(position) = host.sound_position(id).map_err(Fault::Host)? {
+                let source = if host.sound_output_enabled() {
+                    match node.output_sample(id, displacement as u64, self.version, host)? {
+                        SoundSamplePosition::SourceByte(byte) => {
+                            if node.uses_private_wave(self.version) {
+                                return Ok(0);
+                            }
+                            byte
+                        }
+                        SoundSamplePosition::Silence => return Ok(empty),
+                        SoundSamplePosition::Unavailable => return Ok(-1),
+                    }
+                } else if let Some(position) = host.sound_position(id).map_err(Fault::Host)? {
                     match position.sample {
                         SoundSamplePosition::SourceByte(byte) => {
                             let Some(source) = byte.checked_add(displacement as u64) else {

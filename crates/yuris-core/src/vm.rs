@@ -36,7 +36,10 @@ use native::Operands;
 pub use native_text::{NativeTextActions, NativeTextState};
 use realtime::{CaptionClock, Live};
 pub use realtime::{INPUT_KEYS, InputFrame, Time};
-pub use sound::{SoundAsset, SoundFile, SoundPosition, SoundSamplePosition};
+pub use sound::{
+    SoundAsset, SoundBuffer, SoundCursor, SoundFile, SoundOutput, SoundPosition,
+    SoundSamplePosition,
+};
 use storage::{Declarations, Variable};
 use tasks::{Context, Scheduler, Task, Wake};
 pub use text::normalize_expression;
@@ -228,6 +231,27 @@ pub trait Host {
     /// initialization succeeded; the game's configuration can disable either.
     fn sound_enabled(&self) -> bool {
         true
+    }
+
+    /// Whether this host consumes native buffer operations and owns its cursors.
+    fn sound_output_enabled(&self) -> bool {
+        false
+    }
+
+    /// An ordered operation from the sound worker. No output device is required.
+    fn sound_output(&mut self, _event: SoundOutput<'_>) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// Prepare PCM for a pending ring write. False is a codec failure; an
+    /// I/O error remains a host fault. Successful reads are reused by Write.
+    fn sound_output_read(&mut self, _name: &[u8], _source: u64, _bytes: u64) -> io::Result<bool> {
+        Ok(true)
+    }
+
+    /// Physical ring position. Output hosts advance this cursor themselves.
+    fn sound_cursor(&mut self, _id: &[u8]) -> io::Result<Option<SoundCursor>> {
+        Ok(None)
     }
 
     /// Resolve the native extension and resource-source order and return its
