@@ -1790,12 +1790,12 @@ pub mod testing {
                             .into_string()
                             .expect("YURIS_TEST_DESKTOP must be ASCII");
                         assert!(
-                            name.starts_with("YurisM4S3-")
+                            name.starts_with("yuris-tests-")
                                 && name.len() <= 96
                                 && name
                                     .bytes()
                                     .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
-                            "YURIS_TEST_DESKTOP must name a dedicated YurisM4S3- desktop"
+                            "YURIS_TEST_DESKTOP must start with yuris-tests-"
                         );
                         name
                     },
