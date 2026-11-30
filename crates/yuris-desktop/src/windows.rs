@@ -599,6 +599,7 @@ impl Window {
     pub fn take_caption_pause_ms(&self, background: bool) -> u32 {
         if background {
             self.events.caption_started.set(None);
+            self.events.sound_pause.store(false, Ordering::Relaxed);
         } else {
             finish_caption(&self.events, unsafe { timeGetTime() });
         }
@@ -2082,6 +2083,13 @@ mod tests {
                 unsafe {
                     SendMessageW(window.handle, WM_EXITSIZEMOVE, 0, 0);
                 }
+                assert!(!paused.load(Ordering::Relaxed));
+                // Without a release the next frame forgets the press.
+                unsafe {
+                    SendMessageW(window.handle, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+                }
+                assert_eq!(paused.load(Ordering::Relaxed), enabled);
+                window.take_caption_pause_ms(true);
                 assert!(!paused.load(Ordering::Relaxed));
             }
             unsafe {

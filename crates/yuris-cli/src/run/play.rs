@@ -295,8 +295,12 @@ impl Play {
         }))
     }
 
+    /// The main window alone decides (555 `0x45c607`, 481 `0x45bc6b`), as it
+    /// does for sound, even while another one has the focus.
     fn active(&self) -> bool {
-        self.views.iter().flatten().any(|view| view.native.active())
+        self.views[0]
+            .as_ref()
+            .is_some_and(|view| view.native.active())
     }
 
     fn pump(&mut self) -> io::Result<()> {
@@ -1229,8 +1233,12 @@ mod tests {
                 &play.sound_window.forced,
                 &native.sound_pause()
             ));
-            // Waiting for activation ends when the sound thread does.
+            // Waiting for activation ends when the sound thread does, not when
+            // another window has the focus.
             yuris_desktop::testing::set_active(native, false);
+            let second = View::open(b"Second", (90, 70), Some(1)).unwrap();
+            yuris_desktop::testing::set_active(&second.native, true);
+            play.views[1] = Some(second);
             play.run_in_background = false;
             let failed = play.sound_window.failed.clone();
             std::thread::spawn(move || {

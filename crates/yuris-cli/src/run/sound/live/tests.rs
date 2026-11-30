@@ -426,6 +426,8 @@ fn global_pause_version_switches_and_repeated_forced_visits_keep_their_order() {
                 .request(set(b"new2", Some(b"tone.wav"), &[(b"PLAY", 1)]))
                 .unwrap();
             advance(&mut engine, 320, &window);
+            // The original keeps this buffer. Its script cannot run in this
+            // state and neither can ours, so nothing can make one.
             assert!(
                 engine.host.sound.cursor(b"new2").is_none(),
                 "forced pause revisits with background disabled"
@@ -492,6 +494,105 @@ fn a_long_catch_up_can_stop_between_bounded_mix_chunks() {
         })
         .unwrap();
     assert_eq!(engine.now, 60);
+}
+
+#[test]
+fn a_global_resume_brings_back_what_was_playing_and_nothing_else() {
+    let scratch = fixture();
+    for version in [290, 481, 500, 555] {
+        let mut engine = Engine::new(
+            version,
+            Some(&config(version)),
+            &scratch.0,
+            AudioOutput::new(fake()),
+        )
+        .unwrap();
+        let window = window();
+        advance(&mut engine, 0, &window);
+        let playing = |engine: &Engine<AudioOutput<Fake>>| {
+            [b"a".as_slice(), b"g/x", b"p", b"e", b"f"]
+                .map(|id| engine.host.sound.cursor(id).is_some())
+        };
+        engine.request(set(b"g/", None, &[])).unwrap();
+        for id in [b"a".as_slice(), b"g/x", b"p", b"e", b"f"] {
+            engine
+                .request(set(id, Some(b"tone.wav"), &[(b"PLAY", 1), (b"LOOP", 0)]))
+                .unwrap();
+        }
+        advance(&mut engine, 20, &window);
+        engine.request(set(b"f", None, &[(b"PITCH", 512)])).unwrap();
+        advance(&mut engine, 200, &window);
+        assert_eq!(playing(&engine), [true; 5], "{version}");
+        engine.request(set(b"p", None, &[(b"PAUSE", 1)])).unwrap();
+        advance(&mut engine, 220, &window);
+        assert_eq!(
+            playing(&engine),
+            [true, true, false, true, true],
+            "{version}"
+        );
+        // A command in the very iteration that loses the focus comes second.
+        window.background.store(false, Ordering::Relaxed);
+        window.active.store(false, Ordering::Relaxed);
+        engine
+            .request(set(b"a", None, &[(b"VOLUME", 200)]))
+            .unwrap();
+        advance(&mut engine, 240, &window);
+        assert_eq!(playing(&engine), [false; 5], "{version}");
+        engine.request(set(b"e", None, &[(b"E", 0)])).unwrap();
+        advance(&mut engine, 400, &window);
+        assert_eq!(query(&mut engine, b"p", b"PAUSE"), 1);
+        assert_eq!(query(&mut engine, b"a", b"PAUSE"), 0);
+        window.active.store(true, Ordering::Relaxed);
+        advance(&mut engine, 420, &window);
+        assert_eq!(
+            playing(&engine),
+            [true, true, false, false, true],
+            "{version}"
+        );
+        // The pitch of the one that had it comes back with it.
+        let at = |engine: &Engine<AudioOutput<Fake>>, id: &[u8]| {
+            engine.host.sound.cursor(id).unwrap().bytes
+        };
+        let before = (at(&engine, b"a"), at(&engine, b"f"));
+        advance(&mut engine, 520, &window);
+        assert_eq!(at(&engine, b"a") - before.0, 400, "{version}");
+        assert_eq!(at(&engine, b"f") - before.1, 600, "{version}");
+    }
+}
+
+#[test]
+fn a_caption_pause_needs_no_focus_loss_and_290_has_none() {
+    let scratch = fixture();
+    for version in [247, 290, 481, 500, 555] {
+        for background in [false, true] {
+            let mut engine = Engine::new(
+                version,
+                Some(&config(version)),
+                &scratch.0,
+                AudioOutput::new(fake()),
+            )
+            .unwrap();
+            let window = window();
+            advance(&mut engine, 0, &window);
+            engine
+                .request(set(b"a", Some(b"tone.wav"), &[(b"PLAY", 1)]))
+                .unwrap();
+            advance(&mut engine, 200, &window);
+            window.background.store(background, Ordering::Relaxed);
+            window.forced.store(true, Ordering::Relaxed);
+            for now in [220, 240, 260] {
+                advance(&mut engine, now, &window);
+            }
+            assert_eq!(
+                engine.host.sound.cursor(b"a").is_some(),
+                version < 481,
+                "{version}"
+            );
+            window.forced.store(false, Ordering::Relaxed);
+            advance(&mut engine, 280, &window);
+            assert!(engine.host.sound.cursor(b"a").is_some(), "{version}");
+        }
+    }
 }
 
 #[test]
