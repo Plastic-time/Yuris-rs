@@ -17,6 +17,134 @@ pub enum SoundRequest {
     },
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::vm::{Site, SoundAsset, SoundFile, SoundOutput};
+    use std::io;
+
+    #[derive(Default)]
+    struct Silent {
+        intervals: usize,
+        output: bool,
+    }
+    impl Host for Silent {
+        fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+        fn sound_output_enabled(&self) -> bool {
+            self.output
+        }
+        fn sound_output(&mut self, event: SoundOutput<'_>) -> io::Result<()> {
+            if matches!(event, SoundOutput::Interval { .. }) {
+                self.intervals += 1;
+            }
+            Ok(())
+        }
+        fn sound_asset(&mut self, name: &[u8]) -> io::Result<SoundAsset> {
+            Ok(SoundAsset::Loaded(SoundFile {
+                name: name.to_vec(),
+                file_type: 2,
+                codec: 0,
+                channels: 1,
+                bits_per_sample: 16,
+                sample_rate: 1000,
+                frames: 4000,
+                total_ms: 4000,
+            }))
+        }
+    }
+    fn snapshot(runtime: &mut SoundRuntime, host: &mut Silent) -> SoundReply {
+        runtime
+            .request(
+                SoundRequest::Query {
+                    id: b"voice".to_vec(),
+                    fields: [b"TIME".as_slice(), b"VOLUME", b"LOOPCOUNT", b"PLAY"]
+                        .into_iter()
+                        .map(<[u8]>::to_vec)
+                        .collect(),
+                },
+                host,
+            )
+            .unwrap()
+    }
+    fn paused_new_play(version: u32, short: bool) -> SoundReply {
+        let mut runtime = SoundRuntime::new(version, true).unwrap();
+        let mut host = Silent::default();
+        runtime.advance(200, &mut host).unwrap();
+        runtime.window_state(false, false, false);
+        runtime.advance(220, &mut host).unwrap();
+        runtime
+            .request(
+                SoundRequest::Set {
+                    id: b"voice".to_vec(),
+                    file: Some(b"tone.wav".to_vec()),
+                    numbers: [(b"PLAY".as_slice(), 1), (b"FADE", 1000), (b"VOLUME", 173)]
+                        .into_iter()
+                        .map(|(k, v)| (k.to_vec(), v))
+                        .collect(),
+                },
+                &mut host,
+            )
+            .unwrap();
+        if short {
+            for now in (240..=12440).step_by(20) {
+                runtime.advance(now, &mut host).unwrap();
+            }
+        } else {
+            runtime.advance(12440, &mut host).unwrap();
+        }
+        snapshot(&mut runtime, &mut host)
+    }
+    fn compare_paused_new_play(version: u32) {
+        let short = paused_new_play(version, true);
+        assert_eq!(short, [0, 256, 0, 1].map(|n| Some(SoundValue::Integer(n))));
+        assert_eq!(paused_new_play(version, false), short);
+    }
+    #[test]
+    fn paused_new_play_long_wait_290() {
+        compare_paused_new_play(290);
+    }
+    #[test]
+    fn paused_new_play_long_wait_481() {
+        compare_paused_new_play(481);
+    }
+    #[test]
+    fn paused_new_play_long_wait_500() {
+        compare_paused_new_play(500);
+    }
+    #[test]
+    fn paused_new_play_long_wait_555() {
+        compare_paused_new_play(555);
+    }
+
+    #[test]
+    fn clock_origin_does_not_preplay_a_new_device_and_backward_time_emits_nothing() {
+        let mut host = Silent {
+            output: true,
+            ..Silent::default()
+        };
+        let mut runtime = SoundRuntime::new_at(247, true, 12340).unwrap();
+        runtime.advance(12340, &mut host).unwrap();
+        assert_eq!(
+            runtime
+                .request(
+                    SoundRequest::Query {
+                        id: b"YU-RIS_SYSTEM_MUTE_999999999".to_vec(),
+                        fields: vec![b"LOOPCOUNT".to_vec()]
+                    },
+                    &mut host
+                )
+                .unwrap(),
+            [Some(SoundValue::Integer(0))]
+        );
+        let intervals = host.intervals;
+        assert_eq!(intervals, 1);
+        assert!(runtime.advance(12339, &mut host).is_err());
+        assert_eq!(host.intervals, intervals);
+    }
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum SoundValue {
     Integer(i64),

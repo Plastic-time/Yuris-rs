@@ -21,7 +21,7 @@ const EXACT_ITERATIONS: i64 = if cfg!(test) { 1 << 15 } else { 1 << 23 };
 /// finished one. Without queued operations sounds do not affect each other.
 pub(super) fn run(runtime: &mut Runtime, until: i64, host: &mut impl Host) -> Result<(), Fault> {
     let wait = until.saturating_sub(runtime.now);
-    if wait < LONG_MS || !runtime.queue.is_empty() {
+    if wait < LONG_MS || !runtime.queue.is_empty() || runtime.global_paused {
         return Ok(());
     }
     // The end of a released sound would let the worker reach its siblings.
