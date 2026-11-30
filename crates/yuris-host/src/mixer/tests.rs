@@ -487,3 +487,41 @@ fn a_finished_wave_is_flushed_and_positioned_at_its_end() {
     wave.write_all(&[1; 8]).unwrap();
     assert_eq!(wave.finish().unwrap().position(), 52);
 }
+
+#[test]
+fn an_advance_longer_than_the_write_buffer_matches_short_ones() {
+    let render = |ticks: &[i64]| {
+        let mut mixer = AudioMixer::new(44100).unwrap();
+        let pcm: Vec<i16> = (0..997).map(|i| (i * 61 % 5003) as i16).collect();
+        buffer(&mut mixer, b"x", 1, &pcm);
+        assert!(mixer.frequency(b"x", 44089));
+        let mut output = Vec::new();
+        mixer.interval(200, 200).unwrap();
+        for &tick in ticks {
+            mixer.advance(tick, &mut output).unwrap();
+        }
+        output
+    };
+    let whole = render(&[200]);
+    assert_eq!(whole.len(), 8820 * 4);
+    let ticks: Vec<_> = (1..=200).collect();
+    assert!(whole == render(&ticks));
+}
+
+#[test]
+fn gains_are_rounded_and_a_voice_is_truncated_once() {
+    for db in -9999..=0 {
+        let exact = 10f64.powf(f64::from(db) / 2000.0) * (1u64 << 30) as f64;
+        assert!((attenuation(db) as f64 - exact).abs() <= 0.5, "{db}");
+    }
+    // 213.5 * 10^-0.3 = 107.003. Truncating 213.5 first would give 106.
+    let mut mixer = AudioMixer::new(2000).unwrap();
+    buffer(&mut mixer, b"x", 1, &[213, 214]);
+    assert!(mixer.volume(b"x", -600));
+    let mut output = Vec::new();
+    mixer.interval(1, 1).unwrap();
+    mixer.advance(1, &mut output).unwrap();
+    assert_eq!(samples(&output), [106, 106, 107, 107]);
+    assert!(mixer.advance(0, &mut output).is_err());
+    assert_eq!(mixer.cursor(b"x"), Some((2, 0)));
+}

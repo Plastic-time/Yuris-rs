@@ -504,6 +504,34 @@ mod tests {
     }
 
     #[test]
+    fn the_next_block_size_is_looked_up_past_packets_without_audio() {
+        use crate::audio::tests::setup_with;
+        for (packets, long) in [
+            (&[0x02u8][..], true),
+            (&[0x00], false),
+            // A packet that is not audio, then the next block.
+            (&[0x01, 0x00], false),
+            (&[0x01, 0x01, 0x02], true),
+            (&[0x01, 0x02, 0x00], true),
+            // Nothing follows, or a mode that does not exist.
+            (&[0x01], true),
+            (&[0x06, 0x00], true),
+        ] {
+            let mut bytes = crate::audio::tests::streaming_headers_with_setup(&setup_with(&[(
+                "mode.count",
+                2,
+            )]));
+            bytes.extend_from_slice(&page(13, 3, 4, 0, &vec![1; packets.len()], packets));
+            let decoder = Stream::new(&bytes).unwrap();
+            assert_eq!(
+                decoder.next_long(&bytes, &decoder.start),
+                long,
+                "{packets:?}"
+            );
+        }
+    }
+
+    #[test]
     fn a_full_seek_index_drops_every_second_mark_and_stays_valid() {
         let bytes = long_ogg(100);
         let frames = 19_999 * 32;

@@ -266,7 +266,7 @@ fn setup_silence() -> Vec<u8> {
     setup_with(&[])
 }
 
-fn setup_with(changes: &[(&str, u32)]) -> Vec<u8> {
+pub(super) fn setup_with(changes: &[(&str, u32)]) -> Vec<u8> {
     let mut b = BitWriter::default();
     let mut put = |name: &str, value, width| {
         b.put(
@@ -1320,7 +1320,7 @@ fn refresh_ogg_page_checksum(bytes: &mut [u8]) {
     bytes[22..26].copy_from_slice(&crc.to_le_bytes());
 }
 
-fn streaming_headers_with_setup(setup: &[u8]) -> Vec<u8> {
+pub(super) fn streaming_headers_with_setup(setup: &[u8]) -> Vec<u8> {
     let id = identification(2, 32003);
     let mut comment = b"\x03vorbis".to_vec();
     comment.extend_from_slice(&[0; 8]);
@@ -1478,6 +1478,17 @@ fn streaming_late_container_guards_return_partial_pcm_then_repeat_the_same_error
 }
 
 #[test]
+fn an_end_page_with_an_unfinished_packet_does_not_trim() {
+    for (laces, frames) in [(&[1u8][..], 110), (&[1, 255], 128)] {
+        let mut bytes = streaming_page_prefix();
+        let body = vec![0; laces.iter().map(|&lace| usize::from(lace)).sum()];
+        bytes.extend_from_slice(&page(13, 5, 4, 110, laces, &body));
+        assert_eq!(probe_audio(&bytes).unwrap()[0].frames, frames);
+        assert_streams_silence(bytes, frames as usize);
+    }
+}
+
+#[test]
 fn streams_without_audio_end_at_once() {
     let prefix = streaming_headers_with_setup(&setup_silence());
     let mut damaged = page(13, 3, 4, 32, &[1, 1], &[0, 0]);
@@ -1510,6 +1521,7 @@ fn an_undecodable_packet_or_page_after_the_last_frame_ends_the_stream() {
     // The same packet before the last frame is reported.
     bytes.extend_from_slice(&page(13, 4, 0, 64, &[1], &[6]));
     bytes.extend_from_slice(&page(13, 5, 4, 96, &[1], &[0]));
+    assert_eq!(probe_stream_audio(&bytes).unwrap().frames, 64);
     assert_streaming_prefix_then_error(bytes, 32, "invalid Vorbis packet mode");
 }
 
