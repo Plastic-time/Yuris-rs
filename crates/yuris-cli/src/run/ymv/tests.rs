@@ -73,17 +73,19 @@ impl Harness {
         id: Option<&str>,
         operation: YmvOperation<'_>,
     ) -> io::Result<Option<YmvInfo>> {
-        self.global.command(
-            version,
-            id.map(|id| YmvTarget {
-                id: id.as_bytes(),
-                number: None,
-            }),
-            operation,
-            (&mut self.assets, false),
-            Some(&mut self.graphics),
-            &mut self.layers,
-        )
+        self.global
+            .command(
+                version,
+                id.map(|id| YmvTarget {
+                    id: id.as_bytes(),
+                    number: None,
+                }),
+                operation,
+                (&mut self.assets, false),
+                Some(&mut self.graphics),
+                &mut self.layers,
+            )
+            .map(|outcome| outcome.info)
     }
 
     fn color(&self, id: &str) -> [u8; 4] {

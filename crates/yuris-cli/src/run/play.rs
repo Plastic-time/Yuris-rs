@@ -17,6 +17,9 @@ use super::render::graphics::{Graphics, command_id, decode_text, id, int, number
 use super::{Assets, Output, execute};
 use crate::Result;
 
+#[cfg(test)]
+mod ymv_tests;
+
 #[derive(Default)]
 pub(super) struct Options {
     substitutes: BTreeMap<String, String>,
@@ -245,6 +248,10 @@ impl Play {
 
     pub(super) fn script_version(&mut self, version: u32) {
         self.graphics.script_version(version);
+    }
+
+    pub(super) fn invalidate(&mut self) {
+        self.dirty = true;
     }
 
     pub(super) fn native_text_frame(

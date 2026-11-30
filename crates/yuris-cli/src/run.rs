@@ -643,14 +643,22 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
             Some(Display::Desktop(play)) => Some(&mut play.graphics),
             None => None,
         };
-        self.ymv.command(
+        let ymv::Outcome {
+            info,
+            frame_drawn: _frame_drawn,
+        } = self.ymv.command(
             version,
             target,
             operation,
             (&mut self.assets, self.sound.pack_first()),
             graphics,
             &mut self.layers,
-        )
+        )?;
+        #[cfg(windows)]
+        if _frame_drawn && let Some(Display::Desktop(play)) = &mut self.display {
+            play.invalidate();
+        }
+        Ok(info)
     }
 
     fn asset_list(&mut self, folder: &[u8]) -> io::Result<Vec<Vec<u8>>> {

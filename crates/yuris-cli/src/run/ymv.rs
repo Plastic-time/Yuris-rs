@@ -20,6 +20,11 @@ pub(super) struct Global {
     info: YmvInfo,
 }
 
+pub(super) struct Outcome {
+    pub(super) info: Option<YmvInfo>,
+    pub(super) frame_drawn: bool,
+}
+
 fn info(source: &Ymv) -> YmvInfo {
     let meta = source.info();
     YmvInfo {
@@ -53,7 +58,7 @@ impl Global {
         assets: (&mut Assets, bool),
         graphics: Option<&mut Graphics>,
         layers: &mut Layers,
-    ) -> io::Result<Option<YmvInfo>> {
+    ) -> io::Result<Outcome> {
         let (assets, pack_first) = assets;
         let mut graphics = graphics;
         let mut selected = if let Some(target) = target {
@@ -80,6 +85,7 @@ impl Global {
         } else {
             None
         };
+        let mut frame_drawn = false;
         let result = match operation {
             YmvOperation::Info => {
                 if version == 500 {
@@ -129,6 +135,7 @@ impl Global {
                                     layer.ymv.as_mut().unwrap()
                                 };
                                 layer.bitmap = Some(source.frame(frame, version)?);
+                                frame_drawn = true;
                             }
                             Target::Text(layer) => {
                                 let source = if version == 500 {
@@ -162,7 +169,10 @@ impl Global {
         if retained > RETAINED_LIMIT {
             return Err(invalid("retained resources exceed 768 MiB"));
         }
-        Ok(result)
+        Ok(Outcome {
+            info: result,
+            frame_drawn,
+        })
     }
 }
 

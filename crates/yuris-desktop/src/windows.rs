@@ -1721,6 +1721,18 @@ pub mod testing {
             .is_some_and(|mask| mask.contains(point))
     }
 
+    /// The frame received by the real HWND presenter, in RGBA byte order.
+    pub fn presented_frame(window: &Window) -> Option<((u32, u32), Vec<u8>)> {
+        window.events.image.borrow().as_ref().map(|image| {
+            let mut rgba = image.bgra.clone();
+            for pixel in rgba.as_chunks_mut::<4>().0 {
+                pixel.swap(0, 2);
+                pixel[3] = 255;
+            }
+            (image.size, rgba)
+        })
+    }
+
     #[link(name = "user32")]
     unsafe extern "system" {
         fn CreateDesktopW(
@@ -1771,7 +1783,24 @@ pub mod testing {
         static DESKTOP: std::sync::OnceLock<usize> = std::sync::OnceLock::new();
         unsafe {
             let desktop = *DESKTOP.get_or_init(|| {
-                let name = wide(&format!("yuris-tests-{}", std::process::id()));
+                let name = std::env::var_os("YURIS_TEST_DESKTOP").map_or_else(
+                    || format!("yuris-tests-{}", std::process::id()),
+                    |name| {
+                        let name = name
+                            .into_string()
+                            .expect("YURIS_TEST_DESKTOP must be ASCII");
+                        assert!(
+                            name.starts_with("YurisM4S3-")
+                                && name.len() <= 96
+                                && name
+                                    .bytes()
+                                    .all(|byte| byte.is_ascii_alphanumeric() || byte == b'-'),
+                            "YURIS_TEST_DESKTOP must name a dedicated YurisM4S3- desktop"
+                        );
+                        name
+                    },
+                );
+                let name = wide(&name);
                 let desktop = CreateDesktopW(name.as_ptr(), null(), null(), 0, 0x01ff, null());
                 assert!(!desktop.is_null(), "{}", io::Error::last_os_error());
                 desktop as usize
