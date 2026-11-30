@@ -1003,7 +1003,7 @@ impl Runtime {
                 node.silence_bytes = 0;
                 node.refill_half = 1;
                 node.pcm.forget_pending();
-                if self.version == 555 && node.buffer {
+                if (self.version == 555 || id.is_none()) && node.buffer {
                     // A source loaded during the pause occupies the buffer, so
                     // the new one fails.
                     node.end = node.file.total_ms as i32;

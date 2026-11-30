@@ -42,10 +42,15 @@ impl SoundRuntime {
         self.runtime.window_state(background, active, forced);
     }
     pub fn new(version: u32, enabled: bool) -> Result<Self, Fault> {
-        Ok(Self {
-            runtime: state::Runtime::new(version, enabled)?,
-            now: 0,
-        })
+        Self::new_at(version, enabled, 0)
+    }
+
+    /// Initialize a newly available device at the current live clock. This
+    /// creates a new runtime; it must not replace one with existing voices.
+    pub fn new_at(version: u32, enabled: bool, now: i64) -> Result<Self, Fault> {
+        let mut runtime = state::Runtime::new(version, enabled)?;
+        runtime.clock_origin(now);
+        Ok(Self { runtime, now })
     }
 
     /// A monotonic millisecond clock drives both output and buffer cursors.
