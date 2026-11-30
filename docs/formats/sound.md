@@ -520,8 +520,8 @@ four such sources under a 128 MiB resident-byte budget, retaining one oversized
 source when necessary. A sampled frame is shared between channel queries.
 
 A seek to the advertised end discards buffered PCM without checking skipped
-packets or their decoding-work budget. It is a positioning operation, not a
-stream validation. The length of a file with missing pages runs from its first
+packets. It is a positioning operation, not a stream validation. A packet
+that cannot be decoded ends the stream once every frame was read. The length of a file with missing pages runs from its first
 granule to its last; a sequential read still reports the gap.
 
 ## Files, configuration and decoding
@@ -610,8 +610,8 @@ container inconsistency and invalid framed indices return errors.
 [Vorbis I specification](https://xiph.org/vorbis/doc/Vorbis_I_spec.html).
 
 **Inferred: decoder resource limits.** Encoded input is capped at 512 MiB.
-Decoded output is capped at 134,217,728 interleaved samples across all
-logical streams in one file. Large codebook arrays share an input-derived
+Whole-file decoding is capped at 134,217,728 interleaved samples across all
+logical streams in one file; streaming has no length cap. Large codebook arrays share an input-derived
 budget capped at 64 MiB. Huffman trees are checked before allocation and
 reserve their complete-tree size without a temporary symbol list.
 These are host validation policies, not measured native allocation limits.
@@ -641,9 +641,10 @@ version. The length is the last page's granule less the origin of the first
 one, so that it counts the frames of lost pages in between.
 **Host policy.** A sequence gap fails whole-file decoding. Streaming keeps
 these rules and reports the gap at each read or seek that meets it, where the
-original's next read goes on. Inconsistent continuation flags, pages after the
-EOS page and multiplexed streams are errors, where the original drops the cut
-packet, plays on, and returns -137. `TOTALTIME` counts the frames that can be read for valid streams.
+original's next read goes on. Inconsistent continuation flags and multiplexed
+streams are errors, where the original drops the cut packet or returns -137.
+Pages after the EOS page are ignored, where the original plays them, unless
+they begin another stream. `TOTALTIME` counts the frames that can be read for valid streams.
 
 ## Text and voice metadata
 

@@ -229,7 +229,6 @@ impl Stream {
                 header.previous_long = trim.previous.is_none_or(|n| n == long);
             }
             let played = trim.block(header.n, packet.granule, packet.eos);
-            check_work(&trim, channels)?;
             let end = position + played.len() as u64;
             if frame < end {
                 let synthesized;
@@ -335,15 +334,20 @@ impl Stream {
             // makes an error repeatable after a partially filled output read.
             let mut reader = self.reader.clone();
             let Some(packet) = reader.next(bytes)? else {
-                if self.trim.raw_frames == 0 {
-                    return Err("Vorbis stream has no audio".into());
-                }
                 self.finished = true;
                 self.reader = reader;
                 return Ok(());
             };
             let mut bits = Bits::new(&packet.data);
-            let Some(mut frame) = self.headers.audio_header(&mut bits)? else {
+            let header = match self.headers.audio_header(&mut bits) {
+                Ok(header) => header,
+                Err(_) if self.position == self.info.frames => {
+                    self.finished = true;
+                    return Ok(());
+                }
+                Err(error) => return Err(error),
+            };
+            let Some(mut frame) = header else {
                 self.trim.skip();
                 self.reader = reader;
                 continue;
@@ -355,12 +359,19 @@ impl Stream {
             }
             let mut trim = self.trim.clone();
             let played = trim.block(frame.n, packet.granule, packet.eos);
-            check_work(&trim, id.channels)?;
-            let block = self
+            let block = match self
                 .headers
                 .setup
                 .frame(&mut bits, id, &frame, &self.transforms)
-                .map_err(|error| error.to_string())?;
+            {
+                Ok(block) => block,
+                // Every frame was read. This packet has none to add.
+                Err(_) if self.position == self.info.frames => {
+                    self.finished = true;
+                    return Ok(());
+                }
+                Err(error) => return Err(error.to_string()),
+            };
             if self.mark_due(self.position) {
                 self.mark(Mark {
                     end: self.position + played.len() as u64,
@@ -409,13 +420,6 @@ impl Stream {
         // A later error belongs to that later read, not the current block.
         true
     }
-}
-
-fn check_work(trim: &Trim, channels: usize) -> Result<(), String> {
-    if trim.raw_frames.saturating_mul(channels as u64) > MAX_PCM_SAMPLES as u64 {
-        return Err("decoded Vorbis exceeds the PCM sample limit".into());
-    }
-    Ok(())
 }
 
 fn overlap(previous: &[Vec<f64>], current: &[Vec<f64>], played: Range<usize>) -> Vec<i16> {
@@ -528,34 +532,5 @@ mod tests {
             }
         }
         assert!(decoder.resident_bytes() >= MAX_MARKS / 2 * std::mem::size_of::<Mark>());
-    }
-
-    #[test]
-    fn raw_work_limit_counts_channels_and_precedes_eos_trimming() {
-        for channels in [1, 2, 3, 255] {
-            let mut trim = Trim {
-                raw_frames: MAX_PCM_SAMPLES as u64 / channels as u64,
-                ..Trim::default()
-            };
-            assert!(check_work(&trim, channels).is_ok());
-            trim.raw_frames += 1;
-            assert!(check_work(&trim, channels).is_err());
-        }
-        let bytes = silent_ogg(13, 2, 32003);
-        let mut decoder = Stream::new(&bytes).unwrap();
-        decoder.trim.raw_frames = MAX_PCM_SAMPLES as u64 / 2 - 48;
-        decoder.next_block(&bytes).unwrap(); // First block adds no frames.
-        decoder.next_block(&bytes).unwrap(); // Short -> long adds exactly 48.
-        assert_eq!(decoder.trim.raw_frames, MAX_PCM_SAMPLES as u64 / 2);
-        let buffered = decoder.buffered_samples();
-        assert!(buffered <= 2 * (128 + 64));
-        // The final granule drops five frames. The entire raw span still counts.
-        assert_eq!(
-            decoder.next_block(&bytes).unwrap_err(),
-            "decoded Vorbis exceeds the PCM sample limit"
-        );
-        assert_eq!(decoder.trim.raw_frames, MAX_PCM_SAMPLES as u64 / 2);
-        assert!(decoder.buffered_samples() <= buffered);
-        assert!(decoder.next_block(&bytes).is_err());
     }
 }

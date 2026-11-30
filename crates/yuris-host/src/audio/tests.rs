@@ -1403,15 +1403,11 @@ fn streaming_bos_chain_detection_requires_each_valid_boundary_condition() {
             91,
             "{condition}"
         );
-        let error = match condition {
-            "crc" => {
-                assert_streams_silence(bytes, 91);
-                continue;
-            }
-            "version" => "unknown Ogg page version",
-            _ => "invalid Ogg beginning of stream",
-        };
-        assert_streaming_prefix_then_error(bytes, 91, error);
+        if condition == "eos" {
+            assert_streaming_prefix_then_error(bytes, 91, "invalid Ogg beginning of stream");
+        } else {
+            assert_streams_silence(bytes, 91);
+        }
     }
 }
 
@@ -1460,13 +1456,16 @@ fn streaming_late_container_guards_return_partial_pcm_then_repeat_the_same_error
             refresh_ogg_page_checksum(&mut tail);
         }
         bytes.extend_from_slice(&tail);
-        let frames = if condition == "after_eos" { 160 } else { 96 };
+        if condition == "after_eos" {
+            assert_streams_silence(bytes, 160);
+            continue;
+        }
         let error = if condition == "version" {
             "unknown Ogg page version"
         } else {
             DISCONTINUOUS
         };
-        assert_streaming_prefix_then_error(bytes, frames, error);
+        assert_streaming_prefix_then_error(bytes, 96, error);
     }
     let mut prefix = streaming_page_prefix();
     prefix.extend_from_slice(&page(13, 5, 0, u64::MAX, &[255], &[0; 255]));
@@ -1479,28 +1478,39 @@ fn streaming_late_container_guards_return_partial_pcm_then_repeat_the_same_error
 }
 
 #[test]
-fn streaming_valid_headers_defer_missing_audio_until_the_first_nonempty_read() {
+fn streams_without_audio_end_at_once() {
     let prefix = streaming_headers_with_setup(&setup_silence());
+    let mut damaged = page(13, 3, 4, 32, &[1, 1], &[0, 0]);
+    damaged[22] ^= 1;
     for tail in [
         Vec::new(),
         page(13, 3, 4, 0, &[1], &[1]),
         page(13, 3, 4, 0, &[1], &[0]),
+        damaged,
     ] {
         let mut bytes = prefix.clone();
         bytes.extend_from_slice(&tail);
         assert_eq!(probe_stream_audio(&bytes).unwrap().frames, 0);
-        let mut decoder = AudioDecoder::new(bytes).unwrap();
-        assert_eq!(decoder.read_frames(&mut []).unwrap(), 0);
-        for _ in 0..2 {
-            let mut output = [12345; 2];
-            assert_eq!(
-                decoder.read_frames(&mut output).unwrap_err(),
-                "Vorbis stream has no audio"
-            );
-            assert_eq!(output, [12345; 2]);
-            assert_eq!(decoder.position(), 0);
-        }
+        assert_streams_silence(bytes, 0);
     }
+}
+
+#[test]
+fn an_undecodable_packet_or_page_after_the_last_frame_ends_the_stream() {
+    // A packet that the end granule trims away, with an impossible mode.
+    let mut bytes = streaming_headers_with_setup(&setup_with(&[("mode.count", 2)]));
+    bytes.extend_from_slice(&page(13, 3, 0, 32, &[1, 1], &[0, 0]));
+    let mut trimmed = bytes.clone();
+    trimmed.extend_from_slice(&page(13, 4, 4, 32, &[1], &[6]));
+    assert_streams_silence(trimmed, 32);
+    let mut after = bytes.clone();
+    after.extend_from_slice(&page(13, 4, 4, 64, &[1], &[0]));
+    after.extend_from_slice(&page(13, 5, 0, 96, &[1], &[0]));
+    assert_streams_silence(after, 64);
+    // The same packet before the last frame is reported.
+    bytes.extend_from_slice(&page(13, 4, 0, 64, &[1], &[6]));
+    bytes.extend_from_slice(&page(13, 5, 4, 96, &[1], &[0]));
+    assert_streaming_prefix_then_error(bytes, 32, "invalid Vorbis packet mode");
 }
 
 #[test]
@@ -1512,7 +1522,7 @@ fn streaming_long_block_lookahead_defers_crc_sequence_and_mode_errors() {
         let mut tail = page(
             13,
             if condition == "sequence" { 6 } else { 5 },
-            4,
+            0,
             96,
             &[1],
             &[if condition == "mode" { 6 } else { 0 }],
@@ -1521,9 +1531,8 @@ fn streaming_long_block_lookahead_defers_crc_sequence_and_mode_errors() {
             tail[22] ^= 1;
         }
         bytes.extend_from_slice(&tail);
-        if condition == "crc" {
-            bytes.extend_from_slice(&page(13, 6, 4, 144, &[1], &[0]));
-        }
+        // Without another packet the stream would just end here.
+        bytes.extend_from_slice(&page(13, 6, 4, 144, &[1, 1], &[0, 0]));
         let expected = match condition {
             "crc" | "sequence" => DISCONTINUOUS,
             _ => "invalid Vorbis packet mode",
@@ -1582,7 +1591,8 @@ fn streaming_ogg_invalid_late_audio_mode_is_not_an_open_error() {
         &body,
     ));
     bytes.extend_from_slice(&page(13, 2, 0, 32, &[1, 1], &[0, 0]));
-    bytes.extend_from_slice(&page(13, 3, 4, 64, &[1], &[6])); // Framed mode 3, only 0..2 exist.
+    bytes.extend_from_slice(&page(13, 3, 0, 64, &[1], &[6])); // Framed mode 3, only 0..2 exist.
+    bytes.extend_from_slice(&page(13, 4, 4, 96, &[1], &[0]));
     let mut decoder = AudioDecoder::new(bytes).unwrap();
     let mut output = [12345; 64];
     assert_eq!(decoder.read_frames(&mut output).unwrap(), 32);
@@ -1666,7 +1676,7 @@ fn streaming_vorbis_pcm_memory_does_not_grow_with_duration() {
 }
 
 #[test]
-fn streaming_seek_obeys_the_raw_work_limit_without_synthesizing_the_prefix() {
+fn streaming_length_is_not_bounded_by_the_whole_file_sample_limit() {
     let mut id = identification(1, 32003);
     id[28] = 0xdd; // Both blocks are 8192 samples.
     let mut comment = b"\x03vorbis".to_vec();
@@ -1704,26 +1714,21 @@ fn streaming_seek_obeys_the_raw_work_limit_without_synthesizing_the_prefix() {
         ));
         sequence += 1;
     }
+    assert!(decode_audio(&bytes).is_err());
     let mut decoder = AudioDecoder::new(bytes.clone()).unwrap();
+    assert_eq!(decoder.info().frames, (packets as u64 - 1) * 4096);
     assert_eq!(decoder.buffered_samples(), 0);
-    assert!(decoder.seek_frame(MAX_PCM_SAMPLES as u64 + 1).is_err());
-    assert_eq!(decoder.position(), 0);
-    assert_eq!(decoder.buffered_samples(), 0);
-    decoder.seek_frame(MAX_PCM_SAMPLES as u64 - 1).unwrap();
-    assert!(decoder.buffered_samples() <= 8192 + 4096);
-    assert!(decoder.resident_bytes() >= bytes.len() + decoder.buffered_samples() * 2);
-    assert_eq!(decoder.read_frames(&mut [12345]).unwrap(), 1);
-    assert_eq!(decoder.position(), MAX_PCM_SAMPLES as u64);
-    assert!(decoder.read_frames(&mut [12345]).is_err());
-    // This is a position-only shortcut, not validation of the skipped work.
+    let limit = MAX_PCM_SAMPLES as u64;
+    for frame in [limit + 1, limit - 1, 0] {
+        decoder.seek_frame(frame).unwrap();
+        assert!(decoder.buffered_samples() <= 8192 + 4096);
+        assert!(decoder.resident_bytes() >= bytes.len() + decoder.buffered_samples() * 2);
+        assert_eq!(decoder.read_frames(&mut [12345; 5000]).unwrap(), 5000);
+        assert_eq!(decoder.position(), frame + 5000);
+    }
     let eof = decoder.info().frames;
-    assert!(eof > MAX_PCM_SAMPLES as u64);
+    assert!(eof > limit);
     decoder.seek_frame(eof).unwrap();
     assert_eq!(decoder.position(), eof);
     assert_eq!(decoder.read_frames(&mut [12345]).unwrap(), 0);
-    assert_eq!(
-        decoder.seek_frame(MAX_PCM_SAMPLES as u64 + 1).unwrap_err(),
-        "decoded Vorbis exceeds the PCM sample limit"
-    );
-    assert_eq!(decoder.position(), eof);
 }

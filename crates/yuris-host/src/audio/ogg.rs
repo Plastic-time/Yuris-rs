@@ -83,7 +83,9 @@ impl Reader {
 
     pub(super) fn next<'a>(&mut self, bytes: &'a [u8]) -> Result<Option<Packet<'a>>, String> {
         loop {
-            if self.page.is_none() && !self.load_page(bytes)? {
+            // A length looks past the last page, for another stream.
+            let over = self.ended && !self.resync;
+            if self.page.is_none() && (over || !self.load_page(bytes)?) {
                 self.pending.clear();
                 return Ok(None);
             }
