@@ -128,6 +128,7 @@ pub struct WaveOut {
     packets: Vec<Packet>,
     endpoint: Option<(u32, Vec<u16>)>,
     check_at: Instant,
+    position_type: Option<u32>,
     last_position: u32,
     position_epoch: u64,
     muted: bool,
@@ -141,6 +142,7 @@ impl WaveOut {
             packets: Vec::new(),
             endpoint: None,
             check_at: Instant::now(),
+            position_type: None,
             last_position: 0,
             position_epoch: 0,
             muted,
@@ -194,6 +196,7 @@ impl AudioDevice for WaveOut {
         }
         self.endpoint = Some(endpoint);
         self.check_at = Instant::now() + Duration::from_secs(1);
+        self.position_type = None;
         self.last_position = 0;
         self.position_epoch = 0;
         Ok(())
@@ -221,17 +224,35 @@ impl AudioDevice for WaveOut {
             ))?;
             match time.wType {
                 TIME_SAMPLES => time.u.sample,
-                TIME_BYTES => time.u.cb / 4,
-                TIME_MS => (u64::from(time.u.ms) * u64::from(OUTPUT_RATE) / 1000) as u32,
+                TIME_BYTES => time.u.cb,
+                TIME_MS => time.u.ms,
                 _ => return Err(io::Error::other("unsupported audio position format")),
             }
         };
+        // A driver may return a different unit from the requested samples.
+        // Extend that raw counter before conversion; bytes wrap every ~6.8 h.
+        // Changing units mid-stream loses the comparable counter, so reopen.
+        if self.position_type.is_some_and(|kind| kind != time.wType) {
+            return Err(io::Error::other("audio position format changed"));
+        }
+        self.position_type = Some(time.wType);
         if position < self.last_position && self.last_position - position > 0x8000_0000 {
             self.position_epoch += 1u64 << 32;
         }
         self.last_position = position;
+        let position = self.position_epoch + u64::from(position);
+        let played_frames = match time.wType {
+            TIME_BYTES => position / 4,
+            TIME_MS => {
+                position
+                    .checked_mul(u64::from(OUTPUT_RATE))
+                    .ok_or_else(|| io::Error::other("audio position overflow"))?
+                    / 1000
+            }
+            _ => position,
+        };
         Ok(AudioDeviceStatus {
-            played_frames: self.position_epoch + u64::from(position),
+            played_frames,
             writable_frames: self
                 .packets
                 .iter()

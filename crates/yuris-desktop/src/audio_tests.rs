@@ -269,6 +269,32 @@ fn failed_close_retains_stable_storage_and_retry_cannot_allocate_more() {
 }
 
 #[test]
+fn byte_and_millisecond_positions_extend_the_raw_counter_before_converting() {
+    for kind in [TIME_BYTES, TIME_MS] {
+        let mut device = device(false);
+        device.open().unwrap();
+        DRIVER.with(|driver| {
+            let mut state = driver.borrow_mut();
+            state.kind = kind;
+            state.position = u32::MAX - 3;
+        });
+        let first = if kind == TIME_BYTES {
+            1073741823
+        } else {
+            u64::from(u32::MAX - 3) * 44100 / 1000
+        };
+        assert_eq!(device.status().unwrap().played_frames, first);
+        DRIVER.with(|driver| driver.borrow_mut().position = 8);
+        let after = if kind == TIME_BYTES {
+            1073741826
+        } else {
+            ((1u64 << 32) + 8) * 44100 / 1000
+        };
+        assert_eq!(device.status().unwrap().played_frames, after);
+    }
+}
+
+#[test]
 fn positions_default_changes_and_full_packet_pool_are_checked_without_hardware() {
     let mut device = device(false);
     assert!(device.write(&[0; 4]).is_err());
@@ -280,18 +306,6 @@ fn positions_default_changes_and_full_packet_pool_are_checked_without_hardware()
     }
     assert_eq!(device.write(&[0; 4]).unwrap(), 0);
     assert_eq!(device.status().unwrap().writable_frames, 0);
-    for (kind, value, expected) in [
-        (TIME_SAMPLES, 123, 123),
-        (TIME_BYTES, 492, 123),
-        (TIME_MS, 123, 5424),
-    ] {
-        DRIVER.with(|driver| {
-            let mut state = driver.borrow_mut();
-            state.kind = kind;
-            state.position = value;
-        });
-        assert_eq!(device.status().unwrap().played_frames, expected);
-    }
     DRIVER.with(|driver| {
         let mut state = driver.borrow_mut();
         state.kind = TIME_SAMPLES;
@@ -319,6 +333,36 @@ fn positions_default_changes_and_full_packet_pool_are_checked_without_hardware()
     device.check_at = Instant::now() - Duration::from_secs(1);
     assert!(device.status().is_err());
     device.close();
+}
+
+#[test]
+fn fallback_position_units_work_but_changing_units_requires_reopening() {
+    for (kind, value, expected) in [
+        (TIME_SAMPLES, 123, 123),
+        (TIME_BYTES, 492, 123),
+        (TIME_MS, 123, 5424),
+    ] {
+        let mut device = device(false);
+        device.open().unwrap();
+        DRIVER.with(|driver| {
+            let mut state = driver.borrow_mut();
+            state.kind = kind;
+            state.position = value;
+        });
+        assert_eq!(device.status().unwrap().played_frames, expected);
+        DRIVER.with(|driver| {
+            driver.borrow_mut().kind = if kind == TIME_MS { TIME_BYTES } else { TIME_MS };
+        });
+        assert!(device.status().is_err());
+        device.close();
+        DRIVER.with(|driver| {
+            let mut state = driver.borrow_mut();
+            state.kind = TIME_SAMPLES;
+            state.position = 0;
+        });
+        device.open().unwrap();
+        assert_eq!(device.status().unwrap().played_frames, 0);
+    }
 }
 
 #[test]

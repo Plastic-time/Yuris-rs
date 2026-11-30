@@ -760,6 +760,10 @@ This queue and drift policy is not native DirectSound behavior.
 
 The device is retried once a second after open, status, write, backward-position
 or stalled-position failure. Default endpoint identity is checked once a second.
+The WinMM raw counter is extended across its 32-bit wrap before converting
+samples, bytes or milliseconds into frames. A driver changing the returned
+unit during playback triggers a reopen, since the two counters cannot be
+compared. See [waveOutGetPosition](https://learn.microsoft.com/en-us/windows/win32/api/mmeapi/nf-mmeapi-waveoutgetposition).
 Reconnection retains the software mixer and every existing voice; it does not
 reattach buffers. Before the first successful device initialization, @4 is zero
 and the private voice is absent. First recovery initializes it at the current
