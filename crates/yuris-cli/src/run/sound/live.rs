@@ -317,12 +317,15 @@ impl SoundHost {
         )?);
         Ok(())
     }
+    #[cfg(windows)]
     pub(in crate::run) fn driver(&mut self) -> Option<&mut dyn SoundDriver> {
         self.live.as_mut().map(|live| live as &mut dyn SoundDriver)
     }
+    #[cfg(windows)]
     pub(in crate::run) fn check_live(&self) -> io::Result<()> {
         self.live.as_ref().map_or(Ok(()), LiveSound::check)
     }
+    #[cfg(windows)]
     pub(in crate::run) fn stop_live(&mut self) -> io::Result<()> {
         if let Some(mut live) = self.live.take() {
             live.stop();
