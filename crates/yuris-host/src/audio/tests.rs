@@ -810,7 +810,7 @@ fn bytes_outside_ogg_pages_are_skipped() {
     let bytes = silent_ogg(13, 2, 32003);
     let frames = |bytes: &[u8]| {
         let frames = decode_audio(bytes).unwrap().streams[0].frames();
-        assert_eq!(probe_audio(bytes).unwrap()[0].frames, frames as u64);
+        assert_eq!(probe_audio(bytes).unwrap()[0].frames, frames);
         frames
     };
     let second = 27 + 1 + 30;

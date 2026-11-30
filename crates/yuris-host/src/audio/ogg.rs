@@ -118,11 +118,11 @@ fn packets_with_budget(bytes: &[u8], mut budget: usize) -> Result<Vec<Vec<Packet
                 .map_err(|_| "Ogg packet allocation failed")?;
             pending.extend_from_slice(tail);
         }
-        if stream.len() != old_count {
-            if let Some(packet) = stream.last_mut() {
-                packet.granule = granule;
-                packet.eos = flags & 4 != 0 && !continued;
-            }
+        if stream.len() != old_count
+            && let Some(packet) = stream.last_mut()
+        {
+            packet.granule = granule;
+            packet.eos = flags & 4 != 0 && !continued;
         }
         if flags & 4 != 0 {
             // An end page may hold no packet, or leave one unfinished.
