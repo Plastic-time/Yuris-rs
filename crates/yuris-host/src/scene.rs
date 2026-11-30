@@ -257,6 +257,7 @@ impl Default for DibMask {
 #[derive(Clone)]
 pub struct Layer {
     pub bitmap: Option<Bitmap>,
+    pub ymv: Option<crate::Ymv>,
     pub position: (i64, i64),
     pub clip: (Option<i64>, Option<i64>),
     pub opacity: u16,
@@ -282,6 +283,7 @@ impl Default for Layer {
     fn default() -> Self {
         Self {
             bitmap: None,
+            ymv: None,
             position: (0, 0),
             clip: (None, None),
             opacity: 256,
@@ -583,21 +585,32 @@ impl Scene {
     /// Actual backing pixels. Layers sharing copies are counted once.
     pub fn bitmap_bytes(&self) -> usize {
         let mut seen = HashSet::new();
-        self.layers
+        let mut sources = HashSet::new();
+        let encoded: usize = self
+            .layers
             .values()
-            .flat_map(|layer| {
-                layer
-                    .bitmap
-                    .iter()
-                    .chain(layer.texture.iter().map(Texture::bitmap))
-            })
-            .filter_map(|bitmap| match bitmap {
-                Bitmap::Image { pixels: image, .. } if seen.insert(Arc::as_ptr(image)) => {
-                    Some(image.as_raw().len())
-                }
-                _ => None,
-            })
-            .sum()
+            .filter_map(|layer| layer.ymv.as_ref())
+            .map(crate::Ymv::encoded_allocation)
+            .filter_map(|(address, bytes)| sources.insert(address).then_some(bytes))
+            .sum();
+        encoded
+            + self
+                .layers
+                .values()
+                .flat_map(|layer| {
+                    layer
+                        .bitmap
+                        .iter()
+                        .chain(layer.texture.iter().map(Texture::bitmap))
+                        .chain(layer.ymv.iter().filter_map(crate::Ymv::cached_bitmap))
+                })
+                .filter_map(|bitmap| match bitmap {
+                    Bitmap::Image { pixels: image, .. } if seen.insert(Arc::as_ptr(image)) => {
+                        Some(image.as_raw().len())
+                    }
+                    _ => None,
+                })
+                .sum::<usize>()
     }
 
     /// Reads a layer's own pixel at a canvas point, using the same parent

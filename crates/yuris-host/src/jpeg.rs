@@ -34,6 +34,38 @@ fn word(bytes: &[u8]) -> usize {
     usize::from(u16::from_be_bytes([bytes[0], bytes[1]]))
 }
 
+pub(crate) fn header_size(bytes: &[u8]) -> io::Result<(u32, u32, u8)> {
+    let mut data = bytes
+        .strip_prefix(&[0xff, 0xd8])
+        .ok_or_else(|| invalid("is missing SOI"))?;
+    while let Some(kind) = marker(&mut data) {
+        if matches!(kind, 0xd9 | 0xda) {
+            break;
+        }
+        if matches!(kind, 0x01 | 0xd0..=0xd7) {
+            continue;
+        }
+        let length = word(take(&mut data, 2)?)
+            .checked_sub(2)
+            .ok_or_else(|| invalid("has an invalid segment length"))?;
+        let header = take(&mut data, length)?;
+        if matches!(kind, 0xc0..=0xc2) {
+            let [8, hi_y, lo_y, hi_x, lo_x, channels, ..] = header else {
+                return Err(invalid("has an invalid eight-bit frame header"));
+            };
+            let (width, height) = dimensions(
+                u16::from_be_bytes([*hi_x, *lo_x]).into(),
+                u16::from_be_bytes([*hi_y, *lo_y]).into(),
+            )?;
+            if !matches!(channels, 1 | 3 | 4) {
+                return Err(invalid("has an invalid component count"));
+            }
+            return Ok((width, height, *channels));
+        }
+    }
+    Err(invalid("is missing a supported frame header"))
+}
+
 /// The next marker code. Like libjpeg, this skips bytes that belong to none.
 fn marker(data: &mut &[u8]) -> Option<u8> {
     let mut after_ff = false;

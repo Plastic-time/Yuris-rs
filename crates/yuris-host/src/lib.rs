@@ -18,6 +18,7 @@ mod resample;
 mod scene;
 mod texture;
 mod transition;
+mod ymv;
 
 pub use audio::{
     Audio, AudioDecoder, AudioInfo, Pcm, decode_audio, probe_audio, probe_stream_audio,
@@ -41,3 +42,4 @@ pub use resample::ResizeFilter;
 pub use scene::{Bitmap, Layer, Scene, Stacking};
 pub use texture::{Texture, TextureDevice, TextureDraw, TextureTransform};
 pub use transition::{BitmapFade, TextureFade, Transition};
+pub use ymv::{Ymv, YmvInfo};

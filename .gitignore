@@ -11,6 +11,7 @@ target/
 *.mys
 *.ogg
 *.wav
+*.ymv
 *.png
 *.bmp
 *.jpg
