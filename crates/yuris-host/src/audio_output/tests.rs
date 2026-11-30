@@ -11,6 +11,8 @@ struct Fake {
     opens: usize,
     closes: usize,
     pcm: Vec<u8>,
+    overreport: bool,
+    close_count: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
 }
 impl AudioDevice for Fake {
     fn open(&mut self) -> io::Result<()> {
@@ -32,8 +34,12 @@ impl AudioDevice for Fake {
         })
     }
     fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        assert!(bytes.len() <= 1764, "at most 10 ms per device write");
         if self.fail_write {
             return Err(io::Error::other("write"));
+        }
+        if self.overreport {
+            return Ok(bytes.len() / 4 + 1);
         }
         let n = (bytes.len() / 4).min(self.prefix);
         self.pcm.extend(&bytes[..n * 4]);
@@ -41,7 +47,36 @@ impl AudioDevice for Fake {
     }
     fn close(&mut self) {
         self.closes += 1;
+        if let Some(count) = &self.close_count {
+            count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        }
     }
+}
+
+#[test]
+fn device_overreport_is_a_loss_and_drop_closes_the_owned_device() {
+    let closes = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut out = output();
+    out.device.close_count = Some(closes.clone());
+    out.device.overreport = true;
+    out.poll(0);
+    assert!(!out.enabled());
+    assert_eq!(closes.load(std::sync::atomic::Ordering::Relaxed), 1);
+    drop(out);
+    assert_eq!(closes.load(std::sync::atomic::Ordering::Relaxed), 2);
+}
+
+#[test]
+fn advancing_position_restarts_the_stall_interval() {
+    let mut out = output();
+    out.poll(0);
+    out.device.played = 1;
+    out.poll(500);
+    out.poll(999);
+    out.poll(1000);
+    assert!(out.enabled());
+    out.poll(1001);
+    assert!(!out.enabled());
 }
 fn output() -> AudioOutput<Fake> {
     AudioOutput::new(Fake {
