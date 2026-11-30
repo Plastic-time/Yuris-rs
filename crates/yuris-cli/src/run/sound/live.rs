@@ -358,8 +358,11 @@ impl SoundHost {
             config.map(<[u8]>::to_vec),
             game.to_path_buf(),
             window,
-            move || yuris_desktop::configure_sound_thread(version),
-            move || yuris_desktop::WaveOut::new(muted),
+            yuris_desktop::raise_sound_thread,
+            move || {
+                yuris_desktop::raise_sound_thread();
+                yuris_desktop::WaveOut::new(muted)
+            },
         )?);
         Ok(())
     }

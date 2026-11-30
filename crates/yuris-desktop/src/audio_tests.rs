@@ -170,14 +170,19 @@ const FAKE: Api = Api {
 };
 
 #[test]
-fn worker_priority_request_is_specific_to_481() {
-    for version in [247, 290, 481, 500, 555] {
-        assert_eq!(
-            thread_priority(version),
-            if version == 481 { Some(-1) } else { None }
-        );
-    }
+fn a_raised_thread_runs_above_the_ordinary_ones() {
+    use windows_sys::Win32::System::Threading::{GetCurrentThread, GetThreadPriority};
+    let priority = std::thread::spawn(|| {
+        let before = unsafe { GetThreadPriority(GetCurrentThread()) };
+        raise_sound_thread();
+        (before, unsafe { GetThreadPriority(GetCurrentThread()) })
+    })
+    .join()
+    .unwrap();
+    assert_eq!(priority.0, 0);
+    assert!(priority.1 > 2, "{priority:?}");
 }
+
 fn device(muted: bool) -> WaveOut {
     DRIVER.with(|driver| *driver.borrow_mut() = Fake::default());
     let mut device = WaveOut::new(muted);

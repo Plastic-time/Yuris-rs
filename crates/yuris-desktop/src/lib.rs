@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 #[allow(unsafe_code)]
 mod audio;
 #[cfg(windows)]
-pub use audio::{WaveOut, configure_sound_thread};
+pub use audio::{WaveOut, raise_sound_thread};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]

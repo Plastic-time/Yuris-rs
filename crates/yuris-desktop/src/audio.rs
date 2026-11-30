@@ -14,17 +14,20 @@ use windows_sys::Win32::Media::Multimedia::{
 use windows_sys::Win32::Media::{MMTIME, TIME_BYTES, TIME_MS, TIME_SAMPLES};
 use yuris_host::{AudioDevice, AudioDeviceStatus, OUTPUT_RATE};
 
-fn thread_priority(version: u32) -> Option<i32> {
-    (version == 481).then_some(-1)
-}
-
-/// The inspected 481 worker requests BELOW_NORMAL. Other inspected startup
-/// chains make no priority request. Processor affinity remains an OS choice.
-pub fn configure_sound_thread(version: u32) {
-    if let Some(priority) = thread_priority(version) {
-        use windows_sys::Win32::System::Threading::{GetCurrentThread, SetThreadPriority};
-        unsafe {
-            SetThreadPriority(GetCurrentThread(), priority);
+/// For a thread that feeds the device, or mixes for the one that does. On a
+/// busy machine a thread of ordinary priority waits for longer than the queue
+/// lasts. The system's own mixer, which the engine leaves this to, runs at
+/// such a priority too. The class ends with the thread.
+pub fn raise_sound_thread() {
+    use windows_sys::Win32::System::Threading::{
+        AvSetMmThreadCharacteristicsW, GetCurrentThread, SetThreadPriority,
+        THREAD_PRIORITY_TIME_CRITICAL,
+    };
+    let mut task = 0;
+    unsafe {
+        let class = windows_sys::core::w!("Pro Audio");
+        if AvSetMmThreadCharacteristicsW(class, &mut task).is_null() {
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
         }
     }
 }
