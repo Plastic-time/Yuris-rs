@@ -245,7 +245,12 @@ fn find_game(directory: &Path, bundle: &str) -> PathBuf {
     }
     let mut games = fs::read_dir(directory)
         .unwrap()
-        .map(|entry| entry.unwrap().path())
+        .map(|entry| entry.unwrap())
+        .filter(|entry| {
+            graphics_games::image_data_directory(&entry.file_name())
+                && entry.file_type().unwrap().is_dir()
+        })
+        .map(|entry| entry.path())
         .filter(|path| path.join("pac").join(bundle).is_file());
     let game = games
         .next()
