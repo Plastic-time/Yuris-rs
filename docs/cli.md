@@ -78,7 +78,9 @@ Use `--choices 1,2,1` to replay choices and `--font-substitute requested=install
 `--sound` writes the software mix from the start through the captured virtual
 time as 44100 Hz stereo16 WAV. It opens no sound device. The WAV and PNG need
 separate paths, and a render that fails leaves an existing WAV as it was.
-Without this option, rendering does not decode PCM for mixing. The native control formulas
+Without this option, rendering does not decode PCM for mixing. Where a script
+polls the clock in a loop, virtual audio time moves on while the WAV does not,
+so the sound skips ahead and can click there. The native control formulas
 and explicit offline resampling policies are in the [sound notes](formats/sound.md).
 [Graphics coverage](formats/graphics.md)
 
