@@ -1396,6 +1396,8 @@ mod tests {
     use super::*;
     use yuris_core::vm::{VisualOperand, VisualResult};
 
+    mod ymv;
+
     const SITE: Site = Site {
         script: 0,
         offset: 0,

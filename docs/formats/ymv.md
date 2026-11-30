@@ -35,6 +35,24 @@ first or last frame. A frame request without a loaded source preserves pixels.
 Drawing replaces the bitmap and its native alpha flag. Layer position, order,
 opacity, clipping and other CG attributes remain in effect.
 
+FRAME writes the CPU bitmap and marks it dirty. It does not upload or release
+an existing texture, even when the CPU dimensions change. Texture drawing
+retains its uploaded texels and tile dimensions. Position, scale, rotation and
+pivot remain live. CPU pixel/hit queries read the new bitmap. An explicit
+same-size TEXCOPY uploads the new CPU pixels to that texture.
+
+| Version | FRAME dirty call | Explicit texture uploader | Draw uses saved tile dimensions |
+| --- | --- | --- | --- |
+| 481 | `0x45abda` | `0x40af04` | `0x41510d`, `0x4151e2` |
+| 500 | `0x4473ae` | `0x40693c` | `0x4084d6`, `0x40858b` |
+| 555 | `0x45883e` | `0x4079a0` | `0x40d1b5`, `0x40d28a` |
+
+The desktop redraws after a successful FRAME bitmap write, including a cache
+hit. FILE, INFO, END and a FRAME without a source do not dirty the window.
+Dragging masks follow the new CPU pixels when the dirty frame is presented.
+WINDOW REGIONID copies a snapshot; reissuing it reads the new bitmap. The
+native region does not retain a bitmap reference or rebuild on FRAME alone.
+
 The 500 loader releases its previous global source before looking up a new
 file (`0x44718c`, release `0x4472d8`). A failed lookup leaves count zero and
 retains width, height and FPS. The 481 and 555 loaders read the replacement
