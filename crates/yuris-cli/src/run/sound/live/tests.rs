@@ -517,6 +517,261 @@ fn thread_runs_while_the_caller_is_idle_and_joins_before_device_drop() {
 }
 
 #[test]
+fn vm_register_four_and_sound_commands_follow_real_live_loss_and_recovery() {
+    use std::collections::HashMap;
+    use yuris_core::vm::{Effect, Limits, Program, Stop};
+    use yuris_core::ybn::{
+        Command, CommandArgument, Commands, Label, Labels, Script, Variable, VariableInitial,
+        VariableScope, Variables,
+    };
+
+    struct VmHost {
+        sound: SoundHost,
+        fail: Arc<AtomicBool>,
+        lines: Vec<Vec<u8>>,
+    }
+    impl Host for VmHost {
+        fn word(&mut self, _: Site, bytes: &[u8]) -> io::Result<()> {
+            self.lines.push(bytes.to_vec());
+            Ok(())
+        }
+        fn sound_enabled(&self) -> bool {
+            self.sound.enabled()
+        }
+        fn sound_driver(&mut self) -> Option<&mut dyn SoundDriver> {
+            self.sound.driver()
+        }
+        fn effect(
+            &mut self,
+            _: &Command<'_>,
+            _: &Script,
+            _: &[yuris_core::ybn::Argument],
+        ) -> Effect {
+            Effect::Ignore
+        }
+        fn instruction(&mut self, _: Site, command: &Command<'_>) -> io::Result<()> {
+            self.sound.check_live()?;
+            if matches!(command.name, b"CHECK_OFF" | b"CHECK_ON") {
+                let enabled = command.name == b"CHECK_ON";
+                self.fail.store(!enabled, Ordering::Relaxed);
+                let deadline = Instant::now() + Duration::from_secs(5);
+                while self.sound.enabled() != enabled && Instant::now() < deadline {
+                    self.sound.check_live()?;
+                    thread::sleep(Duration::from_millis(5));
+                }
+                assert_eq!(self.sound.enabled(), enabled);
+            }
+            Ok(())
+        }
+    }
+    fn command(name: &'static [u8], fields: &[(&'static [u8], u8, u8)]) -> Command<'static> {
+        Command {
+            name,
+            arguments: fields
+                .iter()
+                .map(|&(name, type_code, flags)| CommandArgument {
+                    name,
+                    type_code,
+                    flags,
+                })
+                .collect(),
+        }
+    }
+    fn number(n: i64) -> Vec<u8> {
+        let mut bytes = b"L\x08\0".to_vec();
+        bytes.extend(n.to_le_bytes());
+        bytes
+    }
+    fn reference(slot: u16) -> Vec<u8> {
+        let mut bytes = b"H\x03\0@".to_vec();
+        bytes.extend(slot.to_le_bytes());
+        bytes
+    }
+    fn string(value: &[u8]) -> Vec<u8> {
+        let mut bytes = vec![b'M'];
+        bytes.extend(((value.len() + 2) as u16).to_le_bytes());
+        bytes.push(b'"');
+        bytes.extend(value);
+        bytes.push(b'"');
+        bytes
+    }
+    let commands = Commands {
+        reserved: 0,
+        trailing: &[],
+        commands: vec![
+            command(b"_", &[(b"", 0, 0)]),
+            command(
+                b"SOUND",
+                &[
+                    (b"ID", 1, 0),
+                    (b"FILE", 1, 0),
+                    (b"PLAY", 0, 3),
+                    (b"LOOP", 0, 1),
+                ],
+            ),
+            command(
+                b"SOUNDINFO",
+                &[
+                    (b"ID", 1, 0),
+                    (b"PLAY", 0, 3),
+                    (b"EXIST", 0, 3),
+                    (b"LET", 0, 0),
+                ],
+            ),
+            command(b"CHECK_OFF", &[]),
+            command(b"CHECK_ON", &[]),
+            command(b"END", &[]),
+        ],
+    };
+    let mut code = Vec::new();
+    let mut descriptors = Vec::new();
+    let mut resources = Vec::new();
+    let mut push = |opcode: u8, args: Vec<(u16, u8, Vec<u8>)>| {
+        code.extend([opcode, args.len() as u8, 0, 0]);
+        for (id, kind, bytes) in args {
+            descriptors.extend(id.to_le_bytes());
+            descriptors.extend([kind, 0]);
+            descriptors.extend((bytes.len() as u32).to_le_bytes());
+            descriptors.extend((resources.len() as u32).to_le_bytes());
+            resources.extend(bytes);
+        }
+    };
+    push(0, vec![(0, 1, reference(4))]);
+    push(
+        1,
+        vec![
+            (0, 3, string(b"a")),
+            (1, 3, string(b"tone.wav")),
+            (2, 1, number(1)),
+            (3, 1, number(0)),
+        ],
+    );
+    push(3, vec![]);
+    push(0, vec![(0, 1, reference(4))]);
+    // This invalid source must never be opened while the actual device is lost.
+    push(
+        1,
+        vec![
+            (0, 3, string(b"skipped")),
+            (1, 3, string(b"bad.wav")),
+            (2, 1, number(1)),
+        ],
+    );
+    push(
+        2,
+        vec![
+            (0, 3, string(b"a")),
+            (1, 1, number(0)),
+            (3, 1, reference(1000)),
+        ],
+    );
+    push(0, vec![(0, 1, reference(1000))]);
+    push(
+        2,
+        vec![
+            (0, 3, string(b"skipped")),
+            (2, 1, number(0)),
+            (3, 1, reference(1000)),
+        ],
+    );
+    push(0, vec![(0, 1, reference(1000))]);
+    push(4, vec![]);
+    push(0, vec![(0, 1, reference(4))]);
+    push(
+        1,
+        vec![
+            (0, 3, string(b"b")),
+            (1, 3, string(b"tone.wav")),
+            (2, 1, number(1)),
+        ],
+    );
+    push(
+        2,
+        vec![
+            (0, 3, string(b"b")),
+            (1, 1, number(0)),
+            (3, 1, reference(1000)),
+        ],
+    );
+    push(0, vec![(0, 1, reference(1000))]);
+    push(5, vec![]);
+    let mut bytes = b"YSTB".to_vec();
+    bytes.extend(481u32.to_le_bytes());
+    for word in [
+        code.len() as u32 / 4,
+        code.len() as u32,
+        descriptors.len() as u32,
+        resources.len() as u32,
+        code.len() as u32,
+        0,
+    ] {
+        bytes.extend(word.to_le_bytes());
+    }
+    let lines = vec![0; code.len()];
+    bytes.extend(code);
+    bytes.extend(descriptors);
+    bytes.extend(resources);
+    bytes.extend(lines);
+    let scripts = HashMap::from([(1, Script::read(bytes, &commands, Some(0)).unwrap())]);
+    let labels = Labels {
+        buckets: [0; 256],
+        labels: vec![Label {
+            name: b"SYSTEM_START",
+            checksum: 0,
+            instruction: 0,
+            script_id: 1,
+            if_depth: 0,
+            loop_depth: 0,
+        }],
+    };
+    let variables = Variables {
+        variables: vec![Variable {
+            scope: VariableScope::Global,
+            extension: 0,
+            script_id: 0,
+            slot: 1000,
+            dimensions: vec![],
+            initial: VariableInitial::Integer(0),
+        }],
+    };
+    let program = Program {
+        scripts: &scripts,
+        commands: &commands,
+        labels: &labels,
+        variables: &variables,
+        script_index: None,
+    };
+    let scratch = fixture();
+    scratch.loose("bad.wav", b"RIFF damaged source");
+    let fake = fake();
+    let fail = fake.fail.clone();
+    let mut sound = SoundHost::new(Some(&config(481)));
+    sound.script_version(481);
+    sound.live = Some(
+        LiveSound::start(
+            481,
+            Some(config(481)),
+            scratch.0.clone(),
+            window(),
+            move || fake,
+        )
+        .unwrap(),
+    );
+    let mut host = VmHost {
+        sound,
+        fail,
+        lines: vec![],
+    };
+    assert_eq!(
+        program.run(&mut host, Limits::default()).unwrap(),
+        Stop::End
+    );
+    assert_eq!(host.lines, [b"1", b"0", b"1", b"0", b"1", b"1"]);
+    host.sound.stop_live().unwrap();
+    assert!(host.sound.driver().is_none());
+}
+
+#[test]
 #[ignore = "optional real-file CPU benchmark; no audio device is opened"]
 fn live_mixing_benchmark() {
     let game = PathBuf::from(std::env::var_os("YURIS_BENCH_GAME").expect("YURIS_BENCH_GAME"));
@@ -545,8 +800,11 @@ fn live_mixing_benchmark() {
         }
         fn close(&mut self) {}
     }
-    for voices in [1, 16] {
-        for round in 0..9 {
+    let rounds = std::env::var("YURIS_BENCH_ROUNDS").map_or(9, |n| n.parse().unwrap());
+    let counts = std::env::var("YURIS_BENCH_VOICES")
+        .map_or_else(|_| vec![1, 16], |n| vec![n.parse().unwrap()]);
+    for voices in counts {
+        for round in 0..rounds {
             let clock = Arc::new(AtomicU64::new(0));
             let mut engine = Engine::new(
                 247,

@@ -108,6 +108,19 @@ impl SoundHost {
         source: u64,
         bytes: u64,
     ) -> io::Result<bool> {
+        self.output_read_buffer_with_budget(assets, id, name, source, bytes, 512 * 1024 * 1024)
+    }
+
+    #[cfg(any(windows, test))]
+    fn output_read_buffer_with_budget(
+        &mut self,
+        assets: &mut Assets,
+        id: &[u8],
+        name: &[u8],
+        source: u64,
+        bytes: u64,
+        decoder_budget: usize,
+    ) -> io::Result<bool> {
         if !self
             .output
             .as_ref()
@@ -124,7 +137,7 @@ impl SoundHost {
                 .values()
                 .map(Decoded::resident_bytes)
                 .sum::<usize>();
-            let remaining = (512 * 1024 * 1024usize).saturating_sub(resident);
+            let remaining = decoder_budget.saturating_sub(resident);
             let decoded = self.read_decoder(assets, super::canonical_name(name)?, remaining)?;
             if decoded.resident_bytes() > remaining {
                 return Err(io::Error::other("live decoder allocation limit"));
@@ -153,7 +166,7 @@ impl SoundHost {
             .values()
             .map(Decoded::resident_bytes)
             .sum::<usize>();
-        if resident > 512 * 1024 * 1024 {
+        if resident > decoder_budget {
             return Err(io::Error::other("live decoder allocation limit"));
         }
         if result.is_err() {
@@ -452,6 +465,155 @@ mod tests {
         let output = host.output.as_ref().unwrap();
         assert_eq!(output.prepared_bytes, 0);
         assert!(output.prepared.is_empty());
+    }
+
+    #[test]
+    fn live_decoder_budget_checks_setup_remaining_encoded_bytes_and_read_growth() {
+        let (dir, mut host, mut assets, file) = fixture();
+        host.live_output().unwrap();
+        let before = host
+            .read_decoder(
+                &mut assets,
+                file.name.clone(),
+                super::super::MAX_AUDIO_BYTES,
+            )
+            .unwrap()
+            .resident_bytes();
+        assert!(before > 48);
+        // The encoded WAV fits, but its decoder and name exceed the budget.
+        assert!(
+            host.output_read_buffer_with_budget(&mut assets, b"a", &file.name, 0, 0, before - 1)
+                .is_err()
+        );
+        assert_eq!(host.output.as_ref().unwrap().live_decoder_count(), 0);
+        assert!(
+            host.output_read_buffer_with_budget(&mut assets, b"a", &file.name, 0, 0, before)
+                .unwrap()
+        );
+        // A second buffer has no encoded-read allowance left.
+        assert!(
+            host.output_read_buffer_with_budget(&mut assets, b"b", &file.name, 0, 0, before)
+                .is_err()
+        );
+        assert_eq!(host.output.as_ref().unwrap().live_decoder_count(), 1);
+
+        dir.loose("small.ogg", super::super::tests::OGG);
+        host.live_output().unwrap();
+        let initial = host
+            .read_decoder(
+                &mut assets,
+                b"small.ogg".to_vec(),
+                super::super::MAX_AUDIO_BYTES,
+            )
+            .unwrap()
+            .resident_bytes();
+        assert!(
+            host.output_read_buffer_with_budget(&mut assets, b"ogg", b"small.ogg", 0, 0, initial)
+                .unwrap()
+        );
+        assert_eq!(
+            host.output.as_ref().unwrap().live_decoder_resident(),
+            initial
+        );
+        let error = host
+            .output_read_buffer_with_budget(&mut assets, b"ogg", b"small.ogg", 0, 2, initial)
+            .unwrap_err();
+        assert_eq!(error.to_string(), "live decoder allocation limit");
+        assert!(host.output.as_ref().unwrap().live_decoder_resident() > initial);
+    }
+
+    #[test]
+    fn live_prefill_budget_and_damaged_stream_discard_prefix_without_overwriting_ring() {
+        let (dir, mut host, mut assets, file) = fixture();
+        host.live_output().unwrap();
+        host.output.as_mut().unwrap().prepared_bytes = 64 * 1024 * 1024 - 2;
+        assert!(
+            host.output_read_buffer(&mut assets, b"x", &file.name, 0, 2)
+                .unwrap()
+        );
+        assert_eq!(
+            host.output.as_ref().unwrap().prepared_bytes,
+            64 * 1024 * 1024
+        );
+        assert!(
+            host.output_read_buffer(&mut assets, b"x", &file.name, 0, 1)
+                .is_err()
+        );
+        assert!(
+            host.output_read_buffer(&mut assets, b"x", &file.name, 0, u64::MAX)
+                .is_err()
+        );
+
+        host.output.as_mut().unwrap().prepared_bytes = 2;
+        host.output(SoundOutput::Buffer {
+            id: b"x",
+            operation: SoundBuffer::Create {
+                file: &file,
+                bytes: 4,
+                private_wave: false,
+            },
+        })
+        .unwrap();
+        host.output(SoundOutput::Buffer {
+            id: b"x",
+            operation: SoundBuffer::Write {
+                offset: 0,
+                source: Some(0),
+                bytes: 2,
+            },
+        })
+        .unwrap();
+        assert!(
+            host.output_read_buffer(&mut assets, b"x", &file.name, 0, 2)
+                .unwrap()
+        );
+        let mut broken = super::super::tests::OGG.to_vec();
+        let starts: Vec<usize> = broken
+            .windows(4)
+            .enumerate()
+            .filter_map(|(at, bytes)| (bytes == b"OggS").then_some(at))
+            .collect();
+        let [.., header, audio] = starts[..] else {
+            unreachable!()
+        };
+        broken.splice(
+            audio..audio,
+            super::super::tests::OGG[header..audio].iter().copied(),
+        );
+        dir.loose("broken.ogg", &broken);
+        assert!(
+            !host
+                .output_read_buffer(&mut assets, b"bad", b"broken.ogg", 0, 2)
+                .unwrap()
+        );
+        let output = host.output.as_ref().unwrap();
+        assert_eq!(output.prepared_bytes, 0);
+        assert!(output.prepared.is_empty());
+        assert!(
+            host.output(SoundOutput::Buffer {
+                id: b"x",
+                operation: SoundBuffer::Write {
+                    offset: 2,
+                    source: Some(0),
+                    bytes: 2
+                }
+            })
+            .is_err()
+        );
+        played(&mut host, b"x", 1);
+        let pcm = host.take_live_pcm();
+        assert_eq!(i16::from_le_bytes([pcm[0], pcm[1]]), 0x1235);
+        assert_eq!(
+            host.output_read_buffer(&mut assets, b"missing", b"missing.wav", 0, 2)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+        host.output = None;
+        assert!(
+            host.output_read_buffer(&mut assets, b"none", b"missing.wav", 0, 2)
+                .unwrap()
+        );
     }
 
     #[test]

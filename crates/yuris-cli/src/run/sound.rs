@@ -768,7 +768,7 @@ mod tests {
     }
 
     /// One channel at 1000 Hz, 91 silent frames.
-    const OGG: &[u8] =
+    pub(in crate::run::sound) const OGG: &[u8] =
         b"OggS\0\x02\0\0\0\0\0\0\0\0\x01\0\0\0\0\0\0\0\xe2\xa15\xe7\x01\x1e\x01vorbis\0\0\0\0\
         \x01\xe8\x03\0\0\0\0\0\0\0\0\0\0\0\0\0\0v\x01OggS\0\0\0\0\0\0\0\0\0\0\x01\0\0\0\x01\
         \0\0\0\xb6N\xe6\xe3\x02\x108\x03vorbis\0\0\0\0\0\0\0\0\x01\x05vorbis\0BCV\x01\0\x01\
