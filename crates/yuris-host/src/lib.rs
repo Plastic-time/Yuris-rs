@@ -10,6 +10,7 @@ mod font;
 mod jpeg;
 #[cfg(test)]
 mod matrix;
+mod mixer;
 mod png;
 mod resample;
 mod scene;
@@ -26,6 +27,7 @@ pub use composite::{Blend, Rect, SoftwareBlend, blit, blit_native, merge_native}
 pub use effects::PixelEffect;
 pub use fixed_resize::{ResizeAxes, ResizePass};
 pub use font::{FontCharset, FontEntry, Fonts, GlyphPaint, TextStyle, TextVersion};
+pub use mixer::{AudioMixer, PcmWaveWriter};
 pub use resample::ResizeFilter;
 pub use scene::{Bitmap, Layer, Scene, Stacking};
 pub use texture::{Texture, TextureDevice, TextureDraw, TextureTransform};

@@ -1,0 +1,187 @@
+use super::*;
+use std::io::Cursor;
+
+fn samples(bytes: &[u8]) -> Vec<i16> {
+    bytes
+        .chunks_exact(2)
+        .map(|b| i16::from_le_bytes([b[0], b[1]]))
+        .collect()
+}
+fn buffer(mixer: &mut AudioMixer, id: &[u8], channels: u16, pcm: &[i16]) {
+    mixer.create(id, 1000, channels, 16, pcm.len() * 2).unwrap();
+    let bytes = pcm.iter().flat_map(|s| s.to_le_bytes()).collect::<Vec<_>>();
+    mixer.write(id, 0, &bytes).unwrap();
+    mixer.play(id);
+}
+
+#[test]
+fn stereo_sum_clips_after_adding_and_mono_duplicates_to_both_channels() {
+    let mut mixer = AudioMixer::new(1000).unwrap();
+    buffer(&mut mixer, b"stereo", 2, &[30001, -28003, 1007, -2011]);
+    buffer(&mut mixer, b"mono", 1, &[4001, -5003]);
+    let mut output = Vec::new();
+    mixer.interval(2, 2).unwrap();
+    mixer.advance(2, &mut output).unwrap();
+    assert_eq!(samples(&output), [32767, -24002, -3996, -7014]);
+    assert_eq!(mixer.cursor(b"stereo"), Some((0, 0)));
+}
+
+#[test]
+fn eight_bit_zero_is_negative_amplitude_and_pan_keeps_the_other_channel() {
+    let mut mixer = AudioMixer::new(1000).unwrap();
+    mixer.create(b"x", 1000, 1, 8, 3).unwrap();
+    mixer.write(b"x", 0, &[0, 128, 255]).unwrap();
+    mixer.play(b"x");
+    assert!(mixer.pan(b"x", -10000));
+    let mut output = Vec::new();
+    mixer.interval(3, 3).unwrap();
+    mixer.advance(3, &mut output).unwrap();
+    assert_eq!(samples(&output), [-32768, 0, 0, 0, 32512, 0]);
+}
+
+#[test]
+fn resampling_crosses_the_ring_seam_and_keeps_fraction_between_ticks() {
+    let mut mixer = AudioMixer::new(1000).unwrap();
+    buffer(&mut mixer, b"x", 1, &[1000, 3000, -1000, -3000]);
+    assert!(mixer.frequency(b"x", 500));
+    let mut output = Vec::new();
+    for tick in 1..=8 {
+        mixer.interval(tick, tick).unwrap();
+        mixer.advance(tick, &mut output).unwrap();
+    }
+    assert_eq!(
+        samples(&output)
+            .iter()
+            .step_by(2)
+            .copied()
+            .collect::<Vec<_>>(),
+        [1000, 2000, 3000, 1000, -1000, -2000, -3000, -1000]
+    );
+    assert_eq!(mixer.cursor(b"x"), Some((0, 0)));
+}
+
+#[test]
+fn odd_rate_ticks_and_partial_frame_writes_match_one_continuous_interval() {
+    let render = |ticks: &[i64]| {
+        let mut mixer = AudioMixer::new(44100).unwrap();
+        mixer.create(b"x", 32003, 2, 16, 12).unwrap();
+        // The second write starts inside a 16-bit sample, as an unaligned
+        // native half-ring or source interval can do.
+        mixer.write(b"x", 0, &[0x35, 0x12, 0x98]).unwrap();
+        mixer
+            .write(b"x", 3, &[0xed, 7, 0, 0xf5, 0xff, 3, 0x80, 0xfc, 0x7f])
+            .unwrap();
+        mixer.play(b"x");
+        assert!(mixer.frequency(b"x", 32089));
+        let mut output = Vec::new();
+        mixer.interval(23, 23).unwrap();
+        for &tick in ticks {
+            mixer.advance(tick, &mut output).unwrap();
+        }
+        (output, mixer.cursor(b"x"))
+    };
+    assert_eq!(render(&[23]), render(&[1, 3, 7, 11, 20, 23]));
+    assert_eq!(render(&[23]).0.len(), 1014 * 4);
+    // 23*32089=738047 thousandths of a frame. Ring period=3 frames.
+    assert_eq!(render(&[23]).1, Some((0, 47)));
+}
+
+#[test]
+fn busy_poll_moves_sound_without_extending_duration_and_stop_freezes_cursor() {
+    let mut mixer = AudioMixer::new(1000).unwrap();
+    buffer(&mut mixer, b"x", 1, &[1001, 2003, 3007, 4009]);
+    let mut output = Vec::new();
+    mixer.interval(2, 0).unwrap();
+    mixer.advance(2, &mut output).unwrap();
+    assert!(output.is_empty());
+    assert_eq!(mixer.cursor(b"x"), Some((4, 0)));
+    mixer.interval(4, 2).unwrap();
+    mixer.advance(4, &mut output).unwrap();
+    assert_eq!(samples(&output), [3007, 3007, 4009, 4009]);
+    mixer.stop(b"x");
+    mixer.interval(7, 5).unwrap();
+    mixer.advance(7, &mut output).unwrap();
+    assert_eq!(output.len(), 20);
+    assert_eq!(&output[8..], [0; 12]);
+    assert_eq!(mixer.cursor(b"x"), Some((0, 0)));
+}
+
+#[test]
+fn volume_and_pan_accumulate_and_invalid_controls_keep_previous_values() {
+    let mut mixer = AudioMixer::new(1000).unwrap();
+    buffer(&mut mixer, b"x", 2, &[30000, -20000]);
+    assert!(mixer.volume(b"x", -2000));
+    assert!(mixer.pan(b"x", 2000));
+    assert!(!mixer.volume(b"x", 1));
+    assert!(!mixer.pan(b"x", -10001));
+    assert!(!mixer.frequency(b"x", 99));
+    let mut output = Vec::new();
+    mixer.interval(1, 1).unwrap();
+    mixer.advance(1, &mut output).unwrap();
+    // Q30: round_even(.01*2^30)=10737418, (.1*2^30)=107374182.
+    // The final signed products truncate toward zero.
+    assert_eq!(samples(&output), [299, -1999]);
+    for hz in [100, 100000, 0] {
+        assert!(mixer.frequency(b"x", hz));
+    }
+    assert!(!mixer.frequency(b"x", 100001));
+}
+
+#[test]
+fn duration_is_floored_and_wav_header_and_bytes_repeat_exactly() {
+    let render = || {
+        let mut mixer = AudioMixer::new(44100).unwrap();
+        let mut wave = PcmWaveWriter::new(Cursor::new(Vec::new()), 44100).unwrap();
+        for tick in [3, 20, 31] {
+            mixer.interval(tick, tick).unwrap();
+            mixer.advance(tick, &mut wave).unwrap();
+        }
+        wave.finish().unwrap().into_inner()
+    };
+    let first = render();
+    assert_eq!(first, render());
+    assert_eq!(first.len(), 44 + 1367 * 4);
+    assert_eq!(&first[..4], b"RIFF");
+    assert_eq!(
+        u32::from_le_bytes(first[4..8].try_into().unwrap()),
+        36 + 1367 * 4
+    );
+    assert_eq!(u32::from_le_bytes(first[24..28].try_into().unwrap()), 44100);
+    assert_eq!(&first[32..36], [4, 0, 16, 0]);
+    assert_eq!(
+        u32::from_le_bytes(first[40..44].try_into().unwrap()),
+        1367 * 4
+    );
+}
+
+#[test]
+fn formats_extents_clocks_and_riff_bounds_are_checked_before_mutation() {
+    let mut mixer = AudioMixer::new(1000).unwrap();
+    for (rate, channels, bits, size) in [
+        (0, 1, 16, 4),
+        (1000, 3, 16, 6),
+        (1000, 1, 24, 3),
+        (1000, 2, 16, 3),
+        (1000, 1, 16, 0),
+        (1000, 1, 16, MAX_BUFFER_BYTES + 2),
+    ] {
+        assert!(mixer.create(b"x", rate, channels, bits, size).is_err());
+    }
+    assert!(AudioMixer::new(0).is_err());
+    assert!(AudioMixer::new(200001).is_err());
+    buffer(&mut mixer, b"x", 1, &[1, 3]);
+    assert!(mixer.write(b"x", 3, &[9, 7]).is_err());
+    assert!(mixer.write(b"missing", 0, &[]).is_err());
+    mixer.interval(2, 2).unwrap();
+    let mut output = Vec::new();
+    assert!(mixer.advance(3, &mut output).is_err());
+    mixer.advance(2, &mut output).unwrap();
+    assert!(mixer.interval(1, 2).is_err());
+    assert!(mixer.interval(2, 1).is_err());
+    mixer.release(b"x");
+    assert_eq!(mixer.cursor(b"x"), None);
+    let mut writer = PcmWaveWriter::new(Cursor::new(Vec::new()), 1000).unwrap();
+    assert!(writer.write(&[1, 2]).is_err());
+    writer.bytes = u32::MAX - 39;
+    assert!(writer.write(&[0; 4]).is_err());
+}
