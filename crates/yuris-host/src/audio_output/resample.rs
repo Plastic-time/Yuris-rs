@@ -22,12 +22,10 @@ impl Resampler {
         let table = (0..=PHASES)
             .map(|phase| {
                 let offset = phase as f64 / PHASES as f64;
-                let row: [f64; TAPS] = std::array::from_fn(|tap| {
+                std::array::from_fn(|tap| {
                     let x = tap as f64 - (HALF - 1) as f64 - offset;
-                    sinc(x) * kaiser(x / HALF as f64)
-                });
-                let sum: f64 = row.iter().sum();
-                row.map(|value| (value / sum) as f32)
+                    (sinc(x) * kaiser(x / HALF as f64)) as f32
+                })
             })
             .collect();
         Self {
@@ -214,5 +212,12 @@ mod tests {
         let mut out = Vec::new();
         resampler.push(&[7; 400], |f| out.push(f));
         assert_eq!(out, vec![[7; 4]; 84]);
+        resampler.reset();
+        resampler.set_correction(0.004);
+        let mut again = Vec::new();
+        resampler.push(&[7; 400], |f| again.extend([0, 2].map(|at| f[at])));
+        let fresh = convert(0.004, &[[0x0707; 2]; 100], 100);
+        let fresh: Vec<u8> = fresh.iter().flat_map(|f| f.map(|s| s as u8)).collect();
+        assert_eq!(again, fresh);
     }
 }

@@ -12,6 +12,7 @@ struct Fake {
     closes: usize,
     pcm: Vec<u8>,
     overreport: bool,
+    writes: usize,
     close_count: Option<std::sync::Arc<std::sync::atomic::AtomicUsize>>,
 }
 impl AudioDevice for Fake {
@@ -42,6 +43,7 @@ impl AudioDevice for Fake {
             return Ok(bytes.len() / 4 + 1);
         }
         let n = (bytes.len() / 4).min(self.prefix);
+        self.writes += 1;
         self.pcm.extend(&bytes[..n * 4]);
         Ok(n)
     }
@@ -323,6 +325,69 @@ fn stalled_position_is_tolerated_through_500_ms_and_retried_at_1501() {
     assert!(!out.enabled());
     out.poll(1501);
     assert!(out.enabled());
+}
+
+#[test]
+fn the_queue_is_averaged_and_every_join_starts_afresh() {
+    let mut out = output();
+    out.poll(5000);
+    assert_eq!(out.device.writes, 12, "blocks of 10 ms");
+    out.push(&signal(441 + 16)).unwrap();
+    out.poll(5010);
+    let expected = 441.0 * (1.0 - (-10.0f64 / 2000.0).exp());
+    assert!((out.error - expected).abs() < 1e-9, "{}", out.error);
+    // A skip.
+    out.error = 1e6;
+    out.push(&signal(6000)).unwrap();
+    out.poll(5010);
+    assert_eq!(out.error, 0.0);
+    // What nobody collects is cut back to 120 ms as well.
+    out.push(&signal(10585)).unwrap();
+    assert!(
+        (5292..5292 + 441 + 10).contains(&out.pending.len()),
+        "{}",
+        out.pending.len()
+    );
+    // A gap.
+    out.error = 1e6;
+    out.device.played = 5292;
+    out.poll(5010);
+    assert_eq!(out.error, 0.0);
+    // A new device, after working output for a second or not.
+    out.error = 1e6;
+    out.resampler.set_correction(0.005);
+    out.push(&signal(50)).unwrap();
+    out.device.fail_status = true;
+    out.poll(5011);
+    assert!(!out.enabled());
+    assert_eq!(out.retry_ms, 6011, "open for 11 ms only");
+    let dropped = out.dropped_frames();
+    out.push(&signal(123)).unwrap();
+    assert_eq!(out.dropped_frames(), dropped + 123);
+    assert!(out.pending.is_empty());
+    out.device.fail_status = false;
+    out.poll(6011);
+    assert_eq!(out.error, 0.0);
+    let mut fresh = Vec::new();
+    Resampler::new().push(&signal(100), |frame| fresh.push(frame));
+    out.push(&signal(100)).unwrap();
+    assert_eq!(out.pending, fresh);
+}
+
+#[test]
+fn a_device_opened_late_is_not_behind() {
+    // The time before opening is neither a stall nor an averaging interval.
+    let mut out = output();
+    out.device.fail_open = true;
+    out.poll(0);
+    out.device.fail_open = false;
+    out.poll(10_000);
+    assert_eq!((out.error, out.polled_ms), (0.0, 10_000));
+    out.device.played = 441;
+    out.device.capacity = 0;
+    out.poll(10_001);
+    let expected = -441.0 * (1.0 - (-1.0f64 / 2000.0).exp());
+    assert!((out.error - expected).abs() < 1e-9, "{}", out.error);
 }
 
 #[test]

@@ -572,7 +572,12 @@ fn a_late_worker_hands_over_only_what_is_still_worth_playing() {
     engine.tick(1007, &window, || false).unwrap();
     assert_eq!(engine.output.pushed[13..], [309]);
 
-    let mut engine = Engine::new(481, Some(&[0; 0x50]), &scratch.0, Recorder::default()).unwrap();
+    let sink = Recorder {
+        enabled: true,
+        ..Recorder::default()
+    };
+    let mut engine = Engine::new(481, Some(&[0; 0x50]), &scratch.0, sink).unwrap();
+    assert!(!engine.initialized, "sound is switched off");
     engine.tick(1000, &window, || false).unwrap();
     assert!(engine.output.polls.is_empty() && engine.output.pushed.is_empty());
 }

@@ -722,6 +722,12 @@ mod tests {
             host.read_decoder(&mut assets, b"c.wav".to_vec(), 99)
                 .is_err()
         );
+        dir.loose("e.wav", &wave(1, 16, 1000, &[7, 0]));
+        host.asset(&mut assets, b"e.wav").unwrap();
+        assert!(
+            host.read_decoder(&mut assets, b"e.wav".to_vec(), 9)
+                .is_err()
+        );
         // Another version may look for the file elsewhere.
         dir.loose("d.wav", &wave(1, 16, 1000, &[7, 0]));
         host.asset(&mut assets, b"d.wav").unwrap();

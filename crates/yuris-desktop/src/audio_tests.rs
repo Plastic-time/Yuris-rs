@@ -338,6 +338,28 @@ fn drop_closes_what_it_can_and_frees_nothing_a_driver_still_holds() {
 }
 
 #[test]
+fn a_closed_handle_owns_no_blocks_even_if_one_was_not_unprepared() {
+    let mut device = device(false);
+    device.open().unwrap();
+    set(|driver| driver.unprepare_error = true);
+    device.close();
+    assert!(device.handle.is_null() && device.packets.is_empty());
+}
+
+#[test]
+fn drop_tries_the_abandoned_once_more() {
+    let mut device = device(false);
+    device.open().unwrap();
+    set(|driver| driver.broken = vec![1]);
+    device.open().unwrap();
+    set(|driver| driver.broken.clear());
+    let closes = get(|driver| driver.calls.iter().filter(|&&call| call == "close").count());
+    drop(device);
+    let after = get(|driver| driver.calls.iter().filter(|&&call| call == "close").count());
+    assert_eq!(after, closes + 2);
+}
+
+#[test]
 fn positions_are_asked_for_in_bytes_and_extended_before_converting() {
     for kind in [0, TIME_BYTES, TIME_MS, TIME_SAMPLES] {
         let mut device = device(false);

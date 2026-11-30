@@ -54,8 +54,6 @@ pub struct AudioOutput<D: AudioDevice> {
     opened_ms: i64,
     polled_ms: i64,
     progress_ms: i64,
-    /// The device has consumed everything written to it.
-    starved: bool,
     /// Averaged distance of the queue from its target, in frames.
     error: f64,
     resampler: Resampler,
@@ -75,7 +73,6 @@ impl<D: AudioDevice> AudioOutput<D> {
             opened_ms: 0,
             polled_ms: 0,
             progress_ms: 0,
-            starved: false,
             error: 0.0,
             resampler: Resampler::new(),
             pending: VecDeque::new(),
@@ -128,7 +125,7 @@ impl<D: AudioDevice> AudioOutput<D> {
 
     fn lost(&mut self, now: i64) {
         // A device that worked may be back at once, under another endpoint.
-        let retry = if self.open && self.played != 0 && now - self.opened_ms >= RETRY_MS {
+        let retry = if self.played != 0 && now - self.opened_ms >= RETRY_MS {
             0
         } else {
             RETRY_MS
@@ -162,12 +159,9 @@ impl<D: AudioDevice> AudioOutput<D> {
                 return;
             }
             self.open = true;
-            self.submitted = 0;
-            self.played = 0;
             self.opened_ms = now;
             self.polled_ms = now;
             self.progress_ms = now;
-            self.starved = false;
             self.error = 0.0;
             // A new device starts at the present; never replay disconnected PCM.
             self.resampler.reset();
@@ -188,12 +182,12 @@ impl<D: AudioDevice> AudioOutput<D> {
             self.progress_ms = now;
         } else if elapsed > STALL_MS {
             // Nobody looked in between, so this says nothing about the device.
-            self.progress_ms = self.progress_ms.saturating_add(elapsed);
+            self.progress_ms = now;
         }
         // Some drivers count what they played while they had nothing to play.
         self.submitted = self.submitted.max(self.played);
         let total = self.queued() + self.pending.len();
-        if self.submitted != 0 && self.queued() == 0 && !self.starved {
+        if self.queued() == 0 {
             self.restart();
         } else if total > MAX_FRAMES {
             self.skip((total - PRIME_FRAMES).min(self.pending.len()));
@@ -202,9 +196,8 @@ impl<D: AudioDevice> AudioOutput<D> {
             self.lost(now);
             return;
         }
-        let waiting = self.queued() != 0 || !self.pending.is_empty();
         let limit = if self.played == 0 { START_MS } else { STALL_MS };
-        if waiting && now.saturating_sub(self.progress_ms) > limit {
+        if now.saturating_sub(self.progress_ms) > limit {
             self.lost(now);
             return;
         }
@@ -219,7 +212,6 @@ impl<D: AudioDevice> AudioOutput<D> {
     /// The device ran dry: rebuild the whole queue once instead of gapping
     /// again on every later wake-up.
     fn restart(&mut self) {
-        self.starved = true;
         let excess = self.pending.len().saturating_sub(PRIME_FRAMES);
         self.pending.drain(..excess);
         self.dropped_frames += excess as u64;
@@ -243,7 +235,6 @@ impl<D: AudioDevice> AudioOutput<D> {
             };
             self.pending.drain(..written);
             self.submitted = self.submitted.saturating_add(written as u64);
-            self.starved = false;
             available -= written;
         }
         true

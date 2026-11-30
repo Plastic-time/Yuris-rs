@@ -173,7 +173,6 @@ impl SoundHost {
             let decoded = self.read_decoder(assets, file, decoder_budget)?;
             let output = self.output.as_mut().unwrap();
             output.decoders.insert(id.to_vec(), decoded);
-            output.trim_live_decoders(id, decoder_budget)?;
         }
         let output = self.output.as_mut().unwrap();
         let count = usize::try_from(bytes)

@@ -136,9 +136,27 @@ fn a_blocked_reopen_neither_blocks_nor_queues_the_mixer() {
     assert_eq!(state.lock().unwrap().opens, 2);
     state.lock().unwrap().fail = false;
     until("open", || device.enabled());
+    thread::sleep(Duration::from_millis(80));
     assert_eq!(state.lock().unwrap().nonzero, 0, "the queue was stale");
     device.push(&[1; 4000]).unwrap();
     until("sound again", || state.lock().unwrap().nonzero > 3000);
+}
+
+#[test]
+fn a_driver_that_is_busy_for_100_ms_loses_nothing() {
+    let (state, mut device) = device(0);
+    device.poll(0).unwrap();
+    {
+        let _busy = state.lock().unwrap();
+        for _ in 0..1000 {
+            device.push(&[]).unwrap();
+        }
+        for _ in 0..20 {
+            device.push(&[1; 880]).unwrap();
+            thread::sleep(Duration::from_millis(2));
+        }
+    }
+    until("delivered", || state.lock().unwrap().nonzero > 17000);
 }
 
 #[test]
