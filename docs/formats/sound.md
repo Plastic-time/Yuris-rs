@@ -504,8 +504,6 @@ byte of the path stays in the buffer, so the name is that one byte.
 return a VM fault instead of reproducing null or preceding-byte reads.
 A one-byte component before `../` makes the original step in front of its
 name buffer; the VM stops at the buffer's start.
-A one-byte component before `../` makes the original step in front of its
-name buffer; the VM stops at the buffer's start.
 FILE builds the buffer, and the VM assumes that DirectSound zeroes it: DATA
 before PLAY is 0, or 128 for an 8-bit source. DATA beyond the available
 source returns -1. This does not establish the split lock or a stereo16
