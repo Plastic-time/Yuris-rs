@@ -47,6 +47,41 @@ fn swap(
 }
 
 #[test]
+fn layer_numbers_swap_nested_names_preserve_explicit_slots_zero_and_raw_bytes() {
+    for base in [b"x".as_slice(), b"\x82\xa0"] {
+        let source = [b":/W0/:/W0/".as_slice(), base, b".2"].concat();
+        let full = [source.as_slice(), b".3"].concat();
+        let destination = [full.as_slice(), b".0"].concat();
+        let plain = [b":/W0/".as_slice(), base, b".2.3"].concat();
+        let mut layers = Layers::default();
+        put(&mut layers, &source, 3, [1, 2, 3, 2, 1]);
+        put(&mut layers, &destination, 0, [3, 4, 7, 5, 1]);
+        put(&mut layers, &plain, 0, [5, 6, 11, 13, 1]);
+        assert_eq!(metadata(&mut layers, &full, 0), [1, 2, 3, 2, 1]);
+        swap(&mut layers, &full, 0, &destination, false).unwrap();
+        assert_eq!(metadata(&mut layers, &source, 3), [1, 2, 7, 5, 1]);
+        assert_eq!(metadata(&mut layers, &destination, 0), [3, 4, 3, 2, 1]);
+        assert_eq!(metadata(&mut layers, &plain, 0), [5, 6, 11, 13, 1]);
+        assert_eq!(layers.count, 3);
+    }
+}
+
+#[test]
+fn layer_numbers_swap_missing_nested_source_does_not_use_a_plain_alias() {
+    let mut layers = Layers::default();
+    put(&mut layers, b"source", 0, [1, 2, 3, 2, 1]);
+    swap(&mut layers, b":/W0/:/W0/source", 0, b"missing", false).unwrap();
+    assert_eq!(layers.count, 1);
+    assert_eq!(metadata(&mut layers, b"source", 0), [1, 2, 3, 2, 1]);
+    assert_eq!(
+        layers
+            .apply(b"missing", 0, LayerOperation::Query(b"EXIST"), (1, 1))
+            .unwrap(),
+        Some(0)
+    );
+}
+
+#[test]
 fn layer_numbers_swap_two_slots_keep_positions_and_restore_enabled_only_for_swap2() {
     for swap2 in [false, true] {
         let mut layers = Layers::default();

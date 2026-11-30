@@ -442,3 +442,65 @@ fn ymv_main_window_aliases_resolve_before_text_and_graphical_lookup() {
         }
     }
 }
+
+fn nested_swap(source: &str, destination: &str, version: u32, render: bool) {
+    let mut vm = fixture();
+    vm.emit("CG", &[("ID", string(source)), ("FILE", string(""))]);
+    vm.emit(
+        "YMV",
+        &[("ID", string(source)), ("FILE", string("clip.ymv"))],
+    );
+    vm.emit(
+        "CGACT",
+        &[
+            ("ID", string(source)),
+            ("ID2", string(destination)),
+            ("SWAP", integer(1)),
+        ],
+    );
+    vm.emit(
+        "YMVINFO",
+        &[
+            ("ID", string(destination)),
+            ("NUM", integer(1)),
+            ("LET", output()),
+        ],
+    );
+    if render {
+        vm.emit("SYSTEM", &[("SX", output()), ("SY", integer(1))]);
+    } else {
+        vm.emit("_", &[("", output())]);
+        query(
+            &mut vm,
+            "YMVINFO",
+            &[("ID", string(source)), ("NUM", integer(1))],
+        );
+    }
+    let (result, pixels) = vm.execute_version(version, render);
+    let actual = success(result);
+    if render {
+        assert_eq!(pixels.unwrap().dimensions(), (2, 1));
+    } else {
+        assert_eq!(actual, "2\n0\n");
+    }
+}
+
+#[test]
+fn ymv_nested_destination_prefix_is_resolved_once_without_panicking() {
+    for version in [481, 555] {
+        for render in [false, true] {
+            nested_swap("source", ":/W0/:/W0/new", version, render);
+        }
+    }
+}
+
+#[test]
+fn ymv_nested_source_prefix_is_not_resolved_again_as_a_storage_key() {
+    for version in [481, 555] {
+        for render in [false, true] {
+            for destination in ["new", ":/W0/:/W0/new"] {
+                nested_swap(":/W0/:/W0/source", destination, version, render);
+            }
+        }
+    }
+}

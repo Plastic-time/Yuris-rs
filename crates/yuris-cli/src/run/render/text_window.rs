@@ -151,19 +151,10 @@ impl TextWindow {
         }
         if let Some(bytes) = raw(command, b"ID") {
             let name = id(bytes)?;
-            let mut key = (name.clone(), 0);
-            if matches!(self.version, 247 | 290)
-                && scene.get(&name, 0).is_none()
-                && let Some((base, suffix)) = name.rsplit_once('.')
-                && let Ok(number) = suffix.parse()
-                && scene.get(base, number).is_some()
-            {
-                key = (base.to_owned(), number);
-            }
-            if scene.get(&key.0, key.1).is_none() {
+            if scene.get(&name, 0).is_none() {
                 return Err(invalid("TEXT ID refers to an absent CG layer"));
             }
-            self.target = Some(key);
+            self.target = Some((name, 0));
         }
         if let Some(wait) = int(command, b"WAIT") {
             self.wait = wait as i32;
@@ -1013,6 +1004,36 @@ mod tests {
             ));
             window.command(&numbered, &scene, &fonts).unwrap();
             assert_eq!(window.target, Some(("numbered.3".to_owned(), 0)));
+        }
+    }
+
+    #[test]
+    fn text_id_keeps_noncanonical_number_suffixes_as_literal_names() {
+        for version in [247, 290] {
+            for name in [
+                "numbered.03",
+                "numbered.+3",
+                "letters.0",
+                "letters.00",
+                "letters.-0",
+            ] {
+                let (mut window, fonts, mut scene) = setup(version);
+                scene.get_mut("numbered", 3, true).unwrap().unwrap().bitmap =
+                    Some(Bitmap::solid(1, 1, [0, 0, 0, 255]).unwrap());
+                let mut bind = command(b"TEXT", &[]);
+                bind.operands.push(VisualOperand::new(
+                    b"ID",
+                    VisualResult::Text(name.as_bytes().to_vec()),
+                ));
+                assert!(
+                    window.command(&bind, &scene, &fonts).is_err(),
+                    "{version} {name}"
+                );
+                scene.get_mut(name, 0, true).unwrap().unwrap().bitmap =
+                    Some(Bitmap::solid(1, 1, [0, 0, 0, 255]).unwrap());
+                window.command(&bind, &scene, &fonts).unwrap();
+                assert_eq!(window.target, Some((name.to_owned(), 0)));
+            }
         }
     }
 

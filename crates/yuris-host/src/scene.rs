@@ -422,7 +422,16 @@ impl Scene {
         create: bool,
     ) -> io::Result<Option<&mut Layer>> {
         let key = scene_key(name, number);
-        if create && !self.layers.contains_key(&key) {
+        self.get_key_mut(&key, name, create)
+    }
+
+    fn get_key_mut(
+        &mut self,
+        key: &(String, i64),
+        name: &str,
+        create: bool,
+    ) -> io::Result<Option<&mut Layer>> {
+        if create && !self.layers.contains_key(key) {
             if self.layers.len() >= 16_384 || name.len() > 4096 || name.matches('/').count() > 32 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -438,10 +447,10 @@ impl Scene {
                 },
             );
             if self.version == 247 {
-                self.place_four_leaf_sibling(&key, 0, false);
+                self.place_four_leaf_sibling(key, 0, false);
             }
         }
-        Ok(self.layers.get_mut(&key))
+        Ok(self.layers.get_mut(key))
     }
 
     /// Inserts an existing layer again among its equal-Z siblings, as the
@@ -502,25 +511,39 @@ impl Scene {
         restore_presentation: bool,
         version: u32,
     ) -> io::Result<()> {
-        let Some(mut a) = self.get_mut(src.0, src.1, false)?.cloned() else {
+        let src_key = scene_key(src.0, src.1);
+        let dst_key = scene_key(dst.0, dst.1);
+        let invalid_state = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "graphics layer state is inconsistent",
+            )
+        };
+        let Some(mut a) = self.layers.get(&src_key).cloned() else {
             return Ok(());
         };
-        let Some(mut b) = self.get_mut(dst.0, dst.1, true)?.cloned() else {
+        let Some(mut b) = self.get_key_mut(&dst_key, dst.0, true)?.cloned() else {
             return Ok(());
         };
         std::mem::swap(&mut a, &mut b);
         std::mem::swap(&mut a.z, &mut b.z);
         std::mem::swap(&mut a.position, &mut b.position);
-        let src_key = scene_key(src.0, src.1);
-        let dst_key = scene_key(dst.0, dst.1);
         let ordered_247 = version == 247 && layer_parent(src.0) == layer_parent(dst.0);
         if ordered_247 && a.z != b.z {
-            self.layers.get_mut(&src_key).unwrap().z = b.z;
+            self.layers.get_mut(&src_key).ok_or_else(invalid_state)?.z = b.z;
             self.place_four_leaf_sibling(&src_key, b.z, true);
-            self.layers.get_mut(&dst_key).unwrap().z = a.z;
+            self.layers.get_mut(&dst_key).ok_or_else(invalid_state)?.z = a.z;
             self.place_four_leaf_sibling(&dst_key, a.z, true);
-            a.inserted_z = self.layers[&dst_key].inserted_z;
-            b.inserted_z = self.layers[&src_key].inserted_z;
+            a.inserted_z = self
+                .layers
+                .get(&dst_key)
+                .ok_or_else(invalid_state)?
+                .inserted_z;
+            b.inserted_z = self
+                .layers
+                .get(&src_key)
+                .ok_or_else(invalid_state)?
+                .inserted_z;
         } else if version != 247 || a.z != b.z {
             b.order = self.order.saturating_add(1);
             a.order = self.order.saturating_add(2);

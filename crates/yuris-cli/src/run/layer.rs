@@ -37,6 +37,43 @@ impl Layers {
             .sum()
     }
 
+    // The caller already resolved the native name into a storage key.
+    fn create_layer(&mut self, name: &[u8], number: i64, dimensions: (i64, i64)) -> io::Result<()> {
+        if !self.groups.contains_key(name) {
+            if name.len() > MAX_LAYER_NAME || self.count == MAX_LAYERS {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "virtual layer limit",
+                ));
+            }
+            self.groups.try_reserve(1).map_err(io::Error::other)?;
+            self.groups.insert(name.to_vec(), HashMap::new());
+        }
+        let group = self.groups.get_mut(name).ok_or_else(invalid_state)?;
+        if !group.contains_key(&number) {
+            if self.count == MAX_LAYERS {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "virtual layer limit",
+                ));
+            }
+            group.try_reserve(1).map_err(io::Error::other)?;
+            group.insert(
+                number,
+                Layer {
+                    x: 0,
+                    y: 0,
+                    width: dimensions.0,
+                    height: dimensions.1,
+                    enabled: 1,
+                    ymv: None,
+                },
+            );
+            self.count += 1;
+        }
+        Ok(())
+    }
+
     pub(super) fn apply(
         &mut self,
         name: &[u8],
@@ -48,38 +85,10 @@ impl Layers {
         let name = name.as_slice();
         match command {
             LayerOperation::Change(update) => {
-                if update.create && !self.groups.contains_key(name) {
-                    if name.len() > MAX_LAYER_NAME || self.count == MAX_LAYERS {
-                        return Err(io::Error::new(
-                            io::ErrorKind::InvalidData,
-                            "virtual layer limit",
-                        ));
-                    }
-                    self.groups.try_reserve(1).map_err(io::Error::other)?;
-                    self.groups.insert(name.to_vec(), HashMap::new());
+                if update.create {
+                    self.create_layer(name, number, dimensions)?;
                 }
                 if let Some(group) = self.groups.get_mut(name) {
-                    if update.create && !group.contains_key(&number) {
-                        if self.count == MAX_LAYERS {
-                            return Err(io::Error::new(
-                                io::ErrorKind::InvalidData,
-                                "virtual layer limit",
-                            ));
-                        }
-                        group.try_reserve(1).map_err(io::Error::other)?;
-                        group.insert(
-                            number,
-                            Layer {
-                                x: 0,
-                                y: 0,
-                                width: dimensions.0,
-                                height: dimensions.1,
-                                enabled: 1,
-                                ymv: None,
-                            },
-                        );
-                        self.count += 1;
-                    }
                     if let Some(layer) = group.get_mut(&number) {
                         layer.x = update.x.unwrap_or(layer.x);
                         layer.y = update.y.unwrap_or(layer.y);
@@ -95,32 +104,39 @@ impl Layers {
                 restore_presentation,
             } => {
                 let (destination, slot) = layer_key(main_layer_name(destination), 0);
-                if name == destination && number == slot || self.get_mut(name, number).is_none() {
+                if name == destination && number == slot
+                    || !self
+                        .groups
+                        .get(name)
+                        .is_some_and(|group| group.contains_key(&number))
+                {
                     return Ok(None);
                 }
-                self.apply(
-                    &destination,
-                    slot,
-                    LayerOperation::Change(yuris_core::vm::LayerChange {
-                        create: true,
-                        ..Default::default()
-                    }),
-                    (0, 0),
-                )?;
-                let mut source = self.groups.get_mut(name).unwrap().remove(&number).unwrap();
-                let target = self
-                    .groups
-                    .get_mut(&destination)
-                    .unwrap()
-                    .get_mut(&slot)
-                    .unwrap();
+                self.create_layer(&destination, slot, (0, 0))?;
+                let (source, target) = if name == destination {
+                    let group = self.groups.get_mut(name).ok_or_else(invalid_state)?;
+                    let [Some(source), Some(target)] = group.get_disjoint_mut([&number, &slot])
+                    else {
+                        return Err(invalid_state());
+                    };
+                    (source, target)
+                } else {
+                    let [Some(source), Some(target)] =
+                        self.groups.get_disjoint_mut([name, destination.as_slice()])
+                    else {
+                        return Err(invalid_state());
+                    };
+                    (
+                        source.get_mut(&number).ok_or_else(invalid_state)?,
+                        target.get_mut(&slot).ok_or_else(invalid_state)?,
+                    )
+                };
                 std::mem::swap(&mut source.width, &mut target.width);
                 std::mem::swap(&mut source.height, &mut target.height);
                 std::mem::swap(&mut source.ymv, &mut target.ymv);
                 if !restore_presentation {
                     std::mem::swap(&mut source.enabled, &mut target.enabled);
                 }
-                self.groups.get_mut(name).unwrap().insert(number, source);
                 Ok(None)
             }
             LayerOperation::Remove => {
@@ -162,6 +178,13 @@ impl Layers {
             }
         }
     }
+}
+
+fn invalid_state() -> io::Error {
+    io::Error::new(
+        io::ErrorKind::InvalidData,
+        "virtual layer state is inconsistent",
+    )
 }
 
 #[cfg(test)]
