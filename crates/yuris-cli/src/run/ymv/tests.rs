@@ -451,3 +451,34 @@ fn ymv_alpha_bad_or_nonmono_mask_keeps_the_complete_previous_host_bitmap() {
         }
     }
 }
+
+#[test]
+fn ymv_frame_write_signal_excludes_metadata_and_includes_cached_frames() {
+    for version in [481, 500, 555] {
+        let mut harness = Harness::new(version);
+        let mut drawn = |operation| {
+            harness
+                .global
+                .command(
+                    version,
+                    Some(YmvTarget {
+                        id: b"p",
+                        number: None,
+                    }),
+                    operation,
+                    (&mut harness.assets, false),
+                    Some(&mut harness.graphics),
+                    &mut harness.layers,
+                )
+                .unwrap()
+                .frame_drawn
+        };
+        assert!(!drawn(YmvOperation::Frame(0)));
+        assert!(!drawn(YmvOperation::Load(b"a.ymv")));
+        assert!(drawn(YmvOperation::Frame(0)));
+        assert!(drawn(YmvOperation::Frame(0)), "{version} cached write");
+        assert!(!drawn(YmvOperation::Info));
+        assert!(!drawn(YmvOperation::End));
+        assert!(!drawn(YmvOperation::Frame(0)));
+    }
+}
