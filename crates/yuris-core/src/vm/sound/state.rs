@@ -656,7 +656,11 @@ impl Runtime {
     /// front of its siblings.
     fn rank(&self, id: &[u8]) -> Option<i64> {
         let rank = self.order.iter().position(|other| other == id)? as i64;
-        Some(if self.version == 290 { -rank } else { rank })
+        Some(if matches!(self.version, 247 | 290) {
+            -rank
+        } else {
+            rank
+        })
     }
 
     /// The active objects that the recursive worker does not reach. It returns

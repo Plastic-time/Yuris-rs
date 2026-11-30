@@ -179,6 +179,32 @@ fn request(
 }
 
 #[test]
+fn old_versions_visit_the_newest_object_first() {
+    for (version, order) in [
+        (247, [b"b", b"a"]),
+        (290, [b"b", b"a"]),
+        (481, [b"a", b"b"]),
+        (500, [b"a", b"b"]),
+        (555, [b"a", b"b"]),
+    ] {
+        let mut runtime = Runtime::new(version, false).unwrap();
+        let mut trace = Trace::default();
+        for id in [b"a", b"b"] {
+            command(&mut runtime, &mut trace, id, true, &[(b"PLAY", 1)]);
+        }
+        trace.calls.clear();
+        runtime.advance(20, &mut trace).unwrap();
+        let visited = trace
+            .calls
+            .iter()
+            .filter(|(_, call)| matches!(call, Call::Volume(_)))
+            .map(|(id, _)| id.as_slice())
+            .collect::<Vec<_>>();
+        assert_eq!(visited, order, "{version}");
+    }
+}
+
+#[test]
 fn play_trace_keeps_queued_controls_before_prefill_and_initial_mute() {
     for version in [247, 290, 481, 500, 555] {
         let mut runtime = Runtime::new(version, false).unwrap();

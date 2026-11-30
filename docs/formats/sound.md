@@ -295,7 +295,7 @@ of a group stays paused.
 **Host policy.** The VM rebuilds that buffer in the older versions.
 
 **Observed.** The worker visits a group's objects recursively, in creation
-order, or in reverse order in 290. Natural end and refill return from the
+order, or in reverse order in 247 and 290. Natural end and refill return from the
 whole list at a playing object without a buffer whose own pause flag is clear
 (555 `0x46ac4c` and `0x41dc6b`), and the caller ignores that result. Ancestor
 pause therefore also stops the siblings behind a paused sound that start
@@ -394,7 +394,7 @@ applies the newly calculated value before writing current. Group refresh
 therefore reads that group's previous current, and a child fade later in
 the same traversal can issue another volume call using the new parent.
 Fades visit parent, children, then siblings, reversing sibling creation order
-in 290. Repeated identical values still call SetVolume. Own pause skips
+in 247 and 290. Repeated identical values still call SetVolume. Own pause skips
 the fade call; ancestor-only pause does not freeze the child's fade.
 The negative-elapsed state-2 branch applies value 2 without writing current.
 
