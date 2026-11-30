@@ -189,6 +189,11 @@ fn damaged_jpeg_planes_return_errors_without_panicking() {
 
 #[test]
 fn malformed_tables_and_plane_sizes_fail_before_decoding_or_allocating() {
+    for length in [MAX_FILE_BYTES, MAX_FILE_BYTES + 1] {
+        let mut bytes = fixture();
+        bytes.resize(length, 0);
+        assert_eq!(Ymv::new(bytes).is_ok(), length == MAX_FILE_BYTES);
+    }
     let base = fixture();
     for end in 0..56 {
         assert!(Ymv::new(base[..end].to_vec()).is_err(), "truncated {end}");
