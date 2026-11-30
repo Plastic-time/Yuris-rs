@@ -123,10 +123,46 @@ fn volume_and_pan_accumulate_and_invalid_controls_keep_previous_values() {
     // Q30: round_even(.01*2^30)=10737418, (.1*2^30)=107374182.
     // The final signed products truncate toward zero.
     assert_eq!(samples(&output), [299, -1999]);
-    for hz in [100, 100000, 0] {
+    for hz in [100, 200000, 0] {
         assert!(mixer.frequency(b"x", hz));
     }
-    assert!(!mixer.frequency(b"x", 100001));
+    assert!(!mixer.frequency(b"x", 200001));
+}
+
+#[test]
+fn frequency_acceptance_and_original_match_the_system_library_observation() {
+    for rate in [44100, 96000] {
+        let mut mixer = AudioMixer::new(44100).unwrap();
+        mixer.create(b"x", rate, 1, 16, 65536).unwrap();
+        mixer.play(b"x");
+        let mut expected_phase = 0;
+        let mut tick = 0;
+        let mut output = Vec::new();
+        for (request, accepted, actual) in [
+            (100, true, 100),
+            (100000, true, 100000),
+            (100001, true, 100001),
+            (200000, true, 200000),
+            (144000, true, 144000),
+            (99, false, 144000),
+            (200001, false, 144000),
+            (0x80000000, false, 144000),
+            (0, true, rate),
+        ] {
+            assert_eq!(mixer.frequency(b"x", request), accepted);
+            tick += 1;
+            mixer.interval(tick, tick).unwrap();
+            mixer.advance(tick, &mut output).unwrap();
+            expected_phase += actual;
+            assert_eq!(
+                mixer.cursor(b"x"),
+                Some((
+                    u64::from(expected_phase / 1000) * 2,
+                    (expected_phase % 1000) as u16
+                ))
+            );
+        }
+    }
 }
 
 #[test]

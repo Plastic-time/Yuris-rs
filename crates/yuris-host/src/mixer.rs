@@ -173,7 +173,7 @@ impl AudioMixer {
         let Some(b) = self.buffers.get_mut(id) else {
             return false;
         };
-        if hz != 0 && !(100..=100_000).contains(&hz) {
+        if hz != 0 && !(100..=200_000).contains(&hz) {
             return false;
         }
         b.frequency = if hz == 0 { b.rate } else { hz };
