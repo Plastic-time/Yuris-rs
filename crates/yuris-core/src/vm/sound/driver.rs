@@ -27,6 +27,7 @@ mod tests {
     struct Silent {
         intervals: usize,
         output: bool,
+        advances: Vec<i64>,
     }
     impl Host for Silent {
         fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
@@ -38,6 +39,9 @@ mod tests {
         fn sound_output(&mut self, event: SoundOutput<'_>) -> io::Result<()> {
             if matches!(event, SoundOutput::Interval { .. }) {
                 self.intervals += 1;
+            }
+            if let SoundOutput::Advance { audio_ms } = event {
+                self.advances.push(audio_ms);
             }
             Ok(())
         }
@@ -126,6 +130,11 @@ mod tests {
         };
         let mut runtime = SoundRuntime::new_at(247, true, 12340).unwrap();
         runtime.advance(12340, &mut host).unwrap();
+        assert_eq!(
+            host.advances,
+            [12340],
+            "initialization emits no historical output ticks"
+        );
         assert_eq!(
             runtime
                 .request(

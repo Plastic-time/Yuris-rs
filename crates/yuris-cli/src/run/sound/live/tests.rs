@@ -461,6 +461,93 @@ fn a_long_catch_up_can_stop_between_bounded_mix_chunks() {
 }
 
 #[test]
+fn disabled_configuration_never_opens_the_device_or_creates_private_sound() {
+    let scratch = fixture();
+    for version in [247, 290, 481, 500, 555] {
+        let fake = fake();
+        let metrics = fake.metrics.clone();
+        let mut engine = Engine::new(version, Some(&[0; 0x50]), &scratch.0, fake).unwrap();
+        advance(&mut engine, 5000, &window());
+        assert!(!engine.output.enabled());
+        assert_eq!(metrics.lock().unwrap().opens, 0);
+        let id = if version == 247 {
+            b"YU-RIS_SYSTEM_MUTE_999999999".as_slice()
+        } else {
+            b"ROOT"
+        };
+        assert_eq!(
+            engine
+                .request(SoundRequest::Query {
+                    id: id.to_vec(),
+                    fields: vec![b"PLAY".to_vec()]
+                })
+                .unwrap(),
+            [None]
+        );
+    }
+}
+
+#[test]
+fn a_current_focus_change_is_not_backdated_into_five_seconds_of_catch_up() {
+    let scratch = fixture();
+    let mut engine = Engine::new(481, Some(&config(481)), &scratch.0, fake()).unwrap();
+    let window = window();
+    advance(&mut engine, 0, &window);
+    engine
+        .request(set(
+            b"voice",
+            Some(b"tone.wav"),
+            &[(b"PLAY", 1), (b"LOOP", 0)],
+        ))
+        .unwrap();
+    advance(&mut engine, 200, &window);
+    window.background.store(false, Ordering::Relaxed);
+    window.active.store(false, Ordering::Relaxed);
+    advance(&mut engine, 5200, &window);
+    assert_eq!(query(&mut engine, b"voice", b"TIME"), 1200);
+    assert_eq!(query(&mut engine, b"voice", b"LOOPCOUNT"), 2);
+    assert_eq!(query(&mut engine, b"voice", b"PAUSE"), 0);
+    advance(&mut engine, 5400, &window);
+    assert_eq!(query(&mut engine, b"voice", b"TIME"), 1200);
+}
+
+#[test]
+fn stop_cancels_a_joined_workers_catch_up_before_it_can_mix() {
+    let scratch = fixture();
+    let game = scratch.0.clone();
+    let stopped = Arc::new(AtomicBool::new(false));
+    let flag = stopped.clone();
+    let final_time = Arc::new(AtomicU64::new(u64::MAX));
+    let result = final_time.clone();
+    let (tx, requests) = mpsc::channel();
+    let (_reply, rx) = mpsc::channel();
+    let worker = thread::spawn(move || {
+        let mut engine = Engine::new(481, Some(&config(481)), &game, fake()).unwrap();
+        assert!(matches!(requests.recv().unwrap(), Message::Stop));
+        let mut visits = 0;
+        // The extra bound keeps a broken cancellation test finite.
+        engine
+            .advance_until(3600000, &window(), || {
+                visits += 1;
+                flag.load(Ordering::Relaxed) || visits > 4
+            })
+            .unwrap();
+        result.store(engine.now as u64, Ordering::Relaxed);
+    });
+    let mut live = LiveSound {
+        tx,
+        rx,
+        thread: Some(worker),
+        enabled: Arc::default(),
+        fault: Arc::default(),
+        stopped,
+    };
+    live.stop();
+    assert_eq!(final_time.load(Ordering::Relaxed), 0);
+    assert!(live.thread.is_none());
+}
+
+#[test]
 fn thread_runs_while_the_caller_is_idle_and_joins_before_device_drop() {
     let scratch = fixture();
     let metrics = Arc::new(Mutex::new(Metrics::default()));

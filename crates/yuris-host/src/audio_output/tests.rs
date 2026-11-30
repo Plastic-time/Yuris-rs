@@ -104,6 +104,11 @@ fn one_frame_and_one_second_requests_deliver_the_same_ordered_pcm() {
         let mut out = output();
         out.device.prefix = prefix;
         out.poll(0);
+        assert_eq!(
+            out.device.pcm.len(),
+            21168,
+            "120 ms of stereo16 at 44100 Hz"
+        );
         assert_eq!(out.device.pcm, vec![0; PRIME_FRAMES * 4]);
         let pcm = signal(1000);
         out.push(&pcm).unwrap();
