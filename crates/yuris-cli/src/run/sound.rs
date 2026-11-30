@@ -24,6 +24,8 @@ pub(super) struct SoundHost {
     /// Most recently used first.
     decoded: Vec<Decoded>,
     output: Option<output::Output>,
+    #[cfg(any(windows, test))]
+    live: Option<live::LiveSound>,
 }
 
 struct Decoded {
@@ -33,6 +35,8 @@ struct Decoded {
     samples: Vec<i16>,
 }
 
+#[cfg(any(windows, test))]
+pub(super) mod live;
 mod output;
 
 impl SoundHost {
@@ -53,6 +57,8 @@ impl SoundHost {
             metadata_bytes: 0,
             decoded: Vec::new(),
             output: None,
+            #[cfg(any(windows, test))]
+            live: None,
         }
     }
 
@@ -66,6 +72,14 @@ impl SoundHost {
     }
 
     pub(super) fn enabled(&self) -> bool {
+        #[cfg(any(windows, test))]
+        if let Some(live) = &self.live {
+            return live.enabled();
+        }
+        self.requested()
+    }
+
+    fn requested(&self) -> bool {
         let request = if self.version == 247 {
             self.request_247
         } else {
@@ -204,24 +218,31 @@ impl SoundHost {
             self.trim_decoded(MAX_DECODED_BYTES);
             return Ok(&mut self.decoded[0]);
         }
-        let data = assets.read_sound(&name, MAX_AUDIO_BYTES, self.version, self.pack_first())?;
+        let decoded = self.read_decoder(assets, name, MAX_AUDIO_BYTES)?;
+        self.decoded.insert(0, decoded);
+        self.trim_decoded(MAX_DECODED_BYTES);
+        Ok(&mut self.decoded[0])
+    }
+
+    fn read_decoder(
+        &self,
+        assets: &mut Assets,
+        name: Vec<u8>,
+        limit: usize,
+    ) -> io::Result<Decoded> {
+        let data = assets.read_sound(&name, limit, self.version, self.pack_first())?;
         let file_type = self.file_type(&name, &data);
         let decoder = if source_format(&data.bytes, file_type) {
             AudioDecoder::new(data.bytes).ok()
         } else {
             None
         };
-        self.decoded.insert(
-            0,
-            Decoded {
-                name,
-                decoder,
-                frame: u64::MAX,
-                samples: Vec::new(),
-            },
-        );
-        self.trim_decoded(MAX_DECODED_BYTES);
-        Ok(&mut self.decoded[0])
+        Ok(Decoded {
+            name,
+            decoder,
+            frame: u64::MAX,
+            samples: Vec::new(),
+        })
     }
 
     fn trim_decoded(&mut self, budget: usize) {

@@ -20,6 +20,7 @@ use crate::Result;
 #[derive(Default)]
 pub(super) struct Options {
     substitutes: BTreeMap<String, String>,
+    pub(super) muted: bool,
 }
 
 pub(crate) fn play_game(game: &Path, args: &[OsString]) -> Result<()> {
@@ -27,6 +28,7 @@ pub(crate) fn play_game(game: &Path, args: &[OsString]) -> Result<()> {
     let mut args = args.iter();
     while let Some(arg) = args.next() {
         match arg.to_str() {
+            Some("--mute") => options.muted = true,
             Some("--font-substitute") => add_font_substitute(
                 &mut options.substitutes,
                 args.next()
@@ -181,6 +183,7 @@ impl Pointer {
 
 pub(super) struct Play {
     pub(super) graphics: Graphics,
+    pub(super) sound_window: super::sound::live::WindowState,
     views: [Option<View>; 4],
     cursors: [(i64, i64, bool); 4],
     clock: FrameClock,
@@ -214,8 +217,11 @@ impl Play {
         };
         let view = View::open(caption, dimensions(size.0, size.1)?, None)?;
         view.native.show(visible);
+        let mut sound_window = super::sound::live::WindowState::new(view.native.sound_activity());
+        sound_window.forced = view.native.sound_pause();
         let start = Instant::now();
         Ok(Self {
+            sound_window,
             graphics: Graphics::new(size, options.substitutes)?,
             views: [Some(view), None, None, None],
             cursors: [(0, 0, false); 4],
@@ -257,6 +263,12 @@ impl Play {
         self.views.iter().flatten().fold(0u32, |elapsed, view| {
             elapsed.wrapping_add(view.native.take_caption_pause_ms(self.run_in_background))
         })
+    }
+
+    pub(super) fn caption_pause_enabled(&self, enabled: bool) {
+        if let Some(view) = &self.views[0] {
+            view.native.caption_sound_pause(enabled);
+        }
     }
 
     pub(super) fn poll(&mut self) -> io::Result<Option<Time>> {
@@ -516,7 +528,10 @@ impl Play {
                     .is_some_and(|view| view.native.active())
                 {
                     self.run_in_background =
-                        flag(command, b"BACKGROUNDEXEC").unwrap_or(self.run_in_background);
+                        byte_flag(command, b"BACKGROUNDEXEC").unwrap_or(self.run_in_background);
+                    self.sound_window
+                        .background
+                        .store(self.run_in_background, std::sync::atomic::Ordering::Relaxed);
                 }
                 if let Some(allow) = flag(command, b"SCREENSAVER") {
                     for view in self.views.iter().flatten() {
@@ -1179,6 +1194,25 @@ mod tests {
         let command = VisualCommand { name, operands };
         let mut assets = Assets::new(&std::env::temp_dir()).unwrap();
         play.visual(site, &command, &mut assets)
+    }
+
+    #[test]
+    fn sound_background_switch_uses_the_main_window_and_low_byte() {
+        yuris_desktop::testing::on_hidden_desktop(move || {
+            use std::sync::atomic::Ordering;
+            let mut play =
+                Play::new(Options::default(), (320, 200), b"Sound background", false).unwrap();
+            yuris_desktop::testing::set_active(&play.views[0].as_ref().unwrap().native, false);
+            run(&mut play, b"SYSTEM", &[("BACKGROUNDEXEC", 0)]).unwrap();
+            assert!(play.sound_window.background.load(Ordering::Relaxed));
+            yuris_desktop::testing::set_active(&play.views[0].as_ref().unwrap().native, true);
+            run(&mut play, b"SYSTEM", &[("BACKGROUNDEXEC", 0x1_0000_0000)]).unwrap();
+            assert!(!play.sound_window.background.load(Ordering::Relaxed));
+            run(&mut play, b"SYSTEM", &[("BACKGROUNDEXEC", 1)]).unwrap();
+            assert!(play.sound_window.background.load(Ordering::Relaxed));
+            play.caption_pause_enabled(true);
+            play.caption_pause_enabled(false);
+        });
     }
 
     #[test]

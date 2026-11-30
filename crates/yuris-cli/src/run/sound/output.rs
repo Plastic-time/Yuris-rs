@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, VecDeque};
 use std::fs::File;
-use std::io::{self, BufWriter};
+use std::io::{self, BufWriter, Write};
 
 use yuris_core::vm::{SoundBuffer, SoundCursor, SoundFile, SoundOutput};
 use yuris_host::{AudioMixer, PcmWaveWriter};
@@ -11,17 +11,52 @@ use crate::run::render::partial::Partial;
 pub(super) struct Output {
     mixer: AudioMixer,
     sources: BTreeMap<Vec<u8>, (SoundFile, bool)>,
-    wave: PcmWaveWriter<BufWriter<File>>,
+    wave: Sink,
     prepared: VecDeque<Prepared>,
     prepared_bytes: usize,
     // After the writer, which has the file open.
-    partial: Partial,
+    partial: Option<Partial>,
+    #[cfg(any(windows, test))]
+    decoders: BTreeMap<Vec<u8>, Decoded>,
+}
+
+enum Sink {
+    Wave(PcmWaveWriter<BufWriter<File>>),
+    #[cfg(any(windows, test))]
+    Live(Vec<u8>),
+}
+
+impl Write for Sink {
+    fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+        match self {
+            Self::Wave(wave) => wave.write(bytes),
+            #[cfg(any(windows, test))]
+            Self::Live(pcm) => pcm.write(bytes),
+        }
+    }
+    fn flush(&mut self) -> io::Result<()> {
+        match self {
+            Self::Wave(wave) => wave.flush(),
+            #[cfg(any(windows, test))]
+            Self::Live(_) => Ok(()),
+        }
+    }
 }
 
 struct Prepared {
     name: Vec<u8>,
     source: u64,
     bytes: Vec<u8>,
+}
+
+#[cfg(test)]
+impl Output {
+    pub(in crate::run::sound) fn live_decoder_count(&self) -> usize {
+        self.decoders.len()
+    }
+    pub(in crate::run::sound) fn live_decoder_resident(&self) -> usize {
+        self.decoders.values().map(Decoded::resident_bytes).sum()
+    }
 }
 
 impl SoundHost {
@@ -32,12 +67,107 @@ impl SoundHost {
         self.output = Some(Output {
             mixer: AudioMixer::new(rate).map_err(io::Error::other)?,
             sources: BTreeMap::new(),
-            wave: PcmWaveWriter::new(BufWriter::new(partial.open()?), rate)?,
+            wave: Sink::Wave(PcmWaveWriter::new(BufWriter::new(partial.open()?), rate)?),
             prepared: VecDeque::new(),
             prepared_bytes: 0,
-            partial,
+            partial: Some(partial),
+            #[cfg(any(windows, test))]
+            decoders: BTreeMap::new(),
         });
         Ok(())
+    }
+
+    #[cfg(any(windows, test))]
+    pub(in crate::run) fn live_output(&mut self) -> io::Result<()> {
+        self.output = Some(Output {
+            mixer: AudioMixer::new(yuris_host::OUTPUT_RATE).map_err(io::Error::other)?,
+            sources: BTreeMap::new(),
+            wave: Sink::Live(Vec::new()),
+            partial: None,
+            prepared: VecDeque::new(),
+            prepared_bytes: 0,
+            decoders: BTreeMap::new(),
+        });
+        Ok(())
+    }
+
+    #[cfg(any(windows, test))]
+    pub(in crate::run) fn take_live_pcm(&mut self) -> Vec<u8> {
+        match self.output.as_mut().map(|output| &mut output.wave) {
+            Some(Sink::Live(pcm)) => std::mem::take(pcm),
+            _ => Vec::new(),
+        }
+    }
+
+    #[cfg(any(windows, test))]
+    pub(in crate::run) fn output_read_buffer(
+        &mut self,
+        assets: &mut Assets,
+        id: &[u8],
+        name: &[u8],
+        source: u64,
+        bytes: u64,
+    ) -> io::Result<bool> {
+        if !self
+            .output
+            .as_ref()
+            .is_some_and(|output| matches!(output.wave, Sink::Live(_)))
+        {
+            return self.output_read(assets, name, source, bytes);
+        }
+        if !self.output.as_ref().unwrap().decoders.contains_key(id) {
+            let resident = self
+                .output
+                .as_ref()
+                .unwrap()
+                .decoders
+                .values()
+                .map(Decoded::resident_bytes)
+                .sum::<usize>();
+            let remaining = (512 * 1024 * 1024usize).saturating_sub(resident);
+            let decoded = self.read_decoder(assets, super::canonical_name(name)?, remaining)?;
+            if decoded.resident_bytes() > remaining {
+                return Err(io::Error::other("live decoder allocation limit"));
+            }
+            self.output
+                .as_mut()
+                .unwrap()
+                .decoders
+                .insert(id.to_vec(), decoded);
+        }
+        let output = self.output.as_mut().unwrap();
+        let count = usize::try_from(bytes)
+            .ok()
+            .filter(|&n| n <= (64 * 1024 * 1024usize).saturating_sub(output.prepared_bytes))
+            .ok_or_else(|| io::Error::other("sound prefill allocation limit"))?;
+        let mut raw = Vec::new();
+        raw.try_reserve_exact(count).map_err(io::Error::other)?;
+        raw.resize(count, 0);
+        let result = output
+            .decoders
+            .get_mut(id)
+            .unwrap()
+            .read_raw(source, &mut raw);
+        let resident = output
+            .decoders
+            .values()
+            .map(Decoded::resident_bytes)
+            .sum::<usize>();
+        if resident > 512 * 1024 * 1024 {
+            return Err(io::Error::other("live decoder allocation limit"));
+        }
+        if result.is_err() {
+            output.prepared.clear();
+            output.prepared_bytes = 0;
+            return Ok(false);
+        }
+        output.prepared_bytes += count;
+        output.prepared.push_back(Prepared {
+            name: name.to_vec(),
+            source,
+            bytes: raw,
+        });
+        Ok(true)
     }
 
     pub(in crate::run) fn output_enabled(&self) -> bool {
@@ -98,6 +228,8 @@ impl SoundHost {
         if let Some(output) = &mut self.output {
             output.mixer.release(id);
             output.sources.remove(id);
+            #[cfg(any(windows, test))]
+            output.decoders.remove(id);
         }
     }
 
@@ -105,18 +237,25 @@ impl SoundHost {
         let Some(output) = self.output.take() else {
             return Ok(None);
         };
-        output.wave.finish()?;
-        Ok(Some(output.partial))
+        match output.wave {
+            Sink::Wave(wave) => {
+                wave.finish()?;
+            }
+            #[cfg(any(windows, test))]
+            Sink::Live(_) => {}
+        }
+        Ok(output.partial)
     }
 }
 fn output_event(output: &mut Output, event: SoundOutput<'_>) -> io::Result<()> {
     match event {
         SoundOutput::Interval { audio_ms, game_ms } => {
+            let exporting = matches!(output.wave, Sink::Wave(_));
             let frames = u64::try_from(game_ms)
                 .ok()
                 .and_then(|ms| ms.checked_mul(u64::from(output.mixer.sample_rate())))
                 .map(|samples| samples.div_ceil(1000));
-            if frames.is_none_or(|frames| frames > u64::from(u32::MAX - 36) / 4) {
+            if exporting && frames.is_none_or(|frames| frames > u64::from(u32::MAX - 36) / 4) {
                 return Err(io::Error::other(
                     "sound export exceeds the RIFF duration limit",
                 ));
@@ -134,6 +273,8 @@ fn output_event(output: &mut Output, event: SoundOutput<'_>) -> io::Result<()> {
                     bytes,
                     private_wave,
                 } => {
+                    #[cfg(any(windows, test))]
+                    output.decoders.remove(id);
                     let bytes = usize::try_from(bytes)
                         .map_err(|_| io::Error::other("sound ring size overflow"))?;
                     output
@@ -153,6 +294,8 @@ fn output_event(output: &mut Output, event: SoundOutput<'_>) -> io::Result<()> {
                 SoundBuffer::Release => {
                     output.mixer.release(id);
                     output.sources.remove(id);
+                    #[cfg(any(windows, test))]
+                    output.decoders.remove(id);
                 }
                 SoundBuffer::Write {
                     offset,

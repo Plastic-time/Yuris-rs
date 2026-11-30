@@ -95,6 +95,8 @@ fn execute(
     trace: bool,
     mut output: Output,
 ) -> Result<()> {
+    #[cfg(windows)]
+    let muted = matches!(&output, Output::Desktop(options) if options.muted);
     let pac = game.join("pac");
     let mut bundle = pac.join("bn.ypf");
     if !bundle.exists() {
@@ -177,7 +179,25 @@ fn execute(
         commands: [false; 256],
         stubs: BTreeMap::new(),
     };
+    #[cfg(windows)]
+    if let Some(Display::Desktop(play)) = &host.display {
+        let version = scripts.values().next().ok_or("no scripts")?.header.version;
+        host.sound.start_live(
+            version,
+            config_bytes.as_deref(),
+            game,
+            play.sound_window.clone(),
+            muted,
+        )?;
+    }
     let result = program.run(&mut host, limits);
+    #[cfg(windows)]
+    {
+        let stopped = host.sound.stop_live();
+        if result.is_ok() {
+            stopped?;
+        }
+    }
     if let Some(display) = host.display {
         if matches!(display, Display::Capture(_)) {
             for (name, count) in &host.stubs {
@@ -336,6 +356,15 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
         }
     }
 
+    fn caption_pause_enabled(&mut self, enabled: bool) {
+        #[cfg(windows)]
+        if let Some(Display::Desktop(play)) = &self.display {
+            play.caption_pause_enabled(enabled);
+        }
+        #[cfg(not(windows))]
+        let _ = enabled;
+    }
+
     fn instruction(&mut self, site: Site, command: &Command<'_>) -> io::Result<()> {
         self.steps += 1;
         self.commands[usize::from(site.opcode)] = true;
@@ -431,6 +460,17 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
         self.sound.enabled()
     }
 
+    fn sound_driver(&mut self) -> Option<&mut dyn yuris_core::vm::SoundDriver> {
+        #[cfg(windows)]
+        {
+            self.sound.driver()
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
     fn sound_asset(&mut self, name: &[u8]) -> io::Result<SoundAsset> {
         self.sound.asset(&mut self.assets, name)
     }
@@ -491,6 +531,8 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
     }
 
     fn poll_time(&mut self) -> io::Result<Option<Time>> {
+        #[cfg(windows)]
+        self.sound.check_live()?;
         match &mut self.display {
             #[cfg(windows)]
             Some(Display::Desktop(play)) => play.poll(),
@@ -499,6 +541,8 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
     }
 
     fn next_frame(&mut self) -> io::Result<Option<InputFrame>> {
+        #[cfg(windows)]
+        self.sound.check_live()?;
         match &mut self.display {
             #[cfg(windows)]
             Some(Display::Desktop(play)) => play.next_frame(),
