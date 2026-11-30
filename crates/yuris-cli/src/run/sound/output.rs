@@ -1,0 +1,262 @@
+use std::collections::{BTreeMap, VecDeque};
+use std::fs::File;
+use std::io::{self, BufWriter};
+use std::path::Path;
+
+use yuris_core::vm::{SoundBuffer, SoundCursor, SoundFile, SoundOutput};
+use yuris_host::{AudioMixer, PcmWaveWriter};
+
+use super::{Assets, Decoded, SoundHost};
+
+pub(super) struct Output {
+    mixer: AudioMixer,
+    sources: BTreeMap<Vec<u8>, (SoundFile, bool)>,
+    wave: PcmWaveWriter<BufWriter<File>>,
+    prepared: VecDeque<Prepared>,
+    prepared_bytes: usize,
+}
+
+struct Prepared {
+    name: Vec<u8>,
+    source: u64,
+    bytes: Vec<u8>,
+}
+
+impl SoundHost {
+    pub(in crate::run) fn export(&mut self, path: &Path) -> io::Result<()> {
+        // All five inspected versions leave the primary format to the system.
+        // A fixed offline rate was selected as an explicit host policy.
+        let rate = 44100;
+        self.output = Some(Output {
+            mixer: AudioMixer::new(rate).map_err(io::Error::other)?,
+            sources: BTreeMap::new(),
+            wave: PcmWaveWriter::new(BufWriter::new(File::create(path)?), rate)?,
+            prepared: VecDeque::new(),
+            prepared_bytes: 0,
+        });
+        Ok(())
+    }
+
+    pub(in crate::run) fn output_enabled(&self) -> bool {
+        self.output.is_some()
+    }
+
+    /// Codec failure is a false result; asset I/O remains an io::Error. PCM is
+    /// prepared before Lock so a failed half never overwrites a playing ring.
+    pub(in crate::run) fn output_read(
+        &mut self,
+        assets: &mut Assets,
+        name: &[u8],
+        source: u64,
+        bytes: u64,
+    ) -> io::Result<bool> {
+        let Some(output) = &self.output else {
+            return Ok(true);
+        };
+        let count = usize::try_from(bytes)
+            .ok()
+            .filter(|&n| n <= (64 * 1024 * 1024usize).saturating_sub(output.prepared_bytes))
+            .ok_or_else(|| io::Error::other("sound prefill allocation limit"))?;
+        let mut raw = Vec::new();
+        raw.try_reserve_exact(count).map_err(io::Error::other)?;
+        raw.resize(count, 0);
+        let result = self.decode(assets, name)?.read_raw(source, &mut raw);
+        self.trim_decoded(super::MAX_DECODED_BYTES);
+        let output = self
+            .output
+            .as_mut()
+            .ok_or_else(|| io::Error::other("missing sound output"))?;
+        if result.is_err() {
+            output.prepared.clear();
+            output.prepared_bytes = 0;
+            return Ok(false);
+        }
+        output.prepared_bytes += count;
+        output.prepared.push_back(Prepared {
+            name: name.to_vec(),
+            source,
+            bytes: raw,
+        });
+        Ok(true)
+    }
+
+    pub(in crate::run) fn cursor(&self, id: &[u8]) -> Option<SoundCursor> {
+        let (bytes, fraction) = self.output.as_ref()?.mixer.cursor(id)?;
+        Some(SoundCursor { bytes, fraction })
+    }
+
+    pub(in crate::run) fn output(&mut self, event: SoundOutput<'_>) -> io::Result<()> {
+        match &mut self.output {
+            Some(output) => output_event(output, event),
+            None => Ok(()),
+        }
+    }
+
+    pub(in crate::run) fn finish_output(&mut self) -> io::Result<()> {
+        if let Some(output) = self.output.take() {
+            output.wave.finish()?;
+        }
+        Ok(())
+    }
+}
+fn output_event(output: &mut Output, event: SoundOutput<'_>) -> io::Result<()> {
+    match event {
+        SoundOutput::Interval { audio_ms, game_ms } => {
+            let frames = u64::try_from(game_ms)
+                .ok()
+                .and_then(|ms| ms.checked_mul(u64::from(output.mixer.sample_rate())))
+                .map(|samples| samples / 1000);
+            if frames.is_none_or(|frames| frames > u64::from(u32::MAX - 36) / 4) {
+                return Err(io::Error::other(
+                    "sound export exceeds the RIFF duration limit",
+                ));
+            }
+            output
+                .mixer
+                .interval(audio_ms, game_ms)
+                .map_err(io::Error::other)
+        }
+        SoundOutput::Advance { audio_ms } => output.mixer.advance(audio_ms, &mut output.wave),
+        SoundOutput::Buffer { id, operation } => {
+            match operation {
+                SoundBuffer::Create {
+                    file,
+                    bytes,
+                    private_wave,
+                } => {
+                    let bytes = usize::try_from(bytes)
+                        .map_err(|_| io::Error::other("sound ring size overflow"))?;
+                    output
+                        .mixer
+                        .create(
+                            id,
+                            file.sample_rate,
+                            file.channels,
+                            file.bits_per_sample,
+                            bytes,
+                        )
+                        .map_err(io::Error::other)?;
+                    output
+                        .sources
+                        .insert(id.to_vec(), (file.clone(), private_wave));
+                }
+                SoundBuffer::Release => {
+                    output.mixer.release(id);
+                    output.sources.remove(id);
+                }
+                SoundBuffer::Write {
+                    offset,
+                    source,
+                    bytes,
+                } => {
+                    let (file, private) = output
+                        .sources
+                        .get(id)
+                        .ok_or_else(|| io::Error::other("sound write before create"))?;
+                    let (file, private) = (file.clone(), *private);
+                    let mut offset = usize::try_from(offset)
+                        .map_err(|_| io::Error::other("sound ring offset overflow"))?;
+                    let mut left = usize::try_from(bytes)
+                        .map_err(|_| io::Error::other("sound write size overflow"))?;
+                    if let Some(source) = source.filter(|_| !private) {
+                        let prepared = output
+                            .prepared
+                            .pop_front()
+                            .ok_or_else(|| io::Error::other("sound write without prepared PCM"))?;
+                        output.prepared_bytes -= prepared.bytes.len();
+                        if prepared.name != file.name
+                            || prepared.source != source
+                            || prepared.bytes.len() != left
+                        {
+                            return Err(io::Error::other(
+                                "sound prefill and write intervals differ",
+                            ));
+                        }
+                        output
+                            .mixer
+                            .write(id, offset, &prepared.bytes)
+                            .map_err(io::Error::other)?;
+                        return Ok(());
+                    }
+                    let fill = if source.is_some() && file.bits_per_sample == 8 {
+                        128
+                    } else {
+                        0
+                    };
+                    let raw = [fill; 8192];
+                    while left != 0 {
+                        let take = left.min(raw.len());
+                        output
+                            .mixer
+                            .write(id, offset, &raw[..take])
+                            .map_err(io::Error::other)?;
+                        offset += take;
+                        left -= take;
+                    }
+                }
+                SoundBuffer::Volume(db) => {
+                    output.mixer.volume(id, db);
+                }
+                SoundBuffer::Pan(db) => {
+                    output.mixer.pan(id, db);
+                }
+                SoundBuffer::Frequency(hz) => {
+                    output.mixer.frequency(id, hz);
+                }
+                SoundBuffer::Play { .. } => output.mixer.play(id),
+                SoundBuffer::Stop => output.mixer.stop(id),
+                SoundBuffer::Lock { .. }
+                | SoundBuffer::Unlock { .. }
+                | SoundBuffer::GetCurrentPosition { .. } => {}
+            }
+            Ok(())
+        }
+    }
+}
+
+impl Decoded {
+    /// Convert just the requested raw byte interval. Half-ring writes may cut
+    /// through a PCM frame, so neither endpoint is assumed aligned.
+    fn read_raw(&mut self, byte: u64, output: &mut [u8]) -> Result<(), String> {
+        let decoder = self.decoder.as_mut().ok_or("sound decoding failed")?;
+        let channels = usize::from(decoder.info().channels);
+        let width = usize::from(decoder.info().bits_per_sample / 8);
+        let align = channels * width;
+        if align == 0 || !matches!(width, 1 | 2) {
+            return Err("unsupported sound ring format".into());
+        }
+        let frame = byte / align as u64;
+        let mut skip = (byte % align as u64) as usize;
+        if decoder.position() != frame {
+            decoder.seek_frame(frame)?;
+        }
+        self.frame = u64::MAX;
+        let mut pcm = vec![0i16; channels * 2048];
+        let mut destination = 0;
+        while destination < output.len() {
+            let wanted = (output.len() - destination + skip)
+                .div_ceil(align)
+                .min(2048);
+            let frames = decoder.read_frames(&mut pcm[..wanted * channels])?;
+            if frames == 0 {
+                return Err("sound source ended inside a ring write".into());
+            }
+            for sample in pcm[..frames * channels].iter().copied() {
+                let raw = if width == 1 {
+                    [(sample / 256 + 128) as u8, 0]
+                } else {
+                    sample.to_le_bytes()
+                };
+                for value in &raw[..width] {
+                    if skip != 0 {
+                        skip -= 1;
+                    } else if let Some(place) = output.get_mut(destination) {
+                        *place = *value;
+                        destination += 1;
+                    }
+                }
+            }
+        }
+        Ok(())
+    }
+}

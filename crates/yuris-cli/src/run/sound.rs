@@ -3,13 +3,13 @@ use std::io;
 
 use encoding_rs::SHIFT_JIS;
 use yuris_core::vm::{SoundAsset, SoundFile};
-use yuris_host::{AudioInfo, Pcm, decode_audio, probe_audio};
+use yuris_host::{AudioDecoder, AudioInfo, probe_stream_audio};
 
 use super::assets::{Assets, SoundData};
 
 const MAX_AUDIO_BYTES: usize = 512 * 1024 * 1024;
 const MAX_DECODED_ENTRIES: usize = 4;
-const MAX_DECODED_SAMPLES: usize = 64 * 1024 * 1024;
+const MAX_DECODED_BYTES: usize = 128 * 1024 * 1024;
 const MAX_METADATA_ENTRIES: usize = 8192;
 const MAX_METADATA_BYTES: usize = 8 * 1024 * 1024;
 
@@ -23,12 +23,17 @@ pub(super) struct SoundHost {
     metadata_bytes: usize,
     /// Most recently used first.
     decoded: Vec<Decoded>,
+    output: Option<output::Output>,
 }
 
 struct Decoded {
     name: Vec<u8>,
-    pcm: Option<Pcm>,
+    decoder: Option<AudioDecoder>,
+    frame: u64,
+    samples: Vec<i16>,
 }
+
+mod output;
 
 impl SoundHost {
     pub(super) fn new(config: Option<&[u8]>) -> Self {
@@ -47,6 +52,7 @@ impl SoundHost {
             metadata: BTreeMap::new(),
             metadata_bytes: 0,
             decoded: Vec::new(),
+            output: None,
         }
     }
 
@@ -121,9 +127,9 @@ impl SoundHost {
             };
             let file_type = self.file_type(&candidate, &data);
             asset = if source_format(&data.bytes, file_type) {
-                probe_audio(&data.bytes)
+                probe_stream_audio(&data.bytes)
                     .ok()
-                    .and_then(|streams| file_info(&candidate, file_type, &streams))
+                    .and_then(|stream| file_info(&candidate, file_type, &[stream]))
                     .map(SoundAsset::Loaded)
             } else {
                 None
@@ -187,33 +193,48 @@ impl SoundHost {
         }
     }
 
-    /// Scripts that show levels query several playing sounds in turn, so keep
-    /// a few of them decoded.
-    fn decode(&mut self, assets: &mut Assets, name: &[u8]) -> io::Result<Option<&Pcm>> {
+    /// Keep source parsers and a single frame, rather than entire PCM files.
+    /// A decoder retains its packet overlap so sequential DATA queries do not
+    /// restart synthesis. Different channels share the same cached frame.
+    fn decode(&mut self, assets: &mut Assets, name: &[u8]) -> io::Result<&mut Decoded> {
         let name = canonical_name(name)?;
         if let Some(index) = self.decoded.iter().position(|old| old.name == name) {
             self.decoded[..=index].rotate_right(1);
-            return Ok(self.decoded[0].pcm.as_ref());
+            return Ok(&mut self.decoded[0]);
         }
         let data = assets.read_sound(&name, MAX_AUDIO_BYTES, self.version, self.pack_first())?;
         let file_type = self.file_type(&name, &data);
-        let pcm = if source_format(&data.bytes, file_type) {
-            decode_audio(&data.bytes)
-                .ok()
-                .and_then(|mut audio| (audio.streams.len() == 1).then(|| audio.streams.remove(0)))
+        let decoder = if source_format(&data.bytes, file_type) {
+            AudioDecoder::new(data.bytes).ok()
         } else {
             None
         };
-        self.decoded.insert(0, Decoded { name, pcm });
+        self.decoded.insert(
+            0,
+            Decoded {
+                name,
+                decoder,
+                frame: u64::MAX,
+                samples: Vec::new(),
+            },
+        );
+        self.trim_decoded(MAX_DECODED_BYTES);
+        Ok(&mut self.decoded[0])
+    }
+
+    fn trim_decoded(&mut self, budget: usize) {
         self.decoded.truncate(MAX_DECODED_ENTRIES);
-        let mut samples = 0usize;
-        let kept = self.decoded.iter().take_while(|decoded| {
-            samples += decoded.pcm.as_ref().map_or(0, |pcm| pcm.samples.len());
-            samples <= MAX_DECODED_SAMPLES
-        });
-        let kept = kept.count().max(1);
+        let mut bytes = 0usize;
+        let kept = self
+            .decoded
+            .iter()
+            .take_while(|decoded| {
+                bytes = bytes.saturating_add(decoded.resident_bytes());
+                bytes <= budget
+            })
+            .count()
+            .max(1);
         self.decoded.truncate(kept);
-        Ok(self.decoded[0].pcm.as_ref())
     }
 
     pub(super) fn sample(
@@ -223,17 +244,39 @@ impl SoundHost {
         frame: u64,
         channel: u16,
     ) -> io::Result<Option<i16>> {
-        let Some(pcm) = self.decode(assets, name)? else {
-            return Ok(None);
-        };
-        if channel >= pcm.channels {
-            return Ok(None);
+        let decoded = self.decode(assets, name)?;
+        let sample = decoded.sample(frame, channel);
+        self.trim_decoded(MAX_DECODED_BYTES);
+        Ok(sample)
+    }
+}
+
+impl Decoded {
+    fn resident_bytes(&self) -> usize {
+        self.decoder
+            .as_ref()
+            .map_or(0, AudioDecoder::resident_bytes)
+            .saturating_add(self.samples.capacity() * 2)
+            .saturating_add(self.name.capacity())
+    }
+
+    fn sample(&mut self, frame: u64, channel: u16) -> Option<i16> {
+        let decoder = self.decoder.as_mut()?;
+        if frame >= decoder.info().frames || channel >= decoder.info().channels {
+            return None;
         }
-        let index = frame
-            .checked_mul(u64::from(pcm.channels))
-            .and_then(|index| index.checked_add(u64::from(channel)))
-            .and_then(|index| usize::try_from(index).ok());
-        Ok(index.and_then(|index| pcm.samples.get(index).copied()))
+        if frame != self.frame {
+            self.frame = u64::MAX;
+            self.samples.resize(usize::from(decoder.info().channels), 0);
+            if decoder.position() != frame {
+                decoder.seek_frame(frame).ok()?;
+            }
+            if decoder.read_frames(&mut self.samples).ok()? != 1 {
+                return None;
+            }
+            self.frame = frame;
+        }
+        self.samples.get(usize::from(channel)).copied()
     }
 }
 
@@ -604,25 +647,23 @@ mod tests {
     }
 
     #[test]
-    fn sound_decoded_sources_are_bounded_by_their_samples() {
+    fn sound_stream_cache_charges_all_resident_bytes_and_keeps_its_newest_entry() {
         let dir = Scratch::new();
-        dir.loose("new.wav", &wave(1, 16, 1000, &7i16.to_le_bytes()));
-        let mut assets = Assets::new(&dir.0).unwrap();
-        for (length, kept) in [(MAX_DECODED_SAMPLES - 1, 2), (MAX_DECODED_SAMPLES, 1)] {
-            let mut host = host(555, [1, 2, 0, 0], false);
-            host.decoded.push(Decoded {
-                name: b"old.wav".to_vec(),
-                pcm: Some(Pcm {
-                    sample_rate: 1000,
-                    channels: 1,
-                    bits_per_sample: 16,
-                    samples: vec![0; length],
-                    comments: Vec::new(),
-                }),
-            });
-            host.sample(&mut assets, b"new.wav", 0, 0).unwrap();
-            assert_eq!(host.decoded.len(), kept);
+        for name in ["old.wav", "new.wav"] {
+            dir.loose(name, &wave(1, 16, 1000, &7i16.to_le_bytes()));
         }
+        let mut assets = Assets::new(&dir.0).unwrap();
+        let mut host = host(555, [1, 2, 0, 0], false);
+        host.sample(&mut assets, b"old.wav", 0, 0).unwrap();
+        host.sample(&mut assets, b"new.wav", 0, 0).unwrap();
+        let bytes = host.decoded.iter().map(Decoded::resident_bytes).sum();
+        host.trim_decoded(bytes);
+        assert_eq!(host.decoded.len(), 2);
+        host.trim_decoded(bytes - 1);
+        assert_eq!(host.decoded.len(), 1);
+        assert_eq!(host.decoded[0].name, b"new.wav");
+        host.trim_decoded(0);
+        assert_eq!(host.decoded.len(), 1);
     }
 
     #[test]
@@ -1144,5 +1185,135 @@ mod tests {
         assert_eq!((file.frames, file.total_ms, file.codec), (1001, 22, 1));
         assert!(file_info(b"chain.ogg", 1, &[info.clone(), info]).is_none());
         assert!(file_info(b"empty.ogg", 1, &[]).is_none());
+    }
+
+    #[test]
+    fn sound_output_copies_unaligned_source_bytes_and_raw_zero_padding() {
+        use yuris_core::vm::{SoundBuffer, SoundOutput};
+        let dir = Scratch::new();
+        dir.loose(
+            "tone.wav",
+            &wave(1, 16, 1000, &[0x35, 0x12, 0x98, 0xed, 7, 0x80]),
+        );
+        let mut assets = Assets::new(&dir.0).unwrap();
+        let mut host = host(555, [1, 2, 0, 0], false);
+        let file = loaded(host.asset(&mut assets, b"tone.wav").unwrap());
+        let wav = dir.0.join("export.wav");
+        host.export(&wav).unwrap();
+        for operation in [
+            SoundBuffer::Create {
+                file: &file,
+                bytes: 6,
+                private_wave: false,
+            },
+            SoundBuffer::Write {
+                offset: 0,
+                source: Some(1),
+                bytes: 5,
+            },
+            SoundBuffer::Write {
+                offset: 5,
+                source: None,
+                bytes: 1,
+            },
+            SoundBuffer::Frequency(44100),
+            SoundBuffer::Play {
+                reserved: 0,
+                priority: 0,
+                flags: 1,
+            },
+        ] {
+            if let SoundBuffer::Write {
+                source: Some(source),
+                bytes,
+                ..
+            } = operation
+            {
+                assert!(
+                    host.output_read(&mut assets, &file.name, source, bytes)
+                        .unwrap()
+                );
+            }
+            host.output(SoundOutput::Buffer {
+                id: b"x",
+                operation,
+            })
+            .unwrap();
+        }
+        host.output(SoundOutput::Interval {
+            audio_ms: 1,
+            game_ms: 1,
+        })
+        .unwrap();
+        host.output(SoundOutput::Advance { audio_ms: 1 }).unwrap();
+        assert_eq!(host.cursor(b"x").unwrap().bytes, 4);
+        host.finish_output().unwrap();
+        let bytes = fs::read(wav).unwrap();
+        assert_eq!(bytes.len(), 44 + 44 * 4);
+        // Raw ring bytes are 12 98 ed 07 80 00, interpreted as signed16.
+        let expected = [-26606i16, 2029, 128];
+        for (index, frame) in bytes[44..].as_chunks::<4>().0.iter().enumerate() {
+            assert_eq!(
+                i16::from_le_bytes([frame[0], frame[1]]),
+                expected[index % 3]
+            );
+            assert_eq!(
+                i16::from_le_bytes([frame[2], frame[3]]),
+                expected[index % 3]
+            );
+        }
+    }
+
+    #[test]
+    fn sound_output_defers_bad_crc_and_distinguishes_codec_failure_from_asset_io() {
+        use yuris_core::vm::{SoundBuffer, SoundOutput};
+        let dir = Scratch::new();
+        dir.loose("tone.wav", &wave(1, 16, 1000, &73i16.to_le_bytes()));
+        let mut broken = OGG.to_vec();
+        let page = broken
+            .windows(4)
+            .rposition(|bytes| bytes == b"OggS")
+            .unwrap();
+        broken[page + 22] ^= 1;
+        dir.loose("broken.ogg", &broken);
+        let mut assets = Assets::new(&dir.0).unwrap();
+        let mut host = host(555, [1, 2, 0, 0], false);
+        let bad = loaded(host.asset(&mut assets, b"broken.ogg").unwrap());
+        assert_eq!(bad.frames, 91);
+        assert!(host.prepare(&mut assets, &bad.name).unwrap());
+        assert!(host.decoded.is_empty());
+        host.export(&dir.0.join("bad.wav")).unwrap();
+        assert!(host.output_read(&mut assets, b"tone.wav", 0, 2).unwrap());
+        assert!(!host.output_read(&mut assets, &bad.name, 0, 2).unwrap());
+        let good = loaded(host.asset(&mut assets, b"tone.wav").unwrap());
+        host.output(SoundOutput::Buffer {
+            id: b"x",
+            operation: SoundBuffer::Create {
+                file: &good,
+                bytes: 2,
+                private_wave: false,
+            },
+        })
+        .unwrap();
+        // A failed prefill discards even its previously accepted prefix.
+        assert!(
+            host.output(SoundOutput::Buffer {
+                id: b"x",
+                operation: SoundBuffer::Write {
+                    offset: 0,
+                    source: Some(0),
+                    bytes: 2
+                }
+            })
+            .is_err()
+        );
+        assert_eq!(host.sample(&mut assets, &bad.name, 0, 0).unwrap(), None);
+        assert_eq!(
+            host.output_read(&mut assets, b"missing.ogg", 0, 2)
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::NotFound
+        );
+        host.finish_output().unwrap();
     }
 }

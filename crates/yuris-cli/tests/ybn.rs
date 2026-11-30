@@ -10,6 +10,8 @@ mod c3;
 mod common;
 #[path = "ybn/math3d.rs"]
 mod math3d;
+#[path = "ybn/sound.rs"]
+mod sound;
 
 const KEY: u32 = 0x71cc_9320;
 

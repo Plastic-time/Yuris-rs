@@ -24,6 +24,7 @@ pub(super) struct Options {
     target: Target,
     out: PathBuf,
     substitutes: BTreeMap<String, String>,
+    pub(super) sound: Option<PathBuf>,
 }
 
 pub(crate) fn render(game: &Path, options: &[OsString]) -> Result<()> {
@@ -31,6 +32,7 @@ pub(crate) fn render(game: &Path, options: &[OsString]) -> Result<()> {
     let mut target = None;
     let mut out = None;
     let mut substitutes = BTreeMap::new();
+    let mut sound = None;
     let mut options = options.iter();
     while let Some(option) = options.next() {
         let value = options
@@ -56,6 +58,7 @@ pub(crate) fn render(game: &Path, options: &[OsString]) -> Result<()> {
                 });
             }
             Some("--out") => out = Some(PathBuf::from(value)),
+            Some("--sound") => sound = Some(PathBuf::from(value)),
             Some("--font-substitute") => add_font_substitute(&mut substitutes, value)?,
             _ => return Err(format!("unknown render option {option:?}").into()),
         }
@@ -66,6 +69,9 @@ pub(crate) fn render(game: &Path, options: &[OsString]) -> Result<()> {
         limits.max_lines = line.checked_add(256).ok_or("line number is too large")?;
     }
     let out = out.ok_or("render requires --out <file.png>")?;
+    if sound.as_ref() == Some(&out) {
+        return Err("--sound and --out require different files".into());
+    }
     execute(
         game,
         limits,
@@ -75,6 +81,7 @@ pub(crate) fn render(game: &Path, options: &[OsString]) -> Result<()> {
             target,
             out,
             substitutes,
+            sound,
         }),
     )
 }
@@ -291,6 +298,7 @@ mod tests {
             target: Target::Title,
             out,
             substitutes,
+            sound: None,
         };
         Capture::new(options, (64, 48)).unwrap()
     }

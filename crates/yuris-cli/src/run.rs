@@ -139,6 +139,12 @@ fn execute(
         .as_ref()
         .map(|c| (i64::from(c.width), i64::from(c.height)))
         .unwrap_or_default();
+    let mut sound = sound::SoundHost::new(config_bytes.as_deref());
+    if let Output::Capture(options) = &output
+        && let Some(path) = &options.sound
+    {
+        sound.export(path)?;
+    }
     let mut host = TextHost {
         stdout: BufWriter::new(io::stdout().lock()),
         stderr: io::stderr().lock(),
@@ -150,7 +156,7 @@ fn execute(
         assets: Assets::new(game)?,
         fonts: text_font::FontState::new(BTreeMap::new()),
         layers: layer::Layers::default(),
-        sound: sound::SoundHost::new(config_bytes.as_deref()),
+        sound,
         dimensions,
         display: match output {
             Output::Text => None,
@@ -171,6 +177,10 @@ fn execute(
         stubs: BTreeMap::new(),
     };
     let result = program.run(&mut host, limits);
+    let sound_result = host.sound.finish_output();
+    if result.is_ok() {
+        sound_result?;
+    }
     if let Some(display) = host.display {
         if matches!(display, Display::Capture(_)) {
             for (name, count) in &host.stubs {
@@ -425,6 +435,23 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
 
     fn sound_prepare(&mut self, name: &[u8]) -> io::Result<bool> {
         self.sound.prepare(&mut self.assets, name)
+    }
+
+    fn sound_output_enabled(&self) -> bool {
+        self.sound.output_enabled()
+    }
+
+    fn sound_output(&mut self, event: yuris_core::vm::SoundOutput<'_>) -> io::Result<()> {
+        self.sound.output(event)
+    }
+
+    fn sound_cursor(&mut self, id: &[u8]) -> io::Result<Option<yuris_core::vm::SoundCursor>> {
+        Ok(self.sound.cursor(id))
+    }
+
+    fn sound_output_read(&mut self, name: &[u8], source: u64, bytes: u64) -> io::Result<bool> {
+        self.sound
+            .output_read(&mut self.assets, name, source, bytes)
     }
 
     fn sound_sample(&mut self, name: &[u8], frame: u64, channel: u16) -> io::Result<Option<i16>> {
