@@ -779,17 +779,32 @@ validated requests and waits for synchronous results. No sound callback or
 sound lock waits for the window. WM_ACTIVATE and caption state reach the worker
 through atomics even during a native modal loop. Output initialization failure
 leaves the picture running. On end, error or close the host cancels catch-up,
-joins the sound thread, then destroys its windows. The 481 thread requests
-BELOW_NORMAL; affinity is left to Windows.
+joins the sound thread, then destroys its windows. The 481 engine's sound
+thread requests BELOW_NORMAL, the others request nothing, and all leave mixing
+to the system. Here the sound thread mixes, so it and the device's thread join
+the multimedia class "Pro Audio", or run time-critical where that fails.
+Affinity is left to Windows.
 
 The authority is monotonic system time, sampled independently of game-clock
 caption/inactive compensation. Software ring cursors, worker-sampled TIME,
 loop counts, fades and instantaneous DATA follow it. Device position only
 reports consumption; it never changes those counters. The sink uses waveOut
-at 44100 Hz stereo float, with no function or window callback. Sums beyond
-full scale reach the endpoint's limiter, as they do from DirectSound. The device has a
+at 44100 Hz stereo float, with no function or window callback. The device has a
 thread of its own, since opening or closing a driver can take seconds; startup
 waits at most three seconds for the first answer, exit two for the last.
+
+Live output departs from DirectSound twice, because both can be heard:
+
+- A sound that is stopped or released while it is heard goes on for 8 ms under
+  half a cosine. DirectSound breaks it off at once, with a click. A title whose
+  buttons sound on hover does this several times a second. Cursors, TIME and
+  DATA stop at once as before.
+- Sums beyond 0.95 of full scale are turned down on both sides alike, 5 ms
+  ahead of the peak and in straight lines, and come back within about 200 ms.
+  DirectSound leaves them to the endpoint's limiter. A mix that stays below
+  comes out unchanged, 5 ms late.
+
+`render --sound` does neither.
 
 Each feed is at most 10 ms. Device and pending output together aim at 120 ms.
 The system clock and the device's crystal differ, so the rate is corrected by
