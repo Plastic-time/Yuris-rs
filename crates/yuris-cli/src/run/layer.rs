@@ -12,15 +12,30 @@ pub(super) struct Layers {
     count: usize,
 }
 
-struct Layer {
+pub(super) struct Layer {
     x: i64,
     y: i64,
-    width: i64,
-    height: i64,
+    pub(super) width: i64,
+    pub(super) height: i64,
     enabled: i64,
+    pub(super) ymv: Option<yuris_host::Ymv>,
 }
 
 impl Layers {
+    pub(super) fn get_mut(&mut self, name: &[u8], number: i64) -> Option<&mut Layer> {
+        let (name, number) = layer_key(name, number);
+        self.groups.get_mut(&name)?.get_mut(&number)
+    }
+
+    pub(super) fn ymv_bytes(&self) -> usize {
+        self.groups
+            .values()
+            .flat_map(|group| group.values())
+            .filter_map(|layer| layer.ymv.as_ref())
+            .map(yuris_host::Ymv::retained_bytes)
+            .sum()
+    }
+
     pub(super) fn apply(
         &mut self,
         name: &[u8],
@@ -59,6 +74,7 @@ impl Layers {
                                 width: dimensions.0,
                                 height: dimensions.1,
                                 enabled: 1,
+                                ymv: None,
                             },
                         );
                         self.count += 1;

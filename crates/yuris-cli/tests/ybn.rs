@@ -12,6 +12,8 @@ mod common;
 mod math3d;
 #[path = "ybn/sound.rs"]
 mod sound;
+#[path = "ybn/ymv.rs"]
+mod ymv;
 
 const KEY: u32 = 0x71cc_9320;
 

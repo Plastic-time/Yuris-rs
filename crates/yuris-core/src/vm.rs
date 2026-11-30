@@ -28,6 +28,7 @@ mod storage;
 mod tasks;
 mod text;
 mod value;
+mod ymv;
 use calls::Parameters;
 use control::Blocks;
 use interaction::{Input, Interaction};
@@ -44,6 +45,7 @@ use storage::{Declarations, Variable};
 use tasks::{Context, Scheduler, Task, Wake};
 pub use text::normalize_expression;
 use value::{Bytes, Place, Selection, Value};
+pub use ymv::{YmvInfo, YmvOperation, YmvTarget};
 
 /// Instructions a run may execute without printing dialogue or answering a
 /// choice. The longest stretch measured on the nine samples was 24.8 million
@@ -227,6 +229,20 @@ pub trait Host {
         Err(io::Error::new(
             io::ErrorKind::Unsupported,
             "no asset source",
+        ))
+    }
+
+    /// YMV resource and bitmap lifetime. Version 500 owns one global source;
+    /// 481 and 555 attach it to the selected CG bitmap. No audio device is used.
+    fn ymv(
+        &mut self,
+        _version: u32,
+        _target: Option<YmvTarget<'_>>,
+        _operation: YmvOperation<'_>,
+    ) -> io::Result<Option<YmvInfo>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "no YMV resource host",
         ))
     }
 
@@ -1428,6 +1444,20 @@ impl<'a> Program<'a> {
                 }
                 b"SOUND" | b"SOUNDEND" | b"SOUNDINFO" => {
                     sound::execute(
+                        self,
+                        &mut state,
+                        &Operands {
+                            script,
+                            id: pc.script,
+                            command,
+                            args,
+                        },
+                        host,
+                    )
+                    .map_err(at)?;
+                }
+                b"YMV" | b"YMVEND" | b"YMVINFO" => {
+                    ymv::execute(
                         self,
                         &mut state,
                         &Operands {

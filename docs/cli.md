@@ -104,6 +104,11 @@ so the sound skips ahead and can click there. The native control formulas
 and explicit offline resampling policies are in the [sound notes](formats/sound.md).
 [Graphics coverage](formats/graphics.md)
 
+Script-driven YMV animations work in `run`, `render` and `play`. FILE loads a
+source and FRAME chooses a frame; the FPS metadata does not start a timer.
+See [YMV behavior and limits](formats/ymv.md). MPEG/ASF MOVIE playback remains
+unimplemented.
+
 Set `YURIS_EREWHON` to a local Erewhon data directory. Set `YURIS_SAMPLES`
 to the local root of the eight sample installations. Run
 `cargo test --release --test real_games -- --nocapture` to see the optional

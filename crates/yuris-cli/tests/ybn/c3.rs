@@ -2,7 +2,7 @@ use super::{Command, Temp, bundle, file, script_with_arguments, success, write_a
 use std::fs;
 
 #[derive(Default)]
-struct Fixture {
+pub(super) struct Fixture {
     commands: Vec<(&'static str, Vec<&'static str>)>,
     code: Vec<[u8; 4]>,
     args: Vec<(u16, u8, u32, u32)>,
@@ -11,9 +11,12 @@ struct Fixture {
     labels: Vec<(&'static str, u32)>,
     assignments: Vec<(usize, u8)>,
     // None keeps the original frame-1 capture default.
-    capture_frame: Option<usize>,
+    pub(super) capture_frame: Option<usize>,
     // Captures at this line instead of a frame.
     capture_line: Option<usize>,
+    pub(super) assets: Vec<(String, Vec<u8>)>,
+    pub(super) argument_flags: Vec<(&'static str, &'static str, u8)>,
+    pub(super) binary: Option<std::path::PathBuf>,
 }
 
 impl Fixture {
@@ -34,7 +37,7 @@ impl Fixture {
         self.args.push((0, 0, 0, 0));
     }
 
-    fn emit(&mut self, name: &'static str, fields: &[(&'static str, Vec<u8>)]) {
+    pub(super) fn emit(&mut self, name: &'static str, fields: &[(&'static str, Vec<u8>)]) {
         let opcode = self
             .commands
             .iter()
@@ -74,7 +77,7 @@ impl Fixture {
         (success(output), pixels)
     }
 
-    fn execute_version(
+    pub(super) fn execute_version(
         mut self,
         version: u32,
         render: bool,
@@ -86,7 +89,12 @@ impl Fixture {
             table.extend([0, args.len() as u8]);
             for arg in args {
                 table.extend(arg.as_bytes());
-                table.extend([0, 0, 0]);
+                let flags = self
+                    .argument_flags
+                    .iter()
+                    .find(|entry| (entry.0, entry.1) == (*name, *arg))
+                    .map_or(0, |entry| entry.2);
+                table.extend([0, 0, flags]);
             }
         }
         let inline = matches!(version, 247 | 290);
@@ -134,7 +142,7 @@ impl Fixture {
         config.resize(78, 0);
         config[16..20].copy_from_slice(&17u32.to_le_bytes());
         config[20..24].copy_from_slice(&11u32.to_le_bytes());
-        if modern {
+        if modern || version == 500 {
             members.push(("yscfg.ybn", config));
         }
         let mut index = file(b"YSTL");
@@ -148,7 +156,13 @@ impl Fixture {
         let folder = Temp::new();
         fs::create_dir(folder.0.join("pac")).unwrap();
         write_archive(&folder.0.join("pac/bn.ypf"), &members);
-        let mut command = Command::new(env!("CARGO_BIN_EXE_yuris"));
+        for (name, bytes) in self.assets {
+            fs::write(folder.0.join(name), bytes).unwrap();
+        }
+        let mut command = Command::new(
+            self.binary
+                .unwrap_or_else(|| env!("CARGO_BIN_EXE_yuris").into()),
+        );
         command
             .arg(if render { "render" } else { "run" })
             .arg(&folder.0);

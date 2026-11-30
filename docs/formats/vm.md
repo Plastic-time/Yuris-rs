@@ -428,11 +428,12 @@ count `@15`. `COM=29` reads the resource-mode flag at `0x459e31`.
 | Command or query | Headless behavior |
 | --- | --- |
 | `CG`, `CGACT`, `CGEND` | Track layer state and skip drawing. |
-| `FONT`, `WINDOW`, `MOVIE`, `YMV` and their end commands | Skip rendering, movie and window effects. |
+| `FONT`, `WINDOW`, `MOVIE` and their end commands | Skip rendering, movie and window effects. |
+| `YMV`, `YMVEND`, `YMVINFO` | Load and query versioned animation sources. FRAME updates CG dimensions in text mode and draws a JPEG frame in graphical hosts. See [YMV](ymv.md). |
 | `SOUND`, `SOUNDEND`, `SOUNDINFO` | Maintain versioned sound state and query source metadata through the host. Headless playback uses a separate deterministic audio clock. `render --sound` sends ordered buffer requests to an offline mixer. See [sound](sound.md). |
 | `WINDOWINFO` | Use configured width and height and report an active window. |
 | `CGINFO ONMOUSE`, `ONMOUSE2` | Return -1 for a miss. The terminal synthesises a hit for the selected legacy button. |
-| `CGINFO`, `FONTINFO`, `MOVIEINFO`, `YMVINFO`, `TEXTINFO` | Return neutral values outside the supported layer queries. |
+| `CGINFO`, `FONTINFO`, `MOVIEINFO`, `TEXTINFO` | Return neutral values outside the supported layer queries. |
 | `FILEINFO` | Check supported file and folder queries against the game data. Other queries return a neutral result. |
 | `SAVEINFO`, `LOAD`, `SAVE`, `SAVEEND` | Use empty save state. |
 | `DIALOG` | Accept confirmation. INPUT writes DEFSTR to LETSTR and 1 to LET; this is a headless replay policy. |

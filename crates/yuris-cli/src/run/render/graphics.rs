@@ -807,7 +807,9 @@ impl Graphics {
             return Ok(());
         };
         let mut result = if op == b"COPY" {
-            source.clone()
+            let mut copied = source.clone();
+            copied.ymv = destination.as_ref().and_then(|layer| layer.ymv.clone());
+            copied
         } else {
             destination.unwrap_or_default()
         };

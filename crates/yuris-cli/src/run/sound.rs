@@ -92,7 +92,7 @@ impl SoundHost {
         (request as i8) > 0
     }
 
-    fn pack_first(&self) -> bool {
+    pub(super) fn pack_first(&self) -> bool {
         // Standalone 247/290/481 use loose-first lookup. Selected 500 uses
         // that host policy; its native mode writer's provenance remains open.
         // In standalone 555, cfg40=0 selects packs. This host does not register

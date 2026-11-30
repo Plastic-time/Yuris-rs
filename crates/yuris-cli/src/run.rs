@@ -23,6 +23,7 @@ mod product;
 pub(crate) mod render;
 mod sound;
 mod text_font;
+mod ymv;
 use assets::Assets;
 use render::partial::Partial;
 
@@ -160,6 +161,7 @@ fn execute(
         fonts: text_font::FontState::new(BTreeMap::new()),
         layers: layer::Layers::default(),
         sound,
+        ymv: ymv::Global::default(),
         dimensions,
         display: match output {
             Output::Text => None,
@@ -263,6 +265,7 @@ struct TextHost<'a, O, E> {
     fonts: text_font::FontState,
     layers: layer::Layers,
     sound: sound::SoundHost,
+    ymv: ymv::Global,
     dimensions: (i64, i64),
     display: Option<Display>,
     steps: usize,
@@ -626,6 +629,28 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
 
     fn read_asset(&mut self, name: &[u8], limit: usize) -> io::Result<Vec<u8>> {
         self.assets.read(name, limit)
+    }
+
+    fn ymv(
+        &mut self,
+        version: u32,
+        target: Option<yuris_core::vm::YmvTarget<'_>>,
+        operation: yuris_core::vm::YmvOperation<'_>,
+    ) -> io::Result<Option<yuris_core::vm::YmvInfo>> {
+        let graphics = match &mut self.display {
+            Some(Display::Capture(capture)) => Some(&mut capture.graphics),
+            #[cfg(windows)]
+            Some(Display::Desktop(play)) => Some(&mut play.graphics),
+            None => None,
+        };
+        self.ymv.command(
+            version,
+            target,
+            operation,
+            (&mut self.assets, self.sound.pack_first()),
+            graphics,
+            &mut self.layers,
+        )
     }
 
     fn asset_list(&mut self, folder: &[u8]) -> io::Result<Vec<Vec<u8>>> {
