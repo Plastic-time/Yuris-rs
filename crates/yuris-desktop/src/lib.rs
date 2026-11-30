@@ -4,6 +4,12 @@ use std::time::{Duration, Instant};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
+mod audio;
+#[cfg(windows)]
+pub use audio::{WaveOut, configure_sound_thread};
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
 mod files;
 #[cfg(windows)]
 pub use files::same_file;

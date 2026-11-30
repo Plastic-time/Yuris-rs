@@ -3,6 +3,10 @@ use std::ffi::c_void;
 use std::io;
 use std::ptr::{null, null_mut};
 use std::rc::Rc;
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 use windows_sys::Win32::Foundation::*;
 use windows_sys::Win32::Graphics::Gdi::*;
@@ -246,6 +250,9 @@ const WM_POPUPSYSTEMMENU: u32 = 0x313;
 
 #[derive(Default)]
 struct Events {
+    sound_active: Arc<AtomicBool>,
+    sound_pause: Arc<AtomicBool>,
+    caption_sound_pause: AtomicBool,
     close: Cell<bool>,
     script_minimize: Cell<bool>,
     script_maximize: Cell<bool>,
@@ -413,6 +420,21 @@ impl Window {
             return active;
         }
         unsafe { GetForegroundWindow() == self.handle }
+    }
+
+    /// Updated by the window procedure, including inside native modal loops.
+    /// It stays valid after HWND destruction and contains no window pointers.
+    pub fn sound_activity(&self) -> Arc<AtomicBool> {
+        self.events.sound_active.clone()
+    }
+
+    pub fn sound_pause(&self) -> Arc<AtomicBool> {
+        self.events.sound_pause.clone()
+    }
+    pub fn caption_sound_pause(&self, enabled: bool) {
+        self.events
+            .caption_sound_pause
+            .store(enabled, Ordering::Relaxed);
     }
 
     pub fn minimized(&self) -> bool {
@@ -1182,10 +1204,18 @@ unsafe extern "system" fn window_proc(
         if let Some(events) = ptr.as_ref() {
             if msg == WM_NCLBUTTONDOWN && wparam as u32 == HTCAPTION {
                 events.caption_started.set(Some(timeGetTime()));
+                if events.caption_sound_pause.load(Ordering::Relaxed) {
+                    events.sound_pause.store(true, Ordering::Relaxed);
+                }
             } else if matches!(msg, WM_NCLBUTTONUP | WM_LBUTTONUP | WM_EXITSIZEMOVE) {
                 finish_caption(events, timeGetTime());
             }
             match msg {
+                WM_ACTIVATE => {
+                    events
+                        .sound_active
+                        .store(wparam as u16 != 0, Ordering::Relaxed);
+                }
                 WM_CLOSE => {
                     events.close.set(true);
                     return 0;
@@ -1312,6 +1342,7 @@ unsafe extern "system" fn window_proc(
                     return 0;
                 }
                 WM_NCDESTROY => {
+                    events.sound_active.store(false, Ordering::Relaxed);
                     SetWindowLongPtrW(hwnd, GWLP_USERDATA, 0);
                 }
                 _ => {}
@@ -1349,6 +1380,7 @@ unsafe extern "system" fn window_proc(
 }
 
 fn finish_caption(events: &Events, now: u32) {
+    events.sound_pause.store(false, Ordering::Relaxed);
     if let Some(start) = events.caption_started.take() {
         events.caption_pause.set(
             events
@@ -1604,6 +1636,7 @@ pub mod testing {
 
     pub fn set_active(window: &Window, active: bool) {
         window.events.active_override.set(Some(active));
+        window.events.sound_active.store(active, Ordering::Relaxed);
     }
 
     pub fn send_mouse_move(window: &Window) {
@@ -2004,6 +2037,58 @@ mod tests {
                 assert_eq!(window.events.modal_defaults.get(), Some(expected));
             }
             assert_eq!(window.take_key(), Some(0x41));
+        });
+    }
+
+    #[test]
+    fn sound_signals_follow_activation_and_only_enabled_caption_moves() {
+        testing::on_hidden_desktop(move || {
+            let window = Window::open("Sound window signals", (320, 200)).unwrap();
+            window.events.modal_defaults.set(Some(0));
+            let active = window.sound_activity();
+            let paused = window.sound_pause();
+            unsafe {
+                SendMessageW(window.handle, WM_ACTIVATE, WA_ACTIVE as usize, 0);
+            }
+            assert!(active.load(Ordering::Relaxed));
+            unsafe {
+                SendMessageW(window.handle, WM_ACTIVATEAPP, 0, 0);
+            }
+            assert!(
+                active.load(Ordering::Relaxed),
+                "WM_ACTIVATEAPP does not write the native active byte"
+            );
+            unsafe {
+                SendMessageW(window.handle, WM_ACTIVATE, 0, 0);
+            }
+            assert!(!active.load(Ordering::Relaxed));
+            for enabled in [false, true] {
+                window.caption_sound_pause(enabled);
+                unsafe {
+                    SendMessageW(window.handle, WM_NCLBUTTONDOWN, HTCAPTION as usize, 0);
+                }
+                assert_eq!(paused.load(Ordering::Relaxed), enabled);
+                for msg in [
+                    WM_ENTERSIZEMOVE,
+                    WM_SIZE,
+                    WM_POWERBROADCAST,
+                    WM_WTSSESSION_CHANGE,
+                ] {
+                    unsafe {
+                        SendMessageW(window.handle, msg, 0, 0);
+                    }
+                    assert_eq!(paused.load(Ordering::Relaxed), enabled, "message {msg:x}");
+                }
+                unsafe {
+                    SendMessageW(window.handle, WM_EXITSIZEMOVE, 0, 0);
+                }
+                assert!(!paused.load(Ordering::Relaxed));
+            }
+            unsafe {
+                SendMessageW(window.handle, WM_ACTIVATE, WA_CLICKACTIVE as usize, 0);
+            }
+            drop(window);
+            assert!(!active.load(Ordering::Relaxed));
         });
     }
 
