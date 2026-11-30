@@ -2,6 +2,7 @@
 //! had after each of them.
 
 use super::*;
+use crate::vm::sound::state::output::{SoundBuffer, SoundCursor, SoundOutput};
 use crate::vm::{Bytes, Effect, Site};
 use crate::ybn::{Argument, Command, Script};
 use std::collections::BTreeMap;
@@ -76,6 +77,26 @@ fn ring(version: u32, node: &Node) -> i64 {
     high << 16 | low
 }
 
+fn parse(words: &str) -> Decoded<'_> {
+    let mut command = Decoded {
+        id: None,
+        file: None,
+        numbers: Vec::new(),
+        output: None,
+    };
+    for word in words.split(' ') {
+        let (field, value) = word.split_once('=').unwrap();
+        match field {
+            "ID" => command.id = Some(Bytes::Borrowed(value.as_bytes())),
+            "FILE" => command.file = Some(Bytes::Borrowed(value.as_bytes())),
+            _ => command
+                .numbers
+                .push((field.as_bytes(), value.parse().unwrap())),
+        }
+    }
+    command
+}
+
 /// Run one sequence. Commands start with "s" for SOUND, "e" for SOUNDEND or
 /// "t" for elapsed milliseconds. A line that starts with "=" has the fields of
 /// an object that changed, which are zero at first.
@@ -93,22 +114,7 @@ fn run(version: u32, lines: &[&str]) {
             now += words.next().unwrap().parse::<i64>().unwrap();
             runtime.advance(now, &mut Files).unwrap();
         } else {
-            let mut command = Decoded {
-                id: None,
-                file: None,
-                numbers: Vec::new(),
-                output: None,
-            };
-            for word in words {
-                let (field, value) = word.split_once('=').unwrap();
-                match field {
-                    "ID" => command.id = Some(Bytes::Borrowed(value.as_bytes())),
-                    "FILE" => command.file = Some(Bytes::Borrowed(value.as_bytes())),
-                    _ => command
-                        .numbers
-                        .push((field.as_bytes(), value.parse().unwrap())),
-                }
-            }
+            let command = parse(line.split_once(' ').unwrap().1);
             let name = command.name(version).unwrap();
             if kind == "s" {
                 runtime.command(&name, &command, &mut Files).unwrap();
@@ -149,6 +155,240 @@ fn run(version: u32, lines: &[&str]) {
             assert_eq!(runtime.exists(&id), found, "{line}");
         }
     }
+}
+
+/// A buffer of the original's `IDirectSoundBuffer` calls.
+struct Buffer {
+    number: usize,
+    ring: Vec<u8>,
+    align: i64,
+    rate: i64,
+    frequency: i64,
+    position: i64,
+    fraction: i64,
+    tick: i64,
+    playing: bool,
+}
+
+impl Buffer {
+    fn advance(&mut self, now: i64) {
+        if self.playing {
+            let moved = (now - self.tick) * self.frequency + self.fraction;
+            self.fraction = moved % 1000;
+            self.position = (self.position + moved / 1000 * self.align) % self.ring.len() as i64;
+        }
+        self.tick = now;
+    }
+}
+
+/// Writes down each call with the number of the buffer, in creation order.
+#[derive(Default)]
+struct Calls {
+    now: i64,
+    created: usize,
+    private: Vec<u8>,
+    buffers: BTreeMap<Vec<u8>, Buffer>,
+    locked: (u64, u64),
+    log: Vec<String>,
+}
+
+impl Host for Calls {
+    fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
+    fn effect(&mut self, _: &Command<'_>, _: &Script, _: &[Argument]) -> Effect {
+        Effect::Ignore
+    }
+    fn sound_asset(&mut self, name: &[u8]) -> io::Result<SoundAsset> {
+        Files.sound_asset(name)
+    }
+    fn sound_output_enabled(&self) -> bool {
+        true
+    }
+    fn sound_output_dispose(&mut self, id: &[u8]) -> io::Result<()> {
+        self.buffers.remove(id);
+        Ok(())
+    }
+    fn sound_cursor(&mut self, id: &[u8]) -> io::Result<Option<SoundCursor>> {
+        Ok(self.buffers.get_mut(id).map(|buffer| {
+            buffer.advance(self.now);
+            SoundCursor {
+                bytes: buffer.position as u64,
+                fraction: buffer.fraction as u16,
+            }
+        }))
+    }
+    fn sound_output(&mut self, event: SoundOutput<'_>) -> io::Result<()> {
+        let (id, operation) = match event {
+            SoundOutput::Interval { .. } => return Ok(()),
+            SoundOutput::Advance { audio_ms } => {
+                self.now = audio_ms;
+                return Ok(());
+            }
+            SoundOutput::Buffer { id, operation } => (id, operation),
+        };
+        // The silent sound that every engine keeps was not part of the record.
+        if id == self.private {
+            return Ok(());
+        }
+        if let SoundBuffer::Create { private_wave, .. } = operation
+            && private_wave
+        {
+            self.private = id.to_vec();
+            return Ok(());
+        }
+        if let SoundBuffer::Create { file, bytes, .. } = operation {
+            assert!(!self.buffers.contains_key(id));
+            let number = self.created;
+            self.created += 1;
+            let (rate, channels, bits) = (file.sample_rate, file.channels, file.bits_per_sample);
+            self.log
+                .push(format!("create {number} {bytes} {rate} {channels} {bits}"));
+            let buffer = Buffer {
+                number,
+                ring: vec![0; bytes as usize],
+                align: i64::from(channels * bits / 8),
+                rate: rate.into(),
+                frequency: rate.into(),
+                position: 0,
+                fraction: 0,
+                tick: self.now,
+                playing: false,
+            };
+            self.buffers.insert(id.to_vec(), buffer);
+            return Ok(());
+        }
+        let buffer = self.buffers.get_mut(id).unwrap();
+        buffer.advance(self.now);
+        let n = buffer.number;
+        let call = match operation {
+            SoundBuffer::Create { .. } => unreachable!(),
+            SoundBuffer::Volume(value) => format!("vol {n} {value}"),
+            SoundBuffer::Pan(value) => format!("pan {n} {value}"),
+            SoundBuffer::Frequency(value) => {
+                if value == 0 {
+                    buffer.frequency = buffer.rate;
+                } else if (100..=200_000).contains(&value) {
+                    buffer.frequency = value.into();
+                }
+                format!("freq {n} {value}")
+            }
+            SoundBuffer::Play {
+                reserved,
+                priority,
+                flags,
+            } => {
+                buffer.playing = true;
+                format!("play {n} {reserved} {priority} {flags}")
+            }
+            SoundBuffer::Stop => {
+                buffer.playing = false;
+                format!("stop {n}")
+            }
+            SoundBuffer::Release => {
+                self.buffers.remove(id);
+                format!("release {n}")
+            }
+            SoundBuffer::Lock {
+                offset,
+                bytes,
+                flags,
+            } => {
+                self.locked = (offset, bytes);
+                format!("lock {n} {offset} {bytes} {flags}")
+            }
+            SoundBuffer::Write {
+                offset,
+                source,
+                bytes,
+            } => {
+                for index in 0..bytes {
+                    buffer.ring[(offset + index) as usize] =
+                        source.map_or(0, |source| byte((source + index) as i64));
+                }
+                return Ok(());
+            }
+            SoundBuffer::Unlock {
+                first_bytes,
+                second_bytes,
+            } => {
+                let (offset, bytes) = self.locked;
+                let data = &buffer.ring[offset as usize..(offset + bytes) as usize];
+                let (mut low, mut high) = (1, 0);
+                for value in data {
+                    low = (low + u32::from(*value)) % 65521;
+                    high = (high + low) % 65521;
+                }
+                let sum = high << 16 | low;
+                format!("unlock {n} {first_bytes} {second_bytes} {sum:08x}")
+            }
+            SoundBuffer::GetCurrentPosition { play, write } => {
+                format!("pos {n} {} {}", u8::from(play), u8::from(write))
+            }
+        };
+        self.log.push(call);
+        Ok(())
+    }
+}
+
+/// Run one sequence with a line that starts with ">" for the calls that the
+/// original made. A final "*n" repeats a call.
+fn run_calls(version: u32, lines: &[&str]) {
+    let mut now = 1000;
+    let mut runtime = Runtime::new(version, true).unwrap();
+    runtime.clock_origin(now);
+    let mut silent = Runtime::new(version, true).unwrap();
+    silent.clock_origin(now);
+    let mut host = Calls {
+        now,
+        ..Calls::default()
+    };
+
+    let mut lines = lines.iter().peekable();
+    while let Some(line) = lines.next() {
+        let (kind, rest) = line.split_once(' ').unwrap();
+        if kind == "t" {
+            now += rest.parse::<i64>().unwrap();
+            runtime.advance(now, &mut host).unwrap();
+            silent.advance(now, &mut Files).unwrap();
+        } else {
+            let command = parse(rest);
+            let name = command.name(version).unwrap();
+            if kind == "s" {
+                runtime.command(&name, &command, &mut host).unwrap();
+                silent.command(&name, &command, &mut Files).unwrap();
+            } else {
+                runtime.remove(&name, &mut host).unwrap();
+                silent.remove(&name, &mut Files).unwrap();
+            }
+        }
+        let mut expected = Vec::new();
+        if let Some(calls) = lines.next_if(|line| line.starts_with("> ")) {
+            for call in calls[2..].split(';') {
+                let (call, count) = call.split_once('*').unwrap_or((call, "1"));
+                for _ in 0..count.parse().unwrap() {
+                    expected.push(call);
+                }
+            }
+        }
+        assert_eq!(host.log, expected, "{line}");
+        host.log.clear();
+        assert_eq!(runtime.order, silent.order, "{line}");
+        for (id, node) in &runtime.nodes {
+            assert!(*id == host.private || *node == silent.nodes[id], "{line}");
+        }
+    }
+}
+
+#[test]
+fn recorded_sequences_make_the_original_calls() {
+    let lines: Vec<_> = include_str!("recorded_calls.txt").lines().collect();
+    let mut version = 0;
+    for sequence in lines.chunk_by(|_, next| !next.starts_with("v ")) {
+        version = sequence[0][2..].parse().unwrap();
+        run_calls(version, &sequence[1..]);
+    }
+    assert_eq!(version, 555);
 }
 
 #[test]

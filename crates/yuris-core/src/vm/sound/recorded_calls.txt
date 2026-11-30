@@ -1,0 +1,1147 @@
+v 247
+t 20
+s ID=y
+t 1500
+t 333
+s ID=x PITCH=331 PLAY=1
+t 7
+t 333
+s ID=x PITCH=118 PLAY=1
+s ID=y LOOP=3
+s ID=y FILE=d E=1 FADE=100
+> create 0 16000 8000 1 8
+t 21
+> vol 0 0
+t 20
+s ID=y PLAY=0
+s ID=y START=121 PLAY=1
+> lock 0 0 8000 0;unlock 0 8000 0 d60852a2;vol 0 -10000;pan 0 0;play 0 0 0 1
+t 20
+> vol 0 0;pos 0 1 1*2;lock 0 8000 8000 0;unlock 0 8000 0 350b5600
+t 3
+s ID=x FILE=zz END=406 VOLUME=213
+s ID=y RESTART=0 PLAY=0 FADE=1
+t 333
+> vol 0 0;pos 0 1 1*2;vol 0 -10000;stop 0;release 0
+s ID=x LOOP=1
+s ID=x END=1897 LOOP=1 VOLUME=23
+s ID=y FILE=c PAN=380
+> create 1 44100 11025 1 16
+e ID=y
+> pan 1 1150;vol 1 -10000;stop 1;release 1
+t 100
+s ID=y PITCH=312 PLAY=1
+t 20
+s ID=y FILE=c LOOP=3 PLAY=1
+> create 2 44100 11025 1 16;lock 2 0 22050 0;unlock 2 22050 0 21789f6d;vol 2 -10000;pan 2 0;play 2 0 0 1
+e ID=x
+s ID=x FADE=50
+s ID=y FILE=d VOLUME=137
+> vol 2 -10000;stop 2;release 2;create 3 16000 8000 1 8
+s ID=x FILE=b PLAY=0
+> vol 3 -1086;create 4 176400 22050 2 16
+t 1
+v 247
+t 7
+s ID=y FILE=b LOOP=0 PITCH=249
+> create 0 176400 22050 2 16
+s ID=y PITCH=117 PLAY=0
+s ID=y PLAY=1
+> freq 0 21749;freq 0 16064;lock 0 0 88200 0;unlock 0 88200 0 0e6a9b97;vol 0 -10000;pan 0 0;play 0 0 0 1
+t 999
+> vol 0 0;pos 0 1 1*2;lock 0 88200 88200 0;unlock 0 88200 0 e9f383a4;pos 0 1 1*96
+s ID=y VOLUME=187 PLAY=0 FADE=1
+s ID=x START=359 PLAY=0 FADE=1
+t 1500
+> vol 0 0;pos 0 1 1*2;vol 0 -10000;stop 0;release 0
+s ID=x RESTART=2440 END=494 LOOP=3 PAN=364
+s ID=y FILE=zz PLAY=1
+t 3
+s ID=y FILE=b LOOP=0 PITCH=491 PLAY=1 FADE=50
+> create 1 176400 22050 2 16;freq 1 32170;lock 1 0 88200 0;unlock 1 88200 0 0e6a9b97;vol 1 -10000;pan 1 0;play 1 0 0 1
+t 100
+> vol 1 -10000;pos 1 1 1*2;lock 1 88200 88200 0;unlock 1 88200 0 e9f383a4;pos 1 1 1*8
+s ID=x START=1951 RESTART=0 LOOP=0 PAN=248
+s ID=y RESTART=0 PLAY=1
+t 20
+> vol 1 -10000;pos 1 1 1*2
+s ID=y END=1450 VOLUME=86 PLAY=1
+s ID=y VOLUME=153 FADE=2000
+t 1
+s ID=y VOLUME=109
+s ID=x FILE=d LOOP=2
+> vol 1 -894;vol 1 -1483;create 2 16000 8000 1 8
+s ID=x E=0 RESTART=8 PAN=186 VOLUME=171 PLAY=1 FADE=0
+> vol 2 -10000;pan 2 -554;lock 2 0 8000 0;unlock 2 8000 0 675e8d8c;vol 2 -10000;pan 2 -554;play 2 0 0 1
+s ID=x PLAY=1 FADE=50
+t 21
+> vol 2 -10000;vol 1 -1483;pos 2 1 1;pos 1 1 1;pos 2 1 1;lock 2 8000 8000 0;unlock 2 8000 0 1f400001;pos 1 1 1
+t 40
+> vol 2 -10000;pos 2 1 1;pos 1 1 1;pos 2 1 1;pos 1 1 1;vol 2 -10000;pos 2 1 1;pos 1 1 1;pos 2 1 1;pos 1 1 1
+s ID=x LOOP=0 PITCH=122 PLAY=0
+v 247
+t 1500
+s ID=x VOLUME=109
+s ID=x END=845
+s ID=x
+s ID=y PLAY=1
+t 40
+s ID=y E=0 START=58 VOLUME=251 PLAY=1 FADE=100
+s ID=y RESTART=0 END=332 VOLUME=175
+t 1
+t 20
+t 40
+s ID=x LOOP=2 PITCH=387
+t 1500
+s ID=x PITCH=432 PLAY=1 FADE=2000
+t 1
+s ID=x FILE=d PLAY=1
+> create 0 16000 8000 1 8;lock 0 0 8000 0;unlock 0 8000 0 99d950d0;vol 0 -10000;pan 0 0;play 0 0 0 1
+s ID=y FILE=b END=216 PLAY=1
+> create 1 176400 22050 2 16;lock 1 0 88200 0;unlock 1 88200 0 a4966a88;vol 1 -10000;pan 1 0;play 1 0 0 1
+s ID=y FILE=b PLAY=0
+> vol 1 -10000;stop 1;release 1;create 2 176400 22050 2 16
+s ID=x
+t 20
+> vol 0 0;pos 0 1 1*2;lock 0 8000 8000 0;unlock 0 8000 0 3a6755d6
+s ID=x LOOP=2 PLAY=0 FADE=100
+t 7
+s ID=x FILE=d VOLUME=20 PLAY=1
+> vol 0 -10000;stop 0;release 0;create 3 16000 8000 1 8;lock 3 0 8000 0;unlock 3 8000 0 99d950d0;vol 3 -10000;pan 3 0;play 3 0 0 1
+t 1500
+> vol 3 -4428;pos 3 1 1*2;lock 3 8000 8000 0;unlock 3 8000 0 3a6755d6;pos 3 1 1*17;stop 3;release 3
+s ID=x RESTART=40
+t 1
+v 247
+t 21
+s ID=x FILE=a FADE=2000
+> create 0 16000 8000 1 8
+s ID=y E=1 RESTART=0
+s ID=y LOOP=2 PLAY=1
+s ID=x FILE=a E=0 LOOP=1 PITCH=3 PLAY=1 FADE=50
+> vol 0 -10000;stop 0;release 0;create 1 16000 8000 1 8;vol 1 -10000;freq 1 4047;lock 1 0 8000 0;unlock 1 8000 0 e86f7ef2;vol 1 -10000;pan 1 0;play 1 0 0 1
+t 999
+> vol 1 -10000;pos 1 1 1*2;lock 1 8000 8000 0;unlock 1 8000 0 dc06d97f;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*94
+t 999
+> pos 1 1 1*100;lock 1 0 8000 0;unlock 1 8000 0 1f400001
+s ID=x PITCH=462 VOLUME=9
+t 333
+> freq 1 11218;vol 1 -10000;pos 1 1 1*34
+v 247
+s ID=x FILE=c RESTART=1598 END=1135 PAN=399 PLAY=1
+> create 0 44100 11025 1 16;pan 0 1420;lock 0 0 22050 0;unlock 0 22050 0 1e891250;vol 0 -10000;pan 0 1420;play 0 0 0 1
+s ID=x PLAY=0
+s ID=x END=2652 VOLUME=45 PLAY=1
+> vol 0 -10000;stop 0;release 0;create 1 44100 11025 1 16;lock 1 0 22050 0;unlock 1 22050 0 21789f6d;vol 1 -10000;pan 1 1420;play 1 0 0 1
+s ID=y FILE=zz RESTART=0 PITCH=452 PLAY=1
+e ID=x
+> vol 1 -10000;stop 1;release 1
+t 3
+t 1
+t 1500
+s ID=x FILE=zz RESTART=2087 FADE=100
+s ID=y RESTART=0 PAN=224 FADE=500
+s ID=y RESTART=31 PITCH=375 PLAY=0
+s ID=y
+s ID=x LOOP=1 VOLUME=21
+s ID=x PITCH=318 PLAY=0
+t 21
+t 21
+t 999
+s ID=y END=823 PLAY=1
+s ID=x E=1 PLAY=1 FADE=500
+v 247
+s ID=x END=825 PLAY=1
+s ID=x FILE=b PLAY=1
+> create 0 176400 22050 2 16;lock 0 0 88200 0;unlock 0 88200 0 0e6a9b97;vol 0 -10000;pan 0 0;play 0 0 0 1
+t 21
+> vol 0 0;pos 0 1 1*2;lock 0 88200 88200 0;unlock 0 88200 0 e9f383a4
+t 999
+> pos 0 1 1*100;lock 0 0 88200 0;unlock 0 88200 0 3fa858ca
+s ID=y PLAY=1
+s ID=x PLAY=1
+v 290
+s ID=y START=0 PLAY=1 FADE=50
+t 20
+s ID=x START=143 VOLUME=171 PLAY=1 FADE=991
+s ID=y VOLUME=83 FADE=50
+s ID=y
+t 21
+s ID=y FILE=b PITCH=490 FADE=500
+> create 0 176400 22050 2 16
+t 21
+> freq 0 32127
+t 1500
+t 100
+t 100
+t 3
+s ID=x RESTART=939 LOOP=1 PAN=78 VOLUME=194 PLAY=1 FADE=0
+s ID=x E=0 START=26 FADE=100
+s ID=x FILE=d END=1200 LOOP=3 PITCH=46 VOLUME=121 PLAY=1 FADE=1
+> create 1 16000 8000 1 8;freq 1 4719;lock 1 0 8000 0;unlock 1 8000 0 60e40030;vol 1 -10000;pan 1 0;play 1 0 0 1
+t 999
+> vol 1 -1301;pos 1 1 1*2;lock 1 8000 8000 0;unlock 1 8000 0 1f400001;pos 1 1 1*45;stop 1;release 1
+t 999
+t 7
+t 3
+s ID=y START=0 LOOP=0 VOLUME=16 PLAY=1 FADE=100
+> lock 0 0 88200 0;unlock 0 88200 0 0e6a9b97;vol 0 -10000;pan 0 0;play 0 0 0 1
+s ID=y FILE=c END=893 LOOP=2 PLAY=0
+> vol 0 -10000;stop 0;release 0;create 2 44100 11025 1 16
+s ID=y LOOP=3 PLAY=1 FADE=0
+> lock 2 0 22050 0;unlock 2 22050 0 21789f6d;vol 2 -10000;pan 2 0;play 2 0 0 1
+s ID=y FILE=a VOLUME=1 PLAY=1
+> vol 2 -10000;stop 2;release 2;create 3 16000 8000 1 8;lock 3 0 8000 0;unlock 3 8000 0 e86f7ef2;vol 3 -10000;pan 3 0;play 3 0 0 1
+s ID=y RESTART=2445 VOLUME=171 PLAY=1 FADE=0 PAUSE=1
+> pos 3 1 1;stop 3;release 3
+s ID=x E=0 LOOP=0
+s ID=x FILE=a PLAY=1
+> create 4 16000 8000 1 8;lock 4 0 8000 0;unlock 4 8000 0 e86f7ef2;vol 4 -10000;pan 4 0;play 4 0 0 1
+e ID=y
+s ID=y RESTART=66 LOOP=3 VOLUME=105
+t 1
+s ID=y RESTART=0 VOLUME=34 FADE=50
+e ID=x
+> vol 4 -10000;stop 4;release 4
+t 1
+s ID=y VOLUME=201
+s ID=y LOOP=1 VOLUME=21 PLAY=1 PAUSE=1
+v 290
+s ID=x RESTART=2499
+s ID=x LOOP=1
+t 20
+s ID=y LOOP=3
+t 333
+t 3
+t 333
+t 3
+s ID=y FILE=c START=0 RESTART=171 PAN=369 PITCH=419
+> create 0 44100 11025 1 16
+t 20
+> pan 0 1011;freq 0 14534
+t 7
+s ID=x PITCH=76 PLAY=1
+t 1500
+t 7
+e ID=y
+> vol 0 -10000;stop 0;release 0
+t 7
+s ID=x FILE=d VOLUME=198
+> create 1 16000 8000 1 8
+t 3
+t 333
+> vol 1 -446
+s ID=y FILE=d PLAY=1
+> create 2 16000 8000 1 8;lock 2 0 8000 0;unlock 2 8000 0 99d950d0;vol 2 -10000;pan 2 0;play 2 0 0 1
+s ID=y END=1090 PLAY=0 FADE=50
+t 3
+s ID=x LOOP=3 PLAY=0
+e ID=y
+> vol 2 -10000;stop 2;release 2
+t 21
+t 21
+t 333
+s ID=x FILE=a
+> vol 1 -10000;stop 1;release 1;create 3 16000 8000 1 8
+t 1
+s ID=x FILE=d START=0 END=2103 LOOP=1 PLAY=1 FADE=1
+> vol 3 -10000;stop 3;release 3;create 4 16000 8000 1 8;lock 4 0 8000 0;unlock 4 8000 0 0a695561;vol 4 -10000;pan 4 0;play 4 0 0 1
+t 20
+> vol 4 -446;pos 4 1 1*2;lock 4 8000 8000 0;unlock 4 8000 0 1f400001
+s ID=x START=0 VOLUME=57 FADE=50
+t 7
+v 290
+t 999
+t 100
+t 3
+s ID=x PLAY=1
+t 999
+s ID=y START=98 END=1785 VOLUME=59 PAUSE=0
+s ID=x FILE=d START=1480 END=1047 LOOP=1 PLAY=1 FADE=50 PAUSE=0
+> create 0 16000 8000 1 8;lock 0 0 8000 0;unlock 0 8000 0 200a2ade;vol 0 -10000;pan 0 0;play 0 0 0 1
+s ID=y LOOP=3 PAN=214 PITCH=447 PLAY=1 FADE=1
+s ID=x LOOP=3 VOLUME=143 PLAY=0
+t 999
+> vol 0 0;pos 0 1 1*2;lock 0 8000 8000 0;unlock 0 8000 0 caebaac1;vol 0 -10000;stop 0;release 0
+e ID=y
+s ID=y FILE=c RESTART=184 VOLUME=137 PLAY=1
+> create 1 44100 11025 1 16;lock 1 0 22050 0;unlock 1 22050 0 2847c873;vol 1 -10000;pan 1 0;play 1 0 0 1
+t 21
+> vol 1 -1086;pos 1 1 1*2;lock 1 22050 22050 0;unlock 1 22050 0 3df5cc62
+t 7
+e ID=y
+> vol 1 -10000;stop 1;release 1
+s ID=y FILE=d VOLUME=56
+> create 2 16000 8000 1 8
+t 40
+> vol 2 -2640
+s ID=y RESTART=1265 PLAY=0 FADE=100
+t 20
+s ID=x
+t 7
+t 100
+s ID=x FADE=100
+t 20
+s ID=y LOOP=0 VOLUME=54 PLAY=0 PAUSE=0
+s ID=x LOOP=1 PLAY=0 PAUSE=0
+s ID=x FILE=zz END=476 PLAY=1 FADE=50
+v 290
+s ID=y FILE=a LOOP=2 PLAY=0
+> create 0 16000 8000 1 8
+s ID=x FILE=a START=173 LOOP=2 PLAY=0
+> create 1 16000 8000 1 8
+s ID=x FILE=zz END=1023 FADE=100 PAUSE=1
+> vol 1 -10000;stop 1;release 1
+t 999
+s ID=y FILE=c LOOP=2 PLAY=1 FADE=500
+> vol 0 -10000;stop 0;release 0;create 2 44100 11025 1 16;lock 2 0 22050 0;unlock 2 22050 0 fcaeac35;vol 2 -10000;pan 2 0;play 2 0 0 1
+t 1500
+> vol 2 -5632;pos 2 1 1*2;lock 2 22050 22050 0;unlock 2 22050 0 56220001;vol 2 -4428;pos 2 1 1*2;vol 2 -3724;pos 2 1 1*2;vol 2 -3224;pos 2 1 1*2;vol 2 -2802;pos 2 1 1*2;vol 2 -2491;pos 2 1 1*2;vol 2 -2227;pos 2 1 1*2;vol 2 -1999;pos 2 1 1*2;vol 2 -1777;pos 2 1 1*2;vol 2 -1598;pos 2 1 1*2;vol 2 -1436;pos 2 1 1*2;vol 2 -1287;pos 2 1 1*2;vol 2 -1137;pos 2 1 1*2;vol 2 -1011;pos 2 1 1*2;vol 2 -894;pos 2 1 1*2;vol 2 -784;pos 2 1 1*2;vol 2 -680;pos 2 1 1*2;vol 2 -573;pos 2 1 1*2;vol 2 -481;pos 2 1 1*2;vol 2 -394;pos 2 1 1*2;vol 2 -311;pos 2 1 1*2;vol 2 -224;pos 2 1 1*2;vol 2 -148;pos 2 1 1*2;vol 2 -76;pos 2 1 1*2;vol 2 -6;pos 2 1 1*2;vol 2 0;pos 2 1 1*41;stop 2;release 2
+t 1500
+e ID=y
+t 20
+t 100
+t 20
+t 21
+s ID=x START=0 PLAY=1
+s ID=y PITCH=446 PLAY=1
+t 3
+s ID=x RESTART=74 VOLUME=161 PLAY=1
+t 999
+t 1500
+s ID=x FILE=b E=0 END=504 PLAY=0
+> create 3 176400 22050 2 16
+s ID=x PLAY=0 FADE=500
+s ID=x VOLUME=71 PLAY=0
+t 20
+> vol 3 0
+t 100
+t 20
+t 20
+s ID=y FILE=b END=722 PITCH=42 PLAY=0 PAUSE=1
+> create 4 176400 22050 2 16;freq 4 12834
+s ID=x VOLUME=99
+s ID=x PLAY=0
+t 20
+> vol 3 -1650
+t 1500
+t 40
+t 100
+v 290
+s ID=g/
+s ID=g/h/
+t 60
+e ID=x
+t 1500
+t 3
+s ID=g/ PAUSE=1 E=0 VOLUME=256
+s ID=x PAN=391 VOLUME=78 PLAY=1
+t 60
+e ID=g/x
+t 20
+s ID=g/h/ E=1 FADE=500
+s ID=x START=0 END=2345 VOLUME=96 PAUSE=0
+t 999
+s ID=x FILE=b START=1579 LOOP=2 VOLUME=174
+> create 0 176400 22050 2 16
+s ID=g/x LOOP=3 FADE=0
+t 3
+s ID=g/x FILE=d LOOP=2 PLAY=1
+> vol 0 -670;create 1 16000 8000 1 8;lock 1 0 8000 0;unlock 1 8000 0 caebaac1;vol 1 -10000;pan 1 0;play 1 0 0 1
+s ID=g/h/ VOLUME=0 FADE=100
+s ID=g/y FILE=b RESTART=25
+> create 2 176400 22050 2 16
+t 3
+s ID=g/h/ FADE=500
+t 7
+t 3
+s ID=g/ PLAY=0 FADE=0
+t 20
+> vol 1 -10000;pos 1 1 1*2;lock 1 8000 8000 0;unlock 1 8000 0 1f400001
+s ID=g/x LOOP=0 PAN=382
+t 20
+> pan 1 1177;pos 1 1 1*2
+s ID=g/h/z START=0 RESTART=0 VOLUME=111 PLAY=1 PAUSE=1
+s ID=g/ VOLUME=67
+t 7
+> vol 2 -10000;vol 1 -10000;pos 1 1 1*2
+s ID=g/h/z END=2345 PLAY=1 FADE=2000
+s ID=g/y LOOP=2 PLAY=0
+v 290
+s ID=g/
+s ID=g/h/
+t 7
+s ID=x PLAY=1
+s ID=x FILE=c RESTART=12 FADE=2807
+> create 0 44100 11025 1 16
+s ID=g/ E=1 FADE=100
+t 1500
+t 333
+s ID=g/x START=0 PAN=74
+t 60
+e ID=g/h/
+s ID=g/h/
+s ID=g/h/z PLAY=1 FADE=100
+s ID=g/h/
+s ID=g/h/z FILE=c E=0 PLAY=1
+> create 1 44100 11025 1 16;vol 1 0;lock 1 0 22050 0;unlock 1 22050 0 21789f6d;vol 1 -10000;pan 1 0;play 1 0 0 1
+s ID=g/x START=323 FADE=50
+s ID=g/ VOLUME=170 FADE=100
+s ID=g/h/z LOOP=1 PLAY=1 FADE=1976
+> vol 1 -10000
+s ID=g/ E=0 FADE=500
+t 7
+t 40
+> vol 1 -10000*2;pos 1 1 1*2;lock 1 22050 22050 0;unlock 1 22050 0 68ee62e3;pos 1 1 1*2
+s ID=g/x START=0 END=966 LOOP=1 PLAY=0
+t 40
+> pos 1 1 1*4
+s ID=g/h/z
+s ID=g/h/ PAUSE=1
+> pos 1 1 1;stop 1;release 1
+t 1500
+s ID=g/h/
+t 3
+s ID=g/
+s ID=g/y FILE=c RESTART=48 LOOP=2
+> create 2 44100 11025 1 16
+s ID=g/h/z FILE=d PLAY=1 PAUSE=0
+> create 3 16000 8000 1 8;lock 3 0 8000 0;unlock 3 8000 0 99d950d0;vol 3 -10000;pan 3 0;play 3 0 0 1
+s ID=g/y FILE=b PITCH=18 VOLUME=207 FADE=100
+> vol 2 -10000;stop 2;release 2;create 4 176400 22050 2 16
+t 333
+> freq 4 11801;vol 4 -10000;vol 3 -10000;pos 3 1 1*2;lock 3 8000 8000 0;unlock 3 8000 0 3a6755d6;pos 3 1 1*7;stop 3;release 3
+s ID=g/ PAUSE=0 VOLUME=0 PLAY=1
+t 100
+t 333
+t 21
+v 481
+t 20
+t 333
+t 21
+s ID=x
+t 20
+t 999
+s ID=y FILE=a RESTART=5 PITCH=232 VOLUME=221 PLAY=1
+> create 0 8000 8000 1 8;freq 0 7625;lock 0 0 4000 0;unlock 0 4000 0 5040b4f1;vol 0 -10000;pan 0 0;play 0 0 0 1
+s ID=y RESTART=139 END=2727 PAN=353 PAUSE=0
+> pan 0 827
+t 1
+s ID=x PITCH=458 PLAY=1 FADE=100
+s ID=y START=0 LOOP=2 PLAY=0
+t 20
+> vol 0 0;pos 0 1 1*2;lock 0 4000 4000 0;unlock 0 4000 0 cc7bc9f3
+t 333
+> vol 0 -10000;stop 0;release 0
+s ID=x END=1868 PAN=443 PLAY=1
+t 1500
+t 20
+t 333
+s ID=x E=1 VOLUME=17 FADE=500
+s ID=x START=0 PAUSE=1
+s ID=y PLAY=1 PAUSE=1
+> create 1 8000 8000 1 8;lock 1 0 4000 0;unlock 1 4000 0 5040b4f1;vol 1 -10000;pan 1 827;play 1 0 0 1;pos 1 1 1;stop 1;release 1
+t 7
+s ID=y FILE=c PLAY=1
+> create 2 22050 11025 1 16;lock 2 0 11025 0;unlock 2 11025 0 507c5903;vol 2 -10000;pan 2 0;play 2 0 0 1
+s ID=x
+t 7
+s ID=y FILE=b END=423 VOLUME=133 PLAY=0 FADE=2248
+> vol 2 -10000;stop 2;release 2;create 3 88200 22050 2 16
+s ID=x END=1365 PLAY=1 FADE=1
+s ID=x PAN=459
+t 333
+s ID=y E=0 END=247 PAN=170 FADE=100
+s ID=y FILE=a END=1811 PLAY=1
+> vol 3 0;pan 3 -711;vol 3 -10000;stop 3;release 3;create 4 8000 8000 1 8;lock 4 0 4000 0;unlock 4 4000 0 5040b4f1;vol 4 -10000;pan 4 0;play 4 0 0 1
+s ID=x FILE=d E=1 START=133
+> create 5 8000 8000 1 8
+s ID=x FILE=b END=1106 PLAY=1 FADE=1
+> vol 5 0;vol 5 -10000;stop 5;release 5;create 6 88200 22050 2 16;lock 6 0 44100 0;unlock 6 44100 0 642de34c;vol 6 -10000;pan 6 0;play 6 0 0 1
+s ID=x FILE=d LOOP=0 VOLUME=181 PLAY=1
+> vol 6 -10000;stop 6;release 6;create 7 8000 8000 1 8;lock 7 0 4000 0;unlock 7 4000 0 fba2a675;vol 7 -10000;pan 7 0;play 7 0 0 1
+v 481
+s ID=y START=0 PLAY=1 FADE=50
+t 20
+s ID=x START=143 VOLUME=171 PLAY=1 FADE=991
+s ID=y VOLUME=83 FADE=50
+s ID=y
+t 21
+s ID=y FILE=b PITCH=490 FADE=500
+> create 0 88200 22050 2 16
+t 21
+> freq 0 32127
+t 1500
+t 100
+t 100
+t 3
+s ID=x RESTART=939 LOOP=1 PAN=78 VOLUME=194 PLAY=1 FADE=0
+s ID=x E=0 START=26 FADE=100
+s ID=x FILE=d END=1200 LOOP=3 PITCH=46 VOLUME=121 PLAY=1 FADE=1
+> create 1 8000 8000 1 8;freq 1 4719;lock 1 0 4000 0;unlock 1 4000 0 72b70030;vol 1 -10000;pan 1 0;play 1 0 0 1
+t 999
+> vol 1 -1301;pos 1 1 1*2;lock 1 4000 4000 0;unlock 1 4000 0 0fa00001;pos 1 1 1*45;stop 1;release 1
+t 999
+t 7
+t 3
+s ID=y START=0 LOOP=0 VOLUME=16 PLAY=1 FADE=100
+> lock 0 0 44100 0;unlock 0 44100 0 642de34c;vol 0 -10000;pan 0 0;play 0 0 0 1
+s ID=y FILE=c END=893 LOOP=2 PLAY=0
+> vol 0 -10000;stop 0;release 0;create 2 22050 11025 1 16
+s ID=y LOOP=3 PLAY=1 FADE=0
+> lock 2 0 11025 0;unlock 2 11025 0 507c5903;vol 2 -10000;pan 2 0;play 2 0 0 1
+s ID=y FILE=a VOLUME=1 PLAY=1
+> vol 2 -10000;stop 2;release 2;create 3 8000 8000 1 8;lock 3 0 4000 0;unlock 3 4000 0 5040b4f1;vol 3 -10000;pan 3 0;play 3 0 0 1
+s ID=y RESTART=2445 VOLUME=171 PLAY=1 FADE=0 PAUSE=1
+> pos 3 1 1;stop 3;release 3
+s ID=x E=0 LOOP=0
+s ID=x FILE=a PLAY=1
+> create 4 8000 8000 1 8;lock 4 0 4000 0;unlock 4 4000 0 5040b4f1;vol 4 -10000;pan 4 0;play 4 0 0 1
+e ID=y
+s ID=y RESTART=66 LOOP=3 VOLUME=105
+t 1
+s ID=y RESTART=0 VOLUME=34 FADE=50
+e ID=x
+> vol 4 -10000;stop 4;release 4
+t 1
+s ID=y VOLUME=201
+s ID=y LOOP=1 VOLUME=21 PLAY=1 PAUSE=1
+v 481
+t 1
+t 3
+s ID=y PLAY=0
+s ID=y FILE=a END=1175 VOLUME=103 PLAY=0
+> create 0 8000 8000 1 8
+s ID=x
+t 333
+t 40
+s ID=x LOOP=0 PAN=505 PITCH=199 VOLUME=230 PAUSE=0
+s ID=y PLAY=1
+> lock 0 0 4000 0;unlock 0 4000 0 5040b4f1;vol 0 -10000;pan 0 0;play 0 0 0 1
+t 20
+> vol 0 -1581;pos 0 1 1*2;lock 0 4000 4000 0;unlock 0 4000 0 cc7bc9f3
+s ID=y RESTART=1905 PITCH=237 PLAY=1
+> freq 0 7704
+s ID=y PAUSE=0
+t 3
+s ID=x FILE=c PAN=395 FADE=2000
+> create 1 22050 11025 1 16
+t 999
+> pan 1 1360;vol 0 -1581;pos 0 1 1*52;lock 0 0 4000 0;unlock 0 4000 0 84d49e71;pos 0 1 1*48
+s ID=x LOOP=1 FADE=500
+t 40
+> pos 0 1 1*4;lock 0 4000 4000 0;unlock 0 4000 0 66d0c823
+s ID=x LOOP=1
+s ID=y E=1 PLAY=1 FADE=0
+> vol 0 -1581
+v 481
+s ID=y START=34 VOLUME=100 FADE=100
+e ID=y
+s ID=x RESTART=337 END=1139 PAN=61 PLAY=1
+t 100
+t 21
+s ID=y FILE=a PLAY=1 FADE=2000
+> create 0 8000 8000 1 8;lock 0 0 4000 0;unlock 0 4000 0 5040b4f1;vol 0 -10000;pan 0 0;play 0 0 0 1
+t 999
+> vol 0 -8428;pos 0 1 1*2;lock 0 4000 4000 0;unlock 0 4000 0 cc7bc9f3;vol 0 -6837;pos 0 1 1*2;vol 0 -6252;pos 0 1 1*2;vol 0 -5632;pos 0 1 1*2;vol 0 -5316;pos 0 1 1*2;vol 0 -4928;pos 0 1 1*2;vol 0 -4711;pos 0 1 1*2;vol 0 -4428;pos 0 1 1*2;vol 0 -4186;pos 0 1 1*2;vol 0 -4041;pos 0 1 1*2;vol 0 -3844;pos 0 1 1*2;vol 0 -3724;pos 0 1 1*2;vol 0 -3558;pos 0 1 1*2;vol 0 -3456;pos 0 1 1*2;vol 0 -3313;pos 0 1 1*2;vol 0 -3224;pos 0 1 1*2;vol 0 -3099;pos 0 1 1*2;vol 0 -2981;pos 0 1 1*2;vol 0 -2907;pos 0 1 1*2;vol 0 -2802;pos 0 1 1*2;vol 0 -2735;pos 0 1 1*2;vol 0 -2640;pos 0 1 1*2;vol 0 -2579;pos 0 1 1*2;vol 0 -2491;pos 0 1 1*2;vol 0 -2435;pos 0 1 1*2;vol 0 -2354;pos 0 1 1*2;lock 0 0 4000 0;unlock 0 4000 0 b47dd97f;vol 0 -2277;pos 0 1 1*2;vol 0 -2227;pos 0 1 1*2;vol 0 -2156;pos 0 1 1*2;vol 0 -2109;pos 0 1 1*2;vol 0 -2042;pos 0 1 1*2;vol 0 -1999;pos 0 1 1*2;vol 0 -1935;pos 0 1 1*2;vol 0 -1894;pos 0 1 1*2;vol 0 -1835;pos 0 1 1*2;vol 0 -1777;pos 0 1 1*2;vol 0 -1740;pos 0 1 1*2;vol 0 -1685;pos 0 1 1*2;vol 0 -1650;pos 0 1 1*2;vol 0 -1598;pos 0 1 1*2;vol 0 -1564;pos 0 1 1*2;vol 0 -1515;pos 0 1 1*2;vol 0 -1467;pos 0 1 1*2;vol 0 -1436;pos 0 1 1*2;vol 0 -1390;pos 0 1 1*2;vol 0 -1360;pos 0 1 1*2;vol 0 -1316;pos 0 1 1*2;vol 0 -1287;pos 0 1 1*2;vol 0 -1245;pos 0 1 1*2
+t 21
+> vol 0 -1217;pos 0 1 1*2;lock 0 4000 4000 0;unlock 0 4000 0 5040b4f1;vol 0 -1177;pos 0 1 1*2
+t 3
+s ID=x RESTART=140 LOOP=3 PLAY=1
+s ID=y FILE=b LOOP=2 VOLUME=203
+> vol 0 -10000;stop 0;release 0;create 1 88200 22050 2 16
+t 21
+> vol 1 -402
+t 333
+t 1
+s ID=x VOLUME=55 FADE=100
+s ID=x LOOP=1 PLAY=1 PAUSE=1
+s ID=x FILE=zz LOOP=3 VOLUME=187
+s ID=y LOOP=1 FADE=50 PAUSE=0
+t 1500
+s ID=y PITCH=72 PLAY=1
+> freq 1 14126;lock 1 0 44100 0;unlock 1 44100 0 642de34c;vol 1 -10000;pan 1 0;play 1 0 0 1
+s ID=y E=0 VOLUME=50
+s ID=y START=1512 VOLUME=54 PLAY=1 FADE=2000
+> vol 1 -402;vol 1 -2837
+s ID=x VOLUME=145
+t 3
+> vol 1 -2837;pos 1 1 1*2;lock 1 44100 44100 0;unlock 1 44100 0 ef7eb83d
+s ID=y PITCH=171 VOLUME=9
+t 7
+> freq 1 18390;vol 1 -5815*2;pos 1 1 1*2
+t 1500
+> pos 1 1 1*60;lock 1 0 44100 0;unlock 1 44100 0 e418a06d;pos 1 1 1*60;lock 1 44100 44100 0;unlock 1 44100 0 ac440001;pos 1 1 1*30
+s ID=x END=231 LOOP=1
+t 100
+> pos 1 1 1*10
+t 999
+> pos 1 1 1*3;stop 1;release 1
+v 481
+s ID=g/
+s ID=g/h/
+s ID=g/x FILE=zz RESTART=0 PLAY=0
+s ID=g/x FILE=zz FADE=714
+s ID=g/y PLAY=1
+t 999
+s ID=g/x RESTART=764 VOLUME=148 PLAY=0
+s ID=g/ PAUSE=0 VOLUME=0 PLAY=0
+t 40
+s ID=g/ VOLUME=0
+s ID=x
+t 1
+t 60
+e ID=g/y
+t 7
+s ID=g/x LOOP=3 PAN=156 PLAY=1 FADE=1 PAUSE=0
+s ID=g/ PAUSE=0 E=1
+t 100
+s ID=g/x FILE=c VOLUME=116 PLAY=0 FADE=0
+> create 0 22050 11025 1 16
+s ID=g/h/z FILE=d
+> create 1 8000 8000 1 8
+t 3
+t 1
+s ID=g/h/z FILE=b PLAY=1
+> vol 1 -10000;stop 1;release 1;create 2 88200 22050 2 16;lock 2 0 44100 0;unlock 2 44100 0 642de34c;vol 2 -10000;pan 2 0;play 2 0 0 1
+s ID=g/h/ E=1 FADE=100
+t 60
+> vol 2 -10000*2;pos 2 1 1*2;lock 2 44100 44100 0;unlock 2 44100 0 ef7eb83d;pos 2 1 1*4
+e ID=g/h/z
+> vol 2 -10000;stop 2;release 2
+s ID=g/y FILE=d END=2461 PITCH=265
+> create 3 8000 8000 1 8
+s ID=x PITCH=112
+s ID=g/y FILE=b VOLUME=47 PLAY=1
+> freq 3 8140;vol 3 -10000;stop 3;release 3;create 4 88200 22050 2 16;lock 4 0 44100 0;unlock 4 44100 0 642de34c;vol 4 -10000;pan 4 0;play 4 0 0 1
+t 3
+s ID=g/ E=0
+t 20
+> vol 0 -10000;vol 4 -10000*2;pos 4 1 1*2;lock 4 44100 44100 0;unlock 4 44100 0 ef7eb83d
+t 21
+> pos 4 1 1*2
+v 481
+s ID=g/
+s ID=g/h/
+s ID=g/y VOLUME=198 PAUSE=0
+t 1
+s ID=g/ PLAY=1 FADE=0
+s ID=g/x FILE=c VOLUME=118 FADE=500
+> create 0 22050 11025 1 16
+t 3
+> vol 0 -1345
+s ID=g/y RESTART=172 PAUSE=1
+s ID=x LOOP=1 PAN=312 VOLUME=50 PLAY=1
+s ID=g/
+s ID=g/x FILE=a PITCH=368 VOLUME=147 PLAY=1 FADE=2000
+> vol 0 -10000;stop 0;release 0;create 1 8000 8000 1 8;freq 1 9750;lock 1 0 4000 0;unlock 1 4000 0 5040b4f1;vol 1 -10000;pan 1 0;play 1 0 0 1
+t 60
+> vol 1 -9632;pos 1 1 1*2;lock 1 4000 4000 0;unlock 1 4000 0 cc7bc9f3;vol 1 -8428;pos 1 1 1*2;vol 1 -7224;pos 1 1 1*2
+e ID=g/h/
+s ID=g/h/
+s ID=g/y START=1399 VOLUME=126
+s ID=x FADE=100
+s ID=g/h/ VOLUME=86 FADE=500
+t 100
+> vol 1 -7224;pos 1 1 1*2;vol 1 -6520;pos 1 1 1*2;vol 1 -6252;pos 1 1 1*2;vol 1 -5815;pos 1 1 1*2;vol 1 -5632;pos 1 1 1*2
+t 40
+> vol 1 -5467;pos 1 1 1*2;vol 1 -5177;pos 1 1 1*2
+s ID=g/
+t 20
+> vol 1 -5048;pos 1 1 1*2
+s ID=g/h/z FILE=c RESTART=130 PLAY=0
+> create 2 22050 11025 1 16
+s ID=g/x FILE=b PLAY=1 PAUSE=1
+> vol 1 -10000;stop 1;release 1;create 3 88200 22050 2 16;lock 3 0 44100 0;unlock 3 44100 0 642de34c;vol 3 -10000;pan 3 0;play 3 0 0 1;pos 3 1 1;stop 3;release 3
+s ID=g/x PLAY=1 PAUSE=0
+> create 4 88200 22050 2 16;lock 4 0 44100 0;unlock 4 44100 0 642de34c;vol 4 -963;pan 4 0;freq 4 22050;play 4 0 0 1
+v 500
+t 20
+t 333
+t 21
+s ID=x
+t 20
+t 999
+s ID=y FILE=a RESTART=5 PITCH=232 VOLUME=221 PLAY=1
+> create 0 16000 8000 1 8;freq 0 7625;lock 0 0 8000 0;unlock 0 8000 0 e86f7ef2;vol 0 -10000;pan 0 0;play 0 0 0 1
+s ID=y RESTART=139 END=2727 PAN=353 PAUSE=0
+> pan 0 827
+t 1
+s ID=x PITCH=458 PLAY=1 FADE=100
+s ID=y START=0 LOOP=2 PLAY=0
+t 20
+> vol 0 0;pos 0 1 1*2;lock 0 8000 8000 0;unlock 0 8000 0 c68e8f77
+t 333
+> vol 0 -10000;stop 0;release 0
+s ID=x END=1868 PAN=443 PLAY=1
+t 1500
+t 20
+t 333
+s ID=x E=1 VOLUME=17 FADE=500
+s ID=x START=0 PAUSE=1
+s ID=y PLAY=1 PAUSE=1
+> create 1 16000 8000 1 8;lock 1 0 8000 0;unlock 1 8000 0 e86f7ef2;vol 1 -10000;pan 1 827;play 1 0 0 1;pos 1 1 1;stop 1;release 1
+t 7
+s ID=y FILE=c PLAY=1
+> create 2 44100 11025 1 16;lock 2 0 22050 0;unlock 2 22050 0 21789f6d;vol 2 -10000;pan 2 0;play 2 0 0 1
+s ID=x
+t 7
+s ID=y FILE=b END=423 VOLUME=133 PLAY=0 FADE=2248
+> vol 2 -10000;stop 2;release 2;create 3 176400 22050 2 16
+s ID=x END=1365 PLAY=1 FADE=1
+s ID=x PAN=459
+t 333
+s ID=y E=0 END=247 PAN=170 FADE=100
+s ID=y FILE=a END=1811 PLAY=1
+> vol 3 0;pan 3 -711;vol 3 -10000;stop 3;release 3;create 4 16000 8000 1 8;lock 4 0 8000 0;unlock 4 8000 0 e86f7ef2;vol 4 -10000;pan 4 0;play 4 0 0 1
+s ID=x FILE=d E=1 START=133
+> create 5 16000 8000 1 8
+s ID=x FILE=b END=1106 PLAY=1 FADE=1
+> vol 5 0;vol 5 -10000;stop 5;release 5;create 6 176400 22050 2 16;lock 6 0 88200 0;unlock 6 88200 0 0e6a9b97;vol 6 -10000;pan 6 0;play 6 0 0 1
+s ID=x FILE=d LOOP=0 VOLUME=181 PLAY=1
+> vol 6 -10000;stop 6;release 6;create 7 16000 8000 1 8;lock 7 0 8000 0;unlock 7 8000 0 99d950d0;vol 7 -10000;pan 7 0;play 7 0 0 1
+v 500
+t 1
+t 3
+s ID=y PLAY=0
+s ID=y FILE=a END=1175 VOLUME=103 PLAY=0
+> create 0 16000 8000 1 8
+s ID=x
+t 333
+t 40
+s ID=x LOOP=0 PAN=505 PITCH=199 VOLUME=230 PAUSE=0
+s ID=y PLAY=1
+> lock 0 0 8000 0;unlock 0 8000 0 e86f7ef2;vol 0 -10000;pan 0 0;play 0 0 0 1
+t 20
+> vol 0 -1581;pos 0 1 1*2;lock 0 8000 8000 0;unlock 0 8000 0 12c766a2
+s ID=y RESTART=1905 PITCH=237 PLAY=1
+> freq 0 7704
+s ID=y PAUSE=0
+t 3
+s ID=x FILE=c PAN=395 FADE=2000
+> create 1 44100 11025 1 16
+t 999
+> pan 1 1360;vol 0 -1581;pos 0 1 1*100
+s ID=x LOOP=1 FADE=500
+t 40
+> pos 0 1 1*4;lock 0 0 8000 0;unlock 0 8000 0 073d7417
+s ID=x LOOP=1
+s ID=y E=1 PLAY=1 FADE=0
+> vol 0 -1581
+v 500
+s ID=y START=34 VOLUME=100 FADE=100
+e ID=y
+s ID=x RESTART=337 END=1139 PAN=61 PLAY=1
+t 100
+t 21
+s ID=y FILE=a PLAY=1 FADE=2000
+> create 0 16000 8000 1 8;lock 0 0 8000 0;unlock 0 8000 0 e86f7ef2;vol 0 -10000;pan 0 0;play 0 0 0 1
+t 999
+> vol 0 -8428;pos 0 1 1*2;lock 0 8000 8000 0;unlock 0 8000 0 1cb58e7e;vol 0 -6837;pos 0 1 1*2;vol 0 -6252;pos 0 1 1*2;vol 0 -5632;pos 0 1 1*2;vol 0 -5316;pos 0 1 1*2;vol 0 -4928;pos 0 1 1*2;vol 0 -4711;pos 0 1 1*2;vol 0 -4428;pos 0 1 1*2;vol 0 -4186;pos 0 1 1*2;vol 0 -4041;pos 0 1 1*2;vol 0 -3844;pos 0 1 1*2;vol 0 -3724;pos 0 1 1*2;vol 0 -3558;pos 0 1 1*2;vol 0 -3456;pos 0 1 1*2;vol 0 -3313;pos 0 1 1*2;vol 0 -3224;pos 0 1 1*2;vol 0 -3099;pos 0 1 1*2;vol 0 -2981;pos 0 1 1*2;vol 0 -2907;pos 0 1 1*2;vol 0 -2802;pos 0 1 1*2;vol 0 -2735;pos 0 1 1*2;vol 0 -2640;pos 0 1 1*2;vol 0 -2579;pos 0 1 1*2;vol 0 -2491;pos 0 1 1*2;vol 0 -2435;pos 0 1 1*2;vol 0 -2354;pos 0 1 1*2;vol 0 -2277;pos 0 1 1*2;vol 0 -2227;pos 0 1 1*2;vol 0 -2156;pos 0 1 1*2;vol 0 -2109;pos 0 1 1*2;vol 0 -2042;pos 0 1 1*2;vol 0 -1999;pos 0 1 1*2;vol 0 -1935;pos 0 1 1*2;vol 0 -1894;pos 0 1 1*2;vol 0 -1835;pos 0 1 1*2;vol 0 -1777;pos 0 1 1*2;vol 0 -1740;pos 0 1 1*2;vol 0 -1685;pos 0 1 1*2;vol 0 -1650;pos 0 1 1*2;vol 0 -1598;pos 0 1 1*2;vol 0 -1564;pos 0 1 1*2;vol 0 -1515;pos 0 1 1*2;vol 0 -1467;pos 0 1 1*2;vol 0 -1436;pos 0 1 1*2;vol 0 -1390;pos 0 1 1*2;vol 0 -1360;pos 0 1 1*2;vol 0 -1316;pos 0 1 1*2;vol 0 -1287;pos 0 1 1*2;vol 0 -1245;pos 0 1 1*2
+t 21
+> vol 0 -1217;pos 0 1 1*2;vol 0 -1177;pos 0 1 1*2;lock 0 0 8000 0;unlock 0 8000 0 9f33a380
+t 3
+s ID=x RESTART=140 LOOP=3 PLAY=1
+s ID=y FILE=b LOOP=2 VOLUME=203
+> vol 0 -10000;stop 0;release 0;create 1 176400 22050 2 16
+t 21
+> vol 1 -402
+t 333
+t 1
+s ID=x VOLUME=55 FADE=100
+s ID=x LOOP=1 PLAY=1 PAUSE=1
+s ID=x FILE=zz LOOP=3 VOLUME=187
+s ID=y LOOP=1 FADE=50 PAUSE=0
+t 1500
+s ID=y PITCH=72 PLAY=1
+> freq 1 14126;lock 1 0 88200 0;unlock 1 88200 0 0e6a9b97;vol 1 -10000;pan 1 0;play 1 0 0 1
+s ID=y E=0 VOLUME=50
+s ID=y START=1512 VOLUME=54 PLAY=1 FADE=2000
+> vol 1 -402;vol 1 -2837
+s ID=x VOLUME=145
+t 3
+> vol 1 -2837;pos 1 1 1*2;lock 1 88200 88200 0;unlock 1 88200 0 10c1a06d
+s ID=y PITCH=171 VOLUME=9
+t 7
+> freq 1 18390;vol 1 -5815*2;pos 1 1 1*2
+t 1500
+> pos 1 1 1*120;lock 1 0 88200 0;unlock 1 88200 0 58970001;pos 1 1 1*30
+s ID=x END=231 LOOP=1
+t 100
+> pos 1 1 1*10
+t 999
+> pos 1 1 1*3;stop 1;release 1
+v 500
+s ID=g/
+s ID=g/h/
+t 1500
+t 60
+e ID=g/h/
+s ID=g/h/
+s ID=g/h/z START=1284 PLAY=1
+s ID=g/ E=1
+s ID=g/h/z E=1 LOOP=0
+s ID=g/h/z VOLUME=112 PLAY=1
+t 40
+t 999
+t 1
+s ID=g/h/z START=0 END=1682 LOOP=1 PLAY=0
+t 21
+t 3
+t 20
+s ID=g/ E=1 VOLUME=127
+s ID=g/x START=0 PLAY=1
+s ID=g/y FILE=zz START=220 PITCH=333 PLAY=0
+s ID=g/h/ VOLUME=287 FADE=100
+t 40
+s ID=x PLAY=1
+s ID=g/y FILE=a LOOP=1 PLAY=1
+> create 0 16000 8000 1 8;lock 0 0 8000 0;unlock 0 8000 0 e86f7ef2;vol 0 -10000;pan 0 0;play 0 0 0 1
+s ID=g/ PLAY=1 FADE=0
+s ID=x FILE=zz END=1022 PAN=131 VOLUME=11 PLAY=1 PAUSE=0
+s ID=g/h/
+s ID=g/x START=105 PLAY=1 FADE=100
+t 7
+s ID=g/h/ PAUSE=0 PLAY=1 FADE=0
+> vol 0 -1217;pos 0 1 1*2;lock 0 8000 8000 0;unlock 0 8000 0 dc06d97f
+t 21
+> pos 0 1 1*2
+s ID=g/h/ PAUSE=1 PLAY=1
+v 500
+s ID=g/
+s ID=g/h/
+t 1
+s ID=g/ VOLUME=256 FADE=100
+t 999
+s ID=g/h/z E=0 PLAY=1 FADE=2000
+t 60
+e ID=g/h/z
+s ID=g/x PITCH=169 VOLUME=125
+s ID=g/x FILE=b
+> create 0 176400 22050 2 16
+s ID=g/ PAUSE=0 VOLUME=0
+> vol 0 -10000
+s ID=g/y VOLUME=175 PLAY=1
+s ID=g/y FILE=c LOOP=1 PLAY=1
+> create 1 44100 11025 1 16;lock 1 0 22050 0;unlock 1 22050 0 b30c561b;vol 1 -10000;pan 1 0;play 1 0 0 1
+s ID=g/h/ VOLUME=256
+t 1
+t 40
+> vol 1 -10000;pos 1 1 1*2;lock 1 22050 22050 0;unlock 1 22050 0 56220001;pos 1 1 1*2
+t 60
+> pos 1 1 1*6
+e ID=g/x
+> vol 0 -10000;stop 0;release 0
+t 21
+> pos 1 1 1*2
+s ID=g/h/ E=0 PLAY=0
+t 40
+> pos 1 1 1*4
+s ID=x END=654 VOLUME=250 PLAY=0
+s ID=g/h/ PAUSE=1 PLAY=1 FADE=500
+t 60
+> pos 1 1 1*6
+e ID=x
+t 20
+> pos 1 1 1*2
+t 60
+> pos 1 1 1*6
+e ID=g/h/
+s ID=g/h/
+s ID=x FILE=zz RESTART=138 LOOP=0 VOLUME=159
+t 7
+s ID=x FILE=d LOOP=1 PLAY=1
+> create 2 16000 8000 1 8;lock 2 0 8000 0;unlock 2 8000 0 0a695561;vol 2 -10000;pan 2 0;play 2 0 0 1
+s ID=g/y START=1497 PITCH=299 PLAY=0
+t 3
+> freq 1 11950;vol 1 -10000;vol 2 0;pos 1 1 1;pos 2 1 1;pos 1 1 1;pos 2 1 1;lock 2 8000 8000 0;unlock 2 8000 0 1f400001
+s ID=g/y RESTART=1130 PITCH=65 VOLUME=102
+s ID=g/
+v 500
+s ID=g/
+s ID=g/h/
+t 1500
+t 7
+s ID=g/h/ E=0 FADE=100
+t 333
+s ID=g/ VOLUME=0 PLAY=1
+t 20
+s ID=x END=988 VOLUME=5 PAUSE=0
+s ID=x END=1290 FADE=500
+t 1
+s ID=x E=0 START=1333 END=992 PLAY=0
+t 60
+e ID=g/h/
+s ID=g/h/
+s ID=g/x FILE=c LOOP=3 VOLUME=188 PLAY=1 PAUSE=1
+> create 0 44100 11025 1 16;lock 0 0 22050 0;unlock 0 22050 0 21789f6d;vol 0 -10000;pan 0 0;play 0 0 0 1;pos 0 1 1;stop 0;release 0
+s ID=g/h/ FADE=100
+s ID=g/y PAN=416
+t 21
+s ID=g/h/z VOLUME=137 PLAY=1
+s ID=g/y START=4 PLAY=1
+t 7
+s ID=g/ E=0 FADE=500
+s ID=g/y E=0 START=189 LOOP=1 PITCH=455 VOLUME=57 PLAY=1 FADE=419 PAUSE=1
+s ID=g/h/ PAUSE=1 PLAY=1
+t 100
+t 3
+s ID=g/h/ VOLUME=0 FADE=100
+t 21
+s ID=g/h/z VOLUME=76 PLAY=1 FADE=2000
+s ID=g/y FILE=zz END=1526 LOOP=0
+s ID=g/h/ PLAY=0
+s ID=g/h/z FILE=zz VOLUME=143
+t 7
+s ID=g/y PAN=94 FADE=1
+t 1
+t 999
+s ID=g/x PLAY=1 FADE=1
+s ID=g/h/ E=1
+t 999
+s ID=g/
+s ID=g/h/z FILE=a VOLUME=88 PLAY=1 FADE=500 PAUSE=0
+> create 1 16000 8000 1 8;lock 1 0 8000 0;unlock 1 8000 0 e86f7ef2;vol 1 -10000;pan 1 0;play 1 0 0 1
+t 7
+t 7
+s ID=g/x PLAY=1
+> vol 1 -10000;pos 1 1 1*2;lock 1 8000 8000 0;unlock 1 8000 0 1cb58e7e
+s ID=g/y START=1289 PLAY=1
+s ID=g/ VOLUME=142
+t 1500
+> vol 1 -10000*2;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*2;vol 1 -10000;pos 1 1 1*52;lock 1 0 8000 0;unlock 1 8000 0 9f33a380;pos 1 1 1*48
+t 60
+> pos 1 1 1*6
+e ID=g/y
+v 555
+s ID=x VOLUME=229 PLAY=0 FADE=50
+s ID=x E=1 RESTART=0 VOLUME=124
+t 1
+e ID=y
+t 3
+t 1500
+s ID=y FILE=b PLAY=1 FADE=2000 PAUSE=0
+> create 0 88200 22050 2 16;lock 0 0 44100 0;unlock 0 44100 0 642de34c;vol 0 -10000;pan 0 0;play 0 0 0 1
+s ID=y FILE=d PAUSE=1
+> vol 0 -10000;stop 0;release 0;create 1 8000 8000 1 8
+t 21
+e ID=x
+s ID=x PAN=220 PITCH=335 VOLUME=220 PLAY=1
+t 3
+s ID=y PLAY=1
+> lock 1 0 4000 0;unlock 1 4000 0 fba2a675;vol 1 -10000;pan 1 0;play 1 0 0 1
+t 21
+s ID=y VOLUME=224 PLAY=1 PAUSE=0
+t 20
+> vol 1 -231;pos 1 1 1*2;lock 1 4000 4000 0;unlock 1 4000 0 fba2a675
+t 40
+> pos 1 1 1*4
+e ID=x
+v 555
+s ID=y FILE=zz LOOP=2 PLAY=1
+s ID=x PITCH=123 VOLUME=0
+s ID=y START=0 PLAY=1 FADE=0 PAUSE=0
+t 3
+s ID=x FILE=a START=58 END=2520 VOLUME=158
+> create 0 8000 8000 1 8
+t 40
+> vol 0 -838
+t 3
+s ID=y START=0 PITCH=159 PLAY=1
+t 20
+t 20
+t 1
+s ID=y LOOP=3 VOLUME=101 PAUSE=0
+t 20
+t 40
+s ID=x FILE=a VOLUME=91 PAUSE=1
+> vol 0 -10000;stop 0;release 0;create 1 8000 8000 1 8;vol 1 -1796
+t 20
+e ID=x
+> vol 1 -10000;stop 1;release 1
+s ID=y FILE=a E=1 PITCH=212 VOLUME=232 PLAY=0
+> create 2 8000 8000 1 8
+t 20
+> vol 2 -1615;freq 2 7313
+t 999
+t 1500
+s ID=y FILE=a PLAY=1
+> vol 2 -10000;stop 2;release 2;create 3 8000 8000 1 8;lock 3 0 4000 0;unlock 3 4000 0 5040b4f1;vol 3 -10000;pan 3 0;play 3 0 0 1
+t 333
+> vol 3 -171;pos 3 1 1*2;lock 3 4000 4000 0;unlock 3 4000 0 cc7bc9f3;pos 3 1 1*30
+v 555
+t 1
+s ID=y FILE=d START=174 END=856 PITCH=195 PLAY=0 FADE=2000
+> create 0 8000 8000 1 8
+s ID=y FILE=zz LOOP=2 PITCH=211 PLAY=1 PAUSE=1
+> freq 0 7047;vol 0 -10000;stop 0;release 0
+s ID=x FILE=b E=0 END=454 PITCH=11
+> create 1 88200 22050 2 16
+s ID=y PAUSE=0
+> vol 1 0;freq 1 11499
+s ID=x FILE=b END=483 VOLUME=11 FADE=50 PAUSE=1
+> vol 1 -10000;stop 1;release 1;create 2 88200 22050 2 16;vol 2 -5467
+t 40
+t 999
+s ID=y PLAY=0 PAUSE=0
+s ID=y FILE=a E=0 VOLUME=4
+> create 3 8000 8000 1 8
+s ID=y FILE=b FADE=50
+> vol 3 0;vol 3 -7224;vol 3 -10000;stop 3;release 3;create 4 88200 22050 2 16
+s ID=y E=0 LOOP=3 PITCH=492 PLAY=1
+> vol 4 -7224;freq 4 32213;lock 4 0 44100 0;unlock 4 44100 0 642de34c;vol 4 -10000;pan 4 0;play 4 0 0 1
+s ID=x FILE=zz END=2009 PLAY=1 PAUSE=1
+> vol 2 -10000;stop 2;release 2
+t 333
+> vol 4 -7224;pos 4 1 1*2;lock 4 44100 44100 0;unlock 4 44100 0 ef7eb83d;pos 4 1 1*30
+v 555
+s ID=g/
+s ID=g/h/
+s ID=g/x FILE=zz RESTART=0 PLAY=0
+s ID=g/x FILE=zz FADE=714
+s ID=g/y PLAY=1
+t 999
+s ID=g/x RESTART=764 VOLUME=148 PLAY=0
+s ID=g/ PAUSE=0 VOLUME=0 PLAY=0
+t 40
+s ID=g/ VOLUME=0
+s ID=x
+t 1
+t 60
+e ID=g/y
+t 7
+s ID=g/x LOOP=3 PAN=156 PLAY=1 FADE=1 PAUSE=0
+s ID=g/ PAUSE=0 E=1
+t 100
+s ID=g/x FILE=c VOLUME=116 PLAY=0 FADE=0
+> create 0 22050 11025 1 16
+s ID=g/h/z FILE=d
+> create 1 8000 8000 1 8
+t 3
+t 1
+s ID=g/h/z FILE=b PLAY=1
+> vol 1 -10000;stop 1;release 1;create 2 88200 22050 2 16;lock 2 0 44100 0;unlock 2 44100 0 642de34c;vol 2 -10000;pan 2 0;play 2 0 0 1
+s ID=g/h/ E=1 FADE=100
+t 60
+> vol 2 -10000*2;pos 2 1 1*2;lock 2 44100 44100 0;unlock 2 44100 0 ef7eb83d;pos 2 1 1*4
+e ID=g/h/z
+> vol 2 -10000;stop 2;release 2
+s ID=g/y FILE=d END=2461 PITCH=265
+> create 3 8000 8000 1 8
+s ID=x PITCH=112
+s ID=g/y FILE=b VOLUME=47 PLAY=1
+> freq 3 8140;vol 3 -10000;stop 3;release 3;create 4 88200 22050 2 16;lock 4 0 44100 0;unlock 4 44100 0 642de34c;vol 4 -10000;pan 4 0;play 4 0 0 1
+t 3
+s ID=g/ E=0
+t 20
+> vol 0 -10000;vol 4 -10000*2;pos 4 1 1*2;lock 4 44100 44100 0;unlock 4 44100 0 ef7eb83d
+t 21
+> pos 4 1 1*2
+v 555
+s ID=g/
+s ID=g/h/
+s ID=x RESTART=79 END=1037 LOOP=0 VOLUME=9 FADE=2000
+s ID=g/ PLAY=0
+s ID=g/x LOOP=1 PLAY=1
+t 60
+e ID=g/h/
+s ID=g/h/
+t 7
+s ID=g/ FADE=100
+s ID=x END=503 PLAY=1 FADE=1 PAUSE=0
+s ID=g/
+s ID=x PLAY=1
+s ID=g/x E=0 PAN=463 PLAY=1 FADE=500
+s ID=g/
+s ID=x FILE=a END=473 LOOP=0 PAN=380 PLAY=0
+> create 0 8000 8000 1 8
+t 1
+s ID=x
+s ID=g/y
+s ID=g/x FILE=b LOOP=1
+> pan 0 1150;create 1 88200 22050 2 16
+t 20
+s ID=g/
+t 1
+t 20
+s ID=g/y FILE=a PITCH=62
+> create 2 8000 8000 1 8
+t 20
+> freq 2 4969
+s ID=g/h/ E=1 VOLUME=256 PLAY=1 FADE=500
+s ID=g/x START=0 LOOP=1 FADE=100
+t 7
+s ID=g/ VOLUME=78 FADE=500
+t 60
+> vol 1 -2064;vol 2 -2064
+e ID=g/h/
+s ID=g/h/
+t 333
+t 1500
+s ID=g/
+s ID=g/h/z VOLUME=112
+s ID=g/h/ PAUSE=0 E=1
+t 40
+s ID=x PAN=320 PLAY=1 FADE=50
+> pan 0 499;lock 0 0 4000 0;unlock 0 4000 0 61e9af9d;vol 0 -10000;pan 0 499;play 0 0 0 1
+t 3
+s ID=g/y START=1927 PAUSE=1
+t 20
+> vol 0 -1360;pos 0 1 1*2;lock 0 4000 4000 0;unlock 0 4000 0 28d0b83d
+t 40
+> vol 0 -263;pos 0 1 1*2;vol 0 0;pos 0 1 1*2
+t 1500
+> pos 0 1 1*44;lock 0 0 4000 0;unlock 0 4000 0 12a2b125;pos 0 1 1*50;lock 0 4000 4000 0;unlock 0 4000 0 6e90bb78;pos 0 1 1*50;lock 0 0 4000 0;unlock 0 4000 0 c542b507;pos 0 1 1*6
+t 333
+> pos 0 1 1*32
+s ID=g/ PAUSE=0 E=1 FADE=0
+> vol 1 -2064;vol 2 -2064
+s ID=g/y RESTART=1004
+s ID=g/h/z END=1346 LOOP=0 PAN=15 PLAY=0
+s ID=g/ PAUSE=1 PLAY=0 FADE=100
+s ID=g/x PLAY=1 PAUSE=0
+> lock 1 0 44100 0;unlock 1 44100 0 642de34c;vol 1 -10000;pan 1 0;play 1 0 0 1
+v 555
+s ID=g/
+s ID=g/h/
+s ID=x FILE=zz PITCH=255 VOLUME=152 PAUSE=0
+s ID=g/y FILE=zz RESTART=0 END=1346 FADE=2011 PAUSE=0
+s ID=g/
+s ID=g/y FILE=c LOOP=2 FADE=100 PAUSE=1
+> create 0 22050 11025 1 16
+t 7
+s ID=g/h/ FADE=500
+t 20
+s ID=g/ PLAY=0
+s ID=g/y END=257 PLAY=0 FADE=587
+s ID=g/x FILE=b LOOP=1 VOLUME=1 PLAY=1
+> create 1 88200 22050 2 16;lock 1 0 44100 0;unlock 1 44100 0 642de34c;vol 1 -10000;pan 1 0;play 1 0 0 1
+s ID=x VOLUME=126
+s ID=g/h/ PLAY=1 FADE=500
+t 20
+> vol 1 -9632;pos 1 1 1*2;lock 1 44100 44100 0;unlock 1 44100 0 ef7eb83d
+s ID=g/ FADE=0
+s ID=x FILE=zz PLAY=1 FADE=0
+s ID=g/y E=0 LOOP=1 PITCH=474 PLAY=1 PAUSE=0
+> vol 0 0;freq 0 15718;lock 0 0 11025 0;unlock 0 11025 0 4b7ff30e;vol 0 -10000;pan 0 0;play 0 0 0 1
+s ID=g/x PAN=90 PLAY=0 PAUSE=1
+> pan 1 -1815;pos 1 1 1;stop 1;release 1
+s ID=g/x RESTART=1013 PLAY=1
+s ID=g/h/
+t 20
+> vol 0 0;pos 0 1 1*2;lock 0 11025 11025 0;unlock 0 11025 0 2b110001
+s ID=g/h/ VOLUME=0 PLAY=0 FADE=100
+s ID=g/h/z END=2535 PLAY=1
+s ID=x E=0 LOOP=1 PLAY=0
+s ID=g/x START=1240 PITCH=160 PLAY=1 FADE=100 PAUSE=1
+> create 2 88200 22050 2 16;lock 2 0 44100 0;unlock 2 44100 0 642de34c;vol 2 -10000;pan 2 -1815;play 2 0 0 1
+s ID=g/ PAUSE=0 VOLUME=260 FADE=0
+> vol 0 -10000;vol 2 -9632
+s ID=g/y PLAY=1
+s ID=g/h/ VOLUME=216 PLAY=1 FADE=500
+t 60
+> vol 0 0;pos 0 1 1*6
+e ID=g/h/z
+s ID=g/h/z FILE=b LOOP=3 PLAY=1
+> create 3 88200 22050 2 16;lock 3 0 44100 0;unlock 3 44100 0 642de34c;vol 3 -10000;pan 3 0;play 3 0 0 1
+t 1
