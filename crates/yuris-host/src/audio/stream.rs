@@ -17,7 +17,7 @@ pub struct AudioDecoder {
 
 impl AudioDecoder {
     pub fn new(bytes: Vec<u8>) -> Result<Self, String> {
-        check_size(&bytes)?;
+        check_size(bytes.len())?;
         let decoder = if bytes.starts_with(b"RIFF") {
             Decoder::Wave(wav::Stream::new(&bytes)?)
         } else if bytes.starts_with(b"OggS") {
@@ -110,7 +110,7 @@ impl AudioDecoder {
 /// Read single-stream metadata without synthesizing PCM. Later container or
 /// packet errors are deferred just as they are by `AudioDecoder::new`.
 pub fn probe_stream_audio(bytes: &[u8]) -> Result<AudioInfo, String> {
-    check_size(bytes)?;
+    check_size(bytes.len())?;
     if bytes.starts_with(b"RIFF") {
         return wav::probe(bytes);
     }
@@ -120,9 +120,28 @@ pub fn probe_stream_audio(bytes: &[u8]) -> Result<AudioInfo, String> {
     Err("unrecognized audio signature".into())
 }
 
-fn check_size(bytes: &[u8]) -> Result<(), String> {
-    if bytes.len() > MAX_FILE_BYTES {
+fn check_size(length: usize) -> Result<(), String> {
+    if length > MAX_FILE_BYTES {
         return Err("audio file exceeds the byte limit".into());
     }
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn encoded_size_limit_includes_its_exact_boundary_without_allocating_input() {
+        for length in [0, MAX_FILE_BYTES - 1, MAX_FILE_BYTES] {
+            assert!(check_size(length).is_ok(), "length {length}");
+        }
+        for length in [MAX_FILE_BYTES + 1, usize::MAX] {
+            assert_eq!(
+                check_size(length).unwrap_err(),
+                "audio file exceeds the byte limit",
+                "length {length}"
+            );
+        }
+    }
 }

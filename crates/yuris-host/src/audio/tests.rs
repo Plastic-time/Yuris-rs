@@ -1053,6 +1053,25 @@ fn streaming_millisecond_seek_uses_codec_specific_rounding_and_eof() {
         let frame = ((ms as f64 / 1000.0) * 32003.0).trunc() as u64;
         assert_eq!(decoder.position(), frame.min(decoder.info().frames));
     }
+    let mut bytes = silent_ogg(13, 2, 44100);
+    bytes.truncate(bytes.len() - 33);
+    for index in 0..3 {
+        bytes.extend_from_slice(&page(
+            13,
+            3 + index,
+            if index == 2 { 4 } else { 0 },
+            u64::from((index + 1) * 200 - 1) * 32,
+            &[1; 200],
+            &[0; 200],
+        ));
+    }
+    let mut decoder = AudioDecoder::new(bytes).unwrap();
+    // The native seconds conversion rounds down here; integer ms*rate does not.
+    assert_eq!((0.350_f64 * 44100.0).trunc() as u64, 15434);
+    decoder.seek_ms(350).unwrap();
+    assert_eq!(decoder.position(), 15434);
+    assert_eq!(decoder.read_frames(&mut [12345; 2]).unwrap(), 1);
+    assert_eq!(decoder.position(), 15435);
 }
 
 #[test]
@@ -1098,6 +1117,307 @@ fn streaming_ogg_crc_and_page_gaps_are_deferred_until_the_read_reaches_them() {
         assert!(decoder.read_frames(&mut output).is_err());
         assert_eq!(decoder.position(), 96);
     }
+}
+
+#[test]
+fn a_damaged_bos_flag_cannot_turn_a_late_checksum_error_into_an_open_error() {
+    for flags in [4, 6] {
+        let mut bytes = streaming_page_prefix();
+        let mut tail = page(13, 5, flags, 160, &[1, 1], &[0, 0]);
+        tail[22] ^= 1;
+        bytes.extend_from_slice(&tail);
+        assert!(probe_stream_audio(&bytes).is_ok());
+        let mut decoder = AudioDecoder::new(bytes).unwrap();
+        let mut output = [12345; 64];
+        for _ in 0..3 {
+            assert_eq!(decoder.read_frames(&mut output).unwrap(), 32);
+        }
+        assert_eq!(decoder.position(), 96);
+        assert_eq!(
+            decoder.read_frames(&mut output).unwrap_err(),
+            "invalid Ogg page checksum"
+        );
+    }
+}
+
+fn assert_streaming_prefix_then_error(bytes: Vec<u8>, frames: usize, expected: &str) {
+    assert!(probe_stream_audio(&bytes).is_ok());
+    let mut decoder = AudioDecoder::new(bytes).unwrap();
+    let mut output = vec![12345; (frames + 17) * 2];
+    assert_eq!(decoder.read_frames(&mut output).unwrap(), frames);
+    assert_eq!(decoder.position(), frames as u64);
+    assert!(output[..frames * 2].iter().all(|&value| value == 0));
+    assert!(output[frames * 2..].iter().all(|&value| value == 12345));
+    for _ in 0..2 {
+        let mut output = [12345; 2];
+        assert_eq!(decoder.read_frames(&mut output).unwrap_err(), expected);
+        assert_eq!(output, [12345; 2]);
+        assert_eq!(decoder.position(), frames as u64);
+    }
+}
+
+fn refresh_ogg_page_checksum(bytes: &mut [u8]) {
+    let crc = ogg::checksum(bytes);
+    bytes[22..26].copy_from_slice(&crc.to_le_bytes());
+}
+
+fn streaming_headers_with_setup(setup: &[u8]) -> Vec<u8> {
+    let id = identification(2, 32003);
+    let mut comment = b"\x03vorbis".to_vec();
+    comment.extend_from_slice(&[0; 8]);
+    comment.push(1);
+    assert!(setup.len() < 255);
+    let mut bytes = page(13, 0, 2, 0, &[id.len() as u8], &id);
+    bytes.extend_from_slice(&page(13, 1, 0, 0, &[comment.len() as u8], &comment));
+    bytes.extend_from_slice(&page(13, 2, 0, 0, &[setup.len() as u8], setup));
+    bytes
+}
+
+#[test]
+fn streaming_partial_final_page_header_laces_and_body_keep_only_the_complete_prefix() {
+    let prefix = streaming_page_prefix();
+    let tail = page(13, 5, 4, 160, &[1, 1], &[0, 0]);
+    for (name, length) in [("header", 26), ("laces", 28), ("body", 30)] {
+        let mut bytes = prefix.clone();
+        bytes.extend_from_slice(&tail[..length]);
+        assert_eq!(probe_stream_audio(&bytes).unwrap().frames, 96, "{name}");
+        let mut decoder = AudioDecoder::new(bytes).unwrap();
+        let mut output = [12345; 256];
+        assert_eq!(decoder.read_frames(&mut output).unwrap(), 96, "{name}");
+        assert!(output[..192].iter().all(|&value| value == 0), "{name}");
+        assert!(output[192..].iter().all(|&value| value == 12345), "{name}");
+        assert_eq!(decoder.position(), 96, "{name}");
+        for _ in 0..2 {
+            assert_eq!(decoder.read_frames(&mut output).unwrap(), 0, "{name}");
+            assert_eq!(decoder.position(), 96, "{name}");
+        }
+    }
+    let mut complete = prefix;
+    complete.extend_from_slice(&tail);
+    assert_eq!(probe_stream_audio(&complete).unwrap().frames, 160);
+    assert_stream_matches(complete, 0x2345_6789);
+}
+
+#[test]
+fn streaming_bos_chain_detection_requires_each_valid_boundary_condition() {
+    let mut chained = silent_ogg(13, 2, 32003);
+    chained.extend_from_slice(&silent_ogg(29, 1, 22051));
+    let expected = "streaming audio does not support chained Ogg streams";
+    assert_eq!(
+        AudioDecoder::new(chained.clone()).err().as_deref(),
+        Some(expected)
+    );
+    assert_eq!(probe_stream_audio(&chained).unwrap_err(), expected);
+
+    for condition in [
+        "crc",
+        "version",
+        "continuation",
+        "sequence",
+        "eos",
+        "serial",
+    ] {
+        let mut bytes = silent_ogg(13, 2, 32003);
+        if condition == "eos" {
+            bytes.truncate(bytes.len() - 33);
+            bytes.extend_from_slice(&page(13, 3, 0, 91, &[1, 1, 1], &[0, 2, 0]));
+        }
+        let id = identification(1, 22051);
+        let mut tail = page(
+            if condition == "serial" { 13 } else { 29 },
+            u32::from(condition == "sequence"),
+            if condition == "continuation" { 3 } else { 2 },
+            0,
+            &[id.len() as u8],
+            &id,
+        );
+        if condition == "version" {
+            tail[4] = 1;
+            refresh_ogg_page_checksum(&mut tail);
+        }
+        if condition == "crc" {
+            tail[22] ^= 1;
+        }
+        bytes.extend_from_slice(&tail);
+        assert_eq!(
+            probe_stream_audio(&bytes).unwrap().frames,
+            91,
+            "{condition}"
+        );
+        let error = match condition {
+            "crc" => "invalid Ogg page checksum",
+            "version" => "unknown Ogg page version",
+            _ => expected,
+        };
+        assert_streaming_prefix_then_error(bytes, 91, error);
+    }
+}
+
+#[test]
+fn streaming_initial_bos_checks_version_continuation_and_sequence_before_headers() {
+    for (flags, sequence, version, expected) in [
+        (3, 0_u32, 0, "invalid Ogg beginning of stream"),
+        (2, 1, 0, "invalid Ogg beginning of stream"),
+        (2, 0, 1, "unknown Ogg page version"),
+    ] {
+        let mut bytes = silent_ogg(13, 2, 32003);
+        let first_page = 27 + 1 + 30;
+        bytes[4] = version;
+        bytes[5] = flags;
+        bytes[18..22].copy_from_slice(&sequence.to_le_bytes());
+        refresh_ogg_page_checksum(&mut bytes[..first_page]);
+        assert_eq!(
+            AudioDecoder::new(bytes.clone()).err().as_deref(),
+            Some(expected)
+        );
+        assert_eq!(probe_stream_audio(&bytes).unwrap_err(), expected);
+    }
+}
+
+#[test]
+fn streaming_late_container_guards_return_partial_pcm_then_repeat_the_same_error() {
+    let discontinuous = "discontinuous or multiplexed Ogg stream";
+    for condition in ["version", "serial", "unexpected_continuation", "after_eos"] {
+        let mut bytes = streaming_page_prefix();
+        if condition == "after_eos" {
+            bytes.extend_from_slice(&page(13, 5, 4, 160, &[1, 1], &[0, 0]));
+        }
+        let mut tail = page(
+            if condition == "serial" { 29 } else { 13 },
+            if condition == "after_eos" { 6 } else { 5 },
+            if condition == "unexpected_continuation" {
+                5
+            } else {
+                4
+            },
+            if condition == "after_eos" { 224 } else { 160 },
+            &[1, 1],
+            &[0, 0],
+        );
+        if condition == "version" {
+            tail[4] = 1;
+            refresh_ogg_page_checksum(&mut tail);
+        }
+        bytes.extend_from_slice(&tail);
+        let frames = if condition == "after_eos" { 160 } else { 96 };
+        let error = if condition == "version" {
+            "unknown Ogg page version"
+        } else {
+            discontinuous
+        };
+        assert_streaming_prefix_then_error(bytes, frames, error);
+    }
+    let mut prefix = streaming_page_prefix();
+    prefix.extend_from_slice(&page(13, 5, 0, u64::MAX, &[255], &[0; 255]));
+    let mut missing_flag = prefix.clone();
+    missing_flag.extend_from_slice(&page(13, 6, 4, 128, &[1], &[0]));
+    assert_streaming_prefix_then_error(missing_flag, 96, discontinuous);
+    prefix.extend_from_slice(&page(13, 6, 5, 128, &[1], &[0]));
+    assert_eq!(probe_stream_audio(&prefix).unwrap().frames, 128);
+    assert_stream_matches(prefix, 0x2345_6789);
+    for condition in ["crc", "sequence"] {
+        let mut bytes = streaming_page_prefix();
+        let mut tail = page(
+            13,
+            if condition == "sequence" { 6 } else { 5 },
+            4,
+            160,
+            &[1, 1],
+            &[0, 0],
+        );
+        if condition == "crc" {
+            tail[22] ^= 1;
+        }
+        bytes.extend_from_slice(&tail);
+        assert_streaming_prefix_then_error(
+            bytes,
+            96,
+            if condition == "crc" {
+                "invalid Ogg page checksum"
+            } else {
+                discontinuous
+            },
+        );
+    }
+}
+
+#[test]
+fn streaming_valid_headers_defer_missing_audio_until_the_first_nonempty_read() {
+    let prefix = streaming_headers_with_setup(&setup_silence());
+    for tail in [
+        Vec::new(),
+        page(13, 3, 4, 0, &[1], &[1]),
+        page(13, 3, 4, 0, &[1], &[0]),
+    ] {
+        let mut bytes = prefix.clone();
+        bytes.extend_from_slice(&tail);
+        assert_eq!(probe_stream_audio(&bytes).unwrap().frames, 0);
+        let mut decoder = AudioDecoder::new(bytes).unwrap();
+        assert_eq!(decoder.read_frames(&mut []).unwrap(), 0);
+        for _ in 0..2 {
+            let mut output = [12345; 2];
+            assert_eq!(
+                decoder.read_frames(&mut output).unwrap_err(),
+                "Vorbis stream has no audio"
+            );
+            assert_eq!(output, [12345; 2]);
+            assert_eq!(decoder.position(), 0);
+        }
+    }
+}
+
+#[test]
+fn streaming_long_block_lookahead_defers_crc_sequence_and_mode_errors() {
+    for condition in ["crc", "sequence", "mode"] {
+        let mut bytes = streaming_headers_with_setup(&setup_with(&[("mode.count", 2)]));
+        bytes.extend_from_slice(&page(13, 3, 0, 0, &[1], &[0]));
+        bytes.extend_from_slice(&page(13, 4, 0, 48, &[1], &[2]));
+        let mut tail = page(
+            13,
+            if condition == "sequence" { 6 } else { 5 },
+            4,
+            96,
+            &[1],
+            &[if condition == "mode" { 6 } else { 0 }],
+        );
+        if condition == "crc" {
+            tail[22] ^= 1;
+        }
+        bytes.extend_from_slice(&tail);
+        let expected = match condition {
+            "crc" => "invalid Ogg page checksum",
+            "sequence" => "discontinuous or multiplexed Ogg stream",
+            _ => "invalid Vorbis packet mode",
+        };
+        assert_streaming_prefix_then_error(bytes, 48, expected);
+    }
+    let mut valid = streaming_headers_with_setup(&setup_with(&[("mode.count", 2)]));
+    valid.extend_from_slice(&page(13, 3, 0, 0, &[1], &[0]));
+    valid.extend_from_slice(&page(13, 4, 0, 48, &[1], &[2]));
+    valid.extend_from_slice(&page(13, 5, 4, 96, &[1], &[0]));
+    assert_stream_matches(valid, 0x2345_6789);
+}
+
+#[test]
+fn streaming_eof_seek_only_positions_without_validating_a_skipped_crc_error() {
+    let mut bytes = streaming_page_prefix();
+    let mut tail = page(13, 5, 4, 160, &[1, 1], &[0, 0]);
+    tail[22] ^= 1;
+    bytes.extend_from_slice(&tail);
+    let mut decoder = AudioDecoder::new(bytes).unwrap();
+    let eof = decoder.info().frames;
+    assert_eq!(eof, 160);
+    decoder.seek_frame(eof).unwrap();
+    assert_eq!(decoder.position(), eof);
+    assert_eq!(decoder.read_frames(&mut [12345; 2]).unwrap(), 0);
+    decoder.seek_frame(0).unwrap();
+    let mut output = [12345; 256];
+    assert_eq!(decoder.read_frames(&mut output).unwrap(), 96);
+    assert_eq!(decoder.position(), 96);
+    assert_eq!(
+        decoder.read_frames(&mut output).unwrap_err(),
+        "invalid Ogg page checksum"
+    );
 }
 
 #[test]
@@ -1263,4 +1583,15 @@ fn streaming_seek_obeys_the_raw_work_limit_without_synthesizing_the_prefix() {
     assert_eq!(decoder.read_frames(&mut [12345]).unwrap(), 1);
     assert_eq!(decoder.position(), MAX_PCM_SAMPLES as u64);
     assert!(decoder.read_frames(&mut [12345]).is_err());
+    // This is a position-only shortcut, not validation of the skipped work.
+    let eof = decoder.info().frames;
+    assert!(eof > MAX_PCM_SAMPLES as u64);
+    decoder.seek_frame(eof).unwrap();
+    assert_eq!(decoder.position(), eof);
+    assert_eq!(decoder.read_frames(&mut [12345]).unwrap(), 0);
+    assert_eq!(
+        decoder.seek_frame(MAX_PCM_SAMPLES as u64 + 1).unwrap_err(),
+        "decoded Vorbis exceeds the PCM sample limit"
+    );
+    assert_eq!(decoder.position(), eof);
 }

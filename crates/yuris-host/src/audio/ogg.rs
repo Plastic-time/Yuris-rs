@@ -143,6 +143,18 @@ impl Reader {
         let sequence = u32le(header, 18)?;
         if flags & 2 != 0 {
             if self.started {
+                // Metadata may skip CRC work on ordinary pages. A BOS bit
+                // from a damaged page cannot establish an unsupported chain.
+                if !self.verify
+                    && (checksum(page) != u32le(header, 22)?
+                        || header[4] != 0
+                        || flags & 1 != 0
+                        || sequence != 0
+                        || !self.ended
+                        || self.serial == Some(serial))
+                {
+                    return Err("invalid Ogg beginning of stream".into());
+                }
                 return Err(CHAINED_STREAM.into());
             }
             if flags & 1 != 0 || sequence != 0 {
