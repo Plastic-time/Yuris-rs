@@ -997,7 +997,7 @@ fn continues_a_cut_in_that_waits_for_the_second_input_mode() {
 #[test]
 fn selects_an_existing_legacy_graphical_button_by_its_original_number() {
     let folder = Temp::new();
-    let table = b"GOSUB\0\x01#\0\x02\0INT\0\x02SET\0\0\0SET\0\0\0CG\0\x03ID\0\0\0NO\0\0\0SX\0\0\0CGINFO\0\x04ID\0\0\0ONMOUSE\0\0\0NO\0\0\0LET\0\0\0IF\0\0WORD\0\x01\0\x03\0IFEND\0\0END\0\0RETURN\0\0";
+    let table = b"GOSUB\0\x01#\0\x02\0INT\0\x02SET\0\0\0SET\0\0\0CG\0\x03ID\0\0\0NO\0\0\0RID\0\0\0CGINFO\0\x04ID\0\0\0ONMOUSE\0\0\0NO\0\0\0LET\0\0\0IF\0\0WORD\0\x01\0\x03\0IFEND\0\0END\0\0RETURN\0\0";
     let code = [
         [0, 1],
         [1, 2],

@@ -145,6 +145,39 @@ fn layer_numbers_swap_missing_source_does_not_create_a_destination() {
 }
 
 #[test]
+fn a_copy_takes_the_clamped_area_and_only_copy_takes_the_properties() {
+    for properties in [false, true] {
+        for (area, size) in [
+            ([None; 4], Some([7, 5])),
+            ([Some(1), Some(2), Some(3), Some(4)], Some([3, 3])),
+            ([Some(-9), None, Some(99), None], Some([7, 5])),
+            ([Some(99), None, None, None], Some([1, 5])),
+            ([Some(0x1_0000_0002), None, None, None], Some([5, 5])),
+            ([Some(5), None, Some(3), None], None),
+        ] {
+            let mut layers = Layers::default();
+            put(&mut layers, b"a", 0, [11, -13, 7, 5, 0]);
+            put(&mut layers, b"b", 0, [3, 4, 2, 2, 1]);
+            for source in [b"a".as_slice(), b"missing"] {
+                let operation = LayerOperation::Copy {
+                    destination: b"b",
+                    area,
+                    properties,
+                };
+                layers.apply(source, 0, operation, (1, 1)).unwrap();
+            }
+            let expected = match size {
+                None => [3, 4, 2, 2, 1],
+                Some([x, y]) if properties => [11, -13, x, y, 0],
+                Some([x, y]) => [3, 4, x, y, 1],
+            };
+            assert_eq!(metadata(&mut layers, b"b", 0), expected, "{area:?}");
+            assert_eq!(metadata(&mut layers, b"a", 0), [11, -13, 7, 5, 0]);
+        }
+    }
+}
+
+#[test]
 fn layer_numbers_swap_missing_destination_receives_dimensions_and_keeps_name_positions() {
     for swap2 in [false, true] {
         let mut layers = Layers::default();
@@ -152,7 +185,7 @@ fn layer_numbers_swap_missing_destination_receives_dimensions_and_keeps_name_pos
         swap(&mut layers, b"x", 2, b"new.3", swap2).unwrap();
         assert_eq!(
             metadata(&mut layers, b"x", 2),
-            [11, -13, 0, 0, i64::from(!swap2)]
+            [11, -13, 1, 1, i64::from(!swap2)]
         );
         assert_eq!(
             metadata(&mut layers, b"new", 3),

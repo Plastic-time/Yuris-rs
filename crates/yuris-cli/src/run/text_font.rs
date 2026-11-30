@@ -274,10 +274,10 @@ impl FontState {
 
     pub(super) fn cgact_without_drawing(&mut self, cmd: &VisualCommand<'_>) -> io::Result<()> {
         let plan = self.start_cgact(cmd)?;
-        if plan.prefix().any(|op| op == b"TEXT") {
-            text_operand(cmd)?;
+        // Without a string the original stops here and keeps the bank.
+        if !plan.prefix().any(|op| op == b"TEXT") || text_operand(cmd)?.is_some() {
+            self.finish_cgact(plan);
         }
-        self.finish_cgact(plan);
         Ok(())
     }
 
@@ -420,7 +420,7 @@ impl FontState {
         cmd: &VisualCommand<'_>,
         cross: bool,
     ) -> io::Result<()> {
-        let text = text_operand(cmd)?;
+        let text = text_operand(cmd)?.unwrap_or_default();
         if text.first().is_none_or(|&byte| byte == 0) {
             return Ok(());
         }
@@ -625,10 +625,14 @@ fn assign(previous: i32, value: i64, assignment: u8, maximum: i64) -> i32 {
     value as i32
 }
 
-fn text_operand<'a>(cmd: &'a VisualCommand<'_>) -> io::Result<&'a [u8]> {
+fn text_operand<'a>(cmd: &'a VisualCommand<'_>) -> io::Result<Option<&'a [u8]>> {
     cmd.operand(b"SETSTR")
-        .and_then(|value| value.text())
-        .ok_or_else(|| invalid("CGACT TEXT requires SETSTR"))
+        .map(|value| {
+            value
+                .text()
+                .ok_or_else(|| invalid("CGACT SETSTR needs a string"))
+        })
+        .transpose()
 }
 
 fn invalid(message: &'static str) -> io::Error {

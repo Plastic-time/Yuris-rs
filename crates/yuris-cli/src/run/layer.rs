@@ -99,6 +99,36 @@ impl Layers {
                 }
                 Ok(None)
             }
+            LayerOperation::Ensure => {
+                self.create_layer(name, number, (1, 1))?;
+                Ok(None)
+            }
+            LayerOperation::Copy {
+                destination,
+                area,
+                properties,
+            } => {
+                let (destination, slot) = layer_key(main_layer_name(destination), 0);
+                let Some(source) = self.groups.get(name).and_then(|group| group.get(&number))
+                else {
+                    return Ok(None);
+                };
+                let (x, y, enabled) = (source.x, source.y, source.enabled);
+                let Some((width, height)) = copied_size((source.width, source.height), area) else {
+                    return Ok(None);
+                };
+                self.create_layer(&destination, slot, (1, 1))?;
+                let target = self
+                    .groups
+                    .get_mut(&destination)
+                    .and_then(|group| group.get_mut(&slot))
+                    .ok_or_else(invalid_state)?;
+                (target.width, target.height) = (width, height);
+                if properties {
+                    (target.x, target.y, target.enabled) = (x, y, enabled);
+                }
+                Ok(None)
+            }
             LayerOperation::Swap {
                 destination,
                 restore_presentation,
@@ -112,7 +142,7 @@ impl Layers {
                 {
                     return Ok(None);
                 }
-                self.create_layer(&destination, slot, (0, 0))?;
+                self.create_layer(&destination, slot, (1, 1))?;
                 let (source, target) = if name == destination {
                     let group = self.groups.get_mut(name).ok_or_else(invalid_state)?;
                     let [Some(source), Some(target)] = group.get_disjoint_mut([&number, &slot])
@@ -180,6 +210,24 @@ impl Layers {
     }
 }
 
+/// The size of a copy of the inclusive area. An inverted area copies nothing.
+fn copied_size(size: (i64, i64), area: [Option<i64>; 4]) -> Option<(i64, i64)> {
+    let [x, y, x2, y2] = area;
+    let length = |length: i64, from: Option<i64>, to: Option<i64>| {
+        if length <= 0 {
+            return Some(0);
+        }
+        let end = |value: Option<i64>, default| {
+            value.map_or(default, |value| {
+                i64::from(value as i32).clamp(0, length - 1)
+            })
+        };
+        let copied = end(to, length - 1) - end(from, 0) + 1;
+        (copied >= 0).then_some(copied)
+    };
+    Some((length(size.0, x, x2)?, length(size.1, y, y2)?))
+}
+
 fn invalid_state() -> io::Error {
     io::Error::new(
         io::ErrorKind::InvalidData,
@@ -220,6 +268,21 @@ mod tests {
             assert_eq!(found.unwrap(), Some(exists), "{}", name.escape_ascii());
         }
         assert_eq!(layers.count, 2);
+        // A numbered name alone does not make the group.
+        for name in [b"n/.2".as_slice(), b"n/a"] {
+            let change = LayerChange {
+                create: true,
+                ..LayerChange::default()
+            };
+            layers
+                .apply(name, 0, LayerOperation::Change(change), (1, 1))
+                .unwrap();
+        }
+        layers
+            .apply(b"n/", 0, LayerOperation::Remove, (1, 1))
+            .unwrap();
+        let found = layers.apply(b"n/a", 0, LayerOperation::Query(b"EXIST"), (1, 1));
+        assert_eq!(found.unwrap(), Some(1));
     }
 
     #[test]

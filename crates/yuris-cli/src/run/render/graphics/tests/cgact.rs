@@ -81,19 +81,63 @@ fn cgact_a_font_bank_outside_the_eight_is_an_error() {
 }
 
 #[test]
-fn cgact_text_requires_a_string_before_continuing_to_copy() {
+fn cgact_text_without_a_string_skips_the_later_operations() {
     for version in [247, 290, 481, 500, 555] {
         let mut bench = Bench::new(version);
         bench.put("a", 0, [61, 113, 191, 255]);
         bench.put("b", 0, [11, 23, 47, 255]);
         let old = snapshot(&mut bench, "b");
-        let result = bench.run(
-            b"CGACT",
-            &[("ID", "a"), ("ID2", "b")],
-            &[("TEXT", 0), ("COPY", 1)],
-        );
-        assert!(result.is_err(), "{version}");
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", "a"), ("ID2", "b")],
+                &[("TEXT", 0), ("COPY", 1)],
+            )
+            .unwrap();
         assert_eq!(snapshot(&mut bench, "b"), old, "{version}");
+        assert!(
+            bench.stubs().iter().any(|stub| stub.contains("SETSTR")),
+            "{version}"
+        );
+    }
+}
+
+#[test]
+fn cgact_without_its_image_does_nothing() {
+    for version in [247, 290, 481, 500, 555] {
+        for operation in ["TEXT", "SWAP", "COPY", "SIZE", "SET"] {
+            for names in [&[][..], &[("ID2", "b")], &[("ID2", "g/")]] {
+                let mut bench = Bench::new(version);
+                let names = [&[("ID", "missing")], names].concat();
+                bench.run(b"CGACT", &names, &[(operation, 1)]).unwrap();
+                for name in ["missing", "b", "g/"] {
+                    assert!(bench.graphics.scene.get(name, 0).is_none(), "{version}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn cgact_creates_the_images_it_names() {
+    for version in [247, 290, 481, 500, 555] {
+        let legacy = matches!(version, 247 | 290);
+        let mut bench = Bench::new(version);
+        bench.put("a", 0, [61, 113, 191, 255]);
+        bench
+            .run(b"CGACT", &[("ID", "a"), ("ID4", "d")], &[("TEXT", 1)])
+            .unwrap();
+        assert!(bench.graphics.scene.get("d", 0).is_some(), "{version}");
+        let empty = bench.graphics.scene.get("", 0).is_some();
+        assert_eq!(empty, !legacy, "{version}");
+        for field in ["ID2", "ID3", "ID4"] {
+            let names = [("ID", "a"), (field, "g/")];
+            assert!(bench.run(b"CGACT", &names, &[]).is_err(), "{version}");
+        }
+        for operation in ["COPY", "COPY2", "SWAP", "SWAP2"] {
+            let result = bench.run(b"CGACT", &[("ID", "a")], &[(operation, 1)]);
+            assert!(result.is_err(), "{version} {operation}");
+        }
     }
 }
 

@@ -1567,6 +1567,13 @@ impl<'a> Program<'a> {
                                 .any(|name| input.argument(name).is_some())
                     {
                         let visual = layer::visual(self, &state, &input).map_err(at)?;
+                        if command.name == b"CGACT"
+                            && !draws
+                            && input.argument(b"ID").is_some()
+                            && !layer::act_target_exists(self, &state, &input, host).map_err(at)?
+                        {
+                            continue;
+                        }
                         host.visual(site, visual).map_err(|e| at(Fault::Host(e)))?;
                         if set_font
                             || state.live.is_some() && (live_command || command.name == b"WINDOW")

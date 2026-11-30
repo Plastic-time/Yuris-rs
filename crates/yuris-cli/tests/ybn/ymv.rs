@@ -600,6 +600,98 @@ fn ymv_cgact_earlier_native_terminals_prevent_swapping_sources() {
 }
 
 #[test]
+fn ymv_a_copied_image_takes_a_movie_and_a_missing_source_makes_none() {
+    for version in [481, 555] {
+        for (id, id2) in [("plane", "new"), ("new", "other")] {
+            let mut vm = fixture();
+            vm.emit(
+                "CGACT",
+                &[
+                    ("ID", string(id)),
+                    ("ID2", string(id2)),
+                    ("COPY", integer(1)),
+                ],
+            );
+            vm.emit(
+                "YMV",
+                &[("ID", string("new")), ("FILE", string("clip.ymv"))],
+            );
+            let (result, _) = vm.execute_version(version, false);
+            assert_eq!(result.status.success(), id == "plane", "{version}");
+        }
+    }
+}
+
+#[test]
+fn ymv_one_trailing_separator_still_names_the_image() {
+    for version in [481, 500, 555] {
+        for render in [false, true] {
+            for (id, found) in [("plane/", true), ("plane//", false)] {
+                let mut vm = fixture();
+                vm.emit("YMV", &[("ID", string(id)), ("FILE", string("clip.ymv"))]);
+                let (result, _) = vm.execute_version(version, render);
+                assert_eq!(result.status.success(), found, "{version} {render} {id}");
+            }
+        }
+    }
+}
+
+#[test]
+fn cgact_stops_at_text_without_a_string_and_keeps_the_bank() {
+    for version in [481, 500, 555] {
+        for render in [false, true] {
+            // What FONT writes next, with the bank it names or is left with.
+            let probe = |id: &str, font: bool, bank: Option<i64>| {
+                let mut vm = fixture();
+                for (bank, color) in [(0, 11), (1, 23)] {
+                    vm.emit("FONT", &[("BNO", integer(bank)), ("COLOR", integer(color))]);
+                }
+                vm.emit(
+                    "CGACT",
+                    &[
+                        ("ID", string(id)),
+                        ("ID2", string("other")),
+                        ("BNO", integer(1)),
+                        ("TEXT", integer(1)),
+                        ("COPY", integer(1)),
+                    ],
+                );
+                if font {
+                    vm.emit("FONT", &[("SPACE", integer(0))]);
+                }
+                let mut fields = vec![("COLOR", integer(37))];
+                fields.extend(bank.map(|bank| ("BNO", integer(bank))));
+                vm.emit("FONT", &fields);
+                // Bank 0 keeps its color unless the FONT above chose it.
+                vm.emit("FONTINFO", &[("COLOR", integer(1)), ("LET", output())]);
+                if render {
+                    vm.emit("SYSTEM", &[("SX", output()), ("SY", integer(1))]);
+                } else {
+                    vm.emit("_", &[("", output())]);
+                }
+                let (result, pixels) = vm.execute_version(version, render);
+                (success(result), pixels.map(|pixels| pixels.dimensions()))
+            };
+            let [first, second] = [0, 1].map(|bank| probe("plane", false, Some(bank)));
+            assert_ne!(first, second, "{version} {render}");
+            for (id, font, expected) in [
+                ("plane", false, &second),
+                // A successful FONT selects bank 0 again.
+                ("plane", true, &first),
+                // CGACT does nothing without its image.
+                ("missing", false, &first),
+            ] {
+                assert_eq!(
+                    &probe(id, font, None),
+                    expected,
+                    "{version} {render} {id} {font}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn cgact_font_bank_survives_terminal_operations_and_resets_on_default_exit() {
     for version in [481, 500, 555] {
         for action in ["terminal", "default", "earlier"] {

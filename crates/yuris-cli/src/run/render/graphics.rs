@@ -601,35 +601,10 @@ impl Graphics {
         };
         let masked = op == b"TRANSITION2";
         if self.version == 555 && masked {
-            // The highest supplied ID2/3/4 sets the source count. All earlier
-            // sources must resolve before the no-pixel return (Drapri
-            // 0x4262a7-0x4264ee, 0x427f5f-0x427f7e).
-            let mut names = vec![(first.0.to_owned(), first.1)];
-            let count = if raw(cmd, b"ID4").is_some() {
-                3
-            } else if raw(cmd, b"ID3").is_some() {
-                2
-            } else if second.is_some() {
-                1
-            } else {
+            // Every named source exists by now. Only the absence of all of
+            // them is an error (Drapri `0x427f5f-0x427f7e`, `0x427f6a`).
+            if second.is_none() && cmd.operand(b"ID3").is_none() && cmd.operand(b"ID4").is_none() {
                 return Err(invalid("CGACT TRANSITION2 requires an additional source"));
-            };
-            let second = second.ok_or_else(|| invalid("CGACT TRANSITION2 requires ID2"))?;
-            names.push((second.0.to_owned(), second.1));
-            for (field, number, old) in [
-                (b"ID3".as_slice(), b"IDNO3".as_slice(), b"NO3".as_slice()),
-                (b"ID4", b"IDNO4", b"NO4"),
-            ]
-            .into_iter()
-            .take(count - 1)
-            {
-                names.push(named(field, int(cmd, number).or_else(|| int(cmd, old)))?);
-            }
-            if names
-                .iter()
-                .any(|(name, number)| self.scene.get(name, *number).is_none())
-            {
-                return Err(invalid("CGACT TRANSITION2 names a missing layer"));
             }
             return Ok(());
         }
@@ -696,12 +671,46 @@ impl Graphics {
         self.budget()
     }
 
+    /// Creates the other images a CGACT names. The handler does this before
+    /// it selects an operation (555 `0x4290d9`, `0x42907f` and `0x429027`).
+    fn ensure_others(&mut self, cmd: &VisualCommand<'_>) -> io::Result<()> {
+        let legacy = matches!(self.version, 247 | 290);
+        let fields: [(&[u8], &[u8]); 3] = match self.version {
+            247 | 290 => [(b"ID2", b"NO2"), (b"ID3", b"NO3"), (b"ID4", b"NO4")],
+            481 | 555 => [(b"ID2", b"IDNO2"), (b"ID3", b"IDNO3"), (b"ID4", b"IDNO4")],
+            _ => [(b"ID2", b""), (b"ID3", b""), (b"ID4", b"")],
+        };
+        let supplied = |&(name, number): &(&[u8], &[u8])| {
+            cmd.operand(name).is_some() || legacy && int(cmd, number).is_some()
+        };
+        let count = fields.iter().rposition(supplied).map_or(0, |last| last + 1);
+        for field in &fields[..count] {
+            if legacy && !supplied(field) {
+                continue;
+            }
+            let name = raw(cmd, field.0).map(id).transpose()?.unwrap_or_default();
+            let (key, number) = self.layer_key(&name, int(cmd, field.1));
+            if key.ends_with('/') {
+                return Err(invalid("CGACT destination names a group"));
+            }
+            let (key, number) = (key.into_owned(), number.unwrap_or_default());
+            self.scene.get_mut(&key, number, true)?;
+        }
+        Ok(())
+    }
+
     fn act(&mut self, site: Site, cmd: &VisualCommand<'_>, assets: &Assets) -> io::Result<()> {
         let src_id = command_id(cmd)?;
         let (src_id, src_number) = self.layer_key(&src_id, number(cmd, self.version));
         let src_number = src_number.unwrap_or_default();
         let dst_id = raw(cmd, b"ID2").map(id).transpose()?.or_else(|| {
-            (matches!(self.version, 247 | 290) && int(cmd, b"NO2").is_some()).then(String::new)
+            let supplied = if matches!(self.version, 247 | 290) {
+                int(cmd, b"NO2").is_some()
+            } else {
+                // A later name makes the modern builds resolve ID2 as well.
+                cmd.operand(b"ID3").is_some() || cmd.operand(b"ID4").is_some()
+            };
+            supplied.then(String::new)
         });
         let named_destination = dst_id.is_some();
         let (dst_id, dst_number) = if let Some(name) = dst_id.as_deref() {
@@ -721,8 +730,21 @@ impl Graphics {
                 ));
             }
         }
+        // Nothing happens without the image, not even a font bank change
+        // (555 `0x426199`, 481 `0x42bddd`, 500 `0x424168`, 290 `0x41be5b`,
+        // 247 `0x417c38`).
+        if self.scene.get(&src_id, src_number).is_none() {
+            return Ok(());
+        }
+        self.ensure_others(cmd)?;
         let operations = self.fonts.start_cgact(cmd)?;
         if operations.prefix().any(|op| op == b"TEXT") {
+            if raw(cmd, b"SETSTR").is_none() {
+                // The handler returns before any later operation and keeps
+                // the bank (555 `0x427d35`, 481 `0x42d98d`, 500 `0x42566b`).
+                self.stub(site, "CGACT TEXT without SETSTR");
+                return Ok(());
+            }
             self.draw_text(
                 site,
                 cmd,
@@ -757,6 +779,9 @@ impl Graphics {
         let Some(source) = self.scene.get(&src_id, src_number).cloned() else {
             return Ok(());
         };
+        if !named_destination && matches!(op, b"SWAP" | b"SWAP2" | b"COPY" | b"COPY2") {
+            return Err(invalid("CGACT COPY and SWAP require ID2"));
+        }
         let destination = self.scene.get(&dst_id, dst_number).cloned();
         if matches!(op, b"TEXCOPY" | b"TEXSSCOPY") {
             if !self.uses_texture_backend() {
@@ -782,9 +807,6 @@ impl Graphics {
             return self.budget();
         }
         if matches!(op, b"SWAP" | b"SWAP2") {
-            if !named_destination {
-                return Err(invalid("CGACT SWAP requires ID2"));
-            }
             self.scene.swap(
                 (&src_id, src_number),
                 (&dst_id, dst_number),
@@ -1156,7 +1178,7 @@ impl Graphics {
             used.push(b"BNO");
         }
         self.unused(site, cmd, &used);
-        let text = raw(cmd, b"SETSTR").ok_or_else(|| invalid("CGACT TEXT requires SETSTR"))?;
+        let text = raw(cmd, b"SETSTR").unwrap_or_default();
         let empty = text.first().is_none_or(|&byte| byte == 0);
         if empty && self.version != 247 {
             return Ok(());
@@ -2302,7 +2324,7 @@ mod tests {
             bench.put("a", 0, [1, 0, 0, 255]);
             bench.put("b", 0, [2, 0, 0, 255]);
             let error = bench.run(b"CGACT", &[("ID", "a")], &[(op, 1)]).unwrap_err();
-            assert_eq!(error.to_string(), "CGACT SWAP requires ID2");
+            assert_eq!(error.to_string(), "CGACT COPY and SWAP require ID2");
             assert_eq!(bench.graphics.draw().unwrap().get_pixel(0, 0)[0], 2);
         }
     }
@@ -3910,7 +3932,6 @@ mod tests {
             assert!(run(&mut fresh(), count, &bad).is_err(), "{bad:?}");
         }
         for (name, number, count, op) in [
-            ("a", 1, 3, "TRANSITION"),
             ("b", 2, 3, "TRANSITION"),
             ("c", 3, 3, "TRANSITION"),
             ("c", 3, 4, "TRANSITION2"),
@@ -3920,10 +3941,16 @@ mod tests {
             bench.graphics.scene.remove(name, Some(number));
             assert!(run(&mut bench, count, &[(op, 1), ("SET", 9)]).is_err());
         }
+        for (count, op) in [(3, "TRANSITION"), (4, "TRANSITION2")] {
+            let mut bench = fresh();
+            bench.graphics.scene.remove("a", Some(1));
+            run(&mut bench, count, &[(op, 1), ("SET", 9)]).unwrap();
+            assert_eq!(bench.row("c", 3), [c; 2]);
+        }
     }
 
     #[test]
-    fn transition2_in_555_only_looks_up_the_layers_it_names() {
+    fn transition2_in_555_needs_one_other_name_and_creates_missing_images() {
         let run = |names: &[(&str, &str)], level: i64| {
             let mut bench = Bench::new(555);
             bench.put("a", 0, [201, 19, 57, 83]);
@@ -3936,23 +3963,11 @@ mod tests {
         assert!(run(&[("ID", "a"), ("ID2", "b")], 255));
         assert!(run(&[("ID", "b"), ("ID2", "b"), ("ID3", "a")], -1));
         assert!(!run(&[], 255));
-        for field in ["ID", "ID2", "ID3"] {
-            let names = [("ID", "a"), (field, "missing")];
-            assert!(!run(&names[usize::from(field == "ID")..], 255), "{field}");
-        }
-        let names = [("ID", "a"), ("ID2", "b"), ("ID3", "a"), ("ID4", "b")];
-        assert!(run(&names, 255));
+        assert!(run(&[("ID", "missing")], 255));
         for field in ["ID2", "ID3", "ID4"] {
-            let mut missing = names;
-            missing
-                .iter_mut()
-                .find(|(name, _)| *name == field)
-                .unwrap()
-                .1 = "missing";
-            assert!(!run(&missing, 255), "{field}");
+            assert!(run(&[("ID", "a"), (field, "missing")], 255), "{field}");
+            assert!(!run(&[("ID", "a"), (field, "g/")], 255), "{field}");
         }
-        assert!(!run(&[("ID", "a"), ("ID3", "a")], 255));
-        assert!(!run(&[("ID", "a"), ("ID2", "b"), ("ID4", "a")], 255));
     }
 
     #[test]

@@ -18,6 +18,15 @@ pub struct LayerChange {
 
 pub enum LayerOperation<'a> {
     Change(LayerChange),
+    /// Creates a 1x1 image unless the layer exists.
+    Ensure,
+    /// Gives the destination the selected part of this image. Absent
+    /// endpoints select the whole image.
+    Copy {
+        destination: &'a [u8],
+        area: [Option<i64>; 4],
+        properties: bool,
+    },
     Swap {
         destination: &'a [u8],
         restore_presentation: bool,
@@ -142,40 +151,14 @@ pub(super) fn graphics<'a>(
     if input.argument(b"ID").is_none() {
         return Ok(false);
     }
-    let field = if matches!(input.script.header.version, 481 | 555) {
-        b"IDNO".as_slice()
-    } else if input.script.header.version == 500 {
-        b"".as_slice()
-    } else {
-        b"NO".as_slice()
-    };
+    let field = number_fields(input.script.header.version)[0];
     let resolved = resolved_name(program, state, input, b"ID", field)?;
     let query = |name: &[u8]| input.argument(name).is_some();
-    let operations = if input.command.name == b"CGACT" {
-        cgact_operations(input.script.header.version, query)
-    } else {
-        CgActPlan::default()
-    };
-    if input.command.name == b"CGACT" && matches!(operations.terminal, Some(b"SWAP" | b"SWAP2")) {
-        let legacy = matches!(input.script.header.version, 247 | 290);
-        if !query(b"ID2") && !(legacy && query(b"NO2")) {
-            return Err(Fault::Invalid("CGACT SWAP requires ID2"));
+    if input.command.name == b"CGACT" {
+        // The renderer already ran the command through `visual`.
+        if !host.draws() {
+            act(program, state, input, &resolved, host)?;
         }
-        let field = if legacy {
-            b"NO2".as_slice()
-        } else {
-            b"IDNO2".as_slice()
-        };
-        let destination = resolved_name(program, state, input, b"ID2", field)?;
-        host.layer(
-            &resolved,
-            0,
-            LayerOperation::Swap {
-                destination: &destination,
-                restore_presentation: operations.terminal == Some(b"SWAP2"),
-            },
-        )
-        .map_err(Fault::Host)?;
         return Ok(true);
     }
     let operand = |name: &[u8]| -> Result<Option<i64>, Fault> {
@@ -186,35 +169,14 @@ pub(super) fn graphics<'a>(
     };
     let update = match input.command.name {
         b"CG" => LayerOperation::Change(LayerChange {
-            create: query(b"FILE") || query(b"SX") || query(b"SY"),
+            create: query(b"FILE")
+                || query(b"RID")
+                || resolved.ends_with(b"/") && (query(b"SX") || query(b"SY")),
             x: operand(b"X")?,
             y: operand(b"Y")?,
             width: operand(b"SX")?,
             height: operand(b"SY")?,
             enabled: operand(b"E")?,
-        }),
-        b"CGACT" => LayerOperation::Change(LayerChange {
-            create: matches!(
-                operations.terminal,
-                Some(b"SIZE" | b"SIZE2" | b"SIZE3" | b"SIZE4" | b"SIZE5" | b"COPY" | b"COPY2")
-            ) || operations.prefix().any(|op| op == b"TEXT"),
-            width: if matches!(
-                operations.terminal,
-                Some(b"SIZE" | b"SIZE2" | b"SIZE3" | b"SIZE4" | b"SIZE5")
-            ) {
-                operand(b"SX")?
-            } else {
-                None
-            },
-            height: if matches!(
-                operations.terminal,
-                Some(b"SIZE" | b"SIZE2" | b"SIZE3" | b"SIZE4" | b"SIZE5")
-            ) {
-                operand(b"SY")?
-            } else {
-                None
-            },
-            ..LayerChange::default()
         }),
         b"CGEND" => LayerOperation::Remove,
         b"CGINFO" => {
@@ -241,6 +203,105 @@ pub(super) fn graphics<'a>(
         input.let_value(program, state, Value::Integer(result))?;
     }
     Ok(true)
+}
+
+/// Whether a CGACT that is not drawn finds its image. The original builds
+/// return before every other effect when it does not.
+pub(super) fn act_target_exists<'a>(
+    program: &Program<'a>,
+    state: &State<'a>,
+    input: &Operands<'a, '_>,
+    host: &mut impl Host,
+) -> Result<bool, Fault> {
+    let version = input.script.header.version;
+    let name = resolved_name(program, state, input, b"ID", number_fields(version)[0])?;
+    let found = host.layer(&name, 0, LayerOperation::Query(b"EXIST"));
+    Ok(found.map_err(Fault::Host)? != Some(0))
+}
+
+fn number_fields(version: u32) -> [&'static [u8]; 4] {
+    match version {
+        247 | 290 => [b"NO", b"NO2", b"NO3", b"NO4"],
+        481 | 555 => [b"IDNO", b"IDNO2", b"IDNO3", b"IDNO4"],
+        _ => [b""; 4],
+    }
+}
+
+/// What a script can query after a CGACT that is not drawn.
+fn act<'a>(
+    program: &Program<'a>,
+    state: &State<'a>,
+    input: &Operands<'a, '_>,
+    name: &[u8],
+    host: &mut impl Host,
+) -> Result<(), Fault> {
+    let version = input.script.header.version;
+    let query = |name: &[u8]| input.argument(name).is_some();
+    let legacy = matches!(version, 247 | 290);
+    let fields = number_fields(version);
+    // The old builds also accept a number without a name. The modern ones
+    // resolve every name up to the last supplied one.
+    let supplied = |index: usize| {
+        let id = [b"ID2".as_slice(), b"ID3", b"ID4"][index];
+        query(id) || legacy && query(fields[index + 1])
+    };
+    let last = (0..3).rev().find(|&index| supplied(index));
+    let mut names = Vec::new();
+    for index in 0..last.map_or(0, |last| last + 1) {
+        let id = [b"ID2".as_slice(), b"ID3", b"ID4"][index];
+        let other = resolved_name(program, state, input, id, fields[index + 1])?;
+        if supplied(index) || !legacy {
+            if other.ends_with(b"/") {
+                return Err(Fault::Invalid("CGACT destination names a group"));
+            }
+            host.layer(&other, 0, LayerOperation::Ensure)
+                .map_err(Fault::Host)?;
+        }
+        names.push(other);
+    }
+    let destination = names.first().filter(|_| !legacy || supplied(0));
+    let operations = cgact_operations(version, query);
+    if operations.prefix().any(|op| op == b"TEXT") && !query(b"SETSTR") {
+        return Ok(());
+    }
+    let operand = |name: &[u8]| -> Result<Option<i64>, Fault> {
+        query(name)
+            .then(|| input.int(program, state, name, 0))
+            .transpose()
+    };
+    let (layer, operation) = match operations.terminal {
+        Some(b"SIZE" | b"SIZE2" | b"SIZE3" | b"SIZE4" | b"SIZE5") => (
+            destination.map_or(name, Vec::as_slice),
+            LayerOperation::Change(LayerChange {
+                width: operand(b"SX")?,
+                height: operand(b"SY")?,
+                ..LayerChange::default()
+            }),
+        ),
+        Some(op @ (b"COPY" | b"COPY2")) => (
+            name,
+            LayerOperation::Copy {
+                destination: destination.ok_or(Fault::Invalid("CGACT COPY requires ID2"))?,
+                area: [
+                    operand(b"X")?,
+                    operand(b"Y")?,
+                    operand(b"X2")?,
+                    operand(b"Y2")?,
+                ],
+                properties: op == b"COPY",
+            },
+        ),
+        Some(op @ (b"SWAP" | b"SWAP2")) => (
+            name,
+            LayerOperation::Swap {
+                destination: destination.ok_or(Fault::Invalid("CGACT SWAP requires ID2"))?,
+                restore_presentation: op == b"SWAP2",
+            },
+        ),
+        _ => return Ok(()),
+    };
+    host.layer(layer, 0, operation).map_err(Fault::Host)?;
+    Ok(())
 }
 
 fn resolved_name<'a>(
@@ -365,7 +426,11 @@ mod tests {
                 .iter()
                 .map(|&value| (field, flag, kind, number(value, kind))),
         );
-        let (result, host) = layer_command_run(version, command_name, operands, draws);
+        let host = Capture {
+            draws,
+            ..Capture::default()
+        };
+        let (result, host) = layer_command_run(version, command_name, operands, host);
         let keys = host.calls.into_iter().map(|call| (call.0, call.1));
         (result, keys.collect(), host.visuals.len())
     }
@@ -387,12 +452,15 @@ mod tests {
     enum Call {
         Change([Option<i64>; 5], bool),
         Swap(Vec<u8>, bool),
+        Copy(Vec<u8>, [Option<i64>; 4], bool),
+        Ensure,
         Other,
     }
 
     #[derive(Default)]
     struct Capture {
         draws: bool,
+        missing: bool,
         calls: Vec<(Vec<u8>, i64, Call)>,
         visuals: Vec<Vec<(Vec<u8>, Option<i64>)>>,
     }
@@ -434,6 +502,13 @@ mod tests {
                     destination,
                     restore_presentation,
                 } => Call::Swap(destination.to_vec(), restore_presentation),
+                LayerOperation::Copy {
+                    destination,
+                    area,
+                    properties,
+                } => Call::Copy(destination.to_vec(), area, properties),
+                LayerOperation::Ensure => Call::Ensure,
+                LayerOperation::Query(b"EXIST") => return Ok(Some(i64::from(!self.missing))),
                 _ => Call::Other,
             };
             self.calls.push((id.to_vec(), number, call));
@@ -446,7 +521,7 @@ mod tests {
         version: u32,
         command_name: &'static [u8],
         operands: Vec<(&'static [u8], u8, u8, Vec<u8>)>,
-        draws: bool,
+        mut host: Capture,
     ) -> (Result<Stop, crate::vm::Error>, Capture) {
         let mut definitions = Vec::<CommandArgument<'static>>::new();
         let mut data = Vec::new();
@@ -529,75 +604,171 @@ mod tests {
             variables: &variables,
             script_index: None,
         };
-        let mut host = Capture {
-            draws,
-            ..Capture::default()
-        };
         (program.run(&mut host, Limits::default()), host)
     }
 
     const VERSIONS: [u32; 5] = [247, 290, 481, 500, 555];
 
+    /// Runs one CGACT on the image x without drawing.
     fn cgact(
         version: u32,
+        names: &[(&'static [u8], &str)],
         fields: &[(&'static [u8], i64)],
-        id2: bool,
+        missing: bool,
     ) -> (Result<Stop, crate::vm::Error>, Capture) {
         let mut operands = vec![(b"ID".as_slice(), 0, 3, text("x"))];
-        if id2 {
-            operands.push((b"ID2", 0, 3, text("y")));
+        for &(name, value) in names {
+            operands.push((name, 0, 3, text(value)));
         }
         for &(name, value) in fields {
             operands.push((name, 0, 1, number(value, 1)));
         }
-        layer_command_run(version, b"CGACT", operands, false)
+        let host = Capture {
+            missing,
+            ..Capture::default()
+        };
+        layer_command_run(version, b"CGACT", operands, host)
+    }
+
+    fn ensure(name: &str) -> (Vec<u8>, i64, Call) {
+        (name.as_bytes().to_vec(), 0, Call::Ensure)
     }
 
     #[test]
-    fn cgact_without_drawing_creates_and_resizes_like_the_operation_it_runs() {
+    fn cgact_without_drawing_changes_what_the_operation_writes() {
         for version in VERSIONS {
             let later = version != 247;
-            for (operation, creates, resizes) in [
-                (b"SIZE".as_slice(), true, true),
-                (b"SIZE2", true, true),
-                (b"SIZE3", true, true),
-                (b"SIZE4", later, later),
-                (b"SIZE5", later, later),
-                (b"COPY", true, false),
-                (b"COPY2", true, false),
-                (b"TEXT", true, false),
-                (b"MONO", false, false),
-                (b"TRANSITION", false, false),
+            let change = Call::Change([None, None, Some(7), Some(5), None], false);
+            let copy = |all| Call::Copy(b"y".to_vec(), [Some(1), None, Some(3), None], all);
+            for (operation, call) in [
+                (b"SIZE".as_slice(), Some((b"y", change.clone()))),
+                (b"SIZE2", Some((b"y", change.clone()))),
+                (b"SIZE3", Some((b"y", change.clone()))),
+                (b"SIZE4", later.then_some((b"y", change.clone()))),
+                (b"SIZE5", later.then_some((b"y", change))),
+                (b"COPY", Some((b"x", copy(true)))),
+                (b"COPY2", Some((b"x", copy(false)))),
+                (b"SWAP", Some((b"x", Call::Swap(b"y".to_vec(), false)))),
+                (b"SWAP2", Some((b"x", Call::Swap(b"y".to_vec(), true)))),
+                (b"MONO", None),
+                (b"TRANSITION", None),
             ] {
-                let fields = [(operation, 0), (b"SX".as_slice(), 7), (b"SY", 5)];
-                let (result, host) = cgact(version, &fields, true);
+                let mut fields = vec![(operation, 0), (b"SX".as_slice(), 7), (b"SY", 5)];
+                fields.extend([(b"X".as_slice(), 1), (b"X2", 3)]);
+                let (result, host) = cgact(version, &[(b"ID2", "y")], &fields, false);
                 result.unwrap();
-                let size = |value| resizes.then_some(value);
-                let change = Call::Change([None, None, size(7), size(5), None], creates);
-                let call = (b"x".to_vec(), 0, change);
-                assert_eq!(host.calls, [call], "{version} {}", operation.escape_ascii());
+                // Every named image exists before the operation runs.
+                let mut calls = vec![ensure("y")];
+                calls.extend(call.map(|(name, call)| (name.to_vec(), 0, call)));
+                assert_eq!(host.calls, calls, "{version} {}", operation.escape_ascii());
             }
         }
     }
 
     #[test]
-    fn cgact_without_drawing_swaps_only_with_a_named_destination() {
+    fn cgact_without_drawing_does_nothing_when_its_image_is_missing() {
         for version in VERSIONS {
-            for (operation, restore) in [(b"SWAP".as_slice(), false), (b"SWAP2", true)] {
-                let (result, host) = cgact(version, &[(operation, 1)], true);
-                result.unwrap();
-                let call = (b"x".to_vec(), 0, Call::Swap(b"y".to_vec(), restore));
-                assert_eq!(host.calls, [call], "{version}");
-                let (result, host) = cgact(version, &[(operation, 1)], false);
+            for operation in [b"TEXT".as_slice(), b"COPY", b"SWAP", b"SIZE", b"SET"] {
+                for names in [&[][..], &[(b"ID2".as_slice(), "g/")]] {
+                    let (result, host) = cgact(version, names, &[(operation, 1)], true);
+                    result.unwrap();
+                    assert_eq!(host.calls, [], "{version}");
+                    assert!(host.visuals.is_empty(), "{version}");
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn cgact_without_drawing_swaps_and_copies_only_with_a_destination() {
+        for version in VERSIONS {
+            let legacy = matches!(version, 247 | 290);
+            for operation in [b"SWAP".as_slice(), b"SWAP2", b"COPY", b"COPY2"] {
+                let (result, host) = cgact(version, &[], &[(operation, 1)], false);
                 assert!(result.is_err(), "{version}");
                 assert_eq!(host.calls, [], "{version}");
                 // The old builds can name the destination by its number alone.
-                let legacy = matches!(version, 247 | 290);
                 let field = if legacy { b"NO2".as_slice() } else { b"IDNO2" };
-                let (result, host) = cgact(version, &[(operation, 1), (field, 3)], false);
+                let fields = [(operation, 1), (field, 3)];
+                let (result, host) = cgact(version, &[], &fields, false);
                 assert_eq!(result.is_ok(), legacy, "{version}");
-                let call = (b"x".to_vec(), 0, Call::Swap(b".3".to_vec(), restore));
-                assert_eq!(host.calls, if legacy { vec![call] } else { vec![] });
+                assert_eq!(host.calls.len(), if legacy { 2 } else { 0 }, "{version}");
+                assert!(host.calls.first().is_none_or(|call| *call == ensure(".3")));
+            }
+        }
+    }
+
+    #[test]
+    fn cgact_without_drawing_creates_the_other_images_it_names() {
+        for version in VERSIONS {
+            let legacy = matches!(version, 247 | 290);
+            for (names, modern, old) in [
+                (&[][..], &[][..], &[][..]),
+                (&[(b"ID2".as_slice(), "b")], &["b"], &["b"]),
+                (&[(b"ID3", "c")], &["", "c"], &["c"]),
+                (&[(b"ID4", "d")], &["", "", "d"], &["d"]),
+                (
+                    &[(b"ID2", "b"), (b"ID4", "d")],
+                    &["b", "", "d"],
+                    &["b", "d"],
+                ),
+            ] {
+                let expected = if legacy { old } else { modern };
+                let expected: Vec<_> = expected.iter().map(|name| ensure(name)).collect();
+                // TEXT without a string ends the command, whatever follows.
+                for fields in [
+                    &[][..],
+                    &[(b"TEXT".as_slice(), 1)],
+                    &[(b"TEXT", 1), (b"COPY", 1)],
+                ] {
+                    let (result, host) = cgact(version, names, fields, false);
+                    result.unwrap();
+                    assert_eq!(host.calls, expected, "{version} {names:?}");
+                    assert_eq!(host.visuals.len(), 1);
+                }
+                // A supplied string lets the copy run.
+                if let Some(first) = expected.first().filter(|call| **call != ensure("")) {
+                    let mut names = names.to_vec();
+                    names.push((b"SETSTR", ""));
+                    let fields = [(b"TEXT".as_slice(), 1), (b"COPY", 1)];
+                    let (_, host) = cgact(version, &names, &fields, false);
+                    let copied = names[0].0 == b"ID2" || !legacy;
+                    assert_eq!(host.calls.first(), Some(first));
+                    assert_eq!(host.calls.len(), expected.len() + usize::from(copied));
+                }
+            }
+            for field in [b"ID2".as_slice(), b"ID3", b"ID4"] {
+                let (result, _) = cgact(version, &[(field, "g/")], &[(b"COPY", 1)], false);
+                assert!(result.is_err(), "{version}");
+            }
+        }
+    }
+
+    #[test]
+    fn cg_without_drawing_creates_an_image_from_a_file_and_a_group_from_a_size() {
+        for version in VERSIONS {
+            for (name, field, creates) in [
+                ("x", b"FILE".as_slice(), true),
+                ("x", b"SX", false),
+                ("x", b"SY", false),
+                ("x", b"X", false),
+                ("g/", b"SX", true),
+                ("g/", b"SY", true),
+                ("g/", b"X", false),
+            ] {
+                let mut operands = vec![(b"ID".as_slice(), 0, 3, text(name))];
+                operands.push(if field == b"FILE" {
+                    (field, 0, 3, text(""))
+                } else {
+                    (field, 0, 1, number(3, 1))
+                });
+                let (result, host) =
+                    layer_command_run(version, b"CG", operands, Capture::default());
+                result.unwrap();
+                let Call::Change(_, create) = host.calls[0].2 else {
+                    panic!("{:?}", host.calls);
+                };
+                assert_eq!(create, creates, "{version} {name} {}", field.escape_ascii());
             }
         }
     }
@@ -623,7 +794,11 @@ mod tests {
                 (field, flag, 1, number(1, 1)),
                 (field, flag, 1, number(0, 1)),
             ];
-            let (result, host) = layer_command_run(555, command, operands, true);
+            let host = Capture {
+                draws: true,
+                ..Capture::default()
+            };
+            let (result, host) = layer_command_run(555, command, operands, host);
             result.unwrap();
             let expected = vec![(b"ID".to_vec(), None), (field.to_vec(), Some(0))];
             assert_eq!(host.visuals, [expected], "{}", field.escape_ascii());
