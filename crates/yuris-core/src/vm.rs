@@ -2395,6 +2395,8 @@ impl<'a> State<'a> {
                     return Ok(None);
                 }
                 self.clock_ms = visit;
+                // A text stop follows without another instruction.
+                sound::advance(self, host)?;
                 continue;
             }
             let ready = self.live.as_ref().map(|_| self.now());
@@ -2830,11 +2832,11 @@ mod tests {
         }
     }
 
-    fn rounds(version: u16, code: &[u8], host: &mut Rounds) -> Stop {
+    fn rounds(version: u16, code: &[u8], host: &mut impl Host) -> Stop {
         let mut table = b"YSCM".to_vec();
         table.extend(u32::from(version).to_le_bytes());
-        table.extend([3, 0, 0, 0, 0, 0, 0, 0]);
-        table.extend(b"WAIT\0\0END\0\0SHAKE\0\0");
+        table.extend([4, 0, 0, 0, 0, 0, 0, 0]);
+        table.extend(b"WAIT\0\0END\0\0SHAKE\0\0RETURNCODE\0\0");
         table.extend([0; 37 + 256]);
         let commands = Commands::read(&table).unwrap();
         let mut bytes = b"YSTB".to_vec();
@@ -2921,6 +2923,70 @@ mod tests {
         let mut busy = host(true, false, 1);
         assert_eq!(rounds(290, &live, &mut busy), Stop::End);
         assert!(busy.frames.is_empty());
+    }
+
+    #[test]
+    fn sound_follows_the_clock_while_all_tasks_wait_for_text() {
+        struct Text {
+            clock: i64,
+            drawn: usize,
+            frames: usize,
+            frame_goal: usize,
+            click_goal: usize,
+            intervals: Vec<i64>,
+        }
+        impl Host for Text {
+            fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
+                Ok(())
+            }
+            fn draws(&self) -> bool {
+                true
+            }
+            fn visual(&mut self, _: Site, _: VisualCommand<'_>) -> io::Result<()> {
+                Ok(())
+            }
+            fn stop_at_click(&self) -> bool {
+                true
+            }
+            fn headless_frame(&mut self, clock: i64) -> io::Result<bool> {
+                self.clock = clock;
+                self.frames += 1;
+                Ok(self.frames == self.frame_goal)
+            }
+            fn native_text_frame(&mut self, clock: i64, _: bool, _: bool) -> io::Result<u8> {
+                self.clock = clock;
+                self.drawn += 1;
+                Ok(if self.drawn == self.click_goal { 2 } else { 1 })
+            }
+            fn sound_output_enabled(&self) -> bool {
+                true
+            }
+            fn sound_output(&mut self, event: SoundOutput<'_>) -> io::Result<()> {
+                if let SoundOutput::Interval { game_ms, .. } = event {
+                    self.intervals.push(game_ms);
+                }
+                Ok(())
+            }
+        }
+        // RETURNCODE opens a text wait that nothing ends.
+        for version in [481, 500, 555] {
+            for (frame_goal, click_goal, expected) in [(4, 0, Stop::Frame), (0, 6, Stop::ClickWait)]
+            {
+                let mut host = Text {
+                    clock: 0,
+                    drawn: 0,
+                    frames: 0,
+                    frame_goal,
+                    click_goal,
+                    intervals: Vec::new(),
+                };
+                assert_eq!(rounds(version, &[3, 1], &mut host), expected);
+                assert!(host.clock >= 3 * FRAME_MS, "{version}: {}", host.clock);
+                let expected: Vec<i64> =
+                    (0..=host.clock / FRAME_MS).map(|n| n * FRAME_MS).collect();
+                assert_eq!(host.intervals, expected, "{version} {frame_goal}");
+            }
+        }
     }
 
     #[test]
