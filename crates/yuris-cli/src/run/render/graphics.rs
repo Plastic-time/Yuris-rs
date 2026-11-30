@@ -1213,7 +1213,11 @@ pub(in crate::run) fn decode_text(bytes: &[u8]) -> io::Result<std::borrow::Cow<'
 
 pub(in crate::run) fn id(raw: &[u8]) -> io::Result<String> {
     let decoded = decode_text(raw)?.replace('\\', "/").to_ascii_lowercase();
-    Ok(decoded.strip_prefix(":/w0/").unwrap_or(&decoded).to_owned())
+    Ok(
+        std::str::from_utf8(yuris_host::main_layer_name(decoded.as_bytes()))
+            .expect("removing an ASCII prefix preserves UTF-8")
+            .to_owned(),
+    )
 }
 
 pub(in crate::run) fn command_id(cmd: &VisualCommand<'_>) -> io::Result<String> {

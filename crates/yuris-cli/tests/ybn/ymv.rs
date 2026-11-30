@@ -314,3 +314,46 @@ fn ymv_missing_files_stop_before_the_next_command_even_when_error_is_disabled() 
         }
     }
 }
+
+fn named(id: &str, number: Option<i64>) -> Vec<(&'static str, Vec<u8>)> {
+    let mut fields = vec![("ID", string(id))];
+    if let Some(number) = number {
+        fields.push(("IDNO", integer(number)));
+    }
+    fields
+}
+
+#[test]
+fn ymv_main_window_aliases_resolve_before_text_and_graphical_lookup() {
+    for version in [481, 555] {
+        for (create, load) in [(":/W0/plane", "plane"), ("plane", ":/W0/plane")] {
+            for number in [None, Some(0)] {
+                for render in [false, true] {
+                    let mut vm = fixture();
+                    vm.emit("CGEND", &[("ID", string("plane"))]);
+                    let mut fields = named(create, number);
+                    fields.push(("FILE", string("")));
+                    vm.emit("CG", &fields);
+                    let mut fields = named(load, number);
+                    fields.push(("FILE", string("clip.ymv")));
+                    vm.emit("YMV", &fields);
+                    let mut fields = named(load, number);
+                    fields.extend([("NUM", integer(1)), ("LET", output())]);
+                    vm.emit("YMVINFO", &fields);
+                    if render {
+                        vm.emit("SYSTEM", &[("SX", output()), ("SY", integer(1))]);
+                    } else {
+                        vm.emit("_", &[("", output())]);
+                    }
+                    let (result, pixels) = vm.execute_version(version, render);
+                    let actual = success(result);
+                    if render {
+                        assert_eq!(pixels.unwrap().dimensions(), (2, 1));
+                    } else {
+                        assert_eq!(actual, "2\n");
+                    }
+                }
+            }
+        }
+    }
+}

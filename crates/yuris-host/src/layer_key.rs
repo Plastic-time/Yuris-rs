@@ -1,3 +1,15 @@
+/// Resolves the explicit main-window prefix without changing the name bytes.
+pub fn main_layer_name(name: &[u8]) -> &[u8] {
+    if name
+        .get(..5)
+        .is_some_and(|prefix| prefix.eq_ignore_ascii_case(b":/w0/"))
+    {
+        &name[5..]
+    } else {
+        name
+    }
+}
+
 /// Canonical storage key for an already resolved layer name and number.
 /// A zero number accepts an already resolved name. Only an exact nonzero
 /// decimal suffix aliases a numbered key; the prefix keeps its byte encoding.
@@ -23,6 +35,24 @@ pub fn layer_key(name: &[u8], number: i64) -> (Vec<u8>, i64) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn layer_numbers_key_main_window_alias_keeps_raw_name_bytes() {
+        assert_eq!(main_layer_name(b":/W0/\x82\xa0.0"), b"\x82\xa0.0");
+        assert_eq!(main_layer_name(b":/w0/Mixed.Name"), b"Mixed.Name");
+        for name in [
+            b"".as_slice(),
+            b":",
+            b":/",
+            b":/w",
+            b":/w0",
+            b":/w1/x",
+            b":/w00/x",
+            b"x:/w0/x",
+        ] {
+            assert_eq!(main_layer_name(name), name);
+        }
+    }
 
     #[test]
     fn layer_numbers_key_resolved_names_keep_zero_and_exact_spelling() {

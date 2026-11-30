@@ -1,7 +1,7 @@
 use std::{collections::HashMap, io};
 
 use yuris_core::vm::LayerOperation;
-use yuris_host::layer_key;
+use yuris_host::{layer_key, main_layer_name};
 
 type Properties = HashMap<i64, Layer>;
 const MAX_LAYERS: usize = 16_384;
@@ -24,7 +24,7 @@ pub(super) struct Layer {
 
 impl Layers {
     pub(super) fn get_mut(&mut self, name: &[u8], number: i64) -> Option<&mut Layer> {
-        let (name, number) = layer_key(name, number);
+        let (name, number) = layer_key(main_layer_name(name), number);
         self.groups.get_mut(&name)?.get_mut(&number)
     }
 
@@ -44,7 +44,7 @@ impl Layers {
         command: LayerOperation<'_>,
         dimensions: (i64, i64),
     ) -> io::Result<Option<i64>> {
-        let (name, number) = layer_key(name, number);
+        let (name, number) = layer_key(main_layer_name(name), number);
         let name = name.as_slice();
         match command {
             LayerOperation::Change(update) => {
