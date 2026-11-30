@@ -352,7 +352,6 @@ impl Node {
             }
             self.cleanup();
         } else {
-            self.loop_count = count;
             self.position = i64::from(restart).wrapping_mul(self.byte_rate()) / 1000;
         }
         Ok(positioned)

@@ -1832,6 +1832,110 @@ fn sound_info_default_string_result_uses_typed_neutral_for_missing_nodes() {
 }
 
 #[test]
+fn sound_info_results_reach_single_first_and_float_cells() {
+    for version in [247, 290, 481, 500, 555] {
+        for dimensions in [vec![], vec![1], vec![3]] {
+            for floating in [false, true] {
+                Fixture::new(version).with_program(|source| {
+                    let mut variables = slot_zero();
+                    variables.variables[0].dimensions = dimensions.clone();
+                    if floating {
+                        variables.variables[0].initial = VariableInitial::Float(0.0);
+                    }
+                    let program = Program {
+                        scripts: source.scripts,
+                        commands: source.commands,
+                        labels: source.labels,
+                        variables: &variables,
+                        script_index: None,
+                    };
+                    let mut state = state_for_sound(&program, version);
+                    let numeric = |value: i64| {
+                        if floating {
+                            Value::Float(value as f64)
+                        } else {
+                            Value::Integer(value)
+                        }
+                    };
+                    let mut check = |output: Option<&(_, u8)>, value, expected| {
+                        super::write_result(&program, &mut state, 1, output, value).unwrap();
+                        assert_eq!(
+                            program
+                                .variable_mut(&mut state, 1, 0)
+                                .unwrap()
+                                .flat_value(0),
+                            &numeric(expected),
+                            "{version}/{dimensions:?}/{floating}"
+                        );
+                    };
+                    check(None, Some(Value::Integer(191)), 191);
+                    check(None, None, 0);
+                    if dimensions.is_empty() {
+                        return;
+                    }
+                    let output = (
+                        crate::vm::Place {
+                            prefix: b'@',
+                            slot: 0,
+                            selection: crate::vm::Selection::Cell(vec![0]),
+                        },
+                        if floating { 2 } else { 1 },
+                    );
+                    check(Some(&output), Some(Value::Integer(73)), 73);
+                    check(Some(&output), None, 0);
+                });
+            }
+        }
+    }
+}
+
+#[test]
+fn a_live_clock_starts_counting_at_its_first_update() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"tone44k");
+        fixture.sound(b"voice", &[(b"PLAY", 1)]);
+        fixture.with_program(|source| {
+            let program = Program {
+                scripts: source.scripts,
+                commands: source.commands,
+                labels: source.labels,
+                variables: source.variables,
+                script_index: None,
+            };
+            let mut state = state_for_sound(&program, version);
+            let mut host = Recording::default();
+            let name = super::names::normalize(version, b"voice", None).unwrap();
+            let mut live = crate::vm::realtime::Live::new(version, &[0; 37 + 256]).unwrap();
+            live.time.system_ms = 5_000_000;
+            state.live = Some(live);
+            super::advance(&mut state, &mut host).unwrap();
+            for index in 0..2 {
+                execute_sound(&program, &mut state, index, &mut host).unwrap();
+            }
+            let mut time = |state: &mut _, ms: i64| {
+                let state: &mut crate::vm::State = state;
+                state.live.as_mut().unwrap().time.system_ms = 5_000_000 + ms;
+                super::advance(state, &mut host).unwrap();
+                state
+                    .sound
+                    .runtime
+                    .query(&name, b"TIME", &mut host)
+                    .unwrap()
+            };
+            let first = time(&mut state, 100);
+            assert!((0..=100).contains(&first), "{version}: {first}");
+            assert_eq!(time(&mut state, 200), first + 100, "{version}");
+            // Polls in a live run do not move the clock.
+            for _ in 0..1000 {
+                super::work(&mut state);
+            }
+            assert_eq!(time(&mut state, 200), first + 100, "{version}");
+        });
+    }
+}
+
+#[test]
 fn sound_info_result_bounds_are_ignored_before_type_checks() {
     for version in [247, 290, 481, 500, 555] {
         for dimensions in [vec![16], vec![2, 8]] {
@@ -1935,6 +2039,36 @@ fn sound_names_preserve_native_colons_dots_spaces_separators_and_cp932_bytes() {
         }
         assert!(super::names::normalize(version, b"a./with space", None).is_err());
     }
+}
+
+#[test]
+fn sound_names_never_split_double_byte_characters() {
+    use super::names::{normalize, parents};
+    for version in [247, 290, 481, 500, 555] {
+        let name = |source: &[u8]| normalize(version, source, None);
+        // A slash after a lead byte is no separator, so nothing looks at the
+        // spaces.
+        assert!(name(b" \x83/").is_ok());
+        for source in [b"a/ ".as_slice(), b"\x83A/ ", b" /"] {
+            assert!(name(source).is_err(), "{version}/{source:?}");
+        }
+        // Here the original reads past the end of the name.
+        assert_eq!(name(b":\x83").unwrap(), b"\x83");
+        assert_eq!(name(b":x/\x83").unwrap(), b"x/\x83");
+        assert_eq!(name(b":\x83A/../x").unwrap(), b"x");
+        assert_eq!(name(b":\x83/../x").unwrap(), b"\x83/../x");
+        assert_eq!(name(b":aa/bb//../x").unwrap(), b"aa/x");
+        assert_eq!(name(b":aa///bb///../x").unwrap(), b"aa/x");
+        assert_eq!(name(b":a\0b").unwrap(), b"a");
+    }
+    assert!(normalize(290, b"", None).is_ok());
+    let parents = |name| parents(name).map(<[u8]>::to_vec).collect::<Vec<_>>();
+    assert_eq!(parents(b"/x"), [b"/"]);
+    assert_eq!(parents(b"a/b/"), [b"a/"]);
+    assert_eq!(parents(b"\x83A/x"), [b"\x83A/"]);
+    assert_eq!(parents(b"x/\x83"), [b"x/"]);
+    assert_eq!(parents(b"\x83/x"), [] as [&[u8]; 0]);
+    assert_eq!(parents(b"x/\x83/"), [b"x/"]);
 }
 
 #[test]
