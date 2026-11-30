@@ -502,4 +502,20 @@ mod tests {
         let (dir, _host, _assets, _file) = fixture();
         assert!(yuris_desktop::same_output_file(Path::new("NUL"), &dir.0.join("out.wav")).is_err());
     }
+
+    #[test]
+    fn unsupported_ring_widths_return_codec_failure_before_copying_pcm() {
+        let (dir, mut host, mut assets, _file) = fixture();
+        for bits in [24_u16, 32] {
+            let name = format!("wide-{bits}.wav");
+            let bytes = vec![0x35; usize::from(bits / 8)];
+            dir.loose(&name, &wave(1, bits, 1000, &bytes));
+            assert!(
+                !host
+                    .output_read(&mut assets, name.as_bytes(), 0, bytes.len() as u64)
+                    .unwrap()
+            );
+            assert!(host.output.as_ref().unwrap().prepared.is_empty());
+        }
+    }
 }
