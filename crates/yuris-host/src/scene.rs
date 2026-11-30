@@ -726,19 +726,12 @@ impl Scene {
 }
 
 fn scene_key(name: &str, number: i64) -> (String, i64) {
-    if number != 0 && name.ends_with('/') {
-        return (format!("{name}.{number}"), 0);
-    }
-    if number == 0
-        && let Some((base, suffix)) = name.rsplit_once('.')
-        && !base.ends_with('/')
-        && let Ok(parsed) = suffix.parse::<i64>()
-        && parsed != 0
-        && suffix == parsed.to_string()
-    {
-        return (base.to_owned(), parsed);
-    }
-    (name.to_owned(), number)
+    let (name, number) = crate::layer_key(name.as_bytes(), number);
+    // The shared key only removes an ASCII suffix or appends ASCII digits.
+    (
+        String::from_utf8(name).expect("layer key preserves UTF-8"),
+        number,
+    )
 }
 
 fn layer_parent(id: &str) -> &str {

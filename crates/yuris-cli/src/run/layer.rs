@@ -1,6 +1,7 @@
 use std::{collections::HashMap, io};
 
 use yuris_core::vm::LayerOperation;
+use yuris_host::layer_key;
 
 type Properties = HashMap<i64, Layer>;
 const MAX_LAYERS: usize = 16_384;
@@ -128,25 +129,6 @@ impl Layers {
             }
         }
     }
-}
-
-fn layer_key(name: &[u8], number: i64) -> (Vec<u8>, i64) {
-    if number != 0 && name.ends_with(b"/") {
-        let mut key = name.to_vec();
-        key.extend_from_slice(format!(".{number}").as_bytes());
-        return (key, 0);
-    }
-    if number == 0
-        && let Some(dot) = name.iter().rposition(|&byte| byte == b'.')
-        && !name[..dot].ends_with(b"/")
-        && let Ok(suffix) = std::str::from_utf8(&name[dot + 1..])
-        && let Ok(parsed) = suffix.parse::<i64>()
-        && parsed != 0
-        && suffix == parsed.to_string()
-    {
-        return (name[..dot].to_vec(), parsed);
-    }
-    (name.to_vec(), number)
 }
 
 #[cfg(test)]
