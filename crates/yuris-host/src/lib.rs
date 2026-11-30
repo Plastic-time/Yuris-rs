@@ -1,6 +1,7 @@
 //! Bounded image decoding and software drawing for a YU-RIS host.
 
 mod audio;
+mod audio_output;
 mod bitmap;
 mod blur;
 mod composite;
@@ -19,6 +20,10 @@ mod transition;
 
 pub use audio::{
     Audio, AudioDecoder, AudioInfo, Pcm, decode_audio, probe_audio, probe_stream_audio,
+};
+pub use audio_output::{
+    AudioDevice, AudioDeviceStatus, AudioOutput, OUTPUT_LATENCY_MS, OUTPUT_MAX_LATENCY_MS,
+    OUTPUT_RATE,
 };
 pub use bitmap::{
     MAX_FILE_BYTES, Pixel, Pixels, crop, decode, decode_asset, dimensions, image_extension,
