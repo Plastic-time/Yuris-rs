@@ -511,6 +511,10 @@ right read at the physical ring's last frame. Native division overflow also beco
 a VM fault. A virtual loop that cannot produce any PCM frames also faults.
 END can move before the decoder's position. The original WAV reader then
 copies a negative length; the VM treats that as the end of the source.
+A failed resume during the padding before a negative START leaves the
+decoder's count behind its source. The original WAV reader then copies the
+memory after the file (555 `0x41e58f`); the VM supplies no sample there. A
+Vorbis source ends.
 An explicit non-variable LET also faults; the native expression parser can
 otherwise leave a stale destination. For an invalid array axis whose computed
 flat index is still valid, the VM retains its strict array-index fault.

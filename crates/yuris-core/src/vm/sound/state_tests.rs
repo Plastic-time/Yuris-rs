@@ -713,6 +713,24 @@ fn the_private_leaf_stays_prepared_until_its_buffer_ends() {
 }
 
 #[test]
+fn a_vorbis_source_ends_before_a_late_decoder_time() {
+    // A failed resume forgets silence that the decoder time still counts.
+    for (file_type, source) in [(1, [Some(998), None]), (2, [Some(998), Some(1000)])] {
+        let mut node = wave(500);
+        node.file.file_type = file_type;
+        node.loops = 1;
+        node.decoder_loops = 1;
+        node.seek(0);
+        node.decoder_time = -700;
+        node.prefill(247).unwrap();
+        node.fill_half(247, 2000).unwrap();
+        let at = |byte| node.pcm.source_at(byte).unwrap();
+        assert_eq!([at(998), at(1000)], source, "{file_type}");
+        assert_eq!(at(3999), None);
+    }
+}
+
+#[test]
 fn a_failed_resume_moves_nothing_but_the_counters() {
     let mut runtime = Runtime::new(555, false).unwrap();
     let mut node = wave(5000);

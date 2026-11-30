@@ -369,10 +369,13 @@ impl Node {
         // END can move before the decoder. The original then copies a
         // negative length, which writes outside its buffer.
         if requested < 0 || self.file.file_type == 1 && requested < 32 {
-            0
-        } else {
-            requested
+            return 0;
         }
+        if self.file.file_type != 1 {
+            return requested;
+        }
+        let left = (self.file.frames as i64).wrapping_mul(align) - self.decoder_position;
+        requested.min(left.max(0))
     }
 
     fn prefill(&mut self, version: u32) -> Result<(), Fault> {
