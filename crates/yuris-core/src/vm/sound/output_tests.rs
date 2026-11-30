@@ -33,6 +33,9 @@ struct Trace {
     read_io_error: bool,
     disabled: bool,
     reject_interval: bool,
+    disposed: Vec<Vec<u8>>,
+    no_cursor: bool,
+    cursor_queries: Vec<Vec<u8>>,
 }
 
 impl Trace {
@@ -108,6 +111,10 @@ impl Host for Trace {
         Ok(())
     }
     fn sound_cursor(&mut self, id: &[u8]) -> io::Result<Option<SoundCursor>> {
+        self.cursor_queries.push(id.to_vec());
+        if self.no_cursor {
+            return Ok(None);
+        }
         Ok(Some(self.cursors.get(id).copied().unwrap_or(SoundCursor {
             bytes: 0,
             fraction: 0,
@@ -119,6 +126,10 @@ impl Host for Trace {
             return Err(io::Error::other("source I/O"));
         }
         Ok(self.fail_read != Some(self.reads.len()))
+    }
+    fn sound_output_dispose(&mut self, id: &[u8]) -> io::Result<()> {
+        self.disposed.push(id.to_vec());
+        Ok(())
     }
     fn sound_asset(&mut self, name: &[u8]) -> io::Result<SoundAsset> {
         Ok(SoundAsset::Loaded(SoundFile {
@@ -654,6 +665,11 @@ fn failed_555_state_zero_prefill_keeps_occupied_source_until_removal() {
     assert!(runtime.nodes[b"voice".as_slice()].source_failed);
     assert!(trace.calls(b"voice").is_empty());
     runtime.remove(b"voice", &mut trace).unwrap();
+    assert_eq!(trace.disposed, [b"voice".to_vec()]);
+    assert!(
+        trace.calls(b"voice").is_empty(),
+        "native state zero removal has no Stop/Release"
+    );
     command(&mut runtime, &mut trace, b"voice", true, &[(b"PLAY", 1)]);
     assert!(!runtime.nodes[b"voice".as_slice()].source_failed);
     assert_eq!(runtime.nodes[b"voice".as_slice()].state, 2);
@@ -776,4 +792,595 @@ fn output_intervals_are_deduplicated_and_rejected_before_long_waits_run() {
         crate::vm::Fault::Host(_)
     ));
     assert!(trace.calls.is_empty());
+}
+
+#[test]
+fn worker_cursor_checks_each_limit_before_updating_cached_position() {
+    for version in [247, 290, 481, 500, 555] {
+        let ring = if matches!(version, 481 | 555) {
+            4000
+        } else {
+            8000
+        };
+        // Only one part is invalid in each case. DATA never runs here.
+        for cursor in [
+            SoundCursor {
+                bytes: ring,
+                fraction: 999,
+            },
+            SoundCursor {
+                bytes: ring - 4,
+                fraction: 1000,
+            },
+        ] {
+            let mut runtime = Runtime::new(version, false).unwrap();
+            let mut trace = Trace::default();
+            command(&mut runtime, &mut trace, b"voice", true, &[(b"PLAY", 1)]);
+            trace.calls.clear();
+            trace.cursor_queries.clear();
+            trace.cursors.insert(b"voice".to_vec(), cursor);
+            assert!(
+                matches!(
+                    runtime.advance(20, &mut trace),
+                    Err(crate::vm::Fault::Invalid("sound output cursor"))
+                ),
+                "{version}/{cursor:?}"
+            );
+            assert_eq!(trace.cursor_queries, [b"voice".to_vec()]);
+            assert!(trace.calls(b"voice").is_empty());
+            let node = &runtime.nodes[b"voice".as_slice()];
+            assert_eq!(
+                (node.ring_position, node.frame_fraction, node.time()),
+                (0, 0, 0)
+            );
+        }
+
+        let mut runtime = Runtime::new(version, false).unwrap();
+        let mut trace = Trace::default();
+        command(&mut runtime, &mut trace, b"voice", true, &[(b"PLAY", 1)]);
+        trace.cursors.insert(
+            b"voice".to_vec(),
+            SoundCursor {
+                bytes: ring - 4,
+                fraction: 999,
+            },
+        );
+        runtime.advance(20, &mut trace).unwrap();
+        let node = &runtime.nodes[b"voice".as_slice()];
+        assert_eq!(
+            (node.ring_position, node.frame_fraction),
+            (ring as i64 - 4, 999)
+        );
+        assert_eq!(
+            node.time(),
+            if version == 481 || version == 555 {
+                999
+            } else {
+                1999
+            }
+        );
+    }
+}
+
+#[test]
+fn data_cursor_limits_are_checked_without_a_worker_or_a_play_request() {
+    for version in [481, 555] {
+        for cursor in [
+            SoundCursor {
+                bytes: 4000,
+                fraction: 999,
+            },
+            SoundCursor {
+                bytes: 3996,
+                fraction: 1000,
+            },
+        ] {
+            let mut runtime = Runtime::new(version, false).unwrap();
+            let mut trace = Trace::default();
+            command(&mut runtime, &mut trace, b"voice", true, &[]);
+            trace.calls.clear();
+            trace.cursor_queries.clear();
+            trace.cursors.insert(b"voice".to_vec(), cursor);
+            assert!(
+                matches!(
+                    runtime.query(b"voice", b"DATARIGHT", &mut trace),
+                    Err(crate::vm::Fault::Invalid("sound output cursor"))
+                ),
+                "{version}/{cursor:?}"
+            );
+            assert_eq!(trace.calls(b"voice"), [Call::Position(true, false)]);
+            assert_eq!(trace.cursor_queries, [b"voice".to_vec()]);
+            assert!(trace.samples.is_empty());
+            assert_eq!(runtime.nodes[b"voice".as_slice()].ring_position, 0);
+            assert_eq!(runtime.query(b"voice", b"PLAY", &mut trace).unwrap(), 0);
+        }
+    }
+}
+
+#[test]
+fn missing_host_cursor_keeps_time_but_data_and_paused_buffers_are_unavailable() {
+    let mut runtime = Runtime::new(555, false).unwrap();
+    let mut trace = Trace::default();
+    command(&mut runtime, &mut trace, b"voice", true, &[(b"PLAY", 1)]);
+    trace.cursors.insert(
+        b"voice".to_vec(),
+        SoundCursor {
+            bytes: 12,
+            fraction: 125,
+        },
+    );
+    runtime.advance(20, &mut trace).unwrap();
+    trace.no_cursor = true;
+    runtime.advance(40, &mut trace).unwrap();
+    let node = &runtime.nodes[b"voice".as_slice()];
+    assert_eq!(
+        (node.ring_position, node.frame_fraction, node.time()),
+        (12, 125, 3)
+    );
+    trace.calls.clear();
+    trace.cursor_queries.clear();
+    assert_eq!(
+        runtime.query(b"voice", b"DATALEFT", &mut trace).unwrap(),
+        -1
+    );
+    assert_eq!(trace.calls(b"voice"), [Call::Position(true, false)]);
+    assert_eq!(trace.cursor_queries, [b"voice".to_vec()]);
+    assert!(trace.samples.is_empty());
+    assert_eq!(runtime.query(b"voice", b"TIME", &mut trace).unwrap(), 3);
+
+    command(&mut runtime, &mut trace, b"voice", false, &[(b"PAUSE", 1)]);
+    trace.no_cursor = false;
+    trace.cursors.insert(
+        b"voice".to_vec(),
+        SoundCursor {
+            bytes: 4000,
+            fraction: 1000,
+        },
+    );
+    trace.calls.clear();
+    trace.cursor_queries.clear();
+    assert_eq!(
+        runtime.query(b"voice", b"DATARIGHT", &mut trace).unwrap(),
+        -1
+    );
+    runtime.advance(60, &mut trace).unwrap();
+    assert!(trace.calls(b"voice").is_empty());
+    assert!(
+        trace.cursor_queries.is_empty(),
+        "released buffers do not ask for a host cursor"
+    );
+    assert_eq!(runtime.query(b"voice", b"TIME", &mut trace).unwrap(), 3);
+    assert_eq!(runtime.query(b"voice", b"PLAY", &mut trace).unwrap(), 1);
+    assert_eq!(runtime.query(b"voice", b"PAUSE", &mut trace).unwrap(), 1);
+}
+
+#[test]
+fn private_data_distinguishes_filled_pcm_ready_zero_bytes_and_no_cursor() {
+    for version in [481, 555] {
+        let mut runtime = Runtime::new(version, true).unwrap();
+        let mut trace = Trace::default();
+        runtime.advance(0, &mut trace).unwrap();
+        trace.calls.clear();
+        assert_eq!(runtime.query(b"ROOT", b"DATARIGHT", &mut trace).unwrap(), 0);
+        assert_eq!(
+            trace.calls(b"ROOT"),
+            [
+                Call::Position(true, false),
+                Call::Lock(0, 1, 0),
+                Call::Unlock(1, 0)
+            ]
+        );
+        assert!(trace.samples.is_empty());
+        assert!(
+            trace.reads.is_empty(),
+            "the private wave is not a host asset"
+        );
+
+        trace.no_cursor = true;
+        trace.calls.clear();
+        assert_eq!(runtime.query(b"ROOT", b"DATALEFT", &mut trace).unwrap(), -1);
+        assert_eq!(trace.calls(b"ROOT"), [Call::Position(true, false)]);
+
+        trace.no_cursor = false;
+        command(&mut runtime, &mut trace, b"ROOT", true, &[]);
+        trace.calls.clear();
+        assert!(!runtime.nodes[b"ROOT".as_slice()].prepared);
+        assert_eq!(
+            runtime.query(b"ROOT", b"DATALEFT", &mut trace).unwrap(),
+            128
+        );
+        assert_eq!(
+            trace.calls(b"ROOT"),
+            [
+                Call::Position(true, false),
+                Call::Lock(0, 1, 0),
+                Call::Unlock(1, 0)
+            ]
+        );
+        assert_eq!(runtime.query(b"ROOT", b"PLAY", &mut trace).unwrap(), 0);
+        assert!(trace.samples.is_empty());
+        assert!(trace.reads.is_empty());
+    }
+}
+
+#[test]
+fn data_lock_split_and_right_displacement_have_separate_ring_end_guards() {
+    for version in [481, 555] {
+        let mut runtime = Runtime::new(version, false).unwrap();
+        let mut trace = Trace::default();
+        command(&mut runtime, &mut trace, b"voice", true, &[(b"PLAY", 1)]);
+        runtime.advance(20, &mut trace).unwrap();
+        // Source bytes 0..3999 in a 4000-byte ring, with four bytes per frame.
+        for (position, field, result, first, second, sample) in [
+            (3998, b"DATALEFT".as_slice(), -1, 2, 2, None),
+            (
+                3996,
+                b"DATALEFT".as_slice(),
+                17,
+                4,
+                0,
+                Some((999_u64, 0_u16)),
+            ),
+            (3996, b"DATARIGHT".as_slice(), -1, 4, 0, None),
+            (
+                3992,
+                b"DATARIGHT".as_slice(),
+                17,
+                4,
+                0,
+                Some((999_u64, 0_u16)),
+            ),
+        ] {
+            trace.calls.clear();
+            trace.samples.clear();
+            trace.cursors.insert(
+                b"voice".to_vec(),
+                SoundCursor {
+                    bytes: position,
+                    fraction: 999,
+                },
+            );
+            assert_eq!(
+                runtime.query(b"voice", field, &mut trace).unwrap(),
+                result,
+                "{version}/{position}/{field:?}"
+            );
+            assert_eq!(
+                trace.calls(b"voice"),
+                [
+                    Call::Position(true, false),
+                    Call::Lock(position, 4, 0),
+                    Call::Unlock(first, second)
+                ]
+            );
+            assert_eq!(trace.samples, sample.into_iter().collect::<Vec<_>>());
+            assert_eq!(runtime.query(b"voice", b"TIME", &mut trace).unwrap(), 0);
+        }
+    }
+}
+
+#[test]
+fn old_247_enable_mutes_immediate_volume_and_fade_until_enabled_again() {
+    let mut runtime = Runtime::new(247, false).unwrap();
+    let mut trace = Trace::default();
+    command(
+        &mut runtime,
+        &mut trace,
+        b"voice",
+        true,
+        &[(b"VOLUME", 128), (b"PLAY", 1)],
+    );
+    runtime.advance(20, &mut trace).unwrap();
+    trace.calls.clear();
+    command(
+        &mut runtime,
+        &mut trace,
+        b"voice",
+        false,
+        &[(b"E", 0), (b"VOLUME", 173)],
+    );
+    runtime.advance(40, &mut trace).unwrap();
+    let volumes: Vec<_> = trace
+        .calls(b"voice")
+        .into_iter()
+        .filter(|call| matches!(call, Call::Volume(_)))
+        .collect();
+    assert_eq!(volumes, [Call::Volume(-10000), Call::Volume(-10000)]);
+    assert_eq!(runtime.query(b"voice", b"VOLUME", &mut trace).unwrap(), 173);
+    trace.calls.clear();
+    command(
+        &mut runtime,
+        &mut trace,
+        b"voice",
+        false,
+        &[(b"VOLUME", 128), (b"PLAY", 1)],
+    );
+    runtime.advance(60, &mut trace).unwrap();
+    let volumes: Vec<_> = trace
+        .calls(b"voice")
+        .into_iter()
+        .filter(|call| matches!(call, Call::Volume(_)))
+        .collect();
+    assert_eq!(volumes, [Call::Volume(-10000)]);
+    assert_eq!(runtime.query(b"voice", b"VOLUME", &mut trace).unwrap(), 128);
+    trace.calls.clear();
+    command(&mut runtime, &mut trace, b"voice", false, &[(b"E", 1)]);
+    runtime.advance(80, &mut trace).unwrap();
+    let volumes: Vec<_> = trace
+        .calls(b"voice")
+        .into_iter()
+        .filter(|call| matches!(call, Call::Volume(_)))
+        .collect();
+    assert_eq!(volumes, [Call::Volume(-1204)]);
+}
+
+#[test]
+fn play_interrupts_an_unfinished_fade_out_with_versioned_retry_calls() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut runtime = Runtime::new(version, false).unwrap();
+        let mut trace = Trace::default();
+        command(
+            &mut runtime,
+            &mut trace,
+            b"voice",
+            true,
+            &[
+                (b"PAN", 384),
+                (b"PITCH", 400),
+                (b"VOLUME", 173),
+                (b"PLAY", 1),
+            ],
+        );
+        runtime.advance(20, &mut trace).unwrap();
+        command(
+            &mut runtime,
+            &mut trace,
+            b"voice",
+            false,
+            &[(b"PLAY", 0), (b"FADE", 100)],
+        );
+        runtime.advance(40, &mut trace).unwrap();
+        assert_eq!(runtime.nodes[b"voice".as_slice()].state, 4);
+        assert_eq!(runtime.query(b"voice", b"VOLUME", &mut trace).unwrap(), 173);
+        trace.calls.clear();
+        command(&mut runtime, &mut trace, b"voice", false, &[(b"PLAY", 1)]);
+        let mut expected = vec![Call::Volume(-10000), Call::Stop, Call::Release];
+        if version != 555 {
+            let half = if version == 481 { 2000 } else { 4000 };
+            expected.extend([
+                Call::Create(half * 2, false),
+                Call::Lock(0, half, 0),
+                Call::Write(0, Some(0), half),
+                Call::Unlock(half, 0),
+                Call::Volume(-10000),
+                Call::Pan(1204),
+                Call::Play(0, 0, 1),
+            ]);
+        }
+        assert_eq!(trace.calls(b"voice"), expected, "{version}");
+        assert_eq!(runtime.query(b"voice", b"PITCH", &mut trace).unwrap(), 400);
+        assert_eq!(
+            runtime.query(b"voice", b"PLAY", &mut trace).unwrap(),
+            i64::from(version != 555)
+        );
+        assert!(trace.disposed.is_empty(), "the named object survives PLAY");
+        trace.calls.clear();
+        runtime.advance(60, &mut trace).unwrap();
+        let volumes: Vec<_> = trace
+            .calls(b"voice")
+            .into_iter()
+            .filter(|call| matches!(call, Call::Volume(_)))
+            .collect();
+        assert_eq!(
+            volumes,
+            match version {
+                247 | 290 => vec![Call::Volume(-10000)],
+                481 | 500 => vec![Call::Volume(-680)],
+                555 => vec![],
+                _ => unreachable!(),
+            },
+            "{version}"
+        );
+    }
+}
+
+#[test]
+fn natural_finite_end_releases_after_position_without_an_extra_mute_or_refill() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut runtime = Runtime::new(version, false).unwrap();
+        let mut trace = Trace::default();
+        command(
+            &mut runtime,
+            &mut trace,
+            b"voice",
+            true,
+            &[(b"END", 40), (b"LOOP", 1), (b"PLAY", 1)],
+        );
+        trace.cursors.insert(
+            b"voice".to_vec(),
+            SoundCursor {
+                bytes: 80,
+                fraction: 0,
+            },
+        );
+        runtime.advance(20, &mut trace).unwrap();
+        assert_eq!(runtime.query(b"voice", b"TIME", &mut trace).unwrap(), 20);
+        trace.calls.clear();
+        trace.cursors.insert(
+            b"voice".to_vec(),
+            SoundCursor {
+                bytes: 160,
+                fraction: 0,
+            },
+        );
+        runtime.advance(40, &mut trace).unwrap();
+        assert_eq!(
+            trace.calls(b"voice"),
+            [Call::Position(true, true), Call::Stop, Call::Release],
+            "{version}"
+        );
+        assert_eq!(runtime.query(b"voice", b"PLAY", &mut trace).unwrap(), 0);
+        assert_eq!(runtime.query(b"voice", b"TIME", &mut trace).unwrap(), 0);
+        assert_eq!(
+            runtime.query(b"voice", b"LOOPCOUNT", &mut trace).unwrap(),
+            if version <= 290 { 1 } else { 0 }
+        );
+        assert_eq!(runtime.query(b"voice", b"EXIST", &mut trace).unwrap(), 1);
+        assert!(trace.disposed.is_empty(), "natural end retains the UID");
+        if matches!(version, 481 | 555) {
+            trace.calls.clear();
+            assert_eq!(
+                runtime.query(b"voice", b"DATALEFT", &mut trace).unwrap(),
+                -1
+            );
+            assert!(trace.calls(b"voice").is_empty());
+        }
+    }
+}
+
+#[test]
+fn each_half_boundary_waits_for_a_strict_crossing_before_refilling() {
+    for version in [247, 290, 481, 500, 555] {
+        let half = if matches!(version, 481 | 555) {
+            2000
+        } else {
+            4000
+        };
+        let mut runtime = Runtime::new(version, false).unwrap();
+        let mut trace = Trace::default();
+        command(&mut runtime, &mut trace, b"voice", true, &[(b"PLAY", 1)]);
+        runtime.advance(20, &mut trace).unwrap();
+        assert_eq!(runtime.nodes[b"voice".as_slice()].refill_half, 2);
+        assert!(
+            trace
+                .calls(b"voice")
+                .contains(&Call::Write(half, Some(half), half))
+        );
+        trace.calls.clear();
+        trace.cursors.insert(
+            b"voice".to_vec(),
+            SoundCursor {
+                bytes: half,
+                fraction: 0,
+            },
+        );
+        runtime.advance(40, &mut trace).unwrap();
+        assert_eq!(
+            trace.calls(b"voice"),
+            [Call::Position(true, true), Call::Position(true, true)]
+        );
+        assert_eq!(runtime.nodes[b"voice".as_slice()].refill_half, 2);
+        trace.calls.clear();
+        trace.cursors.insert(
+            b"voice".to_vec(),
+            SoundCursor {
+                bytes: half + 4,
+                fraction: 0,
+            },
+        );
+        runtime.advance(60, &mut trace).unwrap();
+        assert_eq!(
+            trace.calls(b"voice"),
+            [
+                Call::Position(true, true),
+                Call::Position(true, true),
+                Call::Lock(0, half, 0),
+                Call::Write(0, Some(half * 2), half),
+                Call::Unlock(half, 0),
+            ],
+            "{version}"
+        );
+        let node = &runtime.nodes[b"voice".as_slice()];
+        assert_eq!(node.refill_half, 1);
+        assert_eq!(node.pcm.source_at(0), Some(Some(half as i64 * 2)));
+        assert_eq!(node.pcm.source_at(half as i64), Some(Some(half as i64)));
+        trace.calls.clear();
+        trace.cursors.insert(
+            b"voice".to_vec(),
+            SoundCursor {
+                bytes: half,
+                fraction: 0,
+            },
+        );
+        runtime.advance(80, &mut trace).unwrap();
+        assert_eq!(
+            trace.calls(b"voice"),
+            [Call::Position(true, true), Call::Position(true, true)]
+        );
+        assert_eq!(runtime.nodes[b"voice".as_slice()].refill_half, 1);
+    }
+}
+
+#[test]
+fn failed_source_group_skips_its_descendants_and_siblings_but_not_the_outer_list() {
+    let mut runtime = Runtime::new(555, false).unwrap();
+    let mut trace = Trace::default();
+    command(&mut runtime, &mut trace, b"outer/", false, &[]);
+    command(&mut runtime, &mut trace, b"outer/bad/", false, &[]);
+    command(
+        &mut runtime,
+        &mut trace,
+        b"outer/bad/",
+        true,
+        &[(b"PLAY", 1)],
+    );
+    command(&mut runtime, &mut trace, b"outer/bad/deep/", false, &[]);
+    for id in [
+        b"outer/bad/deep/x".as_slice(),
+        b"outer/bad/y",
+        b"outer/later",
+        b"outside",
+    ] {
+        command(&mut runtime, &mut trace, id, true, &[(b"PLAY", 1)]);
+    }
+    trace.calls.clear();
+    trace.fail_read = Some(trace.reads.len() + 1);
+    runtime.advance(20, &mut trace).unwrap();
+    let failed = &runtime.nodes[b"outer/bad/".as_slice()];
+    assert_eq!(
+        (
+            failed.state,
+            failed.buffer,
+            failed.prepared,
+            failed.refill_half
+        ),
+        (3, true, true, 2)
+    );
+    assert_eq!(failed.pcm.source_at(0), Some(Some(0)));
+    assert_eq!(failed.pcm.source_at(2000), None);
+    for id in [
+        b"outer/bad/deep/x".as_slice(),
+        b"outer/bad/y",
+        b"outer/later",
+    ] {
+        assert_eq!(runtime.nodes[id].refill_half, 1, "{id:?}");
+        assert!(
+            !trace
+                .calls(id)
+                .iter()
+                .any(|call| matches!(call, Call::Lock(_, _, _) | Call::Write(_, _, _)))
+        );
+        assert_eq!(
+            trace
+                .calls(id)
+                .iter()
+                .filter(|call| matches!(call, Call::Position(_, _)))
+                .count(),
+            1
+        );
+    }
+    assert!(
+        !trace
+            .calls(b"outer/bad/")
+            .iter()
+            .any(|call| matches!(call, Call::Lock(_, _, _) | Call::Write(_, _, _)))
+    );
+    assert_eq!(runtime.nodes[b"outside".as_slice()].refill_half, 2);
+    assert!(trace.calls(b"outside").ends_with(&[
+        Call::Position(true, true),
+        Call::Lock(2000, 2000, 0),
+        Call::Write(2000, Some(2000), 2000),
+        Call::Unlock(2000, 0),
+    ]));
+    assert!(trace.disposed.is_empty());
 }

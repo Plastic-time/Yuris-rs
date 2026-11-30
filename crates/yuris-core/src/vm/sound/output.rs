@@ -94,13 +94,7 @@ pub(super) fn volume_db(volume: i32) -> i32 {
         return -10000;
     }
     let value = ((f64::from(volume) / 256.0).log10() * 40.0 * 100.0).trunc();
-    let integer =
-        if value.is_finite() && value >= f64::from(i32::MIN) && value <= f64::from(i32::MAX) {
-            value as i32
-        } else {
-            i32::MIN
-        };
-    integer.clamp(-10000, 0)
+    (value as i32).clamp(-10000, 0)
 }
 
 pub(super) fn pan_db(pan: i32) -> i32 {
@@ -526,19 +520,19 @@ impl Runtime {
             }
         });
         for key in targets {
-            if self.nodes[&key].state == 0 {
-                continue;
+            if self.nodes[&key].state != 0 {
+                self.output_apply_volume(&key, 0, None, false, host)?;
+                if self.nodes[&key].buffer {
+                    stop_release(host, &key)?;
+                    // Native SOUNDEND unlinks each child before stopping its
+                    // parent. It must no longer receive a group gain refresh.
+                    self.nodes
+                        .get_mut(&key)
+                        .ok_or(Fault::Invalid("sound output node"))?
+                        .buffer = false;
+                }
             }
-            self.output_apply_volume(&key, 0, None, false, host)?;
-            if self.nodes[&key].buffer {
-                stop_release(host, &key)?;
-                // Native SOUNDEND unlinks each child before stopping its
-                // parent. It must no longer receive a group gain refresh.
-                self.nodes
-                    .get_mut(&key)
-                    .ok_or(Fault::Invalid("sound output node"))?
-                    .buffer = false;
-            }
+            host.sound_output_dispose(&key).map_err(Fault::Host)?;
         }
         Ok(())
     }

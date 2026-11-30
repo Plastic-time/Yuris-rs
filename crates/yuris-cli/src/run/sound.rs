@@ -429,10 +429,10 @@ mod tests {
         include!(concat!(env!("CARGO_MANIFEST_DIR"), "/tests/common/mod.rs"));
     }
 
-    struct Scratch(PathBuf);
+    pub(super) struct Scratch(pub(super) PathBuf);
 
     impl Scratch {
-        fn new() -> Self {
+        pub(super) fn new() -> Self {
             static NEXT: AtomicUsize = AtomicUsize::new(0);
             let temp = std::env::temp_dir().canonicalize().unwrap();
             loop {
@@ -449,7 +449,7 @@ mod tests {
             }
         }
 
-        fn loose(&self, name: &str, data: &[u8]) {
+        pub(super) fn loose(&self, name: &str, data: &[u8]) {
             let path = self.0.join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, data).unwrap();
@@ -519,7 +519,7 @@ mod tests {
         }
     }
 
-    fn wave(channels: u16, bits: u16, rate: u32, samples: &[u8]) -> Vec<u8> {
+    pub(super) fn wave(channels: u16, bits: u16, rate: u32, samples: &[u8]) -> Vec<u8> {
         let block = channels * (bits / 8);
         let mut bytes = b"RIFF".to_vec();
         bytes.extend((36 + samples.len() as u32 + (samples.len() as u32 & 1)).to_le_bytes());
@@ -551,13 +551,13 @@ mod tests {
         bytes
     }
 
-    fn host(version: u32, slots: [u8; 4], pack_first: bool) -> SoundHost {
+    pub(super) fn host(version: u32, slots: [u8; 4], pack_first: bool) -> SoundHost {
         let mut host = SoundHost::new(Some(&config(version, slots, 1, pack_first)));
         host.script_version(version);
         host
     }
 
-    fn loaded(asset: SoundAsset) -> SoundFile {
+    pub(super) fn loaded(asset: SoundAsset) -> SoundFile {
         let SoundAsset::Loaded(file) = asset else {
             panic!("expected a loaded sound, got {asset:?}");
         };
@@ -1314,6 +1314,23 @@ mod tests {
                 .kind(),
             io::ErrorKind::NotFound
         );
+        assert!(host.cursor(b"x").is_some());
+        host.dispose_output(b"x");
+        assert_eq!(host.cursor(b"x"), None);
+        // Removed failed-prefill objects must not exhaust the live-ring cap.
+        for id in 0..4097_u32 {
+            let id = id.to_le_bytes();
+            host.output(SoundOutput::Buffer {
+                id: &id,
+                operation: SoundBuffer::Create {
+                    file: &good,
+                    bytes: 2,
+                    private_wave: false,
+                },
+            })
+            .unwrap();
+            host.dispose_output(&id);
+        }
         host.finish_output().unwrap();
     }
 }

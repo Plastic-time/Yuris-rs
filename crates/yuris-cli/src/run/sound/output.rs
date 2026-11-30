@@ -92,6 +92,13 @@ impl SoundHost {
         }
     }
 
+    pub(in crate::run) fn dispose_output(&mut self, id: &[u8]) {
+        if let Some(output) = &mut self.output {
+            output.mixer.release(id);
+            output.sources.remove(id);
+        }
+    }
+
     pub(in crate::run) fn finish_output(&mut self) -> io::Result<()> {
         if let Some(output) = self.output.take() {
             output.wave.finish()?;
@@ -258,5 +265,111 @@ impl Decoded {
             }
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::super::tests::{Scratch, host, loaded, wave};
+    use super::*;
+
+    fn fixture() -> (Scratch, SoundHost, Assets, SoundFile) {
+        let dir = Scratch::new();
+        dir.loose("tone.wav", &wave(1, 16, 1000, &[0x35, 0x12, 0x98, 0xed]));
+        let mut assets = Assets::new(&dir.0).unwrap();
+        let mut host = host(555, [1, 2, 0, 0], false);
+        let file = loaded(host.asset(&mut assets, b"tone.wav").unwrap());
+        host.export(&dir.0.join("out.wav")).unwrap();
+        (dir, host, assets, file)
+    }
+
+    #[test]
+    fn prepared_budget_accepts_exact_remaining_bytes_and_late_eof_discards_prefix() {
+        let (_dir, mut host, mut assets, file) = fixture();
+        host.output.as_mut().unwrap().prepared_bytes = 64 * 1024 * 1024 - 2;
+        assert!(host.output_read(&mut assets, &file.name, 0, 2).unwrap());
+        assert_eq!(
+            host.output.as_ref().unwrap().prepared_bytes,
+            64 * 1024 * 1024
+        );
+        assert!(host.output_read(&mut assets, &file.name, 0, 1).is_err());
+        assert!(
+            host.output_read(&mut assets, &file.name, 0, u64::MAX)
+                .is_err()
+        );
+        // The real source has two frames. Reading from its EOF returns zero,
+        // which is a codec failure for a ring write and clears a prepared prefix.
+        host.output.as_mut().unwrap().prepared_bytes = 2;
+        assert!(!host.output_read(&mut assets, &file.name, 4, 2).unwrap());
+        let output = host.output.as_ref().unwrap();
+        assert_eq!(output.prepared_bytes, 0);
+        assert!(output.prepared.is_empty());
+    }
+
+    #[test]
+    fn write_checks_the_created_buffer_and_each_prepared_interval_key() {
+        for mismatch in 0..3 {
+            let (_dir, mut host, mut assets, mut file) = fixture();
+            assert!(
+                host.output(SoundOutput::Buffer {
+                    id: b"missing",
+                    operation: SoundBuffer::Write {
+                        offset: 0,
+                        source: None,
+                        bytes: 2,
+                    }
+                })
+                .is_err()
+            );
+            assert!(host.output_read(&mut assets, &file.name, 0, 2).unwrap());
+            if mismatch == 0 {
+                file.name = b"other.wav".to_vec();
+            }
+            host.output(SoundOutput::Buffer {
+                id: b"x",
+                operation: SoundBuffer::Create {
+                    file: &file,
+                    bytes: 4,
+                    private_wave: false,
+                },
+            })
+            .unwrap();
+            let error = host
+                .output(SoundOutput::Buffer {
+                    id: b"x",
+                    operation: SoundBuffer::Write {
+                        offset: 0,
+                        source: Some(u64::from(mismatch == 1)),
+                        bytes: if mismatch == 2 { 1 } else { 2 },
+                    },
+                })
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "sound prefill and write intervals differ"
+            );
+        }
+    }
+
+    #[test]
+    fn export_checks_real_riff_duration_before_moving_the_mixer_clock() {
+        let (_dir, mut host, _assets, _file) = fixture();
+        host.output(SoundOutput::Interval {
+            audio_ms: 24347886,
+            game_ms: 24347886,
+        })
+        .unwrap();
+        for game_ms in [-1, 24347887, i64::MAX] {
+            let error = host
+                .output(SoundOutput::Interval {
+                    audio_ms: 24347887,
+                    game_ms,
+                })
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "sound export exceeds the RIFF duration limit"
+            );
+        }
     }
 }

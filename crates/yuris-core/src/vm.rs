@@ -249,6 +249,12 @@ pub trait Host {
         Ok(true)
     }
 
+    /// Reclaim output resources when an object is removed. This is a host
+    /// lifetime notification, independent of the native Stop/Release trace.
+    fn sound_output_dispose(&mut self, _id: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
+
     /// Physical ring position. Output hosts advance this cursor themselves.
     fn sound_cursor(&mut self, _id: &[u8]) -> io::Result<Option<SoundCursor>> {
         Ok(None)

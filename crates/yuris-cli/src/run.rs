@@ -445,6 +445,11 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
         self.sound.output(event)
     }
 
+    fn sound_output_dispose(&mut self, id: &[u8]) -> io::Result<()> {
+        self.sound.dispose_output(id);
+        Ok(())
+    }
+
     fn sound_cursor(&mut self, id: &[u8]) -> io::Result<Option<yuris_core::vm::SoundCursor>> {
         Ok(self.sound.cursor(id))
     }
