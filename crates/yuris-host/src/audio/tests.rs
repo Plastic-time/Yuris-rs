@@ -1019,7 +1019,15 @@ fn streaming_wav_all_widths_random_reads_and_seeks_match_eager() {
 #[test]
 fn streaming_vorbis_nonzero_stereo_multichannel_and_windows_match_eager() {
     for channels in [2, 3] {
-        for heads in [[0, 10, 14, 6, 0, 0], [2, 0, 2, 0, 2, 0], [0, 2, 0, 2, 0, 2]] {
+        for heads in [
+            [0, 10, 14, 6, 0, 0],
+            [2, 0, 2, 0, 2, 0],
+            [0, 2, 0, 2, 0, 2],
+            // Packet window flags disagree with the actual neighboring modes.
+            // The existing eager/native rule shapes windows from neighbors.
+            [0, 14, 14, 14, 0, 0],
+            [0, 6, 2, 10, 0, 0],
+        ] {
             for seed in [1, 0x35ab_0791, 0x8765_4321] {
                 let bytes = busy_ogg_channels(seed, heads, channels);
                 assert!(
@@ -1072,6 +1080,53 @@ fn streaming_millisecond_seek_uses_codec_specific_rounding_and_eof() {
     assert_eq!(decoder.position(), 15434);
     assert_eq!(decoder.read_frames(&mut [12345; 2]).unwrap(), 1);
     assert_eq!(decoder.position(), 15435);
+}
+
+#[test]
+fn finite_clock_flushes_and_decode_reads_finish_and_map_partial_intervals() {
+    use std::sync::mpsc;
+    use std::time::Duration;
+    let (send, receive) = mpsc::channel();
+    let worker = std::thread::spawn(move || {
+        let mut mixer = crate::AudioMixer::new(1000).unwrap();
+        mixer.create(b"x", 1000, 1, 16, 8).unwrap();
+        let pcm = [1000i16, 3000, -1000, -3000]
+            .into_iter()
+            .flat_map(i16::to_le_bytes)
+            .collect::<Vec<_>>();
+        mixer.write(b"x", 0, &pcm).unwrap();
+        mixer.play(b"x");
+        let mut output = Vec::new();
+        mixer.interval(0, 0).unwrap();
+        mixer.advance(0, &mut output).unwrap();
+        mixer.advance(0, &mut output).unwrap();
+        assert!(output.is_empty());
+        mixer.interval(4, 8).unwrap();
+        mixer.advance(2, &mut output).unwrap();
+        assert_eq!(output.len(), 4 * 4);
+        assert!(mixer.volume(b"x", -10000));
+        mixer.advance(4, &mut output).unwrap();
+        mixer.interval(4, 8).unwrap();
+        mixer.advance(4, &mut output).unwrap();
+        let mut decoder = AudioDecoder::new(silent_ogg(13, 2, 32003)).unwrap();
+        let mut frame = [12345; 2];
+        let frames = decoder.read_frames(&mut frame).unwrap();
+        send.send((output, mixer.cursor(b"x"), frames, frame))
+            .unwrap();
+    });
+    // A tiny finite request must return. This also gives a named failure for
+    // non-progressing loops instead of leaving the entire test process stuck.
+    let result = receive
+        .recv_timeout(Duration::from_secs(5))
+        .expect("finite audio request did not complete");
+    worker.join().unwrap();
+    let expected = [
+        1000i16, 1000, 2000, 2000, 3000, 3000, 1000, 1000, 0, 0, 0, 0, 0, 0, 0, 0,
+    ]
+    .into_iter()
+    .flat_map(i16::to_le_bytes)
+    .collect::<Vec<_>>();
+    assert_eq!(result, (expected, Some((0, 0)), 1, [0, 0]));
 }
 
 #[test]
@@ -1138,6 +1193,25 @@ fn a_damaged_bos_flag_cannot_turn_a_late_checksum_error_into_an_open_error() {
             "invalid Ogg page checksum"
         );
     }
+}
+
+#[test]
+fn seeking_to_a_damaged_block_boundary_reports_the_error_without_moving_position() {
+    let mut bytes = streaming_page_prefix();
+    let mut tail = page(13, 5, 4, 160, &[1, 1], &[0, 0]);
+    tail[22] ^= 1;
+    bytes.extend_from_slice(&tail);
+    let mut decoder = AudioDecoder::new(bytes).unwrap();
+    assert_eq!(decoder.info().frames, 160);
+    // 96 is a block boundary before the advisory EOF, not the EOF shortcut.
+    assert_eq!(
+        decoder.seek_frame(96).unwrap_err(),
+        "invalid Ogg page checksum"
+    );
+    assert_eq!(decoder.position(), 0);
+    let mut frame = [12345; 2];
+    assert_eq!(decoder.read_frames(&mut frame).unwrap(), 1);
+    assert_eq!(frame, [0, 0]);
 }
 
 fn assert_streaming_prefix_then_error(bytes: Vec<u8>, frames: usize, expected: &str) {

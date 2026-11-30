@@ -275,6 +275,11 @@ fn duration_is_floored_and_wav_header_and_bytes_repeat_exactly() {
         36 + 1367 * 4
     );
     assert_eq!(u32::from_le_bytes(first[24..28].try_into().unwrap()), 44100);
+    // Stereo16 stores four bytes per frame: 44100 * 2 * 2 = 176400.
+    assert_eq!(
+        u32::from_le_bytes(first[28..32].try_into().unwrap()),
+        176400
+    );
     assert_eq!(&first[32..36], [4, 0, 16, 0]);
     assert_eq!(
         u32::from_le_bytes(first[40..44].try_into().unwrap()),
