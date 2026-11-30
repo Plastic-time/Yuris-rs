@@ -639,7 +639,7 @@ fn thread_runs_while_the_caller_is_idle_and_joins_before_device_drop() {
 }
 
 #[test]
-fn vm_register_four_and_sound_commands_follow_real_live_loss_and_recovery() {
+fn sound_commands_work_during_a_device_loss() {
     use std::collections::HashMap;
     use yuris_core::vm::{Effect, Limits, Program, Stop};
     use yuris_core::ybn::{
@@ -650,6 +650,7 @@ fn vm_register_four_and_sound_commands_follow_real_live_loss_and_recovery() {
     struct VmHost {
         sound: SoundHost,
         fail: Arc<AtomicBool>,
+        metrics: Arc<Mutex<Metrics>>,
         lines: Vec<Vec<u8>>,
     }
     impl Host for VmHost {
@@ -674,14 +675,28 @@ fn vm_register_four_and_sound_commands_follow_real_live_loss_and_recovery() {
         fn instruction(&mut self, _: Site, command: &Command<'_>) -> io::Result<()> {
             self.sound.check_live()?;
             if matches!(command.name, b"CHECK_OFF" | b"CHECK_ON") {
-                let enabled = command.name == b"CHECK_ON";
-                self.fail.store(!enabled, Ordering::Relaxed);
+                let lost = command.name == b"CHECK_OFF";
+                self.fail.store(lost, Ordering::Relaxed);
+                let count = || {
+                    let metrics = self.metrics.lock().unwrap();
+                    (metrics.opens, metrics.closes)
+                };
+                let before = count();
                 let deadline = Instant::now() + Duration::from_secs(5);
-                while self.sound.enabled() != enabled && Instant::now() < deadline {
+                let done = || {
+                    let now = count();
+                    if lost {
+                        now.1 > before.1
+                    } else {
+                        now.0 > before.0
+                    }
+                };
+                while !done() && Instant::now() < deadline {
                     self.sound.check_live()?;
                     thread::sleep(Duration::from_millis(5));
                 }
-                assert_eq!(self.sound.enabled(), enabled);
+                assert!(done());
+                assert!(self.sound.enabled(), "initialized stays initialized");
             }
             Ok(())
         }
@@ -770,13 +785,14 @@ fn vm_register_four_and_sound_commands_follow_real_live_loss_and_recovery() {
     );
     push(3, vec![]);
     push(0, vec![(0, 1, reference(4))]);
-    // This invalid source must never be opened while the actual device is lost.
+    // A voice or BGM that starts during the loss must not stay away for good.
     push(
         1,
         vec![
-            (0, 3, string(b"skipped")),
-            (1, 3, string(b"bad.wav")),
+            (0, 3, string(b"during")),
+            (1, 3, string(b"tone.wav")),
             (2, 1, number(1)),
+            (3, 1, number(0)),
         ],
     );
     push(
@@ -791,8 +807,8 @@ fn vm_register_four_and_sound_commands_follow_real_live_loss_and_recovery() {
     push(
         2,
         vec![
-            (0, 3, string(b"skipped")),
-            (2, 1, number(0)),
+            (0, 3, string(b"during")),
+            (1, 1, number(0)),
             (3, 1, reference(1000)),
         ],
     );
@@ -864,9 +880,9 @@ fn vm_register_four_and_sound_commands_follow_real_live_loss_and_recovery() {
         script_index: None,
     };
     let scratch = fixture();
-    scratch.loose("bad.wav", b"RIFF damaged source");
     let fake = fake();
     let fail = fake.fail.clone();
+    let metrics = fake.metrics.clone();
     let mut sound = SoundHost::new(Some(&config(481)));
     sound.script_version(481);
     sound.live = Some(
@@ -882,13 +898,14 @@ fn vm_register_four_and_sound_commands_follow_real_live_loss_and_recovery() {
     let mut host = VmHost {
         sound,
         fail,
+        metrics,
         lines: vec![],
     };
     assert_eq!(
         program.run(&mut host, Limits::default()).unwrap(),
         Stop::End
     );
-    assert_eq!(host.lines, [b"1", b"0", b"1", b"0", b"1", b"1"]);
+    assert_eq!(host.lines, [b"1", b"1", b"1", b"1", b"1", b"1"]);
     host.sound.stop_live().unwrap();
     assert!(host.sound.driver().is_none());
 }

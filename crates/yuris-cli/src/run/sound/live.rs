@@ -217,7 +217,7 @@ impl LiveSound {
                 let result = (|| -> Result<(), Fault> {
                     let mut engine = Engine::new(version, config.as_deref(), &game, factory())?;
                     engine.tick(0, &window, || false)?;
-                    enabled.store(engine.output.enabled(), Ordering::Relaxed);
+                    enabled.store(engine.initialized, Ordering::Relaxed);
                     if ready.send(()).is_err() {
                         return Ok(());
                     }
@@ -229,7 +229,9 @@ impl LiveSound {
                         if stopped.load(Ordering::Relaxed) {
                             break;
                         }
-                        enabled.store(engine.output.enabled(), Ordering::Relaxed);
+                        // A lost device does not undo its initialization, so
+                        // scripts keep sending SOUND until it is back.
+                        enabled.store(engine.initialized, Ordering::Relaxed);
                         match message {
                             Ok(Message::Stop) | Err(mpsc::RecvTimeoutError::Disconnected) => break,
                             Ok(Message::Request(request)) => {
