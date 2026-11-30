@@ -798,18 +798,20 @@ fn cubic_interpolation_is_exact_for_a_cubic() {
 fn a_refill_cannot_change_what_was_heard() {
     // The half that was left is overwritten while the filter still holds it.
     let pcm: Vec<i16> = (0..256).map(|at| (at * 7919 % 20011) as i16).collect();
-    let render = |refill: bool| {
+    let render = |ms: i64, refill: Option<usize>| {
         let mut mixer = AudioMixer::new(44100).unwrap();
         ring(&mut mixer, 22050, &pcm);
-        // 6 ms are 132.3 frames.
-        let mut output = pass(&mut mixer, 6);
-        if refill {
-            mixer.write(b"x", 0, &[0x55; 200]).unwrap();
+        let mut output = pass(&mut mixer, ms);
+        if let Some(offset) = refill {
+            mixer.write(b"x", offset, &[0x55; 200]).unwrap();
         }
         output.extend(pass(&mut mixer, 3));
         output
     };
-    assert_eq!(render(false), render(true));
+    // 6 ms are 132.3 frames. 12 ms are 264.6, which is past the seam.
+    for (ms, offset) in [(6, 0), (12, 312)] {
+        assert!(render(ms, None) == render(ms, Some(offset)), "{ms}");
+    }
 }
 
 #[test]
@@ -834,6 +836,78 @@ fn playing_on_reads_what_lies_ahead_again() {
         assert!((a[0] - b[0]).abs() < 0.06, "{a:?} {b:?}");
     }
     assert!(output[60][0].abs() < 1e-4);
+    // Play on a buffer that plays does nothing, neither now nor to a Play
+    // that was not heard yet.
+    let render = |plays: usize, stop: bool| {
+        let mut mixer = AudioMixer::new(44100).unwrap();
+        ring(&mut mixer, 22050, &[5000; 1024]);
+        pass(&mut mixer, 2);
+        if stop {
+            mixer.stop(b"x");
+        }
+        mixer.write(b"x", 90, &[0; 1958]).unwrap();
+        for _ in 0..plays {
+            mixer.play(b"x");
+        }
+        pass(&mut mixer, 2)
+    };
+    assert_eq!(render(1, true), render(2, true));
+    assert_eq!(render(0, false), render(1, false));
+    assert_ne!(render(1, true), render(1, false));
+}
+
+#[test]
+fn the_filter_starts_from_silence_wherever_the_cursor_is() {
+    let mut mixer = AudioMixer::new(44100).unwrap();
+    ring(&mut mixer, 22050, &[5000; 4096]);
+    let start = pass(&mut mixer, 5);
+    let mut mixer = AudioMixer::new(44100).unwrap();
+    ring(&mut mixer, 22050, &[5000; 4096]);
+    mixer.interval(20, 0).unwrap();
+    mixer.advance(20, &mut Vec::new()).unwrap();
+    mixer.interval(25, 5).unwrap();
+    let mut output = Vec::new();
+    mixer.advance(25, &mut output).unwrap();
+    assert_eq!(output, start);
+    // Half of the filter holds silence at the first frame.
+    assert!((output[0][0] * 32768.0 - 5000.0 * 0.98).abs() < 100.0);
+    assert!(
+        output[8..40]
+            .iter()
+            .any(|f| (f[0] * 32768.0 - 5000.0).abs() > 20.0)
+    );
+}
+
+#[test]
+fn a_side_alone_is_heard() {
+    for (pan, expected) in [(10_000, [0.0, 8000.0]), (-10_000, [8000.0, 0.0])] {
+        let mut mixer = AudioMixer::new(1000).unwrap();
+        ring(&mut mixer, 1000, &[8000; 64]);
+        assert!(mixer.pan(b"x", pan));
+        assert_eq!(samples(&pass(&mut mixer, 1)), expected);
+        assert_eq!(samples(&pass(&mut mixer, 1)), expected);
+    }
+}
+
+#[test]
+fn a_cubic_buffer_stays_so_at_equal_rates() {
+    let pcm: Vec<i16> = (0..1024).map(|at| (at * 7919 % 20011) as i16).collect();
+    let mut mixer = AudioMixer::new(44100).unwrap();
+    ring(&mut mixer, 44100, &pcm);
+    assert!(mixer.frequency(b"x", 22050));
+    // 3 ms at half the rate leave the cursor between two frames.
+    pass(&mut mixer, 3);
+    assert_eq!(mixer.cursor(b"x"), Some((132, 150)));
+    let begin = mixer.written_frames as f64;
+    assert!(mixer.frequency(b"x", 44100));
+    let output = left(&pass(&mut mixer, 2));
+    for (at, sample) in output.iter().enumerate() {
+        let position = 66.15 + (begin + at as f64) - 3.0 * 44.1;
+        let whole = position.floor() as usize;
+        let frames = [0, 1, 2, 3].map(|at| [f32::from(pcm[whole - 1 + at]); 2]);
+        let expected = kernel::cubic(&frames, (position - whole as f64) as f32)[0];
+        assert!((sample - expected).abs() < 0.1, "{at}: {sample} {expected}");
+    }
 }
 
 #[test]

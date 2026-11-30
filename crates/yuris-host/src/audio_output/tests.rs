@@ -292,6 +292,11 @@ fn a_queue_over_240_ms_skips_once_to_120_ms_without_a_click() {
     // The join starts as the dropped part did and ends as the kept part.
     assert!((sample(&out.pending[0]) - sample(&pcm[0])).abs() < 0.01);
     assert_eq!(out.pending[131], pcm[5293 + 131]);
+    for at in [0, 20, 80] {
+        let new = (at + 1) as f32 / 132.0;
+        let joined = pcm[at][0] * (1.0 - new) + pcm[5293 + at][0] * new;
+        assert!((out.pending[at][0] - joined).abs() < 1e-6, "{at}");
+    }
     let frames: Vec<_> = out.pending.iter().map(sample).collect();
     for pair in frames.windows(2) {
         assert!((pair[1] - pair[0]).abs() < 0.04, "{pair:?}");

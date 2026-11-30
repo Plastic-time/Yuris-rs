@@ -168,7 +168,6 @@ impl Buffer {
         let mut window = self
             .window
             .take()
-            .filter(|window| window.half == kernel.half())
             .unwrap_or_else(|| Window::new(kernel.half(), start, |at| self.frame(at)));
         if std::mem::take(&mut self.refresh) {
             window.refresh(|at| self.frame(at));
