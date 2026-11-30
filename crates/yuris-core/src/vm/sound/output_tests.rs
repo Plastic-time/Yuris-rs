@@ -279,6 +279,42 @@ fn output_cursor_is_the_only_owner_of_position_and_data_reads_it_fresh() {
 }
 
 #[test]
+fn silent_data_queries_move_the_cursor_but_not_the_time() {
+    for (version, pitch) in [(481, 256), (555, 256), (555, 512)] {
+        let mut runtime = Runtime::new(version, false).unwrap();
+        let mut trace = Trace {
+            disabled: true,
+            ..Trace::default()
+        };
+        command(
+            &mut runtime,
+            &mut trace,
+            b"voice",
+            true,
+            &[(b"PITCH", pitch), (b"PLAY", 1)],
+        );
+        runtime.advance(20, &mut trace).unwrap();
+        let start = runtime.query(b"voice", b"TIME", &mut trace).unwrap();
+        trace.samples.clear();
+        for now in [20, 30, 39] {
+            runtime.advance(now, &mut trace).unwrap();
+            runtime.query(b"voice", b"DATALEFT", &mut trace).unwrap();
+            let time = runtime.query(b"voice", b"TIME", &mut trace).unwrap();
+            assert_eq!(time, start, "{version} {now}");
+        }
+        let frames = |now: i64| (now * (1000 + (pitch - 256) * 500 / 256) / 1000) as u64;
+        let expected: Vec<_> = [20, 30, 39].map(|now| (frames(now), 0)).into();
+        assert_eq!(trace.samples, expected, "{version}");
+        // The queries do not change what the worker counts.
+        runtime.advance(40, &mut trace).unwrap();
+        assert_eq!(
+            runtime.query(b"voice", b"TIME", &mut trace).unwrap(),
+            frames(40) as i64
+        );
+    }
+}
+
+#[test]
 fn repeated_volume_requests_and_own_enable_follow_the_native_call_path() {
     let mut runtime = Runtime::new(290, false).unwrap();
     let mut trace = Trace::default();

@@ -243,7 +243,8 @@ separate source mapping, `SourceByte`, `Silence` or `Unavailable`. The
 worker samples only `time_bytes`. Each DATA query takes a fresh source
 mapping. The host resolves loop and padding boundaries; a source offset
 is never reduced modulo the virtual ring size. `None` selects the
-deterministic virtual worker and its source spans.
+deterministic virtual worker and its source spans. A DATA query moves that
+worker's cursor to the time of the query, too.
 
 ## Clocks, fades and loops
 

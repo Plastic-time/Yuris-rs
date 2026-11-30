@@ -1240,9 +1240,13 @@ impl Runtime {
         field: &[u8],
         host: &mut impl Host,
     ) -> Result<i64, Fault> {
-        let Some(node) = self.nodes.get(id) else {
+        let Some(node) = self.nodes.get_mut(id) else {
             return Ok(0);
         };
+        // DATA reads the buffer's own cursor, which moves between updates.
+        if matches!(field, b"DATALEFT" | b"DATARIGHT") && !host.sound_output_enabled() {
+            node.advance_cursor(self.now, self.version)?;
+        }
         let value = match field {
             b"EXIST" => i64::from(node.file.file_type > 0),
             b"E" if self.version == 247 && node.file.file_type == 0 => 0,
