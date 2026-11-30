@@ -287,3 +287,30 @@ fn ymv_requires_an_image_rather_than_an_existing_group() {
         }
     }
 }
+
+#[test]
+fn ymv_missing_files_stop_before_the_next_command_even_when_error_is_disabled() {
+    for version in [481, 500, 555] {
+        for render in [false, true] {
+            for flag in [0, 1, 255] {
+                let mut vm = fixture();
+                vm.argument_flags.push(("ERROR", "COM_YMV", 3));
+                vm.emit("ERROR", &[("COM_YMV", integer(flag))]);
+                vm.emit(
+                    "YMV",
+                    &[
+                        ("ID", string("plane")),
+                        ("FILE", string("absent.ymv")),
+                        ("FRAME", integer(1)),
+                    ],
+                );
+                vm.emit("_", &[("", string("must not run"))]);
+                let (result, _) = vm.execute_version(version, render);
+                let stderr = String::from_utf8_lossy(&result.stderr);
+                assert!(!result.status.success(), "{version} {render} {flag}");
+                assert!(stderr.contains("was not found"), "{stderr}");
+                assert!(result.stdout.is_empty(), "{version} {render} {flag}");
+            }
+        }
+    }
+}

@@ -42,6 +42,22 @@ before releasing the old attachment (`0x45a962`, `0x458660`); a failed lookup
 preserves the previous source. The host also preserves it when a replacement
 fails safe format validation.
 
+Missing files raise an unconditional native diagnostic and set the global
+error latch. The loader returns -1, which the YMV handler ignores before its
+same-command FRAME check. The scheduler then stops on the latch. The three
+ERROR COM_YMV flags exist but do not gate this failure chain:
+
+| Version | Loader / following FRAME check | Error latch setter / scheduler check |
+| --- | --- | --- |
+| 481 | `0x45a888` / `0x45a82b` | `0x467f8e` / `0x404159..0x40416d` |
+| 500 | `0x44718c` / `0x4470d4` | `0x453358` / `0x403ea9..0x403ebd` |
+| 555 | `0x458660` / `0x458604` | `0x46bde3` / `0x40425f..0x404273` |
+
+The host returns an I/O error immediately, including when COM_YMV is zero.
+It does not open the native diagnostic dialog or perform a same-command
+FRAME after that error. This is an explicit host boundary: the last complete
+bitmap survives instead of reproducing native partial writes.
+
 YMVEND releases only encoded data and the cached frame. The layer's currently
 displayed bitmap and all its attributes survive. In 500 only count is reset;
 the other query metadata survives. Ending or recreating a CG image removes
