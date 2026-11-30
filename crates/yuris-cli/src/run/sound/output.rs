@@ -372,4 +372,134 @@ mod tests {
             );
         }
     }
+
+    #[test]
+    fn disposal_and_native_release_reclaim_only_their_owned_buffer_and_source() {
+        let (_dir, mut host, _assets, file) = fixture();
+        for id in [b"a".as_slice(), b"b"] {
+            host.output(SoundOutput::Buffer {
+                id,
+                operation: SoundBuffer::Create {
+                    file: &file,
+                    bytes: 4,
+                    private_wave: false,
+                },
+            })
+            .unwrap();
+        }
+        host.dispose_output(b"a");
+        assert_eq!(host.cursor(b"a"), None);
+        assert!(host.cursor(b"b").is_some());
+        let sources = &host.output.as_ref().unwrap().sources;
+        assert_eq!(sources.len(), 1);
+        assert!(sources.contains_key(b"b".as_slice()));
+        host.output(SoundOutput::Buffer {
+            id: b"b",
+            operation: SoundBuffer::Release,
+        })
+        .unwrap();
+        assert_eq!(host.cursor(b"b"), None);
+        assert!(host.output.as_ref().unwrap().sources.is_empty());
+    }
+
+    #[test]
+    fn eight_bit_source_padding_and_private_sixteen_bit_silence_keep_raw_values() {
+        let (dir, mut host, mut assets, private_file) = fixture();
+        dir.loose("eight.wav", &wave(1, 8, 1000, &[0, 128, 255]));
+        let file = loaded(host.asset(&mut assets, b"eight.wav").unwrap());
+        host.output(SoundOutput::Buffer {
+            id: b"x",
+            operation: SoundBuffer::Create {
+                file: &file,
+                bytes: 4,
+                private_wave: false,
+            },
+        })
+        .unwrap();
+        assert!(host.output_read(&mut assets, &file.name, 0, 3).unwrap());
+        for operation in [
+            SoundBuffer::Write {
+                offset: 0,
+                source: Some(0),
+                bytes: 3,
+            },
+            SoundBuffer::Write {
+                offset: 3,
+                source: None,
+                bytes: 1,
+            },
+            SoundBuffer::Frequency(44100),
+            SoundBuffer::Play {
+                reserved: 0,
+                priority: 0,
+                flags: 1,
+            },
+        ] {
+            host.output(SoundOutput::Buffer {
+                id: b"x",
+                operation,
+            })
+            .unwrap();
+        }
+        host.output(SoundOutput::Interval {
+            audio_ms: 1,
+            game_ms: 1,
+        })
+        .unwrap();
+        host.output(SoundOutput::Advance { audio_ms: 1 }).unwrap();
+        host.output(SoundOutput::Buffer {
+            id: b"x",
+            operation: SoundBuffer::Release,
+        })
+        .unwrap();
+        host.output(SoundOutput::Buffer {
+            id: b"private",
+            operation: SoundBuffer::Create {
+                file: &private_file,
+                bytes: 4,
+                private_wave: true,
+            },
+        })
+        .unwrap();
+        for operation in [
+            SoundBuffer::Write {
+                offset: 0,
+                source: Some(0),
+                bytes: 4,
+            },
+            SoundBuffer::Play {
+                reserved: 0,
+                priority: 0,
+                flags: 1,
+            },
+        ] {
+            host.output(SoundOutput::Buffer {
+                id: b"private",
+                operation,
+            })
+            .unwrap();
+        }
+        host.output(SoundOutput::Interval {
+            audio_ms: 2,
+            game_ms: 2,
+        })
+        .unwrap();
+        host.output(SoundOutput::Advance { audio_ms: 2 }).unwrap();
+        host.finish_output().unwrap();
+        let wave = std::fs::read(dir.0.join("out.wav")).unwrap();
+        assert_eq!(wave.len(), 44 + 88 * 4);
+        for (index, frame) in wave[44..44 + 44 * 4].as_chunks::<4>().0.iter().enumerate() {
+            let expected = [-32768i16, 0, 32512, -32768][index % 4];
+            assert_eq!(i16::from_le_bytes([frame[0], frame[1]]), expected);
+            assert_eq!(i16::from_le_bytes([frame[2], frame[3]]), expected);
+        }
+        assert!(wave[44 + 44 * 4..].iter().all(|&byte| byte == 0));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_non_file_target_reports_the_native_file_identity_error() {
+        let (dir, _host, _assets, _file) = fixture();
+        assert!(yuris_desktop::same_output_file(Path::new("NUL"), &dir.0.join("out.wav")).is_err());
+    }
 }

@@ -1333,4 +1333,45 @@ mod tests {
         }
         host.finish_output().unwrap();
     }
+
+    #[test]
+    fn data_starts_at_a_requested_frame_and_retains_exactly_four_recent_sources() {
+        let dir = Scratch::new();
+        for index in 0..6_i16 {
+            let data = [1001 + index, -2003 - index, 3007 + index]
+                .into_iter()
+                .flat_map(i16::to_le_bytes)
+                .collect::<Vec<_>>();
+            dir.loose(&format!("s{index}.wav"), &wave(1, 16, 1000, &data));
+        }
+        let mut assets = Assets::new(&dir.0).unwrap();
+        let mut host = host(555, [1, 2, 0, 0], false);
+        for index in 0..6_i16 {
+            let name = format!("s{index}.wav");
+            assert_eq!(
+                host.sample(&mut assets, name.as_bytes(), 1, 0).unwrap(),
+                Some(-2003 - index)
+            );
+            assert_eq!(
+                host.sample(&mut assets, name.as_bytes(), 0, 0).unwrap(),
+                Some(1001 + index)
+            );
+            assert_eq!(host.decoded.len(), (index as usize + 1).min(4));
+        }
+        assert_eq!(
+            host.sample(&mut assets, b"s3.wav", 0, 0).unwrap(),
+            Some(1004)
+        );
+        assert_eq!(
+            host.sample(&mut assets, b"s1.wav", 0, 0).unwrap(),
+            Some(1002)
+        );
+        assert_eq!(
+            host.decoded
+                .iter()
+                .map(|entry| entry.name.as_slice())
+                .collect::<Vec<_>>(),
+            [b"s1.wav".as_slice(), b"s3.wav", b"s5.wav", b"s4.wav"]
+        );
+    }
 }
