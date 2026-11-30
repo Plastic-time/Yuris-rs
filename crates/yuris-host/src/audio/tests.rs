@@ -527,7 +527,7 @@ fn busy_setup_channels(channels: u8) -> Vec<u8> {
 
 /// Random bits are valid audio, so packets only fix their type, block size
 /// and window flags.
-fn busy_ogg(seed: u32, heads: [u8; 6]) -> Vec<u8> {
+pub(super) fn busy_ogg(seed: u32, heads: [u8; 6]) -> Vec<u8> {
     busy_ogg_channels(seed, heads, 3)
 }
 
@@ -1191,9 +1191,23 @@ fn streaming_ogg_gaps_are_deferred_and_keep_the_length_of_the_last_granule() {
     }
     bytes.extend_from_slice(&page(13, 6, 0, 999, &[1], &[0]));
     assert_eq!(probe_stream_audio(&bytes).unwrap().frames, 96);
+    // A page without a granule does not hide the one before it.
+    let mut bytes = streaming_page_prefix();
+    bytes.extend_from_slice(&page(13, 6, 0, 224, &[1, 1], &[0, 0]));
+    bytes.extend_from_slice(&page(13, 7, 4, u64::MAX, &[1], &[0]));
+    assert_eq!(probe_stream_audio(&bytes).unwrap().frames, 224);
+    // A page of another version is lost like one with a wrong checksum.
+    let mut bytes = streaming_page_prefix();
+    let mut version = page(13, 5, 0, 160, &[1, 1], &[0, 0]);
+    version[4] = 1;
+    refresh_ogg_page_checksum(&mut version);
+    bytes.extend_from_slice(&version);
+    bytes.extend_from_slice(&page(13, 6, 4, 224, &[1, 1], &[0, 0]));
+    assert_eq!(probe_stream_audio(&bytes).unwrap().frames, 224);
     // No length is shorter than what can be read.
     let mut bytes = streaming_page_prefix();
-    bytes.extend_from_slice(&page(13, 6, 4, 0, &[1, 1], &[0, 0]));
+    bytes.extend_from_slice(&page(13, 6, 0, 0, &[1, 1], &[0, 0]));
+    bytes.extend_from_slice(&page(13, 8, 4, 0, &[1, 1], &[0, 0]));
     assert_eq!(probe_stream_audio(&bytes).unwrap().frames, 96);
     assert_streaming_prefix_then_error(bytes, 96, DISCONTINUOUS);
 }
@@ -1218,6 +1232,21 @@ fn lengths_after_a_gap_drop_the_packet_that_the_gap_has_cut() {
         );
         assert_streaming_prefix_then_error(bytes, 96, DISCONTINUOUS);
     }
+    // The origin is the first page's granule less its whole packets.
+    let headers = streaming_headers_with_setup(&setup_silence());
+    let mut bytes = headers.clone();
+    let laces = [255, 3, 1, 1, 1];
+    let body = [vec![1; 258], vec![0; 3]].concat();
+    bytes.extend_from_slice(&page(13, 4, 1, 96, &laces, &body));
+    assert_eq!(probe_stream_audio(&bytes).unwrap().frames, 64);
+    let mut bytes = headers.clone();
+    bytes.extend_from_slice(&page(13, 4, 1, u64::MAX, &[255, 255], &[0; 510]));
+    bytes.extend_from_slice(&page(13, 5, 1, 96, &[1, 1, 1, 1], &[0; 4]));
+    assert_eq!(probe_stream_audio(&bytes).unwrap().frames, 64);
+    let mut bytes = headers;
+    bytes.extend_from_slice(&page(13, 3, 0, u64::MAX, &[255], &[1; 255]));
+    bytes.extend_from_slice(&page(13, 5, 0, 96, &[1, 1, 1], &[0; 3]));
+    assert_eq!(probe_stream_audio(&bytes).unwrap().frames, 64);
     // An unfinished packet before the gap does not join the one after it.
     let mut bytes = streaming_page_prefix();
     bytes.extend_from_slice(&page(13, 5, 0, u64::MAX, &[255], &[1; 255]));

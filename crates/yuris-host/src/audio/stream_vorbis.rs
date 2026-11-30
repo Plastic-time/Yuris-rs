@@ -73,7 +73,6 @@ fn metadata(bytes: &[u8], headers: &Headers, reader: &Reader) -> Result<AudioInf
         };
         if reader.take_gap() {
             whole.get_or_insert(frames);
-            trim.skip();
         }
         match headers.audio_header(&mut Bits::new(&packet.data)) {
             Ok(Some(frame)) => {
@@ -341,11 +340,7 @@ impl Stream {
             let mut bits = Bits::new(&packet.data);
             let header = match self.headers.audio_header(&mut bits) {
                 Ok(header) => header,
-                Err(_) if self.position == self.info.frames => {
-                    self.finished = true;
-                    return Ok(());
-                }
-                Err(error) => return Err(error),
+                Err(error) => return self.undecodable(error),
             };
             let Some(mut frame) = header else {
                 self.trim.skip();
@@ -365,12 +360,7 @@ impl Stream {
                 .frame(&mut bits, id, &frame, &self.transforms)
             {
                 Ok(block) => block,
-                // Every frame was read. This packet has none to add.
-                Err(_) if self.position == self.info.frames => {
-                    self.finished = true;
-                    return Ok(());
-                }
-                Err(error) => return Err(error.to_string()),
+                Err(error) => return self.undecodable(error.to_string()),
             };
             if self.mark_due(self.position) {
                 self.mark(Mark {
@@ -388,6 +378,15 @@ impl Stream {
             self.reader = reader;
             return Ok(());
         }
+    }
+
+    /// Once every frame was read, a packet has none to add.
+    fn undecodable(&mut self, error: String) -> Result<(), String> {
+        if self.position != self.info.frames {
+            return Err(error);
+        }
+        self.finished = true;
+        Ok(())
     }
 
     fn synthesize(
@@ -528,6 +527,43 @@ mod tests {
                 long,
                 "{packets:?}"
             );
+        }
+    }
+
+    #[test]
+    fn a_packet_that_fails_to_decode_ends_the_stream_only_after_its_last_frame() {
+        use crate::audio::tests::{BitWriter, busy_ogg};
+        let mut empty = BitWriter::default();
+        for (value, width) in [(0x564342, 24), (1, 16), (1, 24), (0, 1), (1, 1), (0, 1)] {
+            empty.put(value, width);
+        }
+        empty.put(0, 4);
+        // The end granule trims the last packet away as a whole.
+        let mut bytes = busy_ogg(0x1234_5679, [0, 2, 2, 2, 0, 0]);
+        // A short block that uses its floors.
+        let packet = bytes.len() - 96;
+        bytes[packet..].fill(0xff);
+        bytes[packet] = 0xfc;
+        let last = bytes.windows(4).rposition(|at| at == b"OggS").unwrap();
+        bytes[last + 6..last + 14].copy_from_slice(&224u64.to_le_bytes());
+        let crc = crate::audio::ogg::checksum(&bytes[last..]);
+        bytes[last + 22..last + 26].copy_from_slice(&crc.to_le_bytes());
+        for frames in [223, 224] {
+            let mut decoder = Stream::new(&bytes).unwrap();
+            assert_eq!(decoder.info().frames, 224);
+            let mut pcm = vec![0; frames * 3];
+            assert_eq!(decoder.read(&bytes, &mut pcm).unwrap(), frames);
+            for book in &mut decoder.headers.setup.books {
+                *book = Book::read(&mut Bits::new(&empty.bytes), &mut 4096).unwrap();
+            }
+            if frames == 223 {
+                decoder.info.frames = 225;
+                assert_eq!(decoder.read(&bytes, &mut pcm[..3]).unwrap(), 1);
+                assert!(decoder.read(&bytes, &mut pcm[..3]).is_err());
+            } else {
+                assert_eq!(decoder.read(&bytes, &mut pcm[..3]).unwrap(), 0);
+                assert!(decoder.finished);
+            }
         }
     }
 

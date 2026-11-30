@@ -132,7 +132,6 @@ impl Reader {
                 result => return result.map(|()| true),
             }
         }
-        self.cursor = bytes.len();
         Ok(false)
     }
 
