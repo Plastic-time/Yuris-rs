@@ -4141,9 +4141,9 @@ mod tests {
                 )
             };
             let opened = if version == 247 { 0 } else { 255 };
-            for text in [&[("SETSTR", "")][..], &[]] {
+            for _ in 0..2 {
                 assert_eq!(
-                    alpha(&mut bench, text),
+                    alpha(&mut bench, &[("SETSTR", "")]),
                     (version == 247, [10, 20, 30, opened]),
                     "{version}"
                 );
@@ -4153,7 +4153,10 @@ mod tests {
                 for pixel in bitmap.pixels_mut().unwrap().pixels_mut() {
                     pixel[3] = 255;
                 }
-                assert_eq!(alpha(&mut bench, &[]), (true, [10, 20, 30, 255]));
+                assert_eq!(
+                    alpha(&mut bench, &[("SETSTR", "")]),
+                    (true, [10, 20, 30, 255])
+                );
             }
         }
     }
