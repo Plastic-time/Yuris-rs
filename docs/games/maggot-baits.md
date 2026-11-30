@@ -1,10 +1,10 @@
 # Maggot baits
 
-2015 Japanese retail disc. Archive listing, extraction and script disassembly were verified on this build.
+2015 Japanese retail disc. We verified archive listing, extraction and script disassembly on this build.
 
 ## YPF archives
 
-Listed and extracted 9 archives with 17,083 entries. The names, sizes and extracted SHA-256 values for 17,083 entries match MeguLit.
+All 9 archives, with 17,083 entries in total, can be listed and extracted. The name, size and extracted SHA-256 of every entry match MeguLit.
 
 | Archive | Bytes | SHA-256 | YPF version | Entries |
 | --- | ---: | --- | ---: | ---: |
@@ -18,7 +18,7 @@ Listed and extracted 9 archives with 17,083 entries. The names, sizes and extrac
 | `pac/vo.ypf` | 613166021 | daa7838ecb895e0567c363180ed941e5d5629559353312fca73f38e96b61bf50 | 490 | 5835 |
 | `pac/vof.ypf` | 298575764 | 1b616dd65e53735fb3c6945dd2eb6569180b3a027e629609c9f2dbf0ee1b80f7 | 490 | 5160 |
 
-### Other files with a .ypf suffix
+### Other files with a .ypf extension
 
 | File | Bytes | SHA-256 | Type |
 | --- | ---: | --- | --- |
@@ -32,10 +32,10 @@ Listed and extracted 9 archives with 17,083 entries. The names, sizes and extrac
 
 ## YBN scripts
 
-`pac/bn.ypf` contains 334 YSTB version 481 files and seven companion tables. The parser and CLI agree on 132,987 instructions.
-The byte comparison against MeguLit `words` matched 18,988 of 18,988 WORD records.
+`pac/bn.ypf` contains 334 YSTB version 481 files and seven companion tables. The parser and the CLI both find 132,987 instructions.
+All 18,988 WORD records match MeguLit `words` byte for byte.
 
-The following files have an empty argument section. MeguLit returns zero instructions for each. Their headers and the CLI give the counts below.
+The files below have an empty argument section. MeguLit finds no instructions in them, while their headers and the CLI agree on these counts.
 
 | Script | Instructions |
 | --- | ---: |

@@ -8,9 +8,9 @@
 
 <p align="center">English | <a href="README.zh-CN.md">简体中文</a></p>
 
-**yuris-rs** reimplements the YU-RIS visual novel engine in Rust. It reads the
-original archives and compiled scripts, runs them in its own virtual machine and
-draws the result itself.
+**yuris-rs** is a Rust reimplementation of the YU-RIS visual novel engine. It
+loads a game's original archives and compiled scripts, runs them on its own
+virtual machine, and handles the drawing and sound itself.
 
 <table>
   <tr>
@@ -27,34 +27,34 @@ draws the result itself.
   </tr>
 </table>
 
-<p align="center"><sub>Rendered by yuris-rs. The images belong to their respective owners.</sub></p>
+<p align="center"><sub>Rendered by yuris-rs. All artwork belongs to its respective owners.</sub></p>
 
-The repository contains engine code only. It ships no game data. Point it at a
-copy of the game you own.
+This repository contains only the engine and ships no game data. To use it, you
+need your own copy of a game.
 
 > [!NOTE]
-> This is an early version. All nine tested games go from the title screen into
-> the story. Live sound is implemented on Windows and is being listened to.
-> Movies do not play and saves do not work.
-> It is not ready for a full playthrough. It is ready if you want to unpack
-> archives, read scripts, follow the progress or help.
+> yuris-rs is at an early stage. All nine games we test get from the title screen
+> into the story, and sound plays on Windows, though it is still being checked by
+> ear. Movies and saves don't work yet, so it isn't ready for a full playthrough.
+> It is ready if you want to unpack archives, read scripts, follow along or help
+> out.
 
 ## What works
 
-| Part | State | Notes |
+| Area | Status | Notes |
 |---|---|---|
-| YPF archives | Works | List and extract |
+| YPF archives | Works | Listing and extraction |
 | YBN scripts | Works | Disassembly for YSTB 247, 290, 481, 500 and 555 |
-| Text mode | Works | Run the story in a terminal and type the number of a choice |
-| Window | Preview | Windows, mouse, keyboard, 60 Hz pacing |
-| Graphics | Partial | Backgrounds, sprites, transitions, masks, filters, 3D layers, text with outlines and shadows. Some rare operands are still stubs |
-| Sound | Preview | Streaming WAV and Ogg Vorbis, five-version sound commands and queries, Windows live output and WAV export with `render --sound`. Volume, fades and resampling follow measurements of DirectSound; live output adds a limiter and soft cuts. Listening tests are under way |
+| Text mode | Works | Plays the story in a terminal; type a number to make a choice |
+| Window | Preview | Windows only, with mouse and keyboard input and 60 Hz pacing |
+| Graphics | Partial | Backgrounds, sprites, transitions, masks, filters, 3D layers, and text with outlines and shadows. A few rarely used operands are still stubs |
+| Sound | Preview | Streams WAV and Ogg Vorbis, covers the sound commands and queries of all five YSTB versions, plays live on Windows and exports WAV with `render --sound`. Volume, fades and resampling match measurements of DirectSound; live playback also has a limiter and softens abrupt cuts. Still being checked by ear |
 | Movies | Not yet | |
 | Saves, menus, settings | Not yet | |
-| Other platforms | Not yet | Archives, scripts, text mode and headless rendering do not need the window. The preview window is Windows-only |
+| Other platforms | Not yet | Only the preview window is tied to Windows. Archives, scripts, text mode and headless rendering don't depend on it |
 
-Image operations that are not finished are counted and listed at exit. Details
-are in the [graphics notes](docs/formats/graphics.md#stubs-and-open-checks).
+Unfinished image operations are counted and listed when the program exits. See
+the [graphics notes](docs/formats/graphics.md#stubs-and-open-checks) for details.
 
 ## Tested games
 
@@ -70,16 +70,16 @@ are in the [graphics notes](docs/formats/graphics.md#stubs-and-open-checks).
 | 竜姫ぐーたらいふ (2020) | 555 | yes | yes |
 | SACRIFICE VILLAINS (2023) | 555 | yes | yes |
 
-"Story" means that a headless render reaches line 500 with the first option taken
-at every choice. No game has been played to the end. Six title screens have been
-compared with the original engine pixel by pixel: five are identical, and in the
-sixth three pixels differ by one level. Story frames have not been compared that
-way. Some of these are adult games.
-Files and hashes of the tested builds are in [`docs/games/`](docs/games/).
+"Story" means that a headless render reaches line 500 when it picks the first
+option at every choice. No game has been played to the end yet. Six title screens
+have been compared pixel by pixel with the original engine: five match exactly,
+and the sixth has three pixels that are off by one level. Story scenes haven't
+been compared that way yet. Some of these games are for adults only. The files and
+hashes of the tested builds are listed in [`docs/games/`](docs/games/).
 
 ## Quick start
 
-You need Rust 1.90 or newer.
+You'll need Rust 1.90 or newer.
 
 ```sh
 git clone https://github.com/Plastic-time/yuris-rs
@@ -87,13 +87,13 @@ cd yuris-rs
 cargo build --release
 ```
 
-The game directory is the one that contains `pac/bn.ypf` or `pac/ysbin.ypf`.
+Below, `game-dir` is the folder that contains `pac/bn.ypf` or `pac/ysbin.ypf`.
 
 ```sh
-# open a window (Windows)
+# play in a window (Windows)
 cargo run --release --bin yuris -- play "game-dir"
 
-# the same window with silent device output
+# play in a window, muted
 cargo run --release --bin yuris -- play "game-dir" --mute
 
 # read the story in a terminal
@@ -106,50 +106,52 @@ cargo run --release --bin yuris -- ybn disasm "game-dir/pac/bn.ypf"
 # render one frame without a window
 cargo run --release --bin yuris -- render "game-dir" --at title --out title.png
 
-# the same, with the sound up to that frame as a WAV file
+# render a frame and save the sound leading up to it as a WAV file
 cargo run --release --bin yuris -- render "game-dir" --at line:30 --out scene.png --sound scene.wav
 ```
 
-All commands are in [docs/cli.md](docs/cli.md).
+See [docs/cli.md](docs/cli.md) for every command.
 
 ## Layout
 
 | Crate | Role |
 |---|---|
-| `yuris-core` | Archives, scripts, command tables, virtual machine. Standard library only, no `unsafe` |
-| `yuris-host` | Image and audio decoding, layer composition, text drawing |
-| `yuris-desktop` | Windows client windows, presentation and input |
+| `yuris-core` | Archives, scripts, command tables and the virtual machine. Standard library only, no `unsafe` |
+| `yuris-host` | Image and audio decoding, layer compositing and text rendering |
+| `yuris-desktop` | Windows windowing, presentation and input |
 | `yuris-cli` | The `yuris` command |
 
-Formats and behaviour are documented: [YPF](docs/formats/ypf.md),
-[YBN](docs/formats/ybn.md), [virtual machine](docs/formats/vm.md),
-[graphics](docs/formats/graphics.md), [sound](docs/formats/sound.md),
-[MATH3D](docs/formats/math3d.md). Each claim
-is marked as observed, derived or inferred, with the versions it was checked on.
+The formats and the engine's behavior are documented in detail:
+[YPF](docs/formats/ypf.md), [YBN](docs/formats/ybn.md), the
+[virtual machine](docs/formats/vm.md), [graphics](docs/formats/graphics.md),
+[sound](docs/formats/sound.md) and [MATH3D](docs/formats/math3d.md). Every claim
+is marked as observed, derived or inferred, along with the versions it was checked
+against.
 
 ## Roadmap
 
 - [x] M0 archives
 - [x] M1 scripts
 - [x] M2 text virtual machine
-- [x] M3 graphics and window (implemented, the window still needs hands-on testing)
-- [ ] **M4 sound and movies** (live sound implemented and corrected after two listening rounds, more listening and movies remain)
+- [x] M3 graphics and window (implemented; the window still needs hands-on testing)
+- [ ] **M4 sound and movies** (live sound works, and the popping we heard is gone in the one game rechecked by ear; the other games and movies are next)
 - [ ] M5 saves, menus, settings
 - [ ] M6 a full playthrough of one game
 
 ## Contributing
 
-Reports from other games help most. If you own a YU-RIS game, run it and
-[open an issue](https://github.com/Plastic-time/yuris-rs/issues/new/choose) that
-says how far it gets. Screenshots help, but please no explicit
-ones. Do not upload game files or download links. For code, see [CONTRIBUTING.md](CONTRIBUTING.md).
+What helps most is hearing how other games do. If you own a YU-RIS game, try it
+and [open an issue](https://github.com/Plastic-time/yuris-rs/issues/new/choose)
+to tell us how far it gets. Screenshots are welcome as long as they aren't
+explicit. Please don't upload game files or post download links. If you'd like to
+work on the code, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-If this is useful to you, a star helps other people find it.
+If you find this project useful, a star helps others discover it.
 
 ## Disclaimer
 
-Unofficial. Not affiliated with the authors of YU-RIS or with any game company.
-YU-RIS and the game titles belong to their owners.
+This is an unofficial project and is not affiliated with the authors of YU-RIS or
+any game company. YU-RIS and all game titles belong to their respective owners.
 
 ## License
 

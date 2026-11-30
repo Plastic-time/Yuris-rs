@@ -1,10 +1,10 @@
 # euphoria
 
-2011 Japanese retail disc. Archive listing, extraction and script disassembly were verified on this build.
+2011 Japanese retail disc. We verified archive listing, extraction and script disassembly on this build.
 
 ## YPF archives
 
-Listed and extracted 7 archives with 15,609 entries. The names, sizes and extracted SHA-256 values for 15,609 entries match MeguLit.
+All 7 archives, with 15,609 entries in total, can be listed and extracted. The name, size and extracted SHA-256 of every entry match MeguLit.
 
 | Archive | Bytes | SHA-256 | YPF version | Entries |
 | --- | ---: | --- | ---: | ---: |
@@ -16,7 +16,7 @@ Listed and extracted 7 archives with 15,609 entries. The names, sizes and extrac
 | `pac/st.ypf` | 259653895 | 60678ad19e505333acdceba9844913999b2356a9cb7c30d9ee8ec2af97ef861f | 500 | 1399 |
 | `pac/vo.ypf` | 705511336 | 17a552a498c432d6867c985cc5a696308a617e1ff6c56b7891a68bc996a8a814 | 500 | 9439 |
 
-### Other files with a .ypf suffix
+### Other files with a .ypf extension
 
 | File | Bytes | SHA-256 | Type |
 | --- | ---: | --- | --- |
@@ -29,12 +29,12 @@ Listed and extracted 7 archives with 15,609 entries. The names, sizes and extrac
 
 ## YBN scripts
 
-`pac/bn.ypf` contains 578 YSTB version 500 files and seven companion tables. The parser and CLI agree on 166,333 instructions.
-The byte comparison against MeguLit `words` matched 37,545 of 37,761 WORD records.
+`pac/bn.ypf` contains 578 YSTB version 500 files and seven companion tables. The parser and the CLI both find 166,333 instructions.
+Of 37,761 WORD records, 37,545 match MeguLit `words` byte for byte.
 
-MeguLit `words` omits the 216 ASCII WORD arguments in `yst00111.ybn`. Its `ystb` instruction API returns the same 216 byte slices as the parser.
+The other 216 are the ASCII WORD arguments in `yst00111.ybn`, which `words` omits. MeguLit's `ystb` instruction API returns the same 216 byte slices as our parser.
 
-The following files have an empty argument section. MeguLit returns zero instructions for each. Their headers and the CLI give the counts below.
+The files below have an empty argument section. MeguLit finds no instructions in them, while their headers and the CLI agree on these counts.
 
 | Script | Instructions |
 | --- | ---: |
