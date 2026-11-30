@@ -123,6 +123,7 @@ fn render_sound_requires_its_own_path_and_a_value() {
     let folder = game(false);
     for args in [vec!["--sound"], vec!["--sound", "same", "--out", "same"]] {
         let output = Command::new(env!("CARGO_BIN_EXE_yuris"))
+            .current_dir(&folder.0)
             .arg("render")
             .arg(&folder.0)
             .args(["--at", "frame:2"])
