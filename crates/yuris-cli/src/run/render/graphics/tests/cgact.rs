@@ -14,6 +14,23 @@ fn snapshot(bench: &mut Bench, name: &str) -> Vec<u8> {
         .to_vec()
 }
 
+#[test]
+fn cgact_text_requires_a_string_before_continuing_to_copy() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut bench = Bench::new(version);
+        bench.put("a", 0, [61, 113, 191, 255]);
+        bench.put("b", 0, [11, 23, 47, 255]);
+        let old = snapshot(&mut bench, "b");
+        let result = bench.run(
+            b"CGACT",
+            &[("ID", "a"), ("ID2", "b")],
+            &[("TEXT", 0), ("COPY", 1)],
+        );
+        assert!(result.is_err(), "{version}");
+        assert_eq!(snapshot(&mut bench, "b"), old, "{version}");
+    }
+}
+
 #[cfg(windows)]
 #[test]
 fn cgact_text_draws_before_later_copy_and_swap_operations() {

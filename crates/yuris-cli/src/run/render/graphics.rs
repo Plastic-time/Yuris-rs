@@ -1156,9 +1156,8 @@ impl Graphics {
             used.push(b"BNO");
         }
         self.unused(site, cmd, &used);
-        let empty = raw(cmd, b"SETSTR")
-            .and_then(|text| text.first())
-            .is_none_or(|&byte| byte == 0);
+        let text = raw(cmd, b"SETSTR").ok_or_else(|| invalid("CGACT TEXT requires SETSTR"))?;
+        let empty = text.first().is_none_or(|&byte| byte == 0);
         if empty && self.version != 247 {
             return Ok(());
         }
