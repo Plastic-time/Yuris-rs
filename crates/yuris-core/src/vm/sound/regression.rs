@@ -1910,6 +1910,15 @@ fn a_live_clock_starts_counting_at_its_first_update() {
             live.time.system_ms = 5_000_000;
             state.live = Some(live);
             super::advance(&mut state, &mut host).unwrap();
+            // The private leaf has not played since the system started.
+            let root: &[u8] = if version == 247 {
+                b"YU-RIS_SYSTEM_MUTE_999999999"
+            } else {
+                b"ROOT"
+            };
+            let runtime = &mut state.sound.runtime;
+            assert_eq!(runtime.query(root, b"LOOPCOUNT", &mut host).unwrap(), 0);
+            assert_eq!(runtime.query(root, b"TIME", &mut host).unwrap(), 0);
             for index in 0..2 {
                 execute_sound(&program, &mut state, index, &mut host).unwrap();
             }

@@ -351,6 +351,14 @@ fn a_clock_origin_moves_every_time() {
         start(&mut runtime, b"x", node);
         runtime.clock_origin(700_000);
         assert!(runtime.has_work());
+        assert_eq!(runtime.next_worker, 700_020);
+        assert_eq!(runtime.last_update, 700_000);
+        assert!(
+            runtime
+                .nodes
+                .values()
+                .all(|node| node.position_tick == 700_000)
+        );
         // A synchronous command only updates after 20 ms.
         runtime.flush(&mut Silent).unwrap();
         assert_eq!(runtime.nodes[b"x".as_slice()].volume, 0);
@@ -659,6 +667,72 @@ fn a_recreated_object_takes_the_place_of_a_new_one() {
 }
 
 #[test]
+fn a_seam_is_kept_for_every_end_but_zero() {
+    for (version, end, seam) in [
+        (247, 400, None),
+        (290, 400, None),
+        (500, 400, None),
+        (481, 400, Some((400, -300))),
+        (481, 1, Some((1, -300))),
+        (481, 0, None),
+        (555, 400, Some((400, -300))),
+        (555, 1, Some((1, -300))),
+        (555, 0, None),
+    ] {
+        let mut node = wave(900);
+        node.end = end;
+        node.restart = -300;
+        node.fill_half(version, 0).unwrap();
+        // Two-second rings need no second pass for 400 ms and 300 ms of silence.
+        assert_eq!(node.seam, seam, "{version}/{end}");
+    }
+}
+
+#[test]
+fn the_private_leaf_stays_prepared_until_its_buffer_ends() {
+    for (version, root) in [(481, b"ROOT"), (555, b"ROOT")] {
+        let mut runtime = Runtime::new(version, true).unwrap();
+        let root = root.as_slice();
+        let data = |runtime: &mut Runtime| runtime.query(root, b"DATALEFT", &mut Silent).unwrap();
+        assert_eq!(data(&mut runtime), 0);
+        runtime.pause(root, true, &mut Silent).unwrap();
+        assert_eq!(data(&mut runtime), -1);
+        runtime.advance(1, &mut Silent).unwrap();
+        runtime.nodes.get_mut(root).unwrap().pause_tick = 1;
+        runtime.pause(root, false, &mut Silent).unwrap();
+        assert_eq!(data(&mut runtime), 0);
+        let node = runtime.nodes.get_mut(root).unwrap();
+        node.state = 1;
+        node.prepared = false;
+        assert_eq!(data(&mut runtime), 128);
+        runtime
+            .apply(root, Operation::Play(0), &mut Silent)
+            .unwrap();
+        assert_eq!(data(&mut runtime), 0);
+    }
+}
+
+#[test]
+fn a_failed_resume_moves_nothing_but_the_counters() {
+    let mut runtime = Runtime::new(555, false).unwrap();
+    let mut node = wave(5000);
+    node.pause_tick = 1;
+    node.position = 900;
+    node.ring_position = 700;
+    node.counted_position = 600;
+    node.silence_bytes = 80;
+    node.refill_half = 2;
+    runtime.insert(b"x").unwrap();
+    runtime.nodes.insert(b"x".to_vec(), node);
+    runtime.pause(b"x", false, &mut Silent).unwrap();
+    let node = &runtime.nodes[b"x".as_slice()];
+    assert_eq!((node.position, node.start), (0, 450));
+    assert_eq!((node.ring_position, node.counted_position), (700, 0));
+    assert_eq!((node.silence_bytes, node.refill_half), (0, 1));
+    assert_eq!((node.pause_tick, node.end), (1, 5000));
+}
+
+#[test]
 fn a_failed_resume_forgets_the_decoded_bytes_in_555() {
     let mut runtime = Runtime::new(555, false).unwrap();
     let mut node = wave(50000);
@@ -835,6 +909,109 @@ fn long_waits_of_many_sounds_end_like_short_ones() {
 }
 
 #[test]
+fn long_waits_stop_before_the_last_decoded_pass() {
+    for version in [247, 290, 481, 500, 555] {
+        for passes in 0..70 {
+            let build = || {
+                let mut runtime = Runtime::new(version, true).unwrap();
+                let mut node = wave(20 + 4 * (passes as u64 % 3));
+                node.decoder_loops = passes;
+                start(&mut runtime, b"x", node);
+                runtime
+            };
+            let (mut long, mut short) = (build(), build());
+            advance_both(&mut long, &mut short, 40_000);
+        }
+    }
+}
+
+#[test]
+fn long_waits_keep_slow_fades() {
+    for version in [247, 290, 481, 500, 555] {
+        for (state, from, to, fade) in [
+            (2, 0, 1, 1000),
+            (2, 0, 2, 2000),
+            (2, 5, 6, 1000),
+            (2, 0, 1, 2000),
+            (4, 1, 0, 1000),
+            (4, 2, 0, 2000),
+            (2, 7, 7, 1000),
+        ] {
+            for paused in [false, true] {
+                let build = || {
+                    let mut runtime = Runtime::new(version, true).unwrap();
+                    let mut node = wave(1000);
+                    node.volume = from;
+                    node.set_fade(0, from, to, fade, state).unwrap();
+                    node.paused = paused;
+                    node.pause_tick = 0;
+                    start(&mut runtime, b"x", node);
+                    runtime
+                };
+                let (mut long, mut short) = (build(), build());
+                advance_both(&mut long, &mut short, 30_000);
+                if !paused && fade == 1000 {
+                    let node = &long.nodes[b"x".as_slice()];
+                    assert_eq!(node.state, if state == 2 { 3 } else { 0 });
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_long_wait_reaches_the_siblings_of_a_released_sound_that_ends() {
+    for version in [290, 481, 500, 555] {
+        for fade in [12_000, 25_000, 200_000] {
+            let build = || {
+                let mut runtime = Runtime::new(version, true).unwrap();
+                for id in [b"w", b"x", b"y"] {
+                    start(&mut runtime, id, wave(300));
+                }
+                let node = runtime.nodes.get_mut(b"x".as_slice()).unwrap();
+                node.set_fade(0, 256, 0, fade, 4).unwrap();
+                node.buffer = false;
+                runtime
+            };
+            let (mut long, mut short) = (build(), build());
+            advance_both(&mut long, &mut short, 11_000);
+            advance_both(&mut long, &mut short, 60_000);
+        }
+    }
+}
+
+#[test]
+fn a_long_period_keeps_fractions_of_frames() {
+    for version in [247, 481] {
+        let mut runtimes = [0, 1].map(|_| {
+            let mut runtime = Runtime::new(version, true).unwrap();
+            for (id, rate, pitch) in [(b"x", 1001, 300), (b"y", 1009, 257)] {
+                let mut node = wave(777);
+                node.file.sample_rate = rate;
+                node.file.total_ms = 777 * 1000 / i64::from(rate);
+                node.end = node.file.total_ms as i32;
+                node.buffer_pitch = pitch;
+                start(&mut runtime, id, node);
+            }
+            runtime
+        });
+        let end = 1_300_000;
+        runtimes[0].advance(end, &mut Silent).unwrap();
+        for now in (1..=end / 20).map(|tick| tick * 20) {
+            runtimes[1].advance(now, &mut Silent).unwrap();
+        }
+        for id in [b"x".as_slice(), b"y"] {
+            let [long, short] = [0, 1].map(|index: usize| {
+                let node = &runtimes[index].nodes[id];
+                let time = (node.position, node.ring_position, node.frame_fraction);
+                (time, node.loop_count)
+            });
+            assert_eq!(long, short, "{version}");
+        }
+    }
+}
+
+#[test]
 fn a_wait_of_any_length_ends() {
     for version in [247, 290, 481, 500, 555] {
         let mut runtime = Runtime::new(version, true).unwrap();
@@ -847,6 +1024,17 @@ fn a_wait_of_any_length_ends() {
         paused.paused = true;
         paused.pause_tick = 0;
         start(&mut runtime, b"z", paused);
+        // A fade that never moves, and pauses in other states.
+        let mut endless = wave(300);
+        endless.volume = 0;
+        endless.set_fade(0, 0, 1, 5000, 2).unwrap();
+        start(&mut runtime, b"v", endless);
+        for (id, state) in [(b"t", 3), (b"u", 4)] {
+            let mut paused = wave(300);
+            paused.set_fade(0, 256, 0, 90_000, state).unwrap();
+            paused.paused = true;
+            start(&mut runtime, id, paused);
+        }
         runtime.advance(86_400_000, &mut Silent).unwrap();
         assert_eq!(runtime.nodes[b"x".as_slice()].loop_count, 288_000);
         assert!(runtime.nodes[b"y".as_slice()].loop_count > 69_000);
