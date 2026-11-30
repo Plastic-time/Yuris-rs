@@ -355,8 +355,12 @@ fn decibel_and_frequency_endpoints_keep_native_truncation_and_fallbacks() {
     for (pitch, hz) in [
         (-1, 44101),
         (0, 22051),
+        (1, 22138),
         (256, 44101),
         (257, 44187),
+        // 15*22050/256 truncates to1291; combining the divisions gives1292.
+        (271, 45392),
+        (511, 66064),
         (512, 66151),
         (513, 44101),
     ] {
@@ -701,6 +705,11 @@ fn failed_555_resume_retains_pause_time_and_ends_the_recursive_visit() {
     assert_eq!(trace.calls(b"g/a"), [Call::Create(4000, false)]);
     assert!(trace.calls(b"g/b").is_empty());
     assert!(!runtime.nodes[b"g/".as_slice()].paused);
+    assert_eq!(runtime.query(b"g/a", b"DATALEFT", &mut trace).unwrap(), 0);
+    assert!(
+        trace.samples.is_empty(),
+        "failed prefill must not publish a source span"
+    );
 }
 
 #[test]
@@ -1383,4 +1392,63 @@ fn failed_source_group_skips_its_descendants_and_siblings_but_not_the_outer_list
         Call::Unlock(2000, 0),
     ]));
     assert!(trace.disposed.is_empty());
+}
+
+#[test]
+fn removing_a_large_source_tree_keeps_native_postorder_across_sort_runs() {
+    for version in [290, 555] {
+        let mut runtime = Runtime::new(version, false).unwrap();
+        let mut trace = Trace::default();
+        command(&mut runtime, &mut trace, b"g/", false, &[]);
+        command(&mut runtime, &mut trace, b"g/", true, &[(b"PLAY", 1)]);
+        for group in 0..10 {
+            let parent = format!("g/{group:02}/");
+            command(&mut runtime, &mut trace, parent.as_bytes(), false, &[]);
+            command(
+                &mut runtime,
+                &mut trace,
+                parent.as_bytes(),
+                true,
+                &[(b"PLAY", 1)],
+            );
+            for leaf in 0..6 {
+                let id = format!("{parent}{leaf:02}");
+                command(
+                    &mut runtime,
+                    &mut trace,
+                    id.as_bytes(),
+                    true,
+                    &[(b"PLAY", 1)],
+                );
+            }
+        }
+        runtime.advance(runtime.now + 20, &mut trace).unwrap();
+        trace.calls.clear();
+        runtime.remove(b"g/", &mut trace).unwrap();
+        let actual = trace
+            .calls
+            .iter()
+            .filter_map(|(id, call)| matches!(call, Call::Release).then_some(id.clone()))
+            .collect::<Vec<_>>();
+        // Each child list is visited before its source-bearing parent. 290
+        // alone visits siblings in reverse creation order, at both levels.
+        let mut groups = (0..10).collect::<Vec<_>>();
+        let mut leaves = (0..6).collect::<Vec<_>>();
+        if version == 290 {
+            groups.reverse();
+            leaves.reverse();
+        }
+        let mut expected = Vec::new();
+        for group in groups {
+            let parent = format!("g/{group:02}/");
+            for leaf in &leaves {
+                expected.push(format!("{parent}{leaf:02}").into_bytes());
+            }
+            expected.push(parent.into_bytes());
+        }
+        expected.push(b"g/".to_vec());
+        assert_eq!(actual, expected, "{version}");
+        assert_eq!(trace.disposed.len(), 71);
+        assert!(!runtime.exists(b"g/"));
+    }
 }
