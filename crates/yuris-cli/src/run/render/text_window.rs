@@ -986,7 +986,7 @@ mod tests {
         );
     }
     #[test]
-    fn text_id_binds_an_existing_bitmap_and_resolves_legacy_number_suffixes() {
+    fn text_id_binds_an_existing_bitmap_and_resolves_exact_number_suffixes() {
         for version in [247, 290, 481, 500] {
             let (mut window, fonts, mut scene) = setup(version);
             window.target = None;
@@ -1011,12 +1011,8 @@ mod tests {
                 b"ID",
                 VisualResult::Text(b"numbered.3".to_vec()),
             ));
-            if matches!(version, 247 | 290) {
-                window.command(&numbered, &scene, &fonts).unwrap();
-                assert_eq!(window.target, Some(("numbered".to_owned(), 3)));
-            } else {
-                assert!(window.command(&numbered, &scene, &fonts).is_err());
-            }
+            window.command(&numbered, &scene, &fonts).unwrap();
+            assert_eq!(window.target, Some(("numbered.3".to_owned(), 0)));
         }
     }
 

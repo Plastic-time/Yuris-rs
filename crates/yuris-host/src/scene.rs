@@ -393,7 +393,7 @@ impl Scene {
     }
 
     pub fn get(&self, name: &str, number: i64) -> Option<&Layer> {
-        self.layers.get(&(name.to_owned(), number))
+        self.layers.get(&scene_key(name, number))
     }
 
     fn bitmap_at(&self, key: &Option<(String, i64)>) -> Option<&Bitmap> {
@@ -419,7 +419,7 @@ impl Scene {
         number: i64,
         create: bool,
     ) -> io::Result<Option<&mut Layer>> {
-        let key = (name.to_owned(), number);
+        let key = scene_key(name, number);
         if create && !self.layers.contains_key(&key) {
             if self.layers.len() >= 16_384 || name.len() > 4096 || name.matches('/').count() > 32 {
                 return Err(io::Error::new(
@@ -445,7 +445,7 @@ impl Scene {
     /// Inserts an existing layer again among its equal-Z siblings, as the
     /// engine does when the scripts set its Z.
     pub fn restack(&mut self, name: &str, number: i64) {
-        let key = (name.to_owned(), number);
+        let key = scene_key(name, number);
         if let Some(layer) = self.layers.get_mut(&key) {
             self.order = self.order.saturating_add(1);
             layer.order = self.order;
@@ -509,8 +509,8 @@ impl Scene {
         std::mem::swap(&mut a, &mut b);
         std::mem::swap(&mut a.z, &mut b.z);
         std::mem::swap(&mut a.position, &mut b.position);
-        let src_key = (src.0.to_owned(), src.1);
-        let dst_key = (dst.0.to_owned(), dst.1);
+        let src_key = scene_key(src.0, src.1);
+        let dst_key = scene_key(dst.0, dst.1);
         let ordered_247 = version == 247 && layer_parent(src.0) == layer_parent(dst.0);
         if ordered_247 && a.z != b.z {
             self.layers.get_mut(&src_key).unwrap().z = b.z;
@@ -562,9 +562,8 @@ impl Scene {
     }
 
     pub fn remove(&mut self, name: &str, number: Option<i64>) {
-        if let Some(n) = number {
-            self.layers.remove(&(name.to_owned(), n));
-        } else {
+        let key = scene_key(name, number.unwrap_or_default());
+        if number.is_none() && name.ends_with('/') && self.layers.contains_key(&key) {
             let keys: Vec<_> = self
                 .layers
                 .range((name.to_owned(), i64::MIN)..)
@@ -576,6 +575,8 @@ impl Scene {
             for key in keys {
                 self.layers.remove(&key);
             }
+        } else {
+            self.layers.remove(&key);
         }
     }
 
@@ -709,6 +710,22 @@ impl Scene {
         )?;
         Ok(out)
     }
+}
+
+fn scene_key(name: &str, number: i64) -> (String, i64) {
+    if number != 0 && name.ends_with('/') {
+        return (format!("{name}.{number}"), 0);
+    }
+    if number == 0
+        && let Some((base, suffix)) = name.rsplit_once('.')
+        && !base.ends_with('/')
+        && let Ok(parsed) = suffix.parse::<i64>()
+        && parsed != 0
+        && suffix == parsed.to_string()
+    {
+        return (base.to_owned(), parsed);
+    }
+    (name.to_owned(), number)
 }
 
 fn layer_parent(id: &str) -> &str {
@@ -1096,6 +1113,62 @@ impl GroupDraw<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbered_names_use_exact_decimal_suffixes_and_nested_names() {
+        let mut scene = Scene::default();
+        for (name, number, x) in [
+            ("x", 0, 11),
+            ("x.0", 0, 23),
+            ("x", 2, 37),
+            ("x.00", 0, 41),
+            ("x.0", 2, 53),
+            ("x", i64::MIN, 67),
+        ] {
+            scene
+                .get_mut(name, number, true)
+                .unwrap()
+                .unwrap()
+                .position
+                .0 = x;
+        }
+        for (name, x) in [
+            ("x", 11),
+            ("x.0", 23),
+            ("x.2", 37),
+            ("x.00", 41),
+            ("x.0.2", 53),
+            ("x.-9223372036854775808", 67),
+        ] {
+            assert_eq!(scene.get(name, 0).map(|layer| layer.position.0), Some(x));
+        }
+        for name in ["x.+2", "x.02", "x.-0"] {
+            assert!(scene.get(name, 0).is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn ending_an_image_removes_only_the_exact_name_and_groups_need_a_node() {
+        let mut scene = Scene::default();
+        for (name, number) in [("x", 0), ("x", 2), ("x.0", 0), ("g/child", 0)] {
+            scene.get_mut(name, number, true).unwrap();
+        }
+        scene.remove("x", None);
+        assert!(scene.get("x", 0).is_none());
+        assert!(scene.get("x.0", 0).is_some());
+        assert!(scene.get("x", 2).is_some());
+        scene.remove("g/", None);
+        assert!(scene.get("g/child", 0).is_some());
+        scene.get_mut("g/", 0, true).unwrap();
+        scene.get_mut("g/sub/", 0, true).unwrap();
+        scene.get_mut("g/sub/child", 3, true).unwrap();
+        scene.get_mut("g.1", 0, true).unwrap();
+        scene.remove("g/", None);
+        assert!(scene.get("g/", 0).is_none());
+        assert!(scene.get("g/child", 0).is_none());
+        assert!(scene.get("g/sub/child", 3).is_none());
+        assert!(scene.get("g.1", 0).is_some());
+    }
 
     fn four_leaf(layers: &[(&str, [u8; 4], u16)]) -> Scene {
         let mut scene = Scene {

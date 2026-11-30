@@ -625,7 +625,7 @@ impl Play {
             if let Some(bitmap) = self
                 .graphics
                 .scene
-                .get(name, number.unwrap_or_default())
+                .get(&name, number.unwrap_or_default())
                 .and_then(|layer| layer.bitmap.as_ref())
             {
                 let mut bitmap = bitmap.clone();
@@ -793,7 +793,7 @@ impl Play {
             let mut bitmap = self
                 .graphics
                 .scene
-                .get(name, number.unwrap_or_default())
+                .get(&name, number.unwrap_or_default())
                 .and_then(|layer| layer.bitmap.clone())
                 .ok_or_else(|| io::Error::other("WINDOW REGIONID requires a CG bitmap"))?;
             let pixels = bitmap.pixels_mut()?;
@@ -814,12 +814,12 @@ impl Play {
             if self
                 .graphics
                 .scene
-                .get(name, number.unwrap_or_default())
+                .get(&name, number.unwrap_or_default())
                 .is_none()
             {
                 return Err(io::Error::other("WINDOW DRAGID requires a CG"));
             }
-            self.drag_id = Some((name.to_owned(), number.unwrap_or_default()));
+            self.drag_id = Some((name.to_string(), number.unwrap_or_default()));
         }
         if let Some(enabled) = int(command, b"FULLSCREENBUTTON").filter(|_| !main_fullscreen) {
             view.native.set_maximize_button(enabled == 1)?;
@@ -1017,7 +1017,9 @@ impl Play {
 
     fn hit(&self, command: &VisualCommand<'_>) -> io::Result<VisualResult> {
         let id = command_id(command)?;
-        let (name, number) = self.graphics.layer_key(&id, number(command));
+        let (name, number) = self
+            .graphics
+            .layer_key(&id, number(command, self.graphics.version));
         let selected = self
             .views
             .iter()
@@ -1033,7 +1035,7 @@ impl Play {
             }
             self.graphics.scene.pixel_at(
                 &view.root,
-                name,
+                &name,
                 number.unwrap_or_default(),
                 (set_x.unwrap_or(x), set_y.unwrap_or(y)),
             )

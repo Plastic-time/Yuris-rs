@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::collections::{BTreeMap, HashMap};
 use std::io;
 
@@ -109,13 +110,13 @@ impl Graphics {
     pub fn layer_query(&self, name: &[u8], number: i64, which: &[u8]) -> io::Result<i64> {
         let id = id(name)?;
         let (id, alias) = self.layer_key(&id, (number != 0).then_some(number));
-        let Some(layer) = self.scene.get(id, alias.unwrap_or_default()) else {
+        let Some(layer) = self.scene.get(&id, alias.unwrap_or_default()) else {
             return Ok(0);
         };
         let size = layer
             .bitmap
             .as_ref()
-            .map_or_else(|| self.canvas(id), Bitmap::size);
+            .map_or_else(|| self.canvas(&id), Bitmap::size);
         Ok(match which {
             b"EXIST" => 1,
             b"X" => layer.position.0,
@@ -137,11 +138,12 @@ impl Graphics {
     }
 
     pub fn color_query(&self, cmd: &VisualCommand<'_>) -> io::Result<i64> {
+        validate_layer_numbers(cmd, self.version)?;
         let id = command_id(cmd)?;
-        let (name, number) = self.layer_key(&id, number(cmd));
+        let (name, number) = self.layer_key(&id, number(cmd, self.version));
         let Some(bitmap) = self
             .scene
-            .get(name, number.unwrap_or_default())
+            .get(&name, number.unwrap_or_default())
             .and_then(|layer| layer.bitmap.as_ref())
         else {
             return Ok(0);
@@ -172,6 +174,9 @@ impl Graphics {
         cmd: &VisualCommand<'_>,
         assets: &mut Assets,
     ) -> io::Result<()> {
+        if matches!(cmd.name, b"CG" | b"CGACT" | b"CGEND" | b"CGINFO") {
+            validate_layer_numbers(cmd, self.version)?;
+        }
         let mut used: &[&[u8]] = &[];
         match cmd.name {
             b"ERROR" => {
@@ -236,8 +241,8 @@ impl Graphics {
             }
             b"CGEND" => {
                 let id = command_id(cmd)?;
-                let (key, number) = self.layer_key(&id, number(cmd));
-                self.scene.remove(key, number);
+                let (key, number) = self.layer_key(&id, number(cmd, self.version));
+                self.scene.remove(&key, number);
                 if self
                     .capture
                     .as_ref()
@@ -360,7 +365,7 @@ impl Graphics {
         assets: &mut Assets,
     ) -> io::Result<()> {
         let name = command_id(cmd)?;
-        let (name, number) = self.layer_key(&name, number(cmd));
+        let (name, number) = self.layer_key(&name, number(cmd, self.version));
         let number = number.unwrap_or_default();
         let file = if cmd.operand(b"FILE").is_some() {
             Some(raw(cmd, b"FILE").ok_or_else(|| invalid("CG FILE needs a string"))?)
@@ -372,7 +377,7 @@ impl Graphics {
         if cmd.operand(b"IDNO").is_some()
             && file.is_none()
             && cmd.operand(b"RID").is_none()
-            && self.scene.get(name, number).is_none()
+            && self.scene.get(&name, number).is_none()
         {
             if self.error_flags.get(b"CG".as_slice()) == Some(&0) {
                 return Ok(());
@@ -400,7 +405,7 @@ impl Graphics {
                 .and_then(|name| {
                     let (key, alias) = self.layer_key(name, None);
                     self.scene
-                        .get(key, alias.unwrap_or_default())
+                        .get(&key, alias.unwrap_or_default())
                         .and_then(|layer| layer.bitmap.clone())
                 })
         } else {
@@ -414,20 +419,28 @@ impl Graphics {
                         .filter(|name| !name.is_empty())
                         .map(|name| {
                             let (key, slot) = self.layer_key(name, int(cmd, b"MNO"));
-                            (key.to_owned(), slot.unwrap_or_default())
+                            (key.to_string(), slot.unwrap_or_default())
                         }),
                 )
             } else {
                 None
             };
-        let transition_id = raw(cmd, b"TID").map(id).transpose()?.map(|name| {
-            let (key, slot) =
-                self.layer_key(&name, int(cmd, b"TIDNO").or_else(|| int(cmd, b"TNO")));
-            (!key.is_empty()).then(|| (key.to_owned(), slot.unwrap_or_default()))
+        let transition_name = raw(cmd, b"TID").map(id).transpose()?;
+        let transition_name = transition_name.or_else(|| {
+            (matches!(self.version, 247 | 290) && int(cmd, b"TNO").is_some()).then(String::new)
+        });
+        let transition_id = transition_name.map(|name| {
+            let number = match self.version {
+                247 | 290 => int(cmd, b"TNO"),
+                481 | 555 => int(cmd, b"TIDNO"),
+                _ => None,
+            };
+            let (key, slot) = self.layer_key(&name, number);
+            (!key.is_empty()).then(|| (key.to_string(), slot.unwrap_or_default()))
         });
         let texture_target = raw(cmd, b"FID").map(id).transpose()?.map(|name| {
             let (key, slot) = self.layer_key(&name, None);
-            (!key.is_empty()).then(|| (key.to_owned(), slot.unwrap_or_default()))
+            (!key.is_empty()).then(|| (key.to_string(), slot.unwrap_or_default()))
         });
         let raw_mode = int(cmd, b"MODE").map(|mode| mode as i8);
         let mode = raw_mode.and_then(|mode| Blend::from_mode(i64::from(mode)));
@@ -439,7 +452,7 @@ impl Graphics {
         let mut unsupported_mode = raw_mode.is_some() && mode.is_none();
         let mut restack = false;
         let same_z_restacks = self.scene.stacking == Stacking::NewestAbove;
-        if let Some(layer) = self.scene.get_mut(name, number, create)? {
+        if let Some(layer) = self.scene.get_mut(&name, number, create)? {
             if bitmap.is_some() || mask.is_some() {
                 let mut image = bitmap.or_else(|| layer.bitmap.clone());
                 if let Some(bitmap) = &mut image {
@@ -512,7 +525,7 @@ impl Graphics {
                 layer.clip.1 = clip[1].or(layer.clip.1);
             }
             match int(cmd, b"DXBUF").filter(|_| self.version >= 481) {
-                Some(1) => self.capture = Some((name.to_owned(), number)),
+                Some(1) => self.capture = Some((name.to_string(), number)),
                 Some(0) => self.capture = None,
                 _ => (),
             }
@@ -521,10 +534,10 @@ impl Graphics {
             self.stub(site, "CG MODE outside supported blend modes");
         }
         if restack {
-            self.scene.restack(name, number);
+            self.scene.restack(&name, number);
         }
         if texture_backend && cmd.operand(b"DXDRAW").is_some() {
-            self.capture_frame(name, number)?;
+            self.capture_frame(&name, number)?;
         }
         if file.is_some() || mask.is_some() || upload {
             self.budget()?;
@@ -558,20 +571,23 @@ impl Graphics {
 
     fn fade_bitmaps(&mut self, site: Site, cmd: &VisualCommand<'_>, op: &[u8]) -> io::Result<()> {
         let named = |field: &[u8], number: Option<i64>| {
-            let name = id(raw(cmd, field).ok_or_else(|| {
+            let value = raw(cmd, field).or_else(|| {
+                (matches!(self.version, 247 | 290) && number.is_some()).then_some(b"".as_slice())
+            });
+            let name = id(value.ok_or_else(|| {
                 io::Error::new(
                     io::ErrorKind::InvalidData,
                     format!("CGACT {} needs {}", op.escape_ascii(), field.escape_ascii()),
                 )
             })?)?;
             let (key, alias) = self.layer_key(&name, number);
-            Ok::<_, io::Error>((key.to_owned(), alias.unwrap_or_default()))
+            Ok::<_, io::Error>((key.to_string(), alias.unwrap_or_default()))
         };
         let masked = op == b"TRANSITION2";
         if self.version == 555 && masked {
             // It resolves the names and returns (0x4261fa-0x426541, 0x427f5f
             // in Drapri).
-            let mut names = vec![named(b"ID", number(cmd))?];
+            let mut names = vec![named(b"ID", number(cmd, self.version))?];
             for (field, number, old) in [(b"ID2", b"IDNO2", b"NO2"), (b"ID3", b"IDNO3", b"NO3")] {
                 if raw(cmd, field).is_some() {
                     names.push(named(field, int(cmd, number).or_else(|| int(cmd, old)))?);
@@ -585,7 +601,7 @@ impl Graphics {
             }
             return Ok(());
         }
-        let first = named(b"ID", number(cmd))?;
+        let first = named(b"ID", number(cmd, self.version))?;
         let second = named(b"ID2", int(cmd, b"IDNO2").or_else(|| int(cmd, b"NO2")))?;
         let third = named(b"ID3", int(cmd, b"IDNO3").or_else(|| int(cmd, b"NO3")))?;
         let destination = if masked {
@@ -661,14 +677,18 @@ impl Graphics {
             }
         }
         let src_id = command_id(cmd)?;
-        let (src_id, src_number) = self.layer_key(&src_id, number(cmd));
+        let (src_id, src_number) = self.layer_key(&src_id, number(cmd, self.version));
         let src_number = src_number.unwrap_or_default();
-        let dst_id = raw(cmd, b"ID2").map(id).transpose()?;
+        let dst_id = raw(cmd, b"ID2").map(id).transpose()?.or_else(|| {
+            (matches!(self.version, 247 | 290) && int(cmd, b"NO2").is_some()).then(String::new)
+        });
         let named_destination = dst_id.is_some();
-        let dst_number = int(cmd, b"IDNO2")
-            .or_else(|| int(cmd, b"NO2"))
-            .unwrap_or(if dst_id.is_some() { 0 } else { src_number });
-        let dst_id = dst_id.as_deref().unwrap_or(src_id);
+        let (dst_id, dst_number) = if let Some(name) = dst_id.as_deref() {
+            self.layer_key(name, int(cmd, b"IDNO2").or_else(|| int(cmd, b"NO2")))
+        } else {
+            (src_id.clone(), Some(src_number))
+        };
+        let dst_number = dst_number.unwrap_or_default();
         let ops: &[&[u8]] = &[
             b"COPY",
             b"COPY2",
@@ -732,12 +752,12 @@ impl Graphics {
             used.push(b"ROTATION2");
         }
         if op == b"TEXT" {
-            return self.draw_text(site, cmd, assets, src_id, src_number, used);
+            return self.draw_text(site, cmd, assets, &src_id, src_number, used);
         }
-        let Some(source) = self.scene.get(src_id, src_number).cloned() else {
+        let Some(source) = self.scene.get(&src_id, src_number).cloned() else {
             return Ok(());
         };
-        let destination = self.scene.get(dst_id, dst_number).cloned();
+        let destination = self.scene.get(&dst_id, dst_number).cloned();
         if matches!(op, b"TEXCOPY" | b"TEXSSCOPY") {
             if !self.uses_texture_backend() {
                 self.unused(site, cmd, &used);
@@ -750,13 +770,13 @@ impl Graphics {
                     {
                         dest.texture = Some(Texture::copy_from(src, target.size())?);
                     }
-                    self.scene.put(dst_id, dst_number, dest)?;
+                    self.scene.put(&dst_id, dst_number, dest)?;
                 }
             } else {
                 let image = self.scene.copy_texture(&source, self.size)?;
                 let mut dest = destination.unwrap_or_default();
                 dest.set_resized_bitmap(image.into(), false, true)?;
-                self.scene.put(dst_id, dst_number, dest)?;
+                self.scene.put(&dst_id, dst_number, dest)?;
             }
             self.unused(site, cmd, &used);
             return self.budget();
@@ -766,8 +786,8 @@ impl Graphics {
                 return Err(invalid("CGACT SWAP requires ID2"));
             }
             self.scene.swap(
-                (src_id, src_number),
-                (dst_id, dst_number),
+                (&src_id, src_number),
+                (&dst_id, dst_number),
                 op == b"SWAP2",
                 self.version,
             )?;
@@ -777,12 +797,12 @@ impl Graphics {
         let mut bitmap = if let Some(bitmap) = source.bitmap.clone() {
             bitmap
         } else if src_id.ends_with('/') && matches!(op, b"COPY" | b"COPY2") {
-            let canvas = self.canvas(src_id);
+            let canvas = self.canvas(&src_id);
             let size = (
                 source.clip.0.unwrap_or(canvas.0),
                 source.clip.1.unwrap_or(canvas.1),
             );
-            self.scene.copy_group(src_id, size, canvas)?.into()
+            self.scene.copy_group(&src_id, size, canvas)?.into()
         } else {
             return Ok(());
         };
@@ -1045,7 +1065,7 @@ impl Graphics {
                 )?;
                 if op == b"GRADATION"
                     && named_destination
-                    && let Some(original) = self.scene.get_mut(src_id, src_number, false)?
+                    && let Some(original) = self.scene.get_mut(&src_id, src_number, false)?
                     && let Some(original) = original.bitmap.as_mut()
                 {
                     if matches!(original, Bitmap::Solid { .. }) {
@@ -1107,7 +1127,7 @@ impl Graphics {
         } else {
             result.bitmap = Some(bitmap);
         }
-        self.scene.put(dst_id, dst_number, result)?;
+        self.scene.put(&dst_id, dst_number, result)?;
         self.budget()?;
         self.unused(site, cmd, &used);
         Ok(())
@@ -1171,18 +1191,15 @@ impl Graphics {
         self.budget()
     }
 
-    pub fn layer_key<'a>(&self, name: &'a str, number: Option<i64>) -> (&'a str, Option<i64>) {
-        // Legacy E-ris fades refer to numbered CG layers using e.g. CG.1.
-        if number.is_none()
-            && matches!(self.version, 247 | 290)
-            && self.scene.get(name, 0).is_none()
-            && let Some((base, suffix)) = name.rsplit_once('.')
-            && let Ok(slot) = suffix.parse()
-            && self.scene.get(base, slot).is_some()
+    pub fn layer_key<'a>(&self, name: &'a str, number: Option<i64>) -> (Cow<'a, str>, Option<i64>) {
+        // The native handlers append even zero. Scene's public zero means
+        // an already resolved name, so preserve that suffix in the string.
+        if let Some(number) = number
+            && (number == 0 || name.is_empty() || name.ends_with('/'))
         {
-            return (base, Some(slot));
+            return (Cow::Owned(format!("{name}.{number}")), None);
         }
-        (name, number)
+        (Cow::Borrowed(name), number)
     }
 }
 
@@ -1201,8 +1218,29 @@ pub(in crate::run) fn command_id(cmd: &VisualCommand<'_>) -> io::Result<String> 
     id(raw(cmd, b"ID").ok_or_else(|| invalid("graphics operation requires ID"))?)
 }
 
-pub(in crate::run) fn number(cmd: &VisualCommand<'_>) -> Option<i64> {
-    int(cmd, b"IDNO").or_else(|| int(cmd, b"NO"))
+pub(in crate::run) fn number(cmd: &VisualCommand<'_>, version: u32) -> Option<i64> {
+    if cmd.name == b"CGINFO" && matches!(version, 481 | 500 | 555) {
+        int(cmd, b"IDNO")
+    } else {
+        int(cmd, b"IDNO").or_else(|| int(cmd, b"NO"))
+    }
+}
+
+fn validate_layer_numbers(cmd: &VisualCommand<'_>, version: u32) -> io::Result<()> {
+    for operand in &cmd.operands {
+        let minimum = match (version, operand.name) {
+            (247 | 290, b"NO" | b"NO2" | b"TNO") => Some(1),
+            (481 | 555, b"IDNO" | b"IDNO2" | b"IDNO3" | b"IDNO4") => Some(0),
+            (555, b"NO") if cmd.name == b"CGINFO" => Some(0),
+            _ => None,
+        };
+        if let Some(minimum) = minimum
+            && operand.integer().is_none_or(|number| number < minimum)
+        {
+            return Err(invalid("graphics layer number range"));
+        }
+    }
+    Ok(())
 }
 
 pub(in crate::run) fn int(cmd: &VisualCommand<'_>, name: &[u8]) -> Option<i64> {
@@ -1364,6 +1402,127 @@ mod tests {
     };
 
     #[test]
+    fn layer_numbers_distinguish_missing_zero_and_literal_names() {
+        for version in [481, 555] {
+            let mut bench = Bench::new(version);
+            for (name, x) in [("x", 11), ("x.0", 23), ("x.00", 37), ("x.0.2", 41)] {
+                bench.put(name, 0, [0; 4]);
+                bench.layer(name).position.0 = x;
+            }
+            bench.cg(&[("ID", "x")], &[("IDNO", 0), ("X", 53)]).unwrap();
+            assert_eq!(bench.layer("x").position.0, 11);
+            assert_eq!(bench.layer("x.0").position.0, 53);
+            assert_eq!(bench.layer("x.00").position.0, 37);
+            bench
+                .cg(&[("ID", "x.0")], &[("IDNO", 2), ("X", 67)])
+                .unwrap();
+            assert_eq!(bench.layer("x.0.2").position.0, 67);
+            bench.run(b"CGEND", &[("ID", "x")], &[]).unwrap();
+            assert!(bench.graphics.scene.get("x", 0).is_none());
+            assert!(bench.graphics.scene.get("x.0", 0).is_some());
+            bench.run(b"CGEND", &[("ID", "x")], &[("IDNO", 0)]).unwrap();
+            assert!(bench.graphics.scene.get("x.0", 0).is_none());
+            assert!(bench.graphics.scene.get("x.00", 0).is_some());
+        }
+    }
+
+    #[test]
+    fn layer_numbers_keep_transition_zero_and_selector_presence() {
+        for version in [481, 555] {
+            let mut bench = Bench::new(version);
+            bench.put("a", 0, [0; 4]);
+            bench
+                .cg(&[("ID", "a"), ("TID", "m")], &[("TIDNO", 0)])
+                .unwrap();
+            assert_eq!(bench.layer("a").transition.mask, Some(("m.0".into(), 0)));
+            bench.cg(&[("ID", "a")], &[("TIDNO", 9)]).unwrap();
+            assert_eq!(bench.layer("a").transition.mask, Some(("m.0".into(), 0)));
+            bench
+                .cg(&[("ID", "a"), ("TID", "m")], &[("TIDNO", i64::MIN)])
+                .unwrap();
+            assert_eq!(
+                bench.layer("a").transition.mask,
+                Some(("m".into(), i64::MIN))
+            );
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "a")],
+                    &[("IDNO2", 0), ("SIZE", 1), ("SX", 2), ("SY", 1)],
+                )
+                .unwrap();
+            assert!(bench.graphics.scene.get("a.0", 0).is_none());
+            assert!(
+                bench
+                    .run(b"CGACT", &[("ID", "a")], &[("IDNO2", -1)])
+                    .is_err()
+            );
+            bench.put("b.0", 0, [1; 4]);
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "a"), ("ID2", "b")],
+                    &[("IDNO2", 0), ("SIZE", 1), ("SX", 2), ("SY", 1)],
+                )
+                .unwrap();
+            assert_eq!(bench.row("b.0", 0), [[0; 4]; 2]);
+        }
+    }
+
+    #[test]
+    fn layer_numbers_keep_legacy_guards_and_no3_zero_exception() {
+        for version in [247, 290] {
+            let mut bench = Bench::new(version);
+            bench.put("a", 0, [0; 4]);
+            for command in [b"CG".as_slice(), b"CGACT", b"CGEND"] {
+                assert!(bench.run(command, &[("ID", "a")], &[("NO", 0)]).is_err());
+            }
+            assert!(bench.cg(&[("ID", "a")], &[("TNO", 0)]).is_err());
+            assert!(bench.run(b"CGACT", &[("ID", "a")], &[("NO2", 0)]).is_err());
+            bench.cg(&[("ID", "a")], &[("TNO", 3)]).unwrap();
+            assert_eq!(bench.layer("a").transition.mask, Some((".3".into(), 0)));
+        }
+        let mut bench = Bench::new(290);
+        bench.put("a", 0, [255, 0, 0, 255]);
+        bench.put("b", 0, [0, 255, 0, 255]);
+        bench.put("c.0", 0, [0; 4]);
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", "a"), ("ID2", "b"), ("ID3", "c")],
+                &[("NO3", 0), ("TRANSITION", 1), ("SET", 0)],
+            )
+            .unwrap();
+        // 290 0x427aeb..0x427afa uses SET+1 as the second weight:
+        // at SET=0 the first red byte is (255 * 255) >> 8 = 254.
+        assert_eq!(bench.row("c.0", 0), [[254, 0, 0, 255]; 2]);
+    }
+
+    #[test]
+    fn layer_numbers_do_not_treat_info_no_as_idno() {
+        let mut graphics = Graphics::new((4, 4), BTreeMap::new()).unwrap();
+        graphics.script_version(555);
+        for (name, red) in [("x", 17), ("x.2", 53)] {
+            graphics
+                .scene
+                .get_mut(name, 0, true)
+                .unwrap()
+                .unwrap()
+                .bitmap = Some(Bitmap::solid(1, 1, [red, 0, 0, 255]).unwrap());
+        }
+        let query = VisualCommand {
+            name: b"CGINFO",
+            operands: vec![
+                VisualOperand::new(b"ID", VisualResult::Text(b"x".to_vec())),
+                VisualOperand::new(b"NO", VisualResult::Integer(2)),
+                VisualOperand::new(b"SET", VisualResult::Integer(0)),
+                VisualOperand::new(b"SET2", VisualResult::Integer(0)),
+            ],
+        };
+        assert_eq!(graphics.color_query(&query).unwrap(), 17 << 16);
+    }
+
+    #[test]
     fn c3_color_queries_use_the_cpu_bitmap_alias_and_signed_local_coordinates() {
         let mut graphics = Graphics::new((17, 11), BTreeMap::new()).unwrap();
         graphics.script_version(555);
@@ -1382,7 +1541,7 @@ mod tests {
             name: b"CGINFO",
             operands: vec![
                 VisualOperand::new(b"ID", VisualResult::Text(name.as_bytes().to_vec())),
-                VisualOperand::new(b"NO", VisualResult::Integer(7)),
+                VisualOperand::new(b"IDNO", VisualResult::Integer(7)),
                 VisualOperand::new(b"SET", VisualResult::Integer(x)),
                 VisualOperand::new(b"SET2", VisualResult::Integer(y)),
             ],
@@ -1402,7 +1561,7 @@ mod tests {
         }
         assert_eq!(graphics.color_query(&query("absent", 1, 3)).unwrap(), 0);
         let mut alias = query("sample.7", 1, 3);
-        alias.operands.retain(|operand| operand.name != b"NO");
+        alias.operands.retain(|operand| operand.name != b"IDNO");
         graphics.version = 290;
         assert_eq!(graphics.color_query(&alias).unwrap(), 0x3561c1);
     }
@@ -3285,9 +3444,8 @@ mod tests {
         bench.put("src", 0, [40, 142, 108, 0]);
         bench.put("mask", 0, [255, 255, 255, 255]);
         bench.put("mask", 3, [17, 121, 239, 0]);
-        for n in [0, 3] {
-            bench.cg(&[("ID", "mask")], &[("NO", n), ("E", 0)]).unwrap();
-        }
+        bench.cg(&[("ID", "mask")], &[("E", 0)]).unwrap();
+        bench.cg(&[("ID", "mask")], &[("NO", 3), ("E", 0)]).unwrap();
         bench
             .cg(
                 &[("ID", "src"), ("MID", "mask")],
@@ -3611,10 +3769,13 @@ mod tests {
             let key = |name: &str, number| Some((name.to_owned(), number));
             let tid = [("TID", "M")];
             assert_eq!(set(&mut bench, &tid, &[]).mask, key("m", 0));
-            assert_eq!(set(&mut bench, &tid, &[("TNO", 3)]).mask, key("m", 3));
-            let both = [("TNO", 3), ("TIDNO", 2)];
-            assert_eq!(set(&mut bench, &tid, &both).mask, key("m", 2));
-            assert_eq!(set(&mut bench, &[], &[("T", 7)]).mask, key("m", 2));
+            let (field, slot) = match version {
+                247 | 290 => ("TNO", 3),
+                481 | 555 => ("TIDNO", 3),
+                _ => ("T", 0),
+            };
+            assert_eq!(set(&mut bench, &tid, &[(field, 3)]).mask, key("m", slot));
+            assert_eq!(set(&mut bench, &[], &[("T", 7)]).mask, key("m", slot));
             assert_eq!(set(&mut bench, &[("TID", "")], &[]).mask, None);
             for (given, stored) in [(300, 256), (-1, 0), (100, 100)] {
                 assert_eq!(set(&mut bench, &[], &[("T", given)]).progress, stored);
