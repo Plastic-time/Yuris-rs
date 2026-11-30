@@ -111,9 +111,13 @@ fn render_sound_exports_the_captured_time_and_preserves_png_without_a_device() {
     );
     // PLAY starts the buffer muted; the first worker fade at 20 ms sends 0 dB.
     assert!(wave[44..44 + 882 * 4].iter().all(|&byte| byte == 0));
-    for frame in wave[44 + 882 * 4..].as_chunks::<4>().0 {
-        assert_eq!(i16::from_le_bytes([frame[0], frame[1]]), 1001);
-        assert_eq!(i16::from_le_bytes([frame[2], frame[3]]), -2003);
+    // The gain gets there in 4 ms, which are 176 frames.
+    for (at, frame) in wave[44 + 882 * 4..].as_chunks::<4>().0.iter().enumerate() {
+        let gain = (at + 1).min(176) as f32 / 176.0;
+        let [l, r] = [0, 2].map(|at| i16::from_le_bytes([frame[at], frame[at + 1]]));
+        // The filter still holds some of the silence before the first frame.
+        assert!((f32::from(l) - 1001.0 * gain).abs() < 3.0, "{at}: {l}");
+        assert!((f32::from(r) + 2003.0 * gain).abs() < 5.0, "{at}: {r}");
     }
     assert!(!folder.0.join("sound-2.wav").exists());
 }

@@ -1083,7 +1083,7 @@ fn streaming_millisecond_seek_uses_codec_specific_rounding_and_eof() {
 }
 
 #[test]
-fn finite_clock_flushes_and_decode_reads_finish_and_map_partial_intervals() {
+fn finite_clock_flushes_and_decode_reads_finish() {
     use std::sync::mpsc;
     use std::time::Duration;
     let (send, receive) = mpsc::channel();

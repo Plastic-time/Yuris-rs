@@ -485,6 +485,8 @@ own, with a 48000 Hz float endpoint and blocks of 10 ms:
 of the next 10 ms block. A source above the output rate gets the same filter
 with the cutoff and width scaled by the ratio; DirectSound was not measured
 there. The filter looks up to 32 frames ahead and reads those again on Play.
+A sound passed through keeps the part of a frame it started with out of its
+position, also after its frequency changes. The cursors are not touched.
 
 **Inferred: output contract.** Core owns the command queue, fades, logical
 TIME, loop bookkeeping and the source intervals already copied into each half.

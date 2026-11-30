@@ -106,6 +106,9 @@ struct Buffer {
     mixed: bool,
     /// A changed frequency is interpolated over four frames only.
     cubic: bool,
+    /// What passing frames through cuts off their positions. It stays off
+    /// when the frequency changes, or the sound would jump by it.
+    skew: f64,
     window: Option<Window>,
     refresh: bool,
     playing: bool,
@@ -162,13 +165,15 @@ impl Buffer {
         start: i128,
     ) {
         self.mixed = true;
-        if self.ramp == 0 && self.level == [0.0; 2] {
-            return;
-        }
         let mut window = self
             .window
             .take()
             .unwrap_or_else(|| Window::new(kernel.half(), start, |at| self.frame(at)));
+        if self.ramp == 0 && self.level == [0.0; 2] {
+            self.window = Some(window);
+            self.refresh = true;
+            return;
+        }
         if std::mem::take(&mut self.refresh) {
             window.refresh(|at| self.frame(at));
         }
@@ -176,6 +181,13 @@ impl Buffer {
         let (step_whole, step_rest) = (step / scale, step % scale);
         let mut whole = phase.div_euclid(scale);
         let mut rest = phase.rem_euclid(scale);
+        if exact && step != 0 {
+            self.skew = rest as f64 / scale as f64;
+        } else if self.cubic {
+            let late = phase - (self.skew * scale as f64) as i128;
+            whole = late.div_euclid(scale);
+            rest = late.rem_euclid(scale);
+        }
         for out in out {
             if whole != window.center {
                 window.move_to(whole, |at| self.frame(at));
@@ -238,7 +250,7 @@ pub struct AudioMixer {
 
 impl AudioMixer {
     pub fn new(sample_rate: u32) -> Result<Self, String> {
-        if sample_rate == 0 || sample_rate > 200_000 {
+        if !(1000..=200_000).contains(&sample_rate) {
             return Err("invalid mixer output sample rate".into());
         }
         Ok(Self {
@@ -302,6 +314,7 @@ impl AudioMixer {
                 ramp: 0,
                 mixed: false,
                 cubic: false,
+                skew: 0.0,
                 window: None,
                 refresh: false,
                 playing: false,
@@ -328,7 +341,7 @@ impl AudioMixer {
         Ok(())
     }
     fn ramp(&self) -> u32 {
-        (self.rate * RAMP_MS / 1000).max(1)
+        self.rate * RAMP_MS / 1000
     }
     /// Failed control requests preserve the previous device value.
     pub fn volume(&mut self, id: &[u8], db: i32) -> bool {

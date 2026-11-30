@@ -404,7 +404,7 @@ fn formats_extents_clocks_and_riff_bounds_are_checked_before_mutation() {
     ] {
         assert!(mixer.create(b"x", rate, channels, bits, size).is_err());
     }
-    assert!(AudioMixer::new(0).is_err());
+    assert!(AudioMixer::new(999).is_err());
     assert!(AudioMixer::new(200001).is_err());
     buffer(&mut mixer, b"x", 1, &[1, 3]);
     assert!(mixer.write(b"x", 3, &[9, 7]).is_err());
@@ -620,15 +620,6 @@ fn stop_and_play_are_hard_and_a_gain_ramps_across_them() {
 }
 
 #[test]
-fn a_ramp_takes_a_frame_at_least() {
-    let mut mixer = AudioMixer::new(100).unwrap();
-    ring(&mut mixer, 100, &[8000; 64]);
-    assert_eq!(left(&pass(&mut mixer, 10)), [8000.0]);
-    assert!(mixer.volume(b"x", -10_000));
-    assert_eq!(left(&pass(&mut mixer, 10)), [0.0]);
-}
-
-#[test]
 fn an_impulse_comes_out_as_the_system_mixer_gives_it() {
     // Read off the mix of a DirectSound buffer, at 48000 Hz.
     for (rate, points) in [
@@ -781,6 +772,62 @@ fn equal_rates_are_passed_through_and_a_changed_frequency_stays_cubic() {
     assert!(mixer.frequency(b"x", 1000));
     ring(&mut mixer, 22050, &pcm);
     assert_eq!(left(&pass(&mut mixer, 10)), long);
+}
+
+#[test]
+fn a_frequency_set_at_any_time_does_not_move_what_is_heard() {
+    let omega = 3000.0 * std::f64::consts::TAU / 44100.0;
+    let pcm: Vec<i16> = (0..44100)
+        .map(|at| ((f64::from(at) * omega).sin() * 20000.0) as i16)
+        .collect();
+    for at in [0, 1, 5, 13] {
+        for hz in [44100, 44144] {
+            let mut mixer = AudioMixer::new(44100).unwrap();
+            pass(&mut mixer, at);
+            ring(&mut mixer, 44100, &pcm);
+            let mut output = left(&pass(&mut mixer, 20));
+            assert!(mixer.frequency(b"x", hz));
+            output.extend(left(&pass(&mut mixer, 7)));
+            output.extend(left(&pass(&mut mixer, 13)));
+            // Each sample of a tone follows from the two before it.
+            for (n, at) in output.windows(3).enumerate().skip(1) {
+                let expected = 2.0 * omega.cos() * f64::from(at[1]) - f64::from(at[0]);
+                let error = (f64::from(at[2]) - expected).abs();
+                assert!(error < 60.0, "{hz} {n}: {at:?}");
+            }
+        }
+    }
+}
+
+#[test]
+fn a_sound_that_starts_muted_is_in_full_swing_when_it_is_heard() {
+    let mut mixer = AudioMixer::new(44100).unwrap();
+    ring(&mut mixer, 1000, &[5000; 1000]);
+    assert!(mixer.volume(b"x", -10_000));
+    pass(&mut mixer, 200);
+    assert!(mixer.volume(b"x", 0));
+    let output = left(&pass(&mut mixer, 40));
+    for (at, sample) in output.iter().enumerate() {
+        let expected = 5000.0 * (at + 1).min(176) as f32 / 176.0;
+        assert!((sample - expected).abs() < 1.0, "{at}: {sample}");
+    }
+}
+
+#[test]
+fn a_mute_does_not_keep_bytes_that_were_replaced() {
+    let mut mixer = AudioMixer::new(44100).unwrap();
+    ring(&mut mixer, 22050, &[5000; 4096]);
+    pass(&mut mixer, 5);
+    assert!(mixer.volume(b"x", -10_000));
+    pass(&mut mixer, 5);
+    mixer.write(b"x", 0, &[0; 8192]).unwrap();
+    pass(&mut mixer, 1);
+    assert!(mixer.volume(b"x", 0));
+    let output = left(&pass(&mut mixer, 5));
+    assert!(output[60..].iter().all(|s| s.abs() < 1.0));
+    // Frames that the filter still holds were heard before.
+    let first = output[..20].iter().map(|s| s.abs()).fold(0.0, f32::max);
+    assert!(first < 300.0, "{first}");
 }
 
 #[test]
@@ -965,7 +1012,23 @@ fn kernels_are_shared_and_their_number_is_bounded() {
         mixer.kernel(50_000 + rate);
     }
     assert_eq!(mixer.kernels.len(), MAX_KERNELS);
-    assert!(!Arc::ptr_eq(&first, &mixer.kernel(48000)));
+    // One for the rate of the file, not one for each pitch.
+    let mut mixer = AudioMixer::new(44100).unwrap();
+    ring(&mut mixer, 48000, &[1; 64]);
+    for hz in 50_000..50_010 {
+        assert!(mixer.frequency(b"x", hz));
+        pass(&mut mixer, 1);
+    }
+    assert_eq!(mixer.kernels.len(), 1);
+    let mut mixer = AudioMixer::new(44100).unwrap();
+    for rate in 0..40 {
+        mixer.kernel(50_000 + rate);
+    }
+    let first = mixer.kernel(50_039);
+    for rate in 0..16 {
+        mixer.kernel(60_000 + rate);
+    }
+    assert!(!Arc::ptr_eq(&first, &mixer.kernel(50_039)));
 }
 
 #[test]

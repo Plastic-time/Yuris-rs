@@ -36,8 +36,9 @@ pub struct AudioDeviceStatus {
 
 /// All methods run on one thread. Position is consumption feedback, never a
 /// source of script time. Writes are at most 10 ms long and may accept any
-/// whole-frame prefix. Full scale is 1 and samples may exceed it. A device that needs a slot per write must have enough of
-/// them for 240 ms of short writes, or it accepts nothing until one is free.
+/// whole-frame prefix. Full scale is 1 and samples may exceed it. A device that
+/// needs a slot per write must have enough of them for 240 ms of short writes,
+/// or it accepts nothing until one is free.
 pub trait AudioDevice {
     fn open(&mut self) -> io::Result<()>;
     fn status(&mut self) -> io::Result<AudioDeviceStatus>;
