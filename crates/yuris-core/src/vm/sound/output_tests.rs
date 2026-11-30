@@ -1020,10 +1020,7 @@ fn private_data_distinguishes_filled_pcm_ready_zero_bytes_and_no_cursor() {
         command(&mut runtime, &mut trace, b"ROOT", true, &[]);
         trace.calls.clear();
         assert!(!runtime.nodes[b"ROOT".as_slice()].prepared);
-        assert_eq!(
-            runtime.query(b"ROOT", b"DATALEFT", &mut trace).unwrap(),
-            128
-        );
+        assert_eq!(runtime.query(b"ROOT", b"DATALEFT", &mut trace).unwrap(), 0);
         assert_eq!(
             trace.calls(b"ROOT"),
             [

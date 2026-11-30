@@ -336,7 +336,7 @@ fn data_queries_at_the_edges_of_a_buffer_and_source() {
     private.file.bits_per_sample = 8;
     assert_eq!(data(&private, &mut host), [0, 0]);
     private.prepared = false;
-    assert_eq!(data(&private, &mut host), [128, 128]);
+    assert_eq!(data(&private, &mut host), [0, 0]);
     private.buffer = false;
     assert_eq!(data(&private, &mut host), [-1, -1]);
 }
@@ -704,7 +704,7 @@ fn the_private_leaf_stays_prepared_until_its_buffer_ends() {
         let node = runtime.nodes.get_mut(root).unwrap();
         node.state = 1;
         node.prepared = false;
-        assert_eq!(data(&mut runtime), 128);
+        assert_eq!(data(&mut runtime), 0);
         runtime
             .apply(root, Operation::Play(0), &mut Silent)
             .unwrap();

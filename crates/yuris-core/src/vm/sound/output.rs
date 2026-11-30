@@ -261,15 +261,16 @@ impl Node {
         Ok(())
     }
 
+    /// Nothing for a part of the ring that was never written.
     pub(super) fn output_sample(
         &self,
         id: &[u8],
         displacement: u64,
         version: u32,
         host: &mut impl Host,
-    ) -> Result<SoundSamplePosition, Fault> {
+    ) -> Result<Option<SoundSamplePosition>, Fault> {
         if !self.buffer {
-            return Ok(SoundSamplePosition::Unavailable);
+            return Ok(Some(SoundSamplePosition::Unavailable));
         }
         buffer(
             host,
@@ -280,7 +281,7 @@ impl Node {
             },
         )?;
         let Some(cursor) = host.sound_cursor(id).map_err(Fault::Host)? else {
-            return Ok(SoundSamplePosition::Unavailable);
+            return Ok(Some(SoundSamplePosition::Unavailable));
         };
         let align = self.block_align() as u64;
         let ring = self.ring_bytes(version) as u64;
@@ -306,22 +307,22 @@ impl Node {
             },
         )?;
         if first < align {
-            return Ok(SoundSamplePosition::Unavailable);
+            return Ok(Some(SoundSamplePosition::Unavailable));
         }
         if self.uses_private_wave(version) && self.prepared {
-            return Ok(SoundSamplePosition::SourceByte(0));
+            return Ok(Some(SoundSamplePosition::SourceByte(0)));
         }
         let Some(byte) = cursor
             .bytes
             .checked_add(displacement)
             .filter(|&byte| byte < ring)
         else {
-            return Ok(SoundSamplePosition::Unavailable);
+            return Ok(Some(SoundSamplePosition::Unavailable));
         };
-        Ok(match self.pcm.source_at(byte as i64) {
-            Some(Some(source)) => SoundSamplePosition::SourceByte(source as u64),
-            Some(None) | None => SoundSamplePosition::Silence,
-        })
+        Ok(self.pcm.source_at(byte as i64).map(|source| match source {
+            Some(source) => SoundSamplePosition::SourceByte(source as u64),
+            None => SoundSamplePosition::Silence,
+        }))
     }
 }
 

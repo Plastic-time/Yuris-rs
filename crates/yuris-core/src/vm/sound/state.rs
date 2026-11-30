@@ -1274,18 +1274,15 @@ impl Runtime {
                 {
                     return Ok(-1);
                 }
-                // Zero bytes: a new buffer and the padding after the last pass.
+                // The padding after the last pass is zero bytes. A new buffer
+                // is silent.
                 let empty = if node.file.bits_per_sample == 8 {
                     128
                 } else {
                     0
                 };
                 if node.uses_private_wave(self.version) && !host.sound_output_enabled() {
-                    return Ok(match (node.buffer, node.prepared) {
-                        (true, true) => 0,
-                        (true, false) => empty,
-                        _ => -1,
-                    });
+                    return Ok(if node.buffer { 0 } else { -1 });
                 }
                 let right = field == b"DATARIGHT" && node.file.channels == 2;
                 let displacement = if right {
@@ -1299,14 +1296,15 @@ impl Runtime {
                 };
                 let source = if host.sound_output_enabled() {
                     match node.output_sample(id, displacement as u64, self.version, host)? {
-                        SoundSamplePosition::SourceByte(byte) => {
+                        None => return Ok(0),
+                        Some(SoundSamplePosition::SourceByte(byte)) => {
                             if node.uses_private_wave(self.version) {
                                 return Ok(0);
                             }
                             byte
                         }
-                        SoundSamplePosition::Silence => return Ok(empty),
-                        SoundSamplePosition::Unavailable => return Ok(-1),
+                        Some(SoundSamplePosition::Silence) => return Ok(empty),
+                        Some(SoundSamplePosition::Unavailable) => return Ok(-1),
                     }
                 } else if let Some(position) = host.sound_position(id).map_err(Fault::Host)? {
                     match position.sample {
@@ -1329,7 +1327,8 @@ impl Runtime {
                     }
                     match node.pcm.source_at(byte) {
                         Some(Some(source)) => source as u64,
-                        Some(None) | None => return Ok(empty),
+                        Some(None) => return Ok(empty),
+                        None => return Ok(0),
                     }
                 };
                 let frame = source / node.block_align() as u64;

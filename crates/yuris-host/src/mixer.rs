@@ -115,7 +115,8 @@ impl AudioMixer {
         storage
             .try_reserve_exact(bytes)
             .map_err(|_| "mixer allocation failed")?;
-        storage.resize(bytes, 0);
+        // DirectSound creates silent rings.
+        storage.resize(bytes, if bits == 8 { 128 } else { 0 });
         self.buffers.insert(
             id.to_vec(),
             Buffer {

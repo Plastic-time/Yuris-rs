@@ -1058,7 +1058,7 @@ fn host_sound_position_separates_worker_time_from_instant_samples_and_padding() 
 }
 
 #[test]
-fn data_queries_read_the_buffers_zero_bytes() {
+fn data_queries_read_new_buffers_and_padding() {
     for version in [481, 555] {
         for (file, empty) in [(b"tone".as_slice(), 0), (b"mono8", 128), (b"stereo8", 128)] {
             let mut fixture = Fixture::new(version);
@@ -1066,7 +1066,7 @@ fn data_queries_read_the_buffers_zero_bytes() {
                 fixture.query(b"voice", b"DATALEFT");
                 fixture.query(b"voice", b"DATARIGHT");
             };
-            // FILE builds the buffer and PLAY fills it.
+            // FILE builds a silent buffer and PLAY fills it.
             fixture.file(b"voice", file);
             data(&mut fixture);
             // The padding after the last pass is the byte zero, also in 8-bit.
@@ -1087,7 +1087,7 @@ fn data_queries_read_the_buffers_zero_bytes() {
             assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
             assert_eq!(
                 host.lines,
-                lines(&[empty, empty, empty, empty, -1, -1, -1, -1, -1, -1]),
+                lines(&[0, 0, empty, empty, -1, -1, -1, -1, -1, -1]),
                 "{version}"
             );
         }

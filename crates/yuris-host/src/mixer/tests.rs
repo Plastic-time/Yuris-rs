@@ -43,7 +43,7 @@ fn eight_bit_zero_is_negative_amplitude_and_pan_keeps_the_other_channel() {
 
 #[test]
 fn a_new_ring_is_silent() {
-    for bits in [16, 24, 32] {
+    for bits in [8, 16, 24, 32] {
         for rate in [100, 200_000] {
             let mut mixer = AudioMixer::new(1000).unwrap();
             mixer.create(b"x", rate, 2, bits, 24).unwrap();
