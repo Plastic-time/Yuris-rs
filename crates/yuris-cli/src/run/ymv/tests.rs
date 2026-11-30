@@ -305,6 +305,122 @@ fn ymv_copy_keeps_destination_attachment_swap_moves_it_and_cg_file_keeps_it() {
     }
 }
 
+#[test]
+fn ymv_a_copy_into_a_new_image_starts_without_a_source() {
+    for version in [481, 555] {
+        for operation in [b"COPY".as_slice(), b"COPY2"] {
+            let mut h = Harness::new(version);
+            h.run(version, Some("p"), YmvOperation::Load(b"a.ymv"))
+                .unwrap();
+            h.run(version, Some("p"), YmvOperation::Frame(0)).unwrap();
+            h.cg(
+                b"CGACT",
+                &[(b"ID", "p"), (b"ID2", "new")],
+                &[(operation, 1)],
+            );
+            assert_eq!(h.color("new"), [33, 97, 171, 255]);
+            assert_eq!(
+                h.run(version, Some("new"), YmvOperation::Info).unwrap(),
+                None
+            );
+        }
+    }
+}
+
+#[test]
+fn ymv_a_number_after_a_group_name_selects_an_image() {
+    for version in [481, 555] {
+        let mut h = Harness::new(version);
+        h.graphics.scene.get_mut("set/", 0, true).unwrap();
+        h.cg(b"CG", &[(b"ID", "set/"), (b"FILE", "")], &[(b"IDNO", 2)]);
+        let mut load = |number| {
+            let target = YmvTarget {
+                id: b"set/",
+                number,
+            };
+            h.global.command(
+                version,
+                Some(target),
+                YmvOperation::Load(b"a.ymv"),
+                (&mut h.assets, false),
+                Some(&mut h.graphics),
+                &mut h.layers,
+            )
+        };
+        assert!(load(None).is_err(), "{version}");
+        assert!(load(Some(2)).is_ok(), "{version}");
+    }
+}
+
+#[test]
+fn ymv_a_decoded_frame_counts_once_while_shown_and_still_after_it_is_replaced() {
+    for version in [481, 555] {
+        let mut h = Harness::new(version);
+        h.run(version, Some("p"), YmvOperation::Load(b"a.ymv"))
+            .unwrap();
+        let loaded = h.graphics.scene.bitmap_bytes();
+        h.run(version, Some("p"), YmvOperation::Frame(0)).unwrap();
+        assert_eq!(h.graphics.scene.bitmap_bytes(), loaded + 9 * 3 * 4);
+        let layer = h.graphics.scene.get_mut("p", 0, false).unwrap().unwrap();
+        layer.bitmap = None;
+        assert_eq!(h.graphics.scene.bitmap_bytes(), loaded + 9 * 3 * 4);
+        h.run(version, Some("p"), YmvOperation::End).unwrap();
+        assert_eq!(h.graphics.scene.bitmap_bytes(), 0);
+    }
+}
+
+#[test]
+fn ymv_retained_sources_have_a_limit_in_both_hosts() {
+    // The source alone is below the limit, two of them are above it.
+    let mut movie = support::movie(0, &[(support::jpeg((7, 5), &[61, 113, 191]), Vec::new())]);
+    movie.resize(RETAINED_LIMIT / 2 + 1, 0);
+    for drawing in [false, true] {
+        for version in [481, 555] {
+            let mut h = Harness::new(version);
+            fs::write(h.root.join("large.ymv"), &movie).unwrap();
+            let mut results = Vec::new();
+            for name in [b"p".as_slice(), b"q"] {
+                let change = yuris_core::vm::LayerChange {
+                    create: true,
+                    ..Default::default()
+                };
+                let change = yuris_core::vm::LayerOperation::Change(change);
+                h.layers.apply(name, 0, change, (1, 1)).unwrap();
+                let result = h.global.command(
+                    version,
+                    Some(YmvTarget {
+                        id: name,
+                        number: None,
+                    }),
+                    YmvOperation::Load(b"large.ymv"),
+                    (&mut h.assets, false),
+                    drawing.then_some(&mut h.graphics),
+                    &mut h.layers,
+                );
+                results.push(result.is_ok());
+            }
+            assert_eq!(results, [true, false], "{version} {drawing}");
+        }
+        // Version 500 keeps its one source outside the layers.
+        let mut h = Harness::new(500);
+        fs::write(h.root.join("large.ymv"), &movie).unwrap();
+        let mut large = movie.clone();
+        large.resize(RETAINED_LIMIT + 1, 0);
+        fs::write(h.root.join("larger.ymv"), large).unwrap();
+        for (file, fits) in [(b"large.ymv".as_slice(), true), (b"larger.ymv", false)] {
+            let result = h.global.command(
+                500,
+                None,
+                YmvOperation::Load(file),
+                (&mut h.assets, false),
+                drawing.then_some(&mut h.graphics),
+                &mut h.layers,
+            );
+            assert_eq!(result.is_ok(), fits, "{drawing}");
+        }
+    }
+}
+
 fn alpha_snapshot(harness: &Harness) -> ((i64, i64), bool, Vec<u8>) {
     let bitmap = harness
         .graphics

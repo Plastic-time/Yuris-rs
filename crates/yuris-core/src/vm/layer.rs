@@ -359,23 +359,120 @@ mod tests {
         draws: bool,
         kind: u8,
     ) -> NumberedRun {
+        let mut operands = vec![(b"ID".as_slice(), 0, 3, text("x"))];
+        operands.extend(
+            values
+                .iter()
+                .map(|&value| (field, flag, kind, number(value, kind))),
+        );
+        let (result, host) = layer_command_run(version, command_name, operands, draws);
+        let keys = host.calls.into_iter().map(|call| (call.0, call.1));
+        (result, keys.collect(), host.visuals.len())
+    }
+
+    fn text(value: &str) -> Vec<u8> {
+        let mut bytes = vec![b'M', value.len() as u8 + 2, 0, b'"'];
+        bytes.extend(value.as_bytes());
+        bytes.push(b'"');
+        bytes
+    }
+
+    fn number(value: i64, kind: u8) -> Vec<u8> {
+        let mut bytes = if kind == 2 { b"F\x08\0" } else { b"L\x08\0" }.to_vec();
+        bytes.extend(value.to_le_bytes());
+        bytes
+    }
+
+    #[derive(Clone, Debug, PartialEq)]
+    enum Call {
+        Change([Option<i64>; 5], bool),
+        Swap(Vec<u8>, bool),
+        Other,
+    }
+
+    #[derive(Default)]
+    struct Capture {
+        draws: bool,
+        calls: Vec<(Vec<u8>, i64, Call)>,
+        visuals: Vec<Vec<(Vec<u8>, Option<i64>)>>,
+    }
+
+    impl Host for Capture {
+        fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+        fn draws(&self) -> bool {
+            self.draws
+        }
+        fn visual(&mut self, _: Site, command: VisualCommand<'_>) -> io::Result<()> {
+            let operands = command.operands.iter();
+            self.visuals.push(
+                operands
+                    .map(|operand| (operand.name.to_vec(), operand.integer()))
+                    .collect(),
+            );
+            Ok(())
+        }
+        fn layer(
+            &mut self,
+            id: &[u8],
+            number: i64,
+            operation: LayerOperation<'_>,
+        ) -> io::Result<Option<i64>> {
+            let call = match operation {
+                LayerOperation::Change(change) => Call::Change(
+                    [
+                        change.x,
+                        change.y,
+                        change.width,
+                        change.height,
+                        change.enabled,
+                    ],
+                    change.create,
+                ),
+                LayerOperation::Swap {
+                    destination,
+                    restore_presentation,
+                } => Call::Swap(destination.to_vec(), restore_presentation),
+                _ => Call::Other,
+            };
+            self.calls.push((id.to_vec(), number, call));
+            Ok(None)
+        }
+    }
+
+    /// Runs one command. An operand is its field, flag, value kind and expression.
+    fn layer_command_run(
+        version: u32,
+        command_name: &'static [u8],
+        operands: Vec<(&'static [u8], u8, u8, Vec<u8>)>,
+        draws: bool,
+    ) -> (Result<Stop, crate::vm::Error>, Capture) {
+        let mut definitions = Vec::<CommandArgument<'static>>::new();
+        let mut data = Vec::new();
+        let mut descriptors = Vec::new();
+        for (name, flags, kind, expression) in operands {
+            let id = definitions
+                .iter()
+                .position(|definition| definition.name == name)
+                .unwrap_or_else(|| {
+                    definitions.push(CommandArgument {
+                        name,
+                        type_code: u8::from(kind == 3),
+                        flags,
+                    });
+                    definitions.len() - 1
+                });
+            let offset = data.len() as u32;
+            descriptors.push((id as u16, kind, 0u8, expression.len() as u32, offset));
+            data.extend(expression);
+        }
         let commands = Commands {
             reserved: 0,
             commands: vec![
                 Command {
                     name: command_name,
-                    arguments: vec![
-                        CommandArgument {
-                            name: b"ID",
-                            type_code: 1,
-                            flags: 0,
-                        },
-                        CommandArgument {
-                            name: field,
-                            type_code: 0,
-                            flags: flag,
-                        },
-                    ],
+                    arguments: definitions,
                 },
                 Command {
                     name: b"END",
@@ -384,14 +481,6 @@ mod tests {
             ],
             trailing: &[],
         };
-        let mut data = b"M\x03\0\"x\"".to_vec();
-        let mut descriptors = vec![(0u16, 3u8, 0u8, data.len() as u32, 0u32)];
-        for &value in values {
-            let offset = data.len() as u32;
-            data.extend(if kind == 2 { b"F\x08\0" } else { b"L\x08\0" });
-            data.extend(value.to_le_bytes());
-            descriptors.push((1, kind, 0, 11, offset));
-        }
         let count = descriptors.len() as u8;
         let mut arguments = Vec::new();
         for (id, kind, assignment, size, offset) in descriptors {
@@ -440,39 +529,105 @@ mod tests {
             variables: &variables,
             script_index: None,
         };
-        struct Capture {
-            draws: bool,
-            keys: Vec<(Vec<u8>, i64)>,
-            effects: usize,
-        }
-        impl Host for Capture {
-            fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
-                Ok(())
-            }
-            fn draws(&self) -> bool {
-                self.draws
-            }
-            fn visual(&mut self, _: Site, _: VisualCommand<'_>) -> io::Result<()> {
-                self.effects += 1;
-                Ok(())
-            }
-            fn layer(
-                &mut self,
-                id: &[u8],
-                number: i64,
-                _: LayerOperation<'_>,
-            ) -> io::Result<Option<i64>> {
-                self.keys.push((id.to_vec(), number));
-                Ok(None)
-            }
-        }
         let mut host = Capture {
             draws,
-            keys: vec![],
-            effects: 0,
+            ..Capture::default()
         };
-        let result = program.run(&mut host, Limits::default());
-        (result, host.keys, host.effects)
+        (program.run(&mut host, Limits::default()), host)
+    }
+
+    const VERSIONS: [u32; 5] = [247, 290, 481, 500, 555];
+
+    fn cgact(
+        version: u32,
+        fields: &[(&'static [u8], i64)],
+        id2: bool,
+    ) -> (Result<Stop, crate::vm::Error>, Capture) {
+        let mut operands = vec![(b"ID".as_slice(), 0, 3, text("x"))];
+        if id2 {
+            operands.push((b"ID2", 0, 3, text("y")));
+        }
+        for &(name, value) in fields {
+            operands.push((name, 0, 1, number(value, 1)));
+        }
+        layer_command_run(version, b"CGACT", operands, false)
+    }
+
+    #[test]
+    fn cgact_without_drawing_creates_and_resizes_like_the_operation_it_runs() {
+        for version in VERSIONS {
+            let later = version != 247;
+            for (operation, creates, resizes) in [
+                (b"SIZE".as_slice(), true, true),
+                (b"SIZE2", true, true),
+                (b"SIZE3", true, true),
+                (b"SIZE4", later, later),
+                (b"SIZE5", later, later),
+                (b"COPY", true, false),
+                (b"COPY2", true, false),
+                (b"TEXT", true, false),
+                (b"MONO", false, false),
+                (b"TRANSITION", false, false),
+            ] {
+                let fields = [(operation, 0), (b"SX".as_slice(), 7), (b"SY", 5)];
+                let (result, host) = cgact(version, &fields, true);
+                result.unwrap();
+                let size = |value| resizes.then_some(value);
+                let change = Call::Change([None, None, size(7), size(5), None], creates);
+                let call = (b"x".to_vec(), 0, change);
+                assert_eq!(host.calls, [call], "{version} {}", operation.escape_ascii());
+            }
+        }
+    }
+
+    #[test]
+    fn cgact_without_drawing_swaps_only_with_a_named_destination() {
+        for version in VERSIONS {
+            for (operation, restore) in [(b"SWAP".as_slice(), false), (b"SWAP2", true)] {
+                let (result, host) = cgact(version, &[(operation, 1)], true);
+                result.unwrap();
+                let call = (b"x".to_vec(), 0, Call::Swap(b"y".to_vec(), restore));
+                assert_eq!(host.calls, [call], "{version}");
+                let (result, host) = cgact(version, &[(operation, 1)], false);
+                assert!(result.is_err(), "{version}");
+                assert_eq!(host.calls, [], "{version}");
+                // The old builds can name the destination by its number alone.
+                let legacy = matches!(version, 247 | 290);
+                let field = if legacy { b"NO2".as_slice() } else { b"IDNO2" };
+                let (result, host) = cgact(version, &[(operation, 1), (field, 3)], false);
+                assert_eq!(result.is_ok(), legacy, "{version}");
+                let call = (b"x".to_vec(), 0, Call::Swap(b".3".to_vec(), restore));
+                assert_eq!(host.calls, if legacy { vec![call] } else { vec![] });
+            }
+        }
+    }
+
+    #[test]
+    fn layer_numbers_vm_ignore_the_suffix_fields_of_500() {
+        for field in [b"IDNO".as_slice(), b"NO"] {
+            let (result, keys, _) = numbered_command(500, b"CG", field, 0, &[3], false);
+            result.unwrap();
+            assert_eq!(keys, [(b"x".to_vec(), 0)]);
+        }
+    }
+
+    #[test]
+    fn a_repeated_number_or_switch_reaches_the_renderer_once_with_its_last_value() {
+        for (command, field, flag) in [
+            (b"CG".as_slice(), b"IDNO".as_slice(), 1),
+            (b"CGACT", b"IDNO2", 1),
+            (b"CGACT", b"COPY", 3),
+        ] {
+            let operands = vec![
+                (b"ID".as_slice(), 0, 3, text("x")),
+                (field, flag, 1, number(1, 1)),
+                (field, flag, 1, number(0, 1)),
+            ];
+            let (result, host) = layer_command_run(555, command, operands, true);
+            result.unwrap();
+            let expected = vec![(b"ID".to_vec(), None), (field.to_vec(), Some(0))];
+            assert_eq!(host.visuals, [expected], "{}", field.escape_ascii());
+        }
     }
 
     #[test]

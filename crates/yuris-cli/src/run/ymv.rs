@@ -12,7 +12,12 @@ use super::{
 #[cfg(test)]
 mod tests;
 
-const RETAINED_LIMIT: usize = 768 * 1024 * 1024;
+// Tests reach the limit with small fixtures.
+const RETAINED_LIMIT: usize = if cfg!(test) {
+    64 * 1024
+} else {
+    768 * 1024 * 1024
+};
 
 #[derive(Default)]
 pub(super) struct Global {

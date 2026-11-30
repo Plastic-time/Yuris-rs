@@ -123,6 +123,7 @@ mod tests {
     #[test]
     fn cgact_all_native_pairs_preserve_prefixes_terminal_order_and_zero_presence() {
         let mut counts = [0; 5];
+        let mut fields_of = [const { std::collections::BTreeSet::new() }; 5];
         for line in include_str!("cgact_pairs.csv")
             .lines()
             .filter(|line| !line.starts_with('#'))
@@ -136,6 +137,7 @@ mod tests {
                 .position(|&v| v == version)
                 .unwrap();
             counts[slot] += 1;
+            fields_of[slot].extend([fields[1].as_bytes(), fields[2].as_bytes()]);
             let expected = (fields[3] != "-").then(|| fields[3].as_bytes());
             let prefix: Vec<_> = fields[4]
                 .split('+')
@@ -173,5 +175,16 @@ mod tests {
             }
         }
         assert_eq!(counts, [210, 496, 1035, 561, 1081]);
+        // A build has no operation that its own table does not list.
+        for (version, listed) in [247, 290, 481, 500, 555].into_iter().zip(&fields_of) {
+            for &(name, _) in ORDER {
+                assert_eq!(
+                    cgact_field(version, name),
+                    listed.contains(name),
+                    "{version} {}",
+                    name.escape_ascii()
+                );
+            }
+        }
     }
 }

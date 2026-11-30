@@ -15,6 +15,8 @@ pub(super) struct Fixture {
     // Captures at this line instead of a frame.
     capture_line: Option<usize>,
     pub(super) assets: Vec<(String, Vec<u8>)>,
+    // Stored in the archive as ysbin/<name>.
+    pub(super) packed: Vec<(&'static str, Vec<u8>)>,
     pub(super) argument_flags: Vec<(&'static str, &'static str, u8)>,
     pub(super) binary: Option<std::path::PathBuf>,
 }
@@ -155,9 +157,12 @@ impl Fixture {
         members.push(("yst_list.ybn", index));
         let folder = Temp::new();
         fs::create_dir(folder.0.join("pac")).unwrap();
+        members.append(&mut self.packed);
         write_archive(&folder.0.join("pac/bn.ypf"), &members);
         for (name, bytes) in self.assets {
-            fs::write(folder.0.join(name), bytes).unwrap();
+            let path = folder.0.join(name);
+            fs::create_dir_all(path.parent().unwrap()).unwrap();
+            fs::write(path, bytes).unwrap();
         }
         let mut command = Command::new(
             self.binary

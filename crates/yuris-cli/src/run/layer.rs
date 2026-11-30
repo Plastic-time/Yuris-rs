@@ -195,6 +195,34 @@ mod tests {
     mod swap;
 
     #[test]
+    fn ending_a_group_ends_its_members_and_frees_their_places() {
+        let mut layers = Layers::default();
+        for name in [b"g/".as_slice(), b"g/a", b"g/sub/b", b"g.1", b"gg/a"] {
+            let change = LayerChange {
+                create: true,
+                ..LayerChange::default()
+            };
+            layers
+                .apply(name, 0, LayerOperation::Change(change), (1, 1))
+                .unwrap();
+        }
+        layers
+            .apply(b"g/", 0, LayerOperation::Remove, (1, 1))
+            .unwrap();
+        for (name, exists) in [
+            (b"g/".as_slice(), 0),
+            (b"g/a", 0),
+            (b"g/sub/b", 0),
+            (b"g.1", 1),
+            (b"gg/a", 1),
+        ] {
+            let found = layers.apply(name, 0, LayerOperation::Query(b"EXIST"), (1, 1));
+            assert_eq!(found.unwrap(), Some(exists), "{}", name.escape_ascii());
+        }
+        assert_eq!(layers.count, 2);
+    }
+
+    #[test]
     fn layer_numbers_headless_names_and_end_match_the_scene() {
         let mut layers = Layers::default();
         for (name, number, x) in [

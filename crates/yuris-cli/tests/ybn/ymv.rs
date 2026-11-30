@@ -315,6 +315,33 @@ fn ymv_missing_files_stop_before_the_next_command_even_when_error_is_disabled() 
     }
 }
 
+#[test]
+fn ymv_takes_its_file_from_the_archive_first_only_in_555() {
+    for version in [481, 500, 555] {
+        for packed in [false, true] {
+            let mut vm = fixture();
+            let loose = vm.assets[0].1.clone();
+            vm.assets.push(("ysbin/clip.ymv".into(), loose));
+            if packed {
+                let one = support::movie(0, &[(support::jpeg((7, 5), &[73]), vec![])]);
+                vm.packed.push(("clip.ymv", one));
+            }
+            vm.emit(
+                "YMV",
+                &[("ID", string("plane")), ("FILE", string("ysbin/clip.ymv"))],
+            );
+            query(
+                &mut vm,
+                "YMVINFO",
+                &[("ID", string("plane")), ("NUM", integer(1))],
+            );
+            let (result, _) = vm.execute_version(version, false);
+            let frames = if packed && version == 555 { 1 } else { 2 };
+            assert_eq!(success(result), format!("{frames}\n"), "{version}");
+        }
+    }
+}
+
 fn named(id: &str, number: Option<i64>) -> Vec<(&'static str, Vec<u8>)> {
     let mut fields = vec![("ID", string(id))];
     if let Some(number) = number {

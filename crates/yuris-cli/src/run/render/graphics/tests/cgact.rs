@@ -15,6 +15,72 @@ fn snapshot(bench: &mut Bench, name: &str) -> Vec<u8> {
 }
 
 #[test]
+fn cgact_an_operation_without_a_worker_is_reported() {
+    for (version, operation) in [(247, "MONO"), (481, "SEPIA"), (555, "RASTER")] {
+        let mut bench = Bench::new(version);
+        bench.put("a", 0, [61, 113, 191, 255]);
+        bench
+            .run(b"CGACT", &[("ID", "a")], &[(operation, 1)])
+            .unwrap();
+        let name = format!("CGACT {operation} is not implemented");
+        assert!(
+            bench.stubs().iter().any(|stub| stub.contains(&name)),
+            "{version} {:?}",
+            bench.stubs()
+        );
+    }
+}
+
+#[test]
+fn cgact_switches_outside_zero_and_one_stop_before_any_operation() {
+    for (version, operation) in [
+        (290, "TRANSITION"),
+        (481, "TRANSITION2"),
+        (481, "BLUR5"),
+        (555, "BLUR5"),
+    ] {
+        for value in [-1, 2] {
+            let mut bench = Bench::new(version);
+            bench.put("a", 0, [61, 113, 191, 255]);
+            bench.put("b", 0, [11, 23, 47, 255]);
+            let before = snapshot(&mut bench, "b");
+            let result = bench.run(
+                b"CGACT",
+                &[("ID", "a"), ("ID2", "b")],
+                &[(operation, value), ("COPY", 1)],
+            );
+            assert!(result.is_err(), "{version} {operation} {value}");
+            assert_eq!(snapshot(&mut bench, "b"), before, "{version} {operation}");
+        }
+    }
+}
+
+#[test]
+fn cgact_the_old_builds_name_a_destination_by_its_number_alone() {
+    for version in [247, 290] {
+        let mut bench = Bench::new(version);
+        bench.put("a", 0, [61, 113, 191, 255]);
+        bench.put(".3", 0, [11, 23, 47, 255]);
+        bench
+            .run(b"CGACT", &[("ID", "a")], &[("NO2", 3), ("COPY", 1)])
+            .unwrap();
+        assert_eq!(bench.row(".3", 0), [[61, 113, 191, 255]; 2], "{version}");
+    }
+}
+
+#[test]
+fn cgact_a_font_bank_outside_the_eight_is_an_error() {
+    for version in [481, 500, 555] {
+        for bank in [-1, 8, i64::MAX] {
+            let mut bench = Bench::new(version);
+            bench.put("a", 0, [61, 113, 191, 255]);
+            let result = bench.run(b"CGACT", &[("ID", "a")], &[("BNO", bank)]);
+            assert!(result.is_err(), "{version} {bank}");
+        }
+    }
+}
+
+#[test]
 fn cgact_text_requires_a_string_before_continuing_to_copy() {
     for version in [247, 290, 481, 500, 555] {
         let mut bench = Bench::new(version);
