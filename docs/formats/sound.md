@@ -340,6 +340,155 @@ calling them, so a replay runs at the source's rate while the PITCH query
 keeps its value. The virtual cursor follows the buffer. DirectSound failure
 handling and output resampling belong to the next stage.
 
+## Software output and native buffer controls
+
+**Observed, static evidence.** Device initialization is at 247 `0x431c70`,
+290 `0x448a64`, 481 `0x466b10`, selected 500 `0x452388` and 555 `0x46ab90`.
+Each uses `DirectSoundCreate(NULL, ..., NULL)` and cooperative level 2
+(`DSSCL_PRIORITY`). 247, 290 and 500 also call GetCaps with size `0x60`.
+The inspected initialization, source constructors and device references
+create secondary buffers; they do not create a primary buffer or call
+SetFormat. This does not identify the system's output format.
+
+**Observed.** The secondary descriptors have size `0x14`, reserved zero,
+outer unknown NULL and flags `0x180e8`: LOCSOFTWARE, CTRLFREQUENCY, CTRLPAN,
+CTRLVOLUME, GLOBALFOCUS and GETCURRENTPOSITION2. Their source PCM format
+supplies channels, rate and width. Vorbis uses 16 bits. The ring contains
+one second of PCM in 481/555 and two seconds in 247/290/500. Constructors:
+
+| Version | Vorbis | WAV or shared PCM constructor |
+| ---: | --- | --- |
+| 247 | `0x40daa3` | `0x40e7ab` |
+| 290 | `0x40de3f` | `0x40e606` |
+| 481 | `0x422e98` | `0x42304d` |
+| 500 | `0x417e98` | `0x418194` |
+| 555 | `0x41cce8` | `0x41ce9d` |
+
+247/290 Vorbis constructors write WAVEFORMATEX cbSize `0x12`; their WAV
+constructors write zero. The shared 481/555 PCM constructors write zero.
+
+**Observed.** Volume conversion is a calculation, not a table. Zero gives
+`-10000`. Other signed values pass through `log10(v * (1/256))`, then
+multiply by 40 and 100. FISTP explicitly truncates toward zero; the result
+is clamped to `[-10000, 0]`. Invalid floating conversion yields the x87
+integer-indefinite value before that clamp. For ordinary nonnegative input,
+this is `clamp(trunc0(4000 * log10(v/256)), -10000, 0)`.
+Examples: 1, 2, 64, 128, 173, 255, 256 give -9632, -8428, -2408, -1204,
+-680, -6, 0. The conversion helpers are `0x40f394`, `0x410a44`,
+`0x4251e4`, `0x419e04` and `0x41ef6c`, in version order.
+
+**Observed.** 247 applies its own E, with zero forcing mute. Later versions
+have two different paths. A complete node factor takes current volume only
+when its E equals 1, recursively multiplies its parent's factor, wraps each
+i32 multiplication and arithmetic-shifts right by 8 after each level.
+Applying an update to a leaf multiplies the passed value by its parent's
+factor and omits the leaf's own E. Applying an update to a group recursively
+refreshes its children using their complete factors. It does not update the
+group's own buffer. Consequently a leaf E change can send nonzero volume;
+a subsequent ancestor refresh includes that leaf's E. Group updates leave
+descendants' queried current volumes unchanged.
+
+**Observed.** Immediate volume first writes current/target/reference, then
+applies the update. Target-only volume does not call SetVolume. A fade
+applies the newly calculated value before writing current. Group refresh
+therefore reads that group's previous current, and a child fade later in
+the same traversal can issue another volume call using the new parent.
+Fades visit parent, children, then siblings, reversing sibling creation order
+in 290. Repeated identical values still call SetVolume. Own pause skips
+the fade call; ancestor-only pause does not freeze the child's fade.
+The negative-elapsed state-2 branch applies value 2 without writing current.
+
+**Observed.** PAN uses only the object's own field, including for a group
+with a source. It does not propagate to descendants. Values outside 0..512
+use 256 for the request. For `p <= 256`, convert p with the volume formula;
+for `p > 256`, convert `512-p` and negate the result. Thus 0/128/256/384/512
+request -10000/-1204/0/1204/10000. Mono and stereo take the same helper.
+Helpers are `0x40eee8`, `0x410bac`, `0x425354`, `0x419f74`, `0x41f0dc`.
+
+**Observed.** FILE creates a stopped buffer. A fresh PLAY fills half the
+ring, applies volume 0 (leaf mute or group child refresh), applies own PAN,
+then calls `Play(0, 0, DSBPLAY_LOOPING=1)`. It does not call SetFrequency.
+Resume fills the new buffer, applies target volume, PAN, PITCH frequency,
+then Play. A natural end calls Stop/Release without a preceding mute.
+Fade-out applies its final value before Stop/Release. An immediate removal
+applies leaf mute or group child refresh before Stop/Release. Group removal
+visits children before the group. SetVolume, SetPan and SetFrequency are
+not deduplicated, and their HRESULTs are ignored. Invalid frequency requests
+are sent unchanged; the device can retain its previous accepted frequency.
+
+**Observed.** Half-ring writes call
+`Lock(offset, half_bytes, &p1, &n1, &p2, &n2, 0)`, copy both returned parts,
+then Unlock. Stop and Unlock results are ignored. Position calls for TIME,
+pause and refill request both play and write cursors. TIME and pause use
+play; refill uses write. Modern DATA queries request play with a NULL write
+pointer and lock one frame. Lock/Play/GetCurrentPosition treat any nonzero
+HRESULT as failure, without a DSERR_BUFFERLOST branch or Restore call in
+these paths. Legacy worker failures can request termination; 555 acknowledges
+queued helper failures and continues after natural/refill failures.
+
+**Derived from the public API.** SetVolume uses hundredths of a decibel,
+and pan attenuates one channel while the other remains at full volume.
+For a volume request d, amplitude follows `10^(d/2000)`; the engine's 4000
+coefficient therefore gives approximately squared VOLUME scaling.
+[SetVolume](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ee418150(v=vs.85)),
+[SetPan](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/ee418148(v=vs.85)),
+[SetFrequency](https://learn.microsoft.com/en-us/previous-versions/windows/desktop/mt708937(v=vs.85)).
+
+**Inferred: offline output policy.** `render --sound <file.wav>` writes
+44100 Hz stereo16 because none of the five inspected versions specifies a
+primary format. The software mixer retains the last accepted buffer controls,
+combines volume and pan attenuation, rounds gains to Q30, linearly resamples,
+truncates each scaled voice toward zero, adds voices, then clips to signed16.
+The -10000 endpoint is silent. Mono duplicates into left/right before pan.
+These kernel choices are deterministic host policies. DirectSound's exact
+resampling filter, accumulator precision and final quantization remain Open.
+
+**Inferred: output contract.** Core owns the command queue, fades, logical
+TIME, loop bookkeeping and the source intervals already copied into each half.
+The output host owns PCM ring bytes and exclusively advances their physical
+cursors. Core observes those cursors for TIME differences, refill and DATA;
+it does not integrate a second physical position. Ordered `SoundOutput`
+events expose the actual control requests and half writes for a trace host.
+The existing logical `SoundPosition` override remains available to other hosts.
+
+Source spans are decoded before Lock. `sound_output_read` separates codec
+failure (false) from asset I/O errors. On 555, a failed first prefill retains
+state 1, or state 0 with an occupied source after reload. It does not issue
+Volume/Pan/Play. A failed resume keeps the prior PLAY state and pause tick,
+with own PAUSE already clear; it ends the recursive resume visit. Refill
+failure ends its sibling list while a caller can continue at its own siblings.
+Older workers report the decoding fault. Failed fills retain the previous
+physical ring contents and source map.
+
+**Observed / Open (555 `0x41e14d..0x41e176`).** A negative decoder read frees
+the temporary scratch allocation without releasing the source or buffer.
+The worker ignores a refill failure, retaining its newly selected phase and
+offset. The next scratch access and exact partial-packet/carry residuals are
+not defined by the safe virtual model. The host keeps its virtual prefetch
+counters, retains the last successfully written ring and reports subsequent
+codec failures safely. These are explicit host boundaries.
+
+The audio virtual clock can move during busy polling while script time is
+unchanged. Such intervals advance the software cursor without appending WAV
+frames. Other intervals map script time to audio time. Controls take effect
+at the floored output-frame boundary. The export contains
+`floor(render_virtual_ms * 44100 / 1000)` frames, with no device access.
+The headless write cursor equals play as an explicit replay policy; a real
+DirectSound write lead has not been measured. Without `--sound`, no PCM rings,
+mixing work or output event streams are created and the original virtual
+cursor and long-wait fast-forward remain in use.
+
+**Inferred: streaming host policy.** The single-stream `AudioDecoder` keeps
+encoded bytes, codec setup, a previous MDCT block and the current output block.
+PCM storage is independent of duration. Seeking traverses packet headers and
+synthesizes the adjacent blocks. WAV supports whole-frame reads from arbitrary
+frame or millisecond positions. Vorbis millisecond seeks use seconds as f64,
+as the native seek does. Valid streams match whole-file decoding sample for
+sample. Later CRC, sequence and audio errors surface when a read or seek
+reaches them; damaged-stream duration metadata is advisory. CLI DATA caches
+four such sources under a 128 MiB resident-byte budget, retaining one oversized
+source when necessary. A sampled frame is shared between channel queries.
+
 ## Files, configuration and decoding
 
 **Observed.** 247 has no four sound-extension bytes in YSCF. It tries the
@@ -450,10 +599,10 @@ reaches past that block, and neither adds frames. A packet without audio
 forgets the position. A long block is shaped by its neighbors' sizes.
 
 A bad CRC or a missing page opens, but the read that meets it returns -3,
-which the caller `0x41e17a` treats as an error. **Host policy.** Such a file
-is invalid as a whole, as are inconsistent continuation flags, multiplexed
-streams and streams without any frame. `TOTALTIME` counts the frames that
-can be read.
+which the caller `0x41e17a` treats as an error. **Host policy.** Whole-file
+decoding rejects such a file; streaming reads defer the error to its damaged
+boundary. Inconsistent continuation flags and multiplexed streams remain
+errors. `TOTALTIME` counts the frames that can be read for valid streams.
 
 ## Text and voice metadata
 
@@ -539,8 +688,8 @@ rounding as a static derivation. The original worker control word has
 not been measured. Non-ASCII resource-name comparison can depend on the
 native CRT locale. General INFO result writes to system string slots need
 separate auditing; ordinary LET's restrictions do not prove their rules.
-Audible mixing, device output and window suspension belong to the next
-sound stage. No audible output is implemented here.
+Live device output and window suspension belong to the next sound stage.
+Offline mixing opens no audio device.
 
 **Observed.** All corpus WAV files use PCM tag 1. The selected 500 native
 loader rejects non-PCM WAV; the other four inspected versions can use ACM.

@@ -101,6 +101,9 @@ cargo run --release --bin yuris -- ybn disasm "game-dir/pac/bn.ypf"
 
 # render one frame without a window
 cargo run --release --bin yuris -- render "game-dir" --at title --out title.png
+
+# include a deterministic offline mix through the captured virtual time
+cargo run --release --bin yuris -- render "game-dir" --at line:30 --out scene.png --sound scene.wav
 ```
 
 All commands are in [docs/cli.md](docs/cli.md).

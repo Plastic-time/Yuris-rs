@@ -68,11 +68,18 @@ installed font selected for a requested face.
 cargo run --release --bin yuris -- render game-data-dir --at title --out title.png
 cargo run --release --bin yuris -- render game-data-dir --at line:1 --out line-1.png
 cargo run --release --bin yuris -- render game-data-dir --at frame:20 --out frame-20.png
+cargo run --release --bin yuris -- render game-data-dir --at line:30 --out scene.png --sound scene.wav
 ```
 
 Frame numbers start at 1 and count completed virtual scheduling rounds.
 The round in which the script ends is the last one.
 Use `--choices 1,2,1` to replay choices and `--font-substitute requested=installed` to choose a different installed face explicitly. The renderer prints the resolved faces and any stubbed graphics operands to stderr.
+
+`--sound` writes the software mix from the start through the captured virtual
+time as 44100 Hz stereo16 WAV. It uses the same deterministic script replay
+and opens no sound device. The WAV and PNG need separate paths. Without this
+option, rendering does not decode PCM for mixing. The native control formulas
+and explicit offline resampling policies are in the [sound notes](formats/sound.md).
 [Graphics coverage](formats/graphics.md)
 
 Set `YURIS_EREWHON` to a local Erewhon data directory. Set `YURIS_SAMPLES`

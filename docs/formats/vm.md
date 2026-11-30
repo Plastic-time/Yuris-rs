@@ -429,7 +429,7 @@ count `@15`. `COM=29` reads the resource-mode flag at `0x459e31`.
 | --- | --- |
 | `CG`, `CGACT`, `CGEND` | Track layer state and skip drawing. |
 | `FONT`, `WINDOW`, `MOVIE`, `YMV` and their end commands | Skip rendering, movie and window effects. |
-| `SOUND`, `SOUNDEND`, `SOUNDINFO` | Maintain versioned sound state and query decoded source metadata through the host. Headless playback uses a separate deterministic audio clock. See [sound](sound.md). |
+| `SOUND`, `SOUNDEND`, `SOUNDINFO` | Maintain versioned sound state and query source metadata through the host. Headless playback uses a separate deterministic audio clock. `render --sound` sends ordered buffer requests to an offline mixer. See [sound](sound.md). |
 | `WINDOWINFO` | Use configured width and height and report an active window. |
 | `CGINFO ONMOUSE`, `ONMOUSE2` | Return -1 for a miss. The terminal synthesises a hit for the selected legacy button. |
 | `CGINFO`, `FONTINFO`, `MOVIEINFO`, `YMVINFO`, `TEXTINFO` | Return neutral values outside the supported layer queries. |
