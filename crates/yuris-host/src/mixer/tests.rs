@@ -17,8 +17,9 @@ fn close(actual: &[f32], expected: &[f32], error: f32) {
 /// Lets `ms` pass on both clocks.
 fn pass(mixer: &mut AudioMixer, ms: i64) -> Vec<[f32; 2]> {
     let now = mixer.audio_ms + ms;
+    let game = mixer.game_ms + ms;
     let mut output = Vec::new();
-    mixer.interval(now, now).unwrap();
+    mixer.interval(now, game).unwrap();
     mixer.advance(now, &mut output).unwrap();
     output
 }
@@ -1046,4 +1047,134 @@ fn a_wave_file_clips_what_goes_beyond_full_scale() {
         .collect();
     assert_eq!(samples[..6], [32767, -32768, 8192, -1, 32767, -32768]);
     assert_eq!(samples[6..], [16384; 3000]);
+}
+
+fn soft(rate: u32) -> AudioMixer {
+    let mut mixer = AudioMixer::new(44100).unwrap();
+    mixer.soft_cuts(true);
+    let pcm: Vec<i16> = (0..rate)
+        .map(|at| {
+            let x = f64::from(at) * 441.0 * std::f64::consts::TAU / f64::from(rate);
+            (x.sin() * 20000.0) as i16
+        })
+        .collect();
+    ring(&mut mixer, rate, &pcm);
+    mixer
+}
+fn half_cosine(at: usize) -> f32 {
+    ((at as f32 / 352.0 * std::f32::consts::PI).cos() + 1.0) / 2.0
+}
+
+#[test]
+fn a_sound_cut_off_goes_on_while_it_dies_away() {
+    type Cut = fn(&mut AudioMixer);
+    let cuts: [Cut; 4] = [
+        |mixer| mixer.stop(b"x"),
+        |mixer| mixer.release(b"x"),
+        // What the engine does on removal.
+        |mixer| {
+            assert!(mixer.volume(b"x", -10000));
+            mixer.stop(b"x");
+            mixer.release(b"x");
+        },
+        |mixer| mixer.create(b"x", 44100, 1, 16, 8).unwrap(),
+    ];
+    for rate in [44100, 22050, 48000] {
+        for ms in [3, 13, 20] {
+            for cut in cuts {
+                let mut whole = soft(rate);
+                let mut mixer = soft(rate);
+                assert!(whole.volume(b"x", -600) && mixer.volume(b"x", -600));
+                for mixer in [&mut whole, &mut mixer] {
+                    // Its clocks need not read the same.
+                    mixer.interval(7, 0).unwrap();
+                    mixer.advance(7, &mut Vec::new()).unwrap();
+                }
+                assert_eq!(pass(&mut whole, ms), pass(&mut mixer, ms));
+                cut(&mut mixer);
+                let (whole, tail) = (pass(&mut whole, 20), pass(&mut mixer, 20));
+                let faded: Vec<_> = whole
+                    .iter()
+                    .enumerate()
+                    .map(|(at, frame)| {
+                        frame.map(|s| if at < 352 { s * half_cosine(at) } else { 0.0 })
+                    })
+                    .collect();
+                close(&samples(&tail), &samples(&faded), 0.2);
+                assert!(tail[352..].iter().all(|frame| *frame == [0.0; 2]));
+            }
+        }
+    }
+}
+
+#[test]
+fn a_soft_cut_stops_the_cursor_and_leaves_the_sound_as_it_was() {
+    for frequency in [44100, 30000] {
+        let mut hard = soft(44100);
+        hard.soft_cuts(false);
+        let mut mixer = soft(44100);
+        for mixer in [&mut hard, &mut mixer] {
+            pass(mixer, 10);
+            assert!(mixer.frequency(b"x", frequency) && mixer.volume(b"x", -300));
+            pass(mixer, 2);
+            mixer.stop(b"x");
+        }
+        assert_eq!(hard.cursor(b"x"), mixer.cursor(b"x"));
+        pass(&mut hard, 30);
+        pass(&mut mixer, 30);
+        assert_eq!(hard.cursor(b"x"), mixer.cursor(b"x"));
+        hard.play(b"x");
+        mixer.play(b"x");
+        assert_eq!(pass(&mut hard, 20), pass(&mut mixer, 20));
+    }
+}
+
+#[test]
+fn only_sounds_that_are_heard_leave_a_tail() {
+    let mut mixer = soft(44100);
+    // Never mixed, then stopped twice, then released.
+    mixer.release(b"x");
+    assert!(pass(&mut mixer, 10).iter().all(|frame| *frame == [0.0; 2]));
+    let mut mixer = soft(44100);
+    pass(&mut mixer, 10);
+    mixer.stop(b"x");
+    pass(&mut mixer, 10);
+    mixer.stop(b"x");
+    mixer.release(b"x");
+    mixer.release(b"x");
+    assert!(pass(&mut mixer, 10).iter().all(|frame| *frame == [0.0; 2]));
+    let mut mixer = soft(44100);
+    assert!(mixer.volume(b"x", -10000));
+    pass(&mut mixer, 10);
+    mixer.release(b"x");
+    assert!(pass(&mut mixer, 10).iter().all(|frame| *frame == [0.0; 2]));
+    let mut mixer = soft(44100);
+    mixer.soft_cuts(false);
+    pass(&mut mixer, 3);
+    mixer.release(b"x");
+    assert!(pass(&mut mixer, 10).iter().all(|frame| *frame == [0.0; 2]));
+}
+
+#[test]
+fn tails_add_up_and_run_over_several_ticks() {
+    let mut one = soft(44100);
+    pass(&mut one, 3);
+    one.release(b"x");
+    let tail = pass(&mut one, 10);
+    let mut mixer = soft(44100);
+    let pcm = mixer.buffers[&b"x"[..]].bytes.clone();
+    mixer.create(b"y", 44100, 1, 16, pcm.len()).unwrap();
+    mixer.write(b"y", 0, &pcm).unwrap();
+    mixer.play(b"y");
+    pass(&mut mixer, 3);
+    mixer.release(b"x");
+    mixer.release(b"y");
+    let mut both = Vec::new();
+    for _ in 0..10 {
+        both.extend(pass(&mut mixer, 1));
+    }
+    let doubled: Vec<_> = tail.iter().map(|frame| frame.map(|s| s * 2.0)).collect();
+    assert!(tail[100][0].abs() > 0.1);
+    close(&samples(&both), &samples(&doubled), 0.01);
+    assert!(mixer.tail.is_empty());
 }

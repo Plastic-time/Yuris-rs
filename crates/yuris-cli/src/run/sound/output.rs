@@ -111,8 +111,10 @@ impl SoundHost {
 
     #[cfg(any(windows, test))]
     pub(in crate::run) fn live_output(&mut self) -> io::Result<()> {
+        let mut mixer = AudioMixer::new(yuris_host::OUTPUT_RATE).map_err(io::Error::other)?;
+        mixer.soft_cuts(true);
         self.output = Some(Output {
-            mixer: AudioMixer::new(yuris_host::OUTPUT_RATE).map_err(io::Error::other)?,
+            mixer,
             sources: BTreeMap::new(),
             wave: Sink::Live(Vec::new()),
             partial: None,

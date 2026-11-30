@@ -3,7 +3,7 @@
 //! Gains, their ramps and the resampling follow measurements of the system's
 //! DirectSound mixer, see docs/formats/sound.md.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::sync::Arc;
 
@@ -15,6 +15,8 @@ const MAX_BUFFERS: usize = 4096;
 const BLOCK: usize = 512;
 /// A changed gain is reached in a straight line over this time.
 const RAMP_MS: u32 = 4;
+/// A sound cut off while heard dies away over this time, see `soft_cuts`.
+const TAIL_MS: u32 = 8;
 /// Kernels kept for source rates above the output's.
 const MAX_KERNELS: usize = 16;
 
@@ -32,6 +34,7 @@ impl AudioSink for Vec<[f32; 2]> {
 
 /// The source frames around the play cursor: `half - 1` before it, its own,
 /// and `half` after it. Stored twice, so that a window is always one slice.
+#[derive(Clone)]
 struct Window {
     frames: Vec<[f32; 2]>,
     half: usize,
@@ -246,6 +249,9 @@ pub struct AudioMixer {
     game_ms: i64,
     interval: (i64, i64, i64, i64),
     written_frames: u64,
+    soft_cuts: bool,
+    /// What sounds that were cut off still add to the coming frames.
+    tail: VecDeque<[f32; 2]>,
 }
 
 impl AudioMixer {
@@ -262,10 +268,55 @@ impl AudioMixer {
             game_ms: 0,
             interval: (0, 0, 0, 0),
             written_frames: 0,
+            soft_cuts: false,
+            tail: VecDeque::new(),
         })
     }
     pub fn sample_rate(&self) -> u32 {
         self.rate
+    }
+    /// Stop and release let a sound that is heard die away within `TAIL_MS`
+    /// instead of breaking it off, which clicks. Cursors stop at once all the
+    /// same. Only for mixers whose two clocks run alike.
+    pub fn soft_cuts(&mut self, on: bool) {
+        self.soft_cuts = on;
+    }
+    fn cut(&mut self, id: &[u8]) {
+        let Some((id, mut b)) = self.buffers.remove_entry(id) else {
+            return;
+        };
+        if self.soft_cuts && b.playing && b.mixed {
+            let rate = i128::from(self.rate);
+            let kernel = self.kernel(b.rate);
+            // The sound itself stays as it is, should it be played again.
+            let before = (b.window.clone(), b.level, b.ramp, b.refresh, b.skew);
+            b.ramp = 0;
+            let mut tail = vec![[0.0; 2]; (self.rate * TAIL_MS / 1000) as usize];
+            let (a0, _, g0, _) = self.interval;
+            let now = i128::from(g0) + i128::from(self.audio_ms - a0);
+            let late = i128::from(self.written_frames) * 1000 - now * rate;
+            let frequency = i128::from(b.frequency);
+            b.mix(
+                &mut tail,
+                &kernel,
+                b.phase * rate + late * frequency,
+                1000 * frequency,
+                1000 * rate,
+                b.phase / 1000,
+            );
+            (b.window, b.level, b.ramp, b.refresh, b.skew) = before;
+            let length = tail.len() as f32;
+            if self.tail.len() < tail.len() {
+                self.tail.resize(tail.len(), [0.0; 2]);
+            }
+            for (at, (sum, frame)) in self.tail.iter_mut().zip(&tail).enumerate() {
+                // Half a cosine, from one down to zero.
+                let fade = ((at as f32 / length * std::f32::consts::PI).cos() + 1.0) / 2.0;
+                *sum = [0, 1].map(|ch| sum[ch] + frame[ch] * fade);
+            }
+        }
+        b.playing = false;
+        self.buffers.insert(id, b);
     }
 
     pub fn create(
@@ -295,6 +346,7 @@ impl AudioMixer {
         storage
             .try_reserve_exact(bytes)
             .map_err(|_| "mixer allocation failed")?;
+        self.cut(id);
         // DirectSound creates silent rings.
         storage.resize(bytes, if bits == 8 { 128 } else { 0 });
         self.buffers.insert(
@@ -324,6 +376,7 @@ impl AudioMixer {
         Ok(())
     }
     pub fn release(&mut self, id: &[u8]) {
+        self.cut(id);
         if let Some(buffer) = self.buffers.remove(id) {
             self.bytes -= buffer.bytes.len();
         }
@@ -386,9 +439,7 @@ impl AudioMixer {
         }
     }
     pub fn stop(&mut self, id: &[u8]) {
-        if let Some(b) = self.buffers.get_mut(id) {
-            b.playing = false;
-        }
+        self.cut(id);
     }
     pub fn cursor(&self, id: &[u8]) -> Option<(u64, u16)> {
         self.buffers.get(id).map(|b| {
@@ -459,6 +510,10 @@ impl AudioMixer {
                 );
             }
             self.buffers = buffers;
+            let tail = self.tail.len().min(block.len());
+            for (out, frame) in block.iter_mut().zip(self.tail.drain(..tail)) {
+                *out = [0, 1].map(|ch| out[ch] + frame[ch]);
+            }
             out.frames(block)?;
             self.written_frames += block.len() as u64;
         }
