@@ -1,22 +1,22 @@
 name: Game report
-description: A YU-RIS game that does not start, stops, or looks wrong
+description: A YU-RIS game that won't start, stops partway, or looks or sounds wrong
 body:
   - type: markdown
     attributes:
       value: |
-        Do not attach game files, extracted images, scripts or links to downloads. Screenshots of yuris-rs are fine if they are not explicit.
+        Please don't attach game files, extracted images or scripts, and don't post download links. Screenshots of yuris-rs are fine as long as they aren't explicit.
   - type: input
     id: game
     attributes:
-      label: Game and release
-      placeholder: Title, year, disc or download edition, patch version
+      label: Game and edition
+      placeholder: Title, year, disc or download edition, and patch version
     validations:
       required: true
   - type: input
     id: version
     attributes:
       label: YSTB version
-      description: The version printed by `yuris ybn info` for any script.
+      description: Run `yuris ybn info` on any script to see it.
   - type: input
     id: commit
     attributes:
@@ -26,13 +26,13 @@ body:
   - type: textarea
     id: what
     attributes:
-      label: What happens
-      description: Where in the game, what you expected, and what you saw. Say whether you compared with the original engine.
+      label: What happened?
+      description: Where in the game it happened, what you expected and what you saw. Let us know if you compared it with the original engine.
     validations:
       required: true
   - type: textarea
     id: output
     attributes:
       label: Terminal output
-      description: Include the stub list printed at exit.
+      description: Please include the list of stubs printed when the program exits.
       render: text

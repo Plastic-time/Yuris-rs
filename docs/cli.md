@@ -1,7 +1,7 @@
 # Command line
 
-Every command reads files from a copy of the game you own. Run `yuris` without
-arguments for the usage.
+Every command works on files from your own copy of a game. Run `yuris` without
+arguments for a usage summary.
 
 ## YPF archives
 
@@ -11,13 +11,16 @@ cargo run --bin yuris -- ypf extract archive.ypf output
 cargo run --bin yuris -- ypf extract archive.ypf output --name 'folder\example.bin'
 ```
 
-List prints tab-separated fields in archive order. Each line contains the
-name, packed size, unpacked size, compressed flag, offset, name checksum and
-entry checksum. Sizes and offsets are in bytes. Checksums are hexadecimal.
-`--name` selects one case-sensitive Shift-JIS name in its original spelling.
-Extraction creates new files and reports unsafe paths or existing destinations.
-If an entry fails, files extracted earlier in the command stay in the output directory.
-See the [YPF format notes](formats/ypf.md) for version coverage.
+`ypf list` prints one line per entry, in archive order, with tab-separated fields:
+name, packed size, unpacked size, compressed flag, offset, name checksum and entry
+checksum. Sizes and offsets are in bytes, and checksums are in hexadecimal.
+
+`ypf extract` only creates new files. It reports unsafe paths and files that
+already exist. If an entry fails, the files extracted before it stay in the output
+directory. Use `--name` to extract a single entry by its Shift-JIS name, which is
+case-sensitive and must be spelled exactly as in the archive.
+
+The [YPF format notes](formats/ypf.md) list the supported versions.
 
 ## YBN scripts
 
@@ -27,12 +30,13 @@ cargo run --bin yuris -- ybn disasm ysbin --script yst00000.ybn
 cargo run --bin yuris -- ybn disasm bn.ypf
 ```
 
-Disassembly prints the script filename, instruction byte offset, source
-line, command and arguments as tab-separated fields. The input supplies
-`ysc.ybn` for command names and can supply `ysl.ybn` and `ysv.ybn` for
-symbolic labels and variable slots. The reader decodes YSTB versions
-247, 290, 481, 500 and 555.
-See the [YBN format notes](formats/ybn.md) for field and token coverage.
+`ybn disasm` prints the script file name, byte offset, source line, command and
+arguments of each instruction, separated by tabs. It takes command names from the
+`ysc.ybn` in the input, and labels and variable slots from `ysl.ybn` and `ysv.ybn`
+if they are there. YSTB versions 247, 290, 481, 500 and 555 are supported.
+
+The [YBN format notes](formats/ybn.md) describe which fields and tokens are
+covered.
 
 ## Text mode
 
@@ -41,14 +45,17 @@ cargo run --release --bin yuris -- run game-data-dir
 cargo run --release --bin yuris -- run game-data-dir --choices 1,2,1 --max-lines 20
 ```
 
-Use the directory containing `pac/bn.ypf` or `pac/ysbin.ypf`.
-Dialogue goes to stdout. Choices, the coverage summary and the stop reason go to stderr.
-Enter the number of an option or pass a comma-separated replay sequence.
-Use `--max-lines` to stop after a fixed number of dialogue records.
-A run fails as stuck after 60 million instructions without dialogue or a
-choice; `--idle-limit N` changes that bound.
-`--trace` also writes each executed instruction to stderr.
-[Current VM coverage](formats/vm.md)
+`game-data-dir` is the folder that contains `pac/bn.ypf` or `pac/ysbin.ypf`.
+Dialogue is printed to stdout. Choices, the coverage summary and the reason for
+stopping go to stderr.
+
+To make a choice, type its number, or pass a comma-separated list with `--choices`
+to have them made for you. `--max-lines` stops after that many lines of dialogue.
+If the game executes 60 million instructions without showing a line or offering a
+choice, the run is considered stuck and fails; `--idle-limit N` changes that limit.
+`--trace` also prints every executed instruction to stderr.
+
+See [current VM coverage](formats/vm.md).
 
 ## Windows desktop preview
 
@@ -57,28 +64,36 @@ cargo run --release --bin yuris -- play 'game-data-dir'
 cargo run --release --bin yuris -- play 'game-data-dir' --mute
 ```
 
-Open the directory containing `pac/bn.ypf` or `pac/ysbin.ypf`.
-The preview runs the game's title and dialogue scripts with a real clock,
-mouse and keyboard. `--font-substitute requested=installed` overrides the
-installed font selected for a requested face.
-Sound runs on its own thread through the software mixer and the Windows
-default audio device. `--mute` sends zero PCM to that device while retaining
-the same script timing and device-availability result. It can still open a
-device; offline rendering never does.
+`game-data-dir` is the folder that contains `pac/bn.ypf` or `pac/ysbin.ypf`. The
+preview runs the game's title screen and story in real time, with mouse and
+keyboard input. If a font the game asks for isn't the one you want, use
+`--font-substitute requested=installed` to pick another installed font for it.
 
-Settings that a game stored in its `save` directory are not read yet. Volumes
-are those the scripts start with, usually the highest.
+Sound is mixed in software on its own thread and played on the default Windows
+audio device. `--mute` sends silence to the device instead, without affecting
+script timing or whether the game sees a working device. It may still open the
+device. Offline rendering never does.
 
-Focus loss continues sound by default. `SYSTEM BACKGROUNDEXEC=0` pauses it
-from version 290 onward; 247 has no such switch. Caption movement continues
-sound unless a 555 script enabled its caption-pause control. Minimize and
-resize have no separate sound toggle. Device errors leave the window running
-and the default device is tried again, at the latest after a second. `@4` is
-zero, and SOUND ignored, until a device opened once; losing it later changes
-neither, and voices keep their software time. Output is 120 ms behind script
-TIME and DATA, at most 240 ms, and follows the device's clock by a small rate
-correction. An internal error of the sound thread ends the game with a message.
-[Desktop graphics coverage](formats/graphics.md#windows-desktop)
+Settings stored in the game's `save` folder aren't read yet, so volumes start
+wherever the scripts set them, usually at maximum.
+
+Sound keeps playing when the window loses focus. From version 290 on, a game can
+change that with `SYSTEM BACKGROUNDEXEC=0`; version 247 has no such switch.
+Dragging the window by its title bar doesn't interrupt sound either, unless a 555
+script has turned on its caption-pause control. Minimizing and resizing the window
+don't turn sound on or off.
+
+If the audio device fails, the game carries on and the default device is tried
+again, after a second at the latest. Until a device has opened once, `@4` is zero
+and `SOUND` is ignored. Losing the device after that changes neither, and voices
+keep their place on the software clock.
+
+What you hear is normally 120 ms, and at most 240 ms, behind the `TIME` and `DATA`
+values the script reads. Playback stays in step with the device's clock by
+adjusting its speed slightly. If the sound thread hits an internal error, the game
+ends with a message.
+
+See [desktop graphics coverage](formats/graphics.md#windows-desktop).
 
 ## Headless frames
 
@@ -89,22 +104,29 @@ cargo run --release --bin yuris -- render game-data-dir --at frame:20 --out fram
 cargo run --release --bin yuris -- render game-data-dir --at line:30 --out scene.png --sound scene.wav
 ```
 
-Frame numbers start at 1 and count completed virtual scheduling rounds.
-The round in which the script ends is the last one.
-Use `--choices 1,2,1` to replay choices and `--font-substitute requested=installed` to choose a different installed face explicitly. The renderer prints the resolved faces and any stubbed graphics operands to stderr.
+Frames are numbered from 1 and count completed rounds of the virtual scheduler.
+The last frame is the round in which the script ends. `--choices 1,2,1` makes the
+choices for you, and `--font-substitute requested=installed` replaces one font with
+another. The fonts actually used and any stubbed graphics operands are printed to
+stderr.
 
-`--sound` writes the software mix from the start through the captured virtual
-time as 44100 Hz stereo16 WAV. It opens no sound device. What exceeds 16 bits
-is clipped in the file, and a sound that is cut off breaks off; `play` limits
-the one and fades the other, see the sound notes. The WAV and PNG need separate
-paths, and a render that fails leaves an existing WAV as it was.
-Without this option, rendering does not decode PCM for mixing. Where a script
-polls the clock in a loop, virtual audio time moves on while the WAV does not,
-so the sound skips ahead and can click there. The native control formulas
-and explicit offline resampling policies are in the [sound notes](formats/sound.md).
-[Graphics coverage](formats/graphics.md)
+`--sound` also writes everything mixed from the start up to the captured moment of
+virtual time, as a 44.1 kHz 16-bit stereo WAV file. It doesn't open a sound device.
+The PNG and the WAV need different paths, and if rendering fails, an existing WAV
+is left untouched. Without `--sound`, nothing is decoded for mixing.
 
-Set `YURIS_EREWHON` to a local Erewhon data directory. Set `YURIS_SAMPLES`
-to the local root of the eight sample installations. Run
-`cargo test --release --test real_games -- --nocapture` to see the optional
-game regressions or their skip messages.
+The WAV can sound different from `play` in a few ways. Samples beyond the 16-bit
+range are clipped, and a sound that gets cut off ends abruptly, whereas `play`
+limits the former and fades out the latter. When a script polls the clock in a
+loop, virtual audio time moves on but the WAV doesn't, so the sound skips ahead
+and may click. The [sound notes](formats/sound.md) give the original control
+formulas and the resampling used for offline rendering.
+
+See [graphics coverage](formats/graphics.md).
+
+## Real-game tests
+
+Set `YURIS_EREWHON` to a local Erewhon data directory and `YURIS_SAMPLES` to the
+folder that holds the other eight games. Then run
+`cargo test --release --test real_games -- --nocapture` to run the optional
+real-game tests, or to see which ones are skipped.

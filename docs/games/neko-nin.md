@@ -1,12 +1,12 @@
 # 猫忍えくすはーと
 
-2017 Japanese retail disc. Archive listing, extraction and script disassembly were verified on this build.
+2017 Japanese retail disc. We verified archive listing, extraction and script disassembly on this build.
 
 ## YPF archives
 
-Listed and extracted 11 archives with 13,357 entries. The names, sizes and extracted SHA-256 values for 356 entries match MeguLit.
+All 11 archives, with 13,357 entries in total, can be listed and extracted. The name, size and extracted SHA-256 of 356 entries match MeguLit.
 
-MeguLit returned an empty archive result for `pac/cg.ypf`, `pac/cgsys.ypf`, `pac/fc.ypf`, `pac/sc.ypf`, `pac/se.ypf`, `pac/sn.ypf`, `pac/st.ypf`, `pac/sysse.ypf`, `pac/sysvoice.ypf`, `pac/vo.ypf`. An independent reading of their indexes and payloads matched all 13,001 extracted hashes.
+MeguLit reads `pac/cg.ypf`, `pac/cgsys.ypf`, `pac/fc.ypf`, `pac/sc.ypf`, `pac/se.ypf`, `pac/sn.ypf`, `pac/st.ypf`, `pac/sysse.ypf`, `pac/sysvoice.ypf` and `pac/vo.ypf` as empty. We read their indexes and payloads with a separate implementation, and all 13,001 extracted hashes match.
 
 | Archive | Bytes | SHA-256 | YPF version | Entries |
 | --- | ---: | --- | ---: | ---: |
@@ -22,7 +22,7 @@ MeguLit returned an empty archive result for `pac/cg.ypf`, `pac/cgsys.ypf`, `pac
 | `pac/sysvoice.ypf` | 9333232 | aba7384deaa8ee7c210ce87564fd83c5be16b27223e8177fccbd1d571e79014e | 500 | 342 |
 | `pac/vo.ypf` | 149915878 | 876d702722c943b0a44693ed81ee545e594b62104f99c960da138d3c58f14ba1 | 500 | 2770 |
 
-### Other files with a .ypf suffix
+### Other files with a .ypf extension
 
 | File | Bytes | SHA-256 | Type |
 | --- | ---: | --- | --- |
@@ -30,10 +30,10 @@ MeguLit returned an empty archive result for `pac/cg.ypf`, `pac/cgsys.ypf`, `pac
 
 ## YBN scripts
 
-`pac/bn.ypf` contains 349 YSTB version 555 files and seven companion tables. The parser and CLI agree on 102,342 instructions.
-Both readers found zero raw WORD records in this build.
+`pac/bn.ypf` contains 349 YSTB version 555 files and seven companion tables. The parser and the CLI both find 102,342 instructions.
+Neither reader finds any raw WORD records in this build.
 
-The following files have an empty argument section. MeguLit returns zero instructions for each. Their headers and the CLI give the counts below.
+The files below have an empty argument section. MeguLit finds no instructions in them, while their headers and the CLI agree on these counts.
 
 | Script | Instructions |
 | --- | ---: |

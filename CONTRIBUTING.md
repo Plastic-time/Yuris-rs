@@ -1,6 +1,7 @@
 # Contributing
 
-Bug reports, game reports and pull requests are welcome.
+Thanks for your interest in yuris-rs! Bug reports, game reports and pull requests
+are all welcome.
 
 ## Build and test
 
@@ -10,30 +11,30 @@ cargo clippy --workspace --all-targets -- -D warnings
 cargo test --workspace
 ```
 
-No game is needed for these. The fixtures are built in code. The real-game
-regressions read local copies and skip themselves when `YURIS_SAMPLES` and
-`YURIS_EREWHON` are not set.
+You don't need a game to run these, because the test fixtures are generated in
+code. The real-game regression tests read local copies of the games and are
+skipped unless `YURIS_SAMPLES` and `YURIS_EREWHON` are set.
 
-## Please keep out of the repository
+## What doesn't belong here
 
-Game files, extracted assets, decrypted scripts and download links. This
-applies to issues and pull requests too. Screenshots of yuris-rs running are
-fine if they are not explicit.
+Please don't add game files, extracted assets, decrypted scripts or download
+links to the repository, issues or pull requests. Screenshots of yuris-rs running
+a game are fine as long as they aren't explicit.
 
 ## Pull requests
 
-- One change per pull request, with a test that fails without it.
-- `yuris-core` uses the standard library only, has no `unsafe`, and returns
-  errors on malformed input.
-- Behaviour differs between YSTB versions. Say which versions you checked. In
+- Keep each pull request to one change, and include a test that fails without it.
+- `yuris-core` uses only the standard library, contains no `unsafe` code and
+  returns an error on malformed input. Please keep it that way.
+- Engine behavior varies between YSTB versions, so say which ones you checked. In
   `docs/formats/`, mark each claim as observed, derived or inferred.
 - Commit subjects follow Conventional Commits, for example
   `fix(graphics): ...`.
 
-## Useful places to help
+## Where to help
 
-- Reports for games that are not in `docs/games/`, above all YSTB versions
-  other than 247, 290, 481, 500 and 555.
-- Anything in the "Stubs and open checks" section of
+- Reports on games that aren't in `docs/games/`, especially ones with a YSTB
+  version other than 247, 290, 481, 500 or 555.
+- Anything listed under "Stubs and open checks" in
   [`docs/formats/graphics.md`](docs/formats/graphics.md).
-- Hosts for other platforms. The desktop window is Windows-only today.
+- Support for other platforms. The desktop window currently runs only on Windows.

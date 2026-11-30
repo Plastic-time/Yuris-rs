@@ -1,10 +1,10 @@
 # Four-leaf
 
-2007 Japanese retail disc. Archive listing, extraction and script disassembly were verified on this build.
+2007 Japanese retail disc. We verified archive listing, extraction and script disassembly on this build.
 
 ## YPF archives
 
-Listed and extracted 5 archives with 920 entries. The names, sizes and extracted SHA-256 values for 920 entries match MeguLit.
+All 5 archives, with 920 entries in total, can be listed and extracted. The name, size and extracted SHA-256 of every entry match MeguLit.
 
 | Archive | Bytes | SHA-256 | YPF version | Entries |
 | --- | ---: | --- | ---: | ---: |
@@ -16,5 +16,5 @@ Listed and extracted 5 archives with 920 entries. The names, sizes and extracted
 
 ## YBN scripts
 
-`pac/ysbin.ypf` contains 98 YSTB version 247 files and seven companion tables. The parser and CLI agree on 21,474 instructions.
-The MeguLit script reader returned no instruction lists for version 247. An independent interleaved decoder matched every instruction count and all 1,802 raw WORD records.
+`pac/ysbin.ypf` contains 98 YSTB version 247 files and seven companion tables. The parser and the CLI both find 21,474 instructions.
+MeguLit's script reader returns no instruction lists for version 247. A separate interleaved decoder matches every instruction count and all 1,802 raw WORD records.

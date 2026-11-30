@@ -1,9 +1,10 @@
 # YU-RIS file formats
 
-One file per format. Mark each claim:
+Each format has its own file. Every claim is marked as one of the following:
 
-- **observed**: seen directly in game files.
-- **derived**: follows from observed facts.
-- **inferred**: a hypothesis still to be checked.
+- **Observed**: seen directly in game files or in the original engine.
+- **Derived**: follows from observed facts.
+- **Inferred**: a hypothesis that still needs checking.
 
-Record which engine versions (the `YSTB` version field) a claim was checked on.
+Claims also state which engine versions they were checked against, using the
+`YSTB` version field.

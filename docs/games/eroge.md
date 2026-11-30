@@ -1,12 +1,12 @@
 # えろげー！～Hもゲームも開発三昧～
 
-2010 Japanese download release. Archive listing, extraction and script disassembly were verified on this build.
+2010 Japanese download release. We verified archive listing, extraction and script disassembly on this build.
 
 ## YPF archives
 
-Listed and extracted 7 archives with 14,149 entries. The names, sizes and extracted SHA-256 values for 322 entries match MeguLit.
+All 7 archives, with 14,149 entries in total, can be listed and extracted. The name, size and extracted SHA-256 of 322 entries match MeguLit.
 
-MeguLit returned an empty archive result for `pac/cg.ypf`, `pac/cgsys.ypf`, `pac/se.ypf`, `pac/sn.ypf`, `pac/st.ypf`, `pac/vo.ypf`. An independent reading of their indexes and payloads matched all 13,827 extracted hashes.
+MeguLit reads `pac/cg.ypf`, `pac/cgsys.ypf`, `pac/se.ypf`, `pac/sn.ypf`, `pac/st.ypf` and `pac/vo.ypf` as empty. We read their indexes and payloads with a separate implementation, and all 13,827 extracted hashes match.
 
 | Archive | Bytes | SHA-256 | YPF version | Entries |
 | --- | ---: | --- | ---: | ---: |
@@ -18,7 +18,7 @@ MeguLit returned an empty archive result for `pac/cg.ypf`, `pac/cgsys.ypf`, `pac
 | `pac/st.ypf` | 346297712 | 93fc8b92dd78660a31c447e32fc76ace6dfedbf5d40be979100ab33f9ac5a64c | 290 | 1228 |
 | `pac/vo.ypf` | 729725951 | c523b90b8410f8e449b822d1706d7f6a1c1d31b916a7ecbc08bca1e3d7c9513d | 290 | 8057 |
 
-### Other files with a .ypf suffix
+### Other files with a .ypf extension
 
 | File | Bytes | SHA-256 | Type |
 | --- | ---: | --- | --- |
@@ -28,5 +28,5 @@ MeguLit returned an empty archive result for `pac/cg.ypf`, `pac/cgsys.ypf`, `pac
 
 ## YBN scripts
 
-`pac/bn.ypf` contains 315 YSTB version 290 files and seven companion tables. The parser and CLI agree on 143,065 instructions.
-The MeguLit script reader returned no instruction lists for version 290. An independent interleaved decoder matched every instruction count and all 27,331 raw WORD records.
+`pac/bn.ypf` contains 315 YSTB version 290 files and seven companion tables. The parser and the CLI both find 143,065 instructions.
+MeguLit's script reader returns no instruction lists for version 290. A separate interleaved decoder matches every instruction count and all 27,331 raw WORD records.
