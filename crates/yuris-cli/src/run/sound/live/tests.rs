@@ -530,13 +530,14 @@ fn a_global_resume_brings_back_what_was_playing_and_nothing_else() {
             [true, true, false, true, true],
             "{version}"
         );
-        // A command in the very iteration that loses the focus comes second.
         window.background.store(false, Ordering::Relaxed);
         window.active.store(false, Ordering::Relaxed);
+        advance(&mut engine, 220, &window);
         engine
-            .request(set(b"a", None, &[(b"VOLUME", 200)]))
+            .request(set(b"a", None, &[(b"VOLUME", 200), (b"END", 900)]))
             .unwrap();
         advance(&mut engine, 240, &window);
+        assert_eq!(query(&mut engine, b"a", b"END"), 900);
         assert_eq!(playing(&engine), [false; 5], "{version}");
         engine.request(set(b"e", None, &[(b"E", 0)])).unwrap();
         advance(&mut engine, 400, &window);
@@ -549,6 +550,12 @@ fn a_global_resume_brings_back_what_was_playing_and_nothing_else() {
             [true, true, false, false, true],
             "{version}"
         );
+        let end = if matches!(version, 290 | 500) {
+            2000
+        } else {
+            900
+        };
+        assert_eq!(query(&mut engine, b"a", b"END"), end, "{version}");
         // The pitch of the one that had it comes back with it.
         let at = |engine: &Engine<AudioOutput<Fake>>, id: &[u8]| {
             engine.host.sound.cursor(id).unwrap().bytes
@@ -557,6 +564,35 @@ fn a_global_resume_brings_back_what_was_playing_and_nothing_else() {
         advance(&mut engine, 520, &window);
         assert_eq!(at(&engine, b"a") - before.0, 400, "{version}");
         assert_eq!(at(&engine, b"f") - before.1, 600, "{version}");
+    }
+}
+
+#[test]
+fn a_play_in_the_iteration_that_loses_the_focus_comes_after_the_pause() {
+    let scratch = fixture();
+    for version in [290, 481, 500, 555] {
+        let mut engine = Engine::new(
+            version,
+            Some(&config(version)),
+            &scratch.0,
+            AudioOutput::new(fake()),
+        )
+        .unwrap();
+        let window = window();
+        advance(&mut engine, 0, &window);
+        for (id, play) in [(b"a".as_slice(), 1), (b"b", 0)] {
+            engine
+                .request(set(id, Some(b"tone.wav"), &[(b"PLAY", play)]))
+                .unwrap();
+        }
+        advance(&mut engine, 220, &window);
+        window.background.store(false, Ordering::Relaxed);
+        window.active.store(false, Ordering::Relaxed);
+        advance(&mut engine, 220, &window);
+        engine.request(set(b"b", None, &[(b"PLAY", 1)])).unwrap();
+        advance(&mut engine, 240, &window);
+        assert!(engine.host.sound.cursor(b"a").is_none(), "{version}");
+        assert!(engine.host.sound.cursor(b"b").is_some(), "{version}");
     }
 }
 

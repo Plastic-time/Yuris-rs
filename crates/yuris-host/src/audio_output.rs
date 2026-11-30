@@ -164,7 +164,6 @@ impl<D: AudioDevice> AudioOutput<D> {
             // A new device starts at the present, with the silence `restart`
             // puts in front; never replay disconnected PCM.
             self.resampler.reset();
-            self.pending.clear();
         }
         let status = match self.device.status() {
             Ok(status) if status.played_frames >= self.played => status,
