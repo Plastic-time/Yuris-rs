@@ -73,6 +73,12 @@ struct Packet {
     // The driver reads this through the pointer in the header.
     pcm: Box<UnsafeCell<[u8; FRAMES * 4]>>,
 }
+#[cfg(test)]
+impl Drop for Packet {
+    fn drop(&mut self) {
+        tests::FREED.with(|freed| freed.set(freed.get() + 1));
+    }
+}
 impl Packet {
     fn pointer(&self) -> *mut WAVEHDR {
         self.header.0.get()
@@ -143,11 +149,7 @@ impl Stream {
             let _ = (api.reset)(self.handle);
             self.packets
                 .retain(|packet| (api.unprepare)(self.handle, packet.pointer(), HEADER_SIZE) != 0);
-            let closed = (api.close)(self.handle) == 0;
-            if closed {
-                self.packets.clear();
-            }
-            closed
+            (api.close)(self.handle) == 0
         }
     }
 }

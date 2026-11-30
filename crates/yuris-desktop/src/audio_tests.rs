@@ -23,7 +23,10 @@ struct Fake {
     broken: Vec<usize>,
     asked: u32,
 }
-thread_local! { static DRIVER:RefCell<Fake>=RefCell::default(); }
+thread_local! {
+    static DRIVER: RefCell<Fake> = RefCell::default();
+    pub(super) static FREED: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
 fn preferred_fake() -> io::Result<(u32, Vec<u16>)> {
     DRIVER.with(|driver| {
         let state = driver.borrow();
@@ -324,7 +327,9 @@ fn drop_closes_what_it_can_and_frees_nothing_a_driver_still_holds() {
     let old = second.abandoned[0].packets[0].pointer();
     let last = second.packets[0].pointer();
     set(|driver| driver.broken = vec![1, 2]);
+    let freed = FREED.get();
     drop(second);
+    assert_eq!(FREED.get(), freed, "a driver may still read these");
     for header in [old, last] {
         // Freed storage would not read back like this.
         let length = unsafe { (*header).dwBufferLength };

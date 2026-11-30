@@ -692,6 +692,15 @@ window, worker gate and recursive pause entries are:
 | 500 | `0x449790` | `0x4178e4` | `0x417a74` |
 | 555 | `0x45d2b4` | `0x41c754` | `0x41c8c8` |
 
+The main loop also writes the forced byte every frame (481 `0x45bc60`, 500
+`0x447c04`, 555 `0x45c5fc`). BACKGROUNDEXEC clears it, so a caption press
+without a release ends there. Otherwise an inactive main window sets it and an
+active one clears it; while it is set the script waits. The host's script waits
+on the same condition. The main loop also clears the active byte of a minimized
+window (`IsIconic`, 290 `0x406b7d`, 481 `0x41aa78`, 500 `0x410294`, 555
+`0x410240`). The host relies on WM_ACTIVATE there; a window that is minimized
+and still active has not been seen.
+
 With BACKGROUNDEXEC=0, focus loss releases playing buffers and saves TIME.
 It preserves each object's own PAUSE query. The queue still runs; global
 pause freezes fades and skips natural-end/refill work. A normal resume

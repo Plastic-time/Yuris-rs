@@ -2568,6 +2568,7 @@ mod tests {
             time: Time,
             text: Vec<u8>,
             fps_commands: usize,
+            enabled: Vec<bool>,
         }
         impl CaptionHost {
             fn caption(&mut self) {
@@ -2598,6 +2599,9 @@ mod tests {
             }
             fn caption_pause_ms(&mut self) -> u32 {
                 std::mem::take(&mut self.pause)
+            }
+            fn caption_pause_enabled(&mut self, enabled: bool) {
+                self.enabled.push(enabled);
             }
             fn effect(&mut self, _: &Command<'_>, _: &Script, _: &[Argument]) -> Effect {
                 Effect::Ignore
@@ -2718,6 +2722,7 @@ mod tests {
                 time: Time::default(),
                 text: Vec::new(),
                 fps_commands: 0,
+                enabled: Vec::new(),
             };
             assert_eq!(
                 program.run(&mut host, Limits::default()).unwrap(),
@@ -2726,6 +2731,9 @@ mod tests {
             let text = [b"1".as_slice(), expected].concat();
             assert_eq!(host.text, text, "{on_poll} {version} {product:?}");
             assert_eq!(host.fps_commands, 1, "FPS reaches the live host");
+            let switches = product.iter().map(|&com| com == 20011);
+            let switches: Vec<_> = switches.filter(|_| version == 555).collect();
+            assert_eq!(host.enabled, switches);
             assert_eq!(
                 (host.time.elapsed_ms, host.time.game_ms, host.time.system_ms),
                 (100, 90, 501)

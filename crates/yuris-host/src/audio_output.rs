@@ -160,13 +160,11 @@ impl<D: AudioDevice> AudioOutput<D> {
             }
             self.open = true;
             self.opened_ms = now;
-            self.polled_ms = now;
             self.progress_ms = now;
-            self.error = 0.0;
-            // A new device starts at the present; never replay disconnected PCM.
+            // A new device starts at the present, with the silence `restart`
+            // puts in front; never replay disconnected PCM.
             self.resampler.reset();
             self.pending.clear();
-            self.pending.resize(PRIME_FRAMES, [0; 4]);
         }
         let status = match self.device.status() {
             Ok(status) if status.played_frames >= self.played => status,
