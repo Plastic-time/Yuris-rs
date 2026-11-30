@@ -1,3 +1,5 @@
+use std::sync::Arc;
+
 use super::{AudioInfo, MAX_FILE_BYTES, vorbis, wav};
 
 enum Decoder {
@@ -11,12 +13,14 @@ enum Decoder {
 /// headers are reported by the read or seek that reaches them. Chained Vorbis
 /// streams are rejected. Seeking past the last frame selects the end of stream.
 pub struct AudioDecoder {
-    bytes: Vec<u8>,
+    bytes: Arc<[u8]>,
     decoder: Decoder,
 }
 
 impl AudioDecoder {
-    pub fn new(bytes: Vec<u8>) -> Result<Self, String> {
+    /// Several decoders of one file can share its bytes.
+    pub fn new(bytes: impl Into<Arc<[u8]>>) -> Result<Self, String> {
+        let bytes = bytes.into();
         check_size(bytes.len())?;
         let decoder = if bytes.starts_with(b"RIFF") {
             Decoder::Wave(wav::Stream::new(&bytes)?)
@@ -26,6 +30,10 @@ impl AudioDecoder {
             return Err("unrecognized audio signature".into());
         };
         Ok(Self { bytes, decoder })
+    }
+
+    pub fn encoded(&self) -> &Arc<[u8]> {
+        &self.bytes
     }
 
     pub fn info(&self) -> &AudioInfo {
@@ -98,7 +106,7 @@ impl AudioDecoder {
     /// bytes, setup tables, transform plans and retained PCM allocations.
     pub fn resident_bytes(&self) -> usize {
         std::mem::size_of::<Self>()
-            + self.bytes.capacity()
+            + self.bytes.len()
             + match &self.decoder {
                 Decoder::Wave(_) => 0,
                 Decoder::Vorbis(decoder) => decoder.resident_bytes(),

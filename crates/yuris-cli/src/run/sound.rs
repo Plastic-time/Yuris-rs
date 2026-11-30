@@ -8,7 +8,7 @@ use yuris_host::{AudioDecoder, AudioInfo, probe_stream_audio};
 use super::assets::{Assets, SoundData};
 
 const MAX_AUDIO_BYTES: usize = 512 * 1024 * 1024;
-const MAX_DECODED_ENTRIES: usize = 4;
+const MAX_DECODED_ENTRIES: usize = 16;
 const MAX_DECODED_BYTES: usize = 128 * 1024 * 1024;
 const MAX_METADATA_ENTRIES: usize = 8192;
 const MAX_METADATA_BYTES: usize = 8 * 1024 * 1024;
@@ -23,6 +23,8 @@ pub(super) struct SoundHost {
     metadata_bytes: usize,
     /// Most recently used first.
     decoded: Vec<Decoded>,
+    /// The file `asset` read last. Whoever plays it need not read it again.
+    last: Option<(Vec<u8>, SoundData)>,
     output: Option<output::Output>,
     #[cfg(any(windows, test))]
     live: Option<live::LiveSound>,
@@ -56,6 +58,7 @@ impl SoundHost {
             metadata: BTreeMap::new(),
             metadata_bytes: 0,
             decoded: Vec::new(),
+            last: None,
             output: None,
             #[cfg(any(windows, test))]
             live: None,
@@ -68,6 +71,7 @@ impl SoundHost {
             self.metadata.clear();
             self.metadata_bytes = 0;
             self.decoded.clear();
+            self.last = None;
         }
     }
 
@@ -152,6 +156,9 @@ impl SoundHost {
                 name: native_name(&candidate),
                 file_type,
             });
+            if data.bytes.len() <= MAX_DECODED_BYTES {
+                self.last = Some((candidate, data));
+            }
             break;
         }
         self.remember(name, asset.clone());
@@ -224,25 +231,37 @@ impl SoundHost {
         Ok(&mut self.decoded[0])
     }
 
+    /// Another decoder of the same file, whose bytes a new one can share.
+    fn same_file(&self, name: &[u8]) -> Option<AudioDecoder> {
+        let decoded = self.decoded.iter();
+        #[cfg(any(windows, test))]
+        let decoded = decoded.chain(self.output.iter().flat_map(|output| output.live_decoders()));
+        decoded
+            .filter(|old| old.name == name)
+            .find_map(|old| AudioDecoder::new(old.decoder.as_ref()?.encoded().clone()).ok())
+    }
+
     fn read_decoder(
-        &self,
+        &mut self,
         assets: &mut Assets,
         name: Vec<u8>,
         limit: usize,
     ) -> io::Result<Decoded> {
-        let data = assets.read_sound(&name, limit, self.version, self.pack_first())?;
+        if let Some(decoder) = self.same_file(&name) {
+            return Ok(Decoded::new(name, Some(decoder)));
+        }
+        let last = self.last.take().filter(|(last, _)| *last == name);
+        let data = match last {
+            Some((_, data)) if data.bytes.len() <= limit => data,
+            _ => assets.read_sound(&name, limit, self.version, self.pack_first())?,
+        };
         let file_type = self.file_type(&name, &data);
         let decoder = if source_format(&data.bytes, file_type) {
             AudioDecoder::new(data.bytes).ok()
         } else {
             None
         };
-        Ok(Decoded {
-            name,
-            decoder,
-            frame: u64::MAX,
-            samples: Vec::new(),
-        })
+        Ok(Decoded::new(name, decoder))
     }
 
     fn trim_decoded(&mut self, budget: usize) {
@@ -273,6 +292,15 @@ impl SoundHost {
 }
 
 impl Decoded {
+    fn new(name: Vec<u8>, decoder: Option<AudioDecoder>) -> Self {
+        Self {
+            name,
+            decoder,
+            frame: u64::MAX,
+            samples: Vec::new(),
+        }
+    }
+
     fn resident_bytes(&self) -> usize {
         self.decoder
             .as_ref()
@@ -642,12 +670,12 @@ mod tests {
         let mut host = host(555, [1, 2, 0, 0], false);
         let mut name = b"0.wav".to_vec();
         for index in 0..=MAX_DECODED_ENTRIES {
-            name[0] = b'0' + index as u8;
+            name[0] = b'a' + index as u8;
             let path = String::from_utf8(name.clone()).unwrap();
             dir.loose(&path, &wave(1, 16, 1000, &(index as i16).to_le_bytes()));
         }
         let mut sample = |index: usize| {
-            name[0] = b'0' + index as u8;
+            name[0] = b'a' + index as u8;
             host.sample(&mut assets, &name, 0, 0)
         };
         for index in 0..MAX_DECODED_ENTRIES {
@@ -658,14 +686,48 @@ mod tests {
         let last = MAX_DECODED_ENTRIES;
         assert_eq!(sample(last).unwrap(), Some(last as i16));
         for index in 0..=last {
-            fs::remove_file(dir.0.join(format!("{index}.wav"))).unwrap();
+            let name = char::from(b'a' + index as u8);
+            fs::remove_file(dir.0.join(format!("{name}.wav"))).unwrap();
         }
         for index in [0, last] {
             assert_eq!(sample(index).unwrap(), Some(index as i16));
         }
         assert!(sample(1).is_err());
         host.script_version(481);
-        assert!(host.sample(&mut assets, b"0.wav", 0, 0).is_err());
+        assert!(host.sample(&mut assets, b"a.wav", 0, 0).is_err());
+    }
+
+    #[test]
+    fn the_file_that_was_probed_is_not_read_again_to_play_it() {
+        let dir = Scratch::new();
+        let mut assets = Assets::new(&dir.0).unwrap();
+        let mut host = host(555, [1, 2, 0, 0], false);
+        for (name, value) in [("a.wav", 5i16), ("b.wav", 6)] {
+            dir.loose(name, &wave(1, 16, 1000, &value.to_le_bytes()));
+            host.asset(&mut assets, name.as_bytes()).unwrap();
+            fs::remove_file(dir.0.join(name)).unwrap();
+        }
+        // Only the last one is kept, and only until it is used.
+        assert!(host.sample(&mut assets, b"a.wav", 0, 0).is_err());
+        assert!(host.sample(&mut assets, b"b.wav", 0, 0).is_err());
+        dir.loose("c.wav", &wave(1, 16, 1000, &[7, 0]));
+        host.asset(&mut assets, b"c.wav").unwrap();
+        fs::remove_file(dir.0.join("c.wav")).unwrap();
+        assert_eq!(host.sample(&mut assets, b"c.wav", 0, 0).unwrap(), Some(7));
+        assert!(host.last.is_none());
+        // A decoder that is still held shares its bytes with a new one.
+        assert!(host.read_decoder(&mut assets, b"c.wav".to_vec(), 0).is_ok());
+        host.decoded.clear();
+        assert!(
+            host.read_decoder(&mut assets, b"c.wav".to_vec(), 99)
+                .is_err()
+        );
+        // Another version may look for the file elsewhere.
+        dir.loose("d.wav", &wave(1, 16, 1000, &[7, 0]));
+        host.asset(&mut assets, b"d.wav").unwrap();
+        fs::remove_file(dir.0.join("d.wav")).unwrap();
+        host.script_version(481);
+        assert!(host.sample(&mut assets, b"d.wav", 0, 0).is_err());
     }
 
     #[test]
@@ -1372,9 +1434,9 @@ mod tests {
     }
 
     #[test]
-    fn data_starts_at_a_requested_frame_and_retains_exactly_four_recent_sources() {
+    fn data_starts_at_a_requested_frame_and_retains_exactly_sixteen_recent_sources() {
         let dir = Scratch::new();
-        for index in 0..6_i16 {
+        for index in 0..18_i16 {
             let data = [1001 + index, -2003 - index, 3007 + index]
                 .into_iter()
                 .flat_map(i16::to_le_bytes)
@@ -1383,7 +1445,7 @@ mod tests {
         }
         let mut assets = Assets::new(&dir.0).unwrap();
         let mut host = host(555, [1, 2, 0, 0], false);
-        for index in 0..6_i16 {
+        for index in 0..18_i16 {
             let name = format!("s{index}.wav");
             assert_eq!(
                 host.sample(&mut assets, name.as_bytes(), 1, 0).unwrap(),
@@ -1393,7 +1455,7 @@ mod tests {
                 host.sample(&mut assets, name.as_bytes(), 0, 0).unwrap(),
                 Some(1001 + index)
             );
-            assert_eq!(host.decoded.len(), (index as usize + 1).min(4));
+            assert_eq!(host.decoded.len(), (index as usize + 1).min(16));
         }
         assert_eq!(
             host.sample(&mut assets, b"s3.wav", 0, 0).unwrap(),
@@ -1407,8 +1469,9 @@ mod tests {
             host.decoded
                 .iter()
                 .map(|entry| entry.name.as_slice())
+                .take(4)
                 .collect::<Vec<_>>(),
-            [b"s1.wav".as_slice(), b"s3.wav", b"s5.wav", b"s4.wav"]
+            [b"s1.wav".as_slice(), b"s3.wav", b"s17.wav", b"s16.wav"]
         );
     }
 }

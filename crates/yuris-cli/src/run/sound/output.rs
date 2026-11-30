@@ -54,8 +54,43 @@ impl Output {
     pub(in crate::run::sound) fn live_decoder_count(&self) -> usize {
         self.decoders.len()
     }
+}
+
+#[cfg(any(windows, test))]
+impl Output {
+    pub(in crate::run::sound) fn live_decoders(&self) -> impl Iterator<Item = &Decoded> {
+        self.decoders.values()
+    }
+
+    /// Buffers of one file share its bytes, which count once.
     pub(in crate::run::sound) fn live_decoder_resident(&self) -> usize {
-        self.decoders.values().map(Decoded::resident_bytes).sum()
+        let mut files: Vec<*const [u8]> = Vec::new();
+        let mut bytes = 0;
+        for decoded in self.decoders.values() {
+            bytes += decoded.resident_bytes();
+            if let Some(decoder) = &decoded.decoder {
+                let file = std::sync::Arc::as_ptr(decoder.encoded());
+                if files.contains(&file) {
+                    bytes -= decoder.encoded().len();
+                } else {
+                    files.push(file);
+                }
+            }
+        }
+        bytes
+    }
+
+    /// Other buffers read their file again when their turn comes.
+    fn trim_live_decoders(&mut self, keep: &[u8], budget: usize) -> io::Result<()> {
+        while self.live_decoder_resident() > budget {
+            let other = self.decoders.keys().find(|id| *id != keep).cloned();
+            let Some(other) = other else {
+                self.decoders.remove(keep);
+                return Err(io::Error::other("live decoder allocation limit"));
+            };
+            self.decoders.remove(&other);
+        }
+        Ok(())
     }
 }
 
@@ -129,24 +164,11 @@ impl SoundHost {
             return self.output_read(assets, name, source, bytes);
         }
         if !self.output.as_ref().unwrap().decoders.contains_key(id) {
-            let resident = self
-                .output
-                .as_ref()
-                .unwrap()
-                .decoders
-                .values()
-                .map(Decoded::resident_bytes)
-                .sum::<usize>();
-            let remaining = decoder_budget.saturating_sub(resident);
-            let decoded = self.read_decoder(assets, super::canonical_name(name)?, remaining)?;
-            if decoded.resident_bytes() > remaining {
-                return Err(io::Error::other("live decoder allocation limit"));
-            }
-            self.output
-                .as_mut()
-                .unwrap()
-                .decoders
-                .insert(id.to_vec(), decoded);
+            let decoded =
+                self.read_decoder(assets, super::canonical_name(name)?, decoder_budget)?;
+            let output = self.output.as_mut().unwrap();
+            output.decoders.insert(id.to_vec(), decoded);
+            output.trim_live_decoders(id, decoder_budget)?;
         }
         let output = self.output.as_mut().unwrap();
         let count = usize::try_from(bytes)
@@ -161,14 +183,7 @@ impl SoundHost {
             .get_mut(id)
             .unwrap()
             .read_raw(source, &mut raw);
-        let resident = output
-            .decoders
-            .values()
-            .map(Decoded::resident_bytes)
-            .sum::<usize>();
-        if resident > decoder_budget {
-            return Err(io::Error::other("live decoder allocation limit"));
-        }
+        output.trim_live_decoders(id, decoder_budget)?;
         if result.is_err() {
             output.prepared.clear();
             output.prepared_bytes = 0;
@@ -490,12 +505,37 @@ mod tests {
             host.output_read_buffer_with_budget(&mut assets, b"a", &file.name, 0, 0, before)
                 .unwrap()
         );
-        // A second buffer has no encoded-read allowance left.
+        // A second buffer over the budget takes the place of the first.
         assert!(
             host.output_read_buffer_with_budget(&mut assets, b"b", &file.name, 0, 0, before)
-                .is_err()
+                .unwrap()
         );
-        assert_eq!(host.output.as_ref().unwrap().live_decoder_count(), 1);
+        let live = |host: &SoundHost| {
+            let output = host.output.as_ref().unwrap();
+            let ids: Vec<_> = output.decoders.keys().cloned().collect();
+            (ids, output.live_decoder_resident())
+        };
+        assert_eq!(live(&host), (vec![b"b".to_vec()], before));
+        // Two buffers of one file hold its bytes once, and need the file
+        // itself only once.
+        std::fs::remove_file(dir.0.join("tone.wav")).unwrap();
+        let encoded = host.output.as_ref().unwrap().decoders[&b"b"[..]]
+            .decoder
+            .as_ref()
+            .unwrap()
+            .encoded()
+            .len();
+        let both = 2 * before - encoded;
+        assert!(
+            host.output_read_buffer_with_budget(&mut assets, b"a", &file.name, 0, 0, both)
+                .unwrap()
+        );
+        assert_eq!(live(&host), (vec![b"a".to_vec(), b"b".to_vec()], both));
+        assert!(
+            host.output_read_buffer_with_budget(&mut assets, b"b", &file.name, 0, 0, both - 1)
+                .unwrap()
+        );
+        assert_eq!(live(&host), (vec![b"b".to_vec()], before));
 
         dir.loose("small.ogg", super::super::tests::OGG);
         host.live_output().unwrap();
@@ -519,7 +559,7 @@ mod tests {
             .output_read_buffer_with_budget(&mut assets, b"ogg", b"small.ogg", 0, 2, initial)
             .unwrap_err();
         assert_eq!(error.to_string(), "live decoder allocation limit");
-        assert!(host.output.as_ref().unwrap().live_decoder_resident() > initial);
+        assert_eq!(host.output.as_ref().unwrap().live_decoder_count(), 0);
     }
 
     #[test]
