@@ -289,7 +289,7 @@ impl AudioMixer {
             let rate = i128::from(self.rate);
             let kernel = self.kernel(b.rate);
             // The sound itself stays as it is, should it be played again.
-            let before = (b.window.clone(), b.level, b.ramp, b.refresh, b.skew);
+            let before = (b.window.clone(), b.ramp);
             b.ramp = 0;
             let mut tail = vec![[0.0; 2]; (self.rate * TAIL_MS / 1000) as usize];
             let (a0, _, g0, _) = self.interval;
@@ -304,7 +304,7 @@ impl AudioMixer {
                 1000 * rate,
                 b.phase / 1000,
             );
-            (b.window, b.level, b.ramp, b.refresh, b.skew) = before;
+            (b.window, b.ramp) = before;
             let length = tail.len() as f32;
             if self.tail.len() < tail.len() {
                 self.tail.resize(tail.len(), [0.0; 2]);
@@ -564,7 +564,7 @@ impl<W: Write + Seek> PcmWaveWriter<W> {
     }
 }
 
-/// Beyond full scale the file clips; a live device leaves that to the system.
+/// Beyond full scale the file clips; live output is limited, see `Limiter`.
 impl<W: Write + Seek> AudioSink for PcmWaveWriter<W> {
     fn frames(&mut self, frames: &[[f32; 2]]) -> io::Result<()> {
         let mut bytes = [0; BLOCK * 4];

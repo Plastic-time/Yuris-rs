@@ -180,7 +180,7 @@ fn a_raised_thread_runs_above_the_ordinary_ones() {
     .join()
     .unwrap();
     assert_eq!(priority.0, 0);
-    assert!(priority.1 > 2, "{priority:?}");
+    assert!(priority.1 >= 2, "{priority:?}");
 }
 
 fn device(muted: bool) -> WaveOut {

@@ -1079,13 +1079,14 @@ fn a_sound_cut_off_goes_on_while_it_dies_away() {
         },
         |mixer| mixer.create(b"x", 44100, 1, 16, 8).unwrap(),
     ];
-    for rate in [44100, 22050, 48000] {
+    for (rate, frequency) in [(44100, 0), (22050, 0), (48000, 0), (22050, 30000)] {
         for ms in [3, 13, 20] {
             for cut in cuts {
                 let mut whole = soft(rate);
                 let mut mixer = soft(rate);
                 assert!(whole.volume(b"x", -600) && mixer.volume(b"x", -600));
                 for mixer in [&mut whole, &mut mixer] {
+                    assert!(mixer.frequency(b"x", frequency));
                     // Its clocks need not read the same.
                     mixer.interval(7, 0).unwrap();
                     mixer.advance(7, &mut Vec::new()).unwrap();
@@ -1123,6 +1124,9 @@ fn a_soft_cut_stops_the_cursor_and_leaves_the_sound_as_it_was() {
         pass(&mut hard, 30);
         pass(&mut mixer, 30);
         assert_eq!(hard.cursor(b"x"), mixer.cursor(b"x"));
+        // What was heard before the stop stays, whatever the ring holds now.
+        hard.write(b"x", 0, &[7; 8000]).unwrap();
+        mixer.write(b"x", 0, &[7; 8000]).unwrap();
         hard.play(b"x");
         mixer.play(b"x");
         assert_eq!(pass(&mut hard, 20), pass(&mut mixer, 20));
@@ -1159,14 +1163,36 @@ fn only_sounds_that_are_heard_leave_a_tail() {
 fn tails_add_up_and_run_over_several_ticks() {
     let mut one = soft(44100);
     pass(&mut one, 3);
+    assert!(one.pan(b"x", 900));
+    pass(&mut one, 5);
     one.release(b"x");
     let tail = pass(&mut one, 10);
+    for frame in &tail {
+        assert!((frame[0] - frame[1] * gain(-900)).abs() < 1e-5);
+    }
+    // A sound that goes on is heard with it.
+    let mut other = soft(44100);
+    let pcm = other.buffers[&b"x"[..]].bytes.clone();
+    other.create(b"y", 44100, 1, 16, pcm.len()).unwrap();
+    other.write(b"y", 0, &pcm).unwrap();
+    other.play(b"y");
+    let mut alone = soft(44100);
+    pass(&mut other, 8);
+    pass(&mut alone, 8);
+    other.release(b"x");
+    let (with, alone) = (pass(&mut other, 10), pass(&mut alone, 10));
+    for (at, (with, alone)) in with.iter().zip(&alone).enumerate() {
+        let fade = if at < 352 { half_cosine(at) } else { 0.0 };
+        assert!((with[0] - alone[0] * (1.0 + fade)).abs() < 1e-5);
+    }
     let mut mixer = soft(44100);
     let pcm = mixer.buffers[&b"x"[..]].bytes.clone();
     mixer.create(b"y", 44100, 1, 16, pcm.len()).unwrap();
     mixer.write(b"y", 0, &pcm).unwrap();
     mixer.play(b"y");
     pass(&mut mixer, 3);
+    assert!(mixer.pan(b"x", 900) && mixer.pan(b"y", 900));
+    pass(&mut mixer, 5);
     mixer.release(b"x");
     mixer.release(b"y");
     let mut both = Vec::new();
@@ -1174,7 +1200,7 @@ fn tails_add_up_and_run_over_several_ticks() {
         both.extend(pass(&mut mixer, 1));
     }
     let doubled: Vec<_> = tail.iter().map(|frame| frame.map(|s| s * 2.0)).collect();
-    assert!(tail[100][0].abs() > 0.1);
+    assert!(tail[..176].iter().any(|frame| frame[0].abs() > 0.1));
     close(&samples(&both), &samples(&doubled), 0.01);
     assert!(mixer.tail.is_empty());
 }

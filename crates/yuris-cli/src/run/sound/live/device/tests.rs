@@ -10,6 +10,7 @@ struct State {
     played: u64,
     written: u64,
     nonzero: u64,
+    peak: f32,
     open_ms: u64,
     close_ms: u64,
     fail: bool,
@@ -50,6 +51,8 @@ impl AudioDevice for Slow {
     fn write(&mut self, pcm: &[[f32; 2]]) -> io::Result<usize> {
         let mut state = self.0.lock().unwrap();
         state.written += pcm.len() as u64;
+        let peak = |max: f32, sample: &f32| max.max(sample.abs());
+        state.peak = pcm.as_flattened().iter().fold(state.peak, peak);
         state.nonzero += pcm.iter().filter(|&&frame| frame != [0.0; 2]).count() as u64;
         Ok(pcm.len())
     }
@@ -94,11 +97,34 @@ fn nothing_opens_before_the_first_poll_which_waits_for_the_result() {
     device.poll(0).unwrap();
     assert!(device.enabled());
     device.poll(5).unwrap();
-    device.push(&[[0.5; 2]; 1000]).unwrap();
+    device.push(&[[0.5; 2]; 1250]).unwrap();
     until("delivered", || state.lock().unwrap().nonzero > 750);
     drop(device);
     let state = state.lock().unwrap();
     assert_eq!((state.opens, state.drops), (1, 1));
+}
+
+#[test]
+fn what_is_too_loud_is_limited_and_a_new_device_hears_nothing_old() {
+    let (state, mut device) = device(0);
+    device.poll(0).unwrap();
+    device.push(&[[3.0, -2.0]; 4000]).unwrap();
+    until("delivered", || state.lock().unwrap().nonzero > 3000);
+    let peak = state.lock().unwrap().peak;
+    assert!((0.9..0.96).contains(&peak), "{peak}");
+    {
+        let mut state = state.lock().unwrap();
+        state.fail = true;
+    }
+    until("lost", || !device.enabled());
+    {
+        let mut state = state.lock().unwrap();
+        (state.fail, state.nonzero) = (false, 0);
+    }
+    until("open", || device.enabled());
+    device.push(&[[0.0; 2]; 2000]).unwrap();
+    thread::sleep(Duration::from_millis(100));
+    assert_eq!(state.lock().unwrap().nonzero, 0);
 }
 
 #[test]
@@ -138,7 +164,7 @@ fn a_blocked_reopen_neither_blocks_nor_queues_the_mixer() {
     until("open", || device.enabled());
     thread::sleep(Duration::from_millis(80));
     assert_eq!(state.lock().unwrap().nonzero, 0, "the queue was stale");
-    device.push(&[[0.5; 2]; 1000]).unwrap();
+    device.push(&[[0.5; 2]; 1250]).unwrap();
     until("sound again", || state.lock().unwrap().nonzero > 750);
 }
 
@@ -156,6 +182,8 @@ fn a_driver_that_is_busy_for_100_ms_loses_nothing() {
             thread::sleep(Duration::from_millis(2));
         }
     }
+    // What the limiter and the resampler still hold does not count.
+    device.push(&[[0.0; 2]; 300]).unwrap();
     until("delivered", || state.lock().unwrap().nonzero > 4250);
 }
 

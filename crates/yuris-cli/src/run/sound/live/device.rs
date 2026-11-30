@@ -93,6 +93,7 @@ fn run<D: AudioDevice>(device: D, input: &Receiver<Block>, enabled: &AtomicBool,
         if output.enabled() && !was_open {
             // Whatever was mixed while the driver was opening is late.
             while input.try_recv().is_ok() {}
+            limiter = Limiter::default();
         }
         enabled.store(output.enabled(), Ordering::Relaxed);
         ready();

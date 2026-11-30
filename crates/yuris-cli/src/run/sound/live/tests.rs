@@ -130,6 +130,51 @@ fn first_device_failure_has_no_private_voice_and_recovery_initializes_once() {
 }
 
 #[test]
+fn a_removed_voice_dies_away_without_a_click() {
+    for version in [247, 290, 481, 500, 555] {
+        let scratch = fixture();
+        let fake = fake();
+        let metrics = fake.metrics.clone();
+        let clock = fake.clock.clone();
+        let mut engine = Engine::new(
+            version,
+            Some(&config(version)),
+            &scratch.0,
+            AudioOutput::new(fake),
+        )
+        .unwrap();
+        let window = window();
+        let run = |engine: &mut Engine<AudioOutput<Fake>>, from: u64, to: u64| {
+            for ms in (from..=to).step_by(5) {
+                clock.store(ms, Ordering::Relaxed);
+                advance(engine, ms as i64, &window);
+            }
+        };
+        advance(&mut engine, 0, &window);
+        engine
+            .request(set(b"voice", Some(b"tone.wav"), &[(b"PLAY", 1)]))
+            .unwrap();
+        run(&mut engine, 5, 300);
+        engine
+            .request(SoundRequest::Remove(b"voice".to_vec()))
+            .unwrap();
+        run(&mut engine, 305, 600);
+        let pcm = metrics.lock().unwrap().pcm.clone();
+        let step = |pcm: &[[f32; 2]]| {
+            pcm.windows(2)
+                .map(|pair| (pair[1][0] - pair[0][0]).abs())
+                .fold(0.0, f32::max)
+        };
+        let first = pcm.iter().position(|frame| *frame != [0.0; 2]).unwrap();
+        let last = pcm.iter().rposition(|frame| *frame != [0.0; 2]).unwrap();
+        // The start and the private voice's end are not of interest here.
+        let (heard, end) = (&pcm[first + 500..last - 1000], &pcm[last - 1000..]);
+        assert!(step(heard) > 0.0 || heard[0][0].abs() > 0.01, "{version}");
+        assert!(step(end) <= step(heard) + 0.02, "{version}: {}", step(end));
+    }
+}
+
+#[test]
 fn command_to_output_latency_includes_120_ms_queue_and_worker_gain_tick() {
     let scratch = fixture();
     let fake = fake();

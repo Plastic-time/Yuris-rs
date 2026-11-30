@@ -4,8 +4,8 @@ use std::collections::VecDeque;
 
 /// Frames looked ahead, and by how many the output is late: 5 ms.
 const AHEAD: usize = 220;
-/// The highest peak that comes out. What passes 0.985 is in reach of the
-/// system's own limiter, also after it changed the sample rate.
+/// The highest peak that comes out. Some room is left below the system's own
+/// limiter, since a later change of the sample rate can add a little.
 const CEILING: f32 = 0.95;
 /// The gain comes back by 1/e in 200 ms: 8820 frames.
 const RELEASE: f64 = 1.0 / 8820.0;
@@ -64,10 +64,8 @@ impl Limiter {
             self.sum -= u64::from(old);
             self.frames.push_back(*frame);
             *frame = self.frames.pop_front().unwrap();
-            if self.sum != u64::from(ONE) * AHEAD as u64 {
-                let gain = (self.sum as f64 / (f64::from(ONE) * AHEAD as f64)) as f32;
-                *frame = frame.map(|sample| sample * gain);
-            }
+            let gain = (self.sum as f64 / (f64::from(ONE) * AHEAD as f64)) as f32;
+            *frame = frame.map(|sample| sample * gain);
         }
     }
 }
@@ -95,6 +93,7 @@ mod tests {
 
     #[test]
     fn what_fits_comes_out_unchanged_and_late() {
+        assert_eq!(AHEAD * 1000 / 44100, 4);
         for amplitude in [0.0, 0.3, 0.95] {
             let input = tone(441.0, amplitude, 5000);
             for block in [1, 219, 441, 5000] {
@@ -129,10 +128,10 @@ mod tests {
 
     #[test]
     fn the_gain_is_shared_by_both_sides_and_has_no_steps() {
-        let mut input = vec![[0.5, -0.25]; 2000];
+        let mut input = vec![[0.5, -0.25]; 80000];
         input[1000] = [0.1, -1.9];
         let out = limit(&input, 441);
-        let gain: Vec<f32> = (AHEAD..2000)
+        let gain: Vec<f32> = (AHEAD..80000)
             .filter(|at| at - AHEAD != 1000)
             .map(|at| {
                 assert!((out[at][0] + out[at][1] * 2.0).abs() < 1e-6);
@@ -147,7 +146,16 @@ mod tests {
         assert_eq!(gain[1000 - AHEAD - 2], 1.0);
         assert!((gain[1000 - AHEAD / 2] - 0.75).abs() < 0.01);
         // Slowly back.
-        assert!((gain[1700] - (1.0 - 0.5 * (-700.0f32 / 8820.0).exp())).abs() < 0.02);
+        for at in [2000, 5000, 20000] {
+            // The average lags by half its length behind the peak's end.
+            let since = (at - 1000 - AHEAD / 2) as f32;
+            let expected = 1.0 - 0.5 * (-since / 8820.0).exp();
+            assert!((gain[at] - expected).abs() < 0.002, "{at}: {}", gain[at]);
+        }
+        for pair in gain[1100..].windows(2) {
+            assert!((0.0..1e-4).contains(&(pair[1] - pair[0])), "{pair:?}");
+        }
+        assert_eq!(gain[79000], 1.0);
     }
 
     #[test]

@@ -20,14 +20,13 @@ use yuris_host::{AudioDevice, AudioDeviceStatus, OUTPUT_RATE};
 /// such a priority too. The class ends with the thread.
 pub fn raise_sound_thread() {
     use windows_sys::Win32::System::Threading::{
-        AvSetMmThreadCharacteristicsW, GetCurrentThread, SetThreadPriority,
-        THREAD_PRIORITY_TIME_CRITICAL,
+        AvSetMmThreadCharacteristicsW, GetCurrentThread, SetThreadPriority, THREAD_PRIORITY_HIGHEST,
     };
     let mut task = 0;
     unsafe {
         let class = windows_sys::core::w!("Pro Audio");
         if AvSetMmThreadCharacteristicsW(class, &mut task).is_null() {
-            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_TIME_CRITICAL);
+            SetThreadPriority(GetCurrentThread(), THREAD_PRIORITY_HIGHEST);
         }
     }
 }

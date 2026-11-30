@@ -782,8 +782,8 @@ leaves the picture running. On end, error or close the host cancels catch-up,
 joins the sound thread, then destroys its windows. The 481 engine's sound
 thread requests BELOW_NORMAL, the others request nothing, and all leave mixing
 to the system. Here the sound thread mixes, so it and the device's thread join
-the multimedia class "Pro Audio", or run time-critical where that fails.
-Affinity is left to Windows.
+the multimedia class "Pro Audio", or take the highest ordinary priority where
+that fails. `--mute` does the same. Affinity is left to Windows.
 
 The authority is monotonic system time, sampled independently of game-clock
 caption/inactive compensation. Software ring cursors, worker-sampled TIME,
@@ -798,11 +798,14 @@ Live output departs from DirectSound twice, because both can be heard:
 - A sound that is stopped or released while it is heard goes on for 8 ms under
   half a cosine. DirectSound breaks it off at once, with a click. A title whose
   buttons sound on hover does this several times a second. Cursors, TIME and
-  DATA stop at once as before.
-- Sums beyond 0.95 of full scale are turned down on both sides alike, 5 ms
-  ahead of the peak and in straight lines, and come back within about 200 ms.
-  DirectSound leaves them to the endpoint's limiter. A mix that stays below
-  comes out unchanged, 5 ms late.
+  DATA stop at once as before. A sound paused and resumed at the same time is
+  heard twice for those 8 ms.
+- Whatever exceeds 0.95 of full scale, also a single sound, is turned down on
+  both sides alike, 5 ms ahead of the peak and in straight lines. After it the
+  distance to unity falls to 1/e every 200 ms; after a peak of 2.0 unity is back
+  in under two seconds. DirectSound leaves what exceeds full scale to the
+  endpoint's limiter. A mix that stays below comes out unchanged, 5 ms late,
+  which adds to the 120 ms below.
 
 `render --sound` does neither.
 
