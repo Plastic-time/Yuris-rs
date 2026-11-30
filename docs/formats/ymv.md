@@ -109,7 +109,9 @@ Color uses the existing [game JPEG decoder](graphics.md), including baseline,
 extended sequential, progressive, restart and native scanline handling.
 Nonzero alpha mode decodes a one-component JPEG and copies its grayscale
 bytes directly to alpha, without inversion or premultiplication. Other alpha
-component counts are skipped. Only mode exactly one sets the native bitmap
+component counts cause a decode error: native finish rejects their unread
+scanlines (`481: 0x48e857`; `500: 0x4790ef`; `555: 0x49269f`). The host returns an
+error and keeps the last complete bitmap. Only mode exactly one sets the native bitmap
 alpha flag. The two tests differ in all three native versions:
 
 | Version | Frame clamp / flag | Alpha scanline helper |

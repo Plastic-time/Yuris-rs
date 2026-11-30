@@ -163,14 +163,17 @@ impl Ymv {
         if self.source.alpha_mode != 0 {
             let alpha = self.plane(frame, true)?;
             let (_, _, channels) = jpeg::header_size(&alpha)?;
-            if channels == 1 {
-                let mask = jpeg::decode(&alpha, Some(version))?;
-                if pixels.dimensions() != mask.dimensions() {
-                    return Err(invalid("alpha dimensions differ from the color plane"));
-                }
-                for (pixel, alpha) in pixels.pixels_mut().zip(mask.pixels()) {
-                    pixel[3] = alpha[0];
-                }
+            if channels != 1 {
+                // The native wrapper finishes without reading these scanlines,
+                // which enters the JPEG error path instead of ignoring the mask.
+                return Err(invalid("alpha JPEG is not grayscale"));
+            }
+            let mask = jpeg::decode(&alpha, Some(version))?;
+            if pixels.dimensions() != mask.dimensions() {
+                return Err(invalid("alpha dimensions differ from the color plane"));
+            }
+            for (pixel, alpha) in pixels.pixels_mut().zip(mask.pixels()) {
+                pixel[3] = alpha[0];
             }
         }
         // A nonzero mode decodes alpha, but only exactly 1 marks the bitmap.

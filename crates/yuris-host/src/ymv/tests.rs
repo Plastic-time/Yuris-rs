@@ -78,10 +78,9 @@ fn frame_dimensions_come_from_jpeg_and_bad_masks_fail_safely() {
         &[(jpeg((7, 5), &[73]), jpeg((7, 5), &[17, 31, 53]))],
     ))
     .unwrap();
-    let Bitmap::Image { pixels, .. } = input.frame(0, 555).unwrap() else {
-        panic!("no image")
-    };
-    assert!(pixels.pixels().all(|pixel| pixel[3] == 255));
+    for version in [481, 500, 555] {
+        assert!(input.frame(0, version).is_err(), "RGB alpha must fail in {version}");
+    }
 }
 
 #[test]
