@@ -166,6 +166,36 @@ fn frequency_acceptance_and_original_match_the_system_library_observation() {
 }
 
 #[test]
+fn a_floored_start_frame_cannot_interpolate_before_play_or_resume() {
+    let mut mixer = AudioMixer::new(44100).unwrap();
+    let mut output = Vec::new();
+    mixer.interval(22, 22).unwrap();
+    mixer.advance(22, &mut output).unwrap();
+    assert_eq!(output, vec![0; 970 * 4]);
+    mixer.create(b"x", 44100, 1, 16, 2048).unwrap();
+    mixer
+        .write(b"x", 0, &1001i16.to_le_bytes().repeat(512))
+        .unwrap();
+    mixer.play(b"x");
+    mixer.interval(23, 23).unwrap();
+    mixer.advance(23, &mut output).unwrap();
+    assert!(samples(&output[970 * 4..]).iter().all(|&s| s == 1001));
+    mixer.stop(b"x");
+    mixer.interval(24, 24).unwrap();
+    mixer.advance(24, &mut output).unwrap();
+    assert_eq!(mixer.cursor(b"x"), Some((88, 100)));
+    // Give the resumed phase a different constant span and zero its predecessor.
+    mixer.write(b"x", 0, &vec![0; 2048]).unwrap();
+    mixer
+        .write(b"x", 88, &2003i16.to_le_bytes().repeat(256))
+        .unwrap();
+    mixer.play(b"x");
+    mixer.interval(25, 25).unwrap();
+    mixer.advance(25, &mut output).unwrap();
+    assert!(samples(&output[1058 * 4..]).iter().all(|&s| s == 2003));
+}
+
+#[test]
 fn control_endpoints_and_original_frequency_change_the_actual_output() {
     let mut mixer = AudioMixer::new(1000).unwrap();
     buffer(&mut mixer, b"x", 1, &[1000, 3000, -1000, -3000]);

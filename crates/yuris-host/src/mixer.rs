@@ -19,6 +19,7 @@ struct Buffer {
     pan: i32,
     gains: [i64; 2],
     playing: bool,
+    play_ms: i64,
 }
 
 impl Buffer {
@@ -124,6 +125,7 @@ impl AudioMixer {
                 pan: 0,
                 gains: [ONE; 2],
                 playing: false,
+                play_ms: 0,
             },
         );
         self.bytes = used + bytes;
@@ -181,6 +183,9 @@ impl AudioMixer {
     }
     pub fn play(&mut self, id: &[u8]) {
         if let Some(b) = self.buffers.get_mut(id) {
+            if !b.playing {
+                b.play_ms = self.audio_ms;
+            }
             b.playing = true;
         }
     }
@@ -239,6 +244,9 @@ impl AudioMixer {
                     + (output_frame * 1000 - i128::from(g0) * i128::from(self.rate)) * delta;
                 let mut mixed = [0i64; 2];
                 for b in self.buffers.values().filter(|b| b.playing) {
+                    // The floored control frame can precede Play by a fraction
+                    // of a frame. Never interpolate into its unplayed prefix.
+                    let time = time.max(i128::from(b.play_ms - self.audio_ms) * denominator);
                     let phase = b.phase * denominator + time * i128::from(b.frequency);
                     let scale = 1000 * denominator;
                     let source = phase.div_euclid(scale);
