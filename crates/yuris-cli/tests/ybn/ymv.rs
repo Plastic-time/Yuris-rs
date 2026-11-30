@@ -324,6 +324,91 @@ fn named(id: &str, number: Option<i64>) -> Vec<(&'static str, Vec<u8>)> {
 }
 
 #[test]
+fn ymv_swap_moves_text_and_graphical_sources_with_native_copy_priority() {
+    for version in [481, 555] {
+        for (source_number, destination_number) in [(None, None), (Some(0), Some(2))] {
+            for operation in ["SWAP", "SWAP2", "COPY"] {
+                for render in [false, true] {
+                    let mut vm = fixture();
+                    vm.argument_flags
+                        .extend([("CGACT", "IDNO", 1), ("CGACT", "IDNO2", 1)]);
+                    vm.assets.push((
+                        "short.ymv".into(),
+                        support::movie(0, &[(support::jpeg((7, 5), &[73]), vec![])]),
+                    ));
+                    for (id, number, file) in [
+                        ("plane", source_number, "clip.ymv"),
+                        ("other", destination_number, "short.ymv"),
+                    ] {
+                        let mut fields = named(id, number);
+                        fields.push(("FILE", string("")));
+                        vm.emit("CG", &fields);
+                        let mut fields = named(id, number);
+                        fields.push(("FILE", string(file)));
+                        vm.emit("YMV", &fields);
+                    }
+                    let mut fields = named("plane", source_number);
+                    fields.extend([("ID2", string("other")), (operation, integer(1))]);
+                    if let Some(number) = destination_number {
+                        fields.push(("IDNO2", integer(number)));
+                    }
+                    if operation == "COPY" {
+                        fields.push(("SWAP", integer(1)));
+                    }
+                    vm.emit("CGACT", &fields);
+                    for (id, number, dimension) in [
+                        ("plane", source_number, "SX"),
+                        ("other", destination_number, "SY"),
+                    ] {
+                        let mut fields = named(id, number);
+                        fields.extend([("NUM", integer(1)), ("LET", output())]);
+                        vm.emit("YMVINFO", &fields);
+                        if render {
+                            vm.emit("SYSTEM", &[(dimension, output())]);
+                        } else {
+                            vm.emit("_", &[("", output())]);
+                        }
+                    }
+                    let (result, pixels) = vm.execute_version(version, render);
+                    let expected = if operation == "COPY" { (2, 1) } else { (1, 2) };
+                    let actual = success(result);
+                    if render {
+                        assert_eq!(pixels.unwrap().dimensions(), expected);
+                    } else {
+                        assert_eq!(actual, format!("{}\n{}\n", expected.0, expected.1));
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn ymv_swap_flags_are_guarded_even_when_copy_would_take_priority() {
+    for version in [481, 555] {
+        for render in [false, true] {
+            for field in ["SWAP", "SWAP2"] {
+                for copy in [false, true] {
+                    let mut vm = fixture();
+                    let mut fields = vec![
+                        ("ID", string("plane")),
+                        ("ID2", string("other")),
+                        (field, integer(2)),
+                    ];
+                    if copy {
+                        fields.push(("COPY", integer(1)));
+                    }
+                    vm.emit("CGACT", &fields);
+                    let (result, _) = vm.execute_version(version, render);
+                    assert!(!result.status.success(), "{version} {field} COPY={copy}");
+                    assert!(String::from_utf8_lossy(&result.stderr).contains("SWAP"));
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn ymv_main_window_aliases_resolve_before_text_and_graphical_lookup() {
     for version in [481, 555] {
         for (create, load) in [(":/W0/plane", "plane"), ("plane", ":/W0/plane")] {

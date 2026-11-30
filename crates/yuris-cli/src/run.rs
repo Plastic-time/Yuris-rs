@@ -691,12 +691,15 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
                         play.graphics.layer_query(id, number, which).map(Some)
                     }
                 },
-                LayerOperation::Change(_) | LayerOperation::Remove => Ok(None),
+                LayerOperation::Change(_)
+                | LayerOperation::Swap { .. }
+                | LayerOperation::Remove => Ok(None),
             };
         }
         match command {
-            LayerOperation::Change(_) => self.record_stub(b"CG drawing"),
-            LayerOperation::Remove => self.record_stub(b"CG drawing"),
+            LayerOperation::Change(_) | LayerOperation::Swap { .. } | LayerOperation::Remove => {
+                self.record_stub(b"CG drawing")
+            }
             LayerOperation::Query(_) => {}
         }
         self.layers.apply(id, number, command, self.dimensions)

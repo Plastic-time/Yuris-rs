@@ -15,6 +15,10 @@ pub struct LayerChange {
 
 pub enum LayerOperation<'a> {
     Change(LayerChange),
+    Swap {
+        destination: &'a [u8],
+        restore_presentation: bool,
+    },
     Remove,
     Query(&'a [u8]),
 }
@@ -111,17 +115,26 @@ pub(super) fn graphics<'a>(
     host: &mut impl Host,
 ) -> Result<bool, Fault> {
     for arg in input.args {
-        if let Some(definition) = input.command.arguments.get(usize::from(arg.id))
-            && layer_number(definition.name)
-        {
+        if let Some(definition) = input.command.arguments.get(usize::from(arg.id)) {
+            let swap = input.command.name == b"CGACT"
+                && matches!(definition.name, b"SWAP" | b"SWAP2");
+            if !layer_number(definition.name) && !swap {
+                continue;
+            }
             let value = program.evaluate(state, input.id, destination_bytes(input.script, arg)?)?;
-            check_layer_number(definition.flags, layer_integer(&value)?)?;
+            let integer = layer_integer(&value)?;
+            if swap {
+                if integer as u32 > 1 {
+                    return Err(Fault::Invalid("CGACT SWAP operand range"));
+                }
+            } else {
+                check_layer_number(definition.flags, integer)?;
+            }
         }
     }
     if input.argument(b"ID").is_none() {
         return Ok(false);
     }
-    let id = input.value(program, state, b"ID")?.string()?;
     let field = if matches!(input.script.header.version, 481 | 555) {
         b"IDNO".as_slice()
     } else if input.script.header.version == 500 {
@@ -129,38 +142,34 @@ pub(super) fn graphics<'a>(
     } else {
         b"NO".as_slice()
     };
-    let number = input
-        .args
-        .iter()
-        .rev()
-        .find(|arg| {
-            input
-                .command
-                .arguments
-                .get(usize::from(arg.id))
-                .is_some_and(|definition| definition.name == field)
-        })
-        .map(|arg| {
-            layer_integer(&program.evaluate(
-                state,
-                input.id,
-                destination_bytes(input.script, arg)?,
-            )?)
-        })
-        .transpose()?;
-    let mut resolved = Vec::new();
-    resolved
-        .try_reserve(id.get().len())
-        .map_err(Fault::Allocation)?;
-    resolved.extend_from_slice(id.get());
-    if let Some(number) = number {
-        let suffix = format!(".{number}");
-        resolved
-            .try_reserve(suffix.len())
-            .map_err(Fault::Allocation)?;
-        resolved.extend_from_slice(suffix.as_bytes());
-    }
+    let resolved = resolved_name(program, state, input, b"ID", field)?;
     let query = |name: &[u8]| input.argument(name).is_some();
+    if input.command.name == b"CGACT"
+        && !query(b"COPY")
+        && !query(b"COPY2")
+        && (query(b"SWAP") || query(b"SWAP2"))
+    {
+        let legacy = matches!(input.script.header.version, 247 | 290);
+        if !query(b"ID2") && !(legacy && query(b"NO2")) {
+            return Err(Fault::Invalid("CGACT SWAP requires ID2"));
+        }
+        let field = if legacy {
+            b"NO2".as_slice()
+        } else {
+            b"IDNO2".as_slice()
+        };
+        let destination = resolved_name(program, state, input, b"ID2", field)?;
+        host.layer(
+            &resolved,
+            0,
+            LayerOperation::Swap {
+                destination: &destination,
+                restore_presentation: !query(b"SWAP"),
+            },
+        )
+        .map_err(Fault::Host)?;
+        return Ok(true);
+    }
     let operand = |name: &[u8]| -> Result<Option<i64>, Fault> {
         if input.argument(name).is_some_and(|arg| arg.assignment == 0) {
             return Ok(Some(input.int(program, state, name, 0)?));
@@ -216,6 +225,50 @@ pub(super) fn graphics<'a>(
         input.let_value(program, state, Value::Integer(result))?;
     }
     Ok(true)
+}
+
+fn resolved_name<'a>(
+    program: &Program<'a>,
+    state: &State<'a>,
+    input: &Operands<'a, '_>,
+    id_field: &[u8],
+    number_field: &[u8],
+) -> Result<Vec<u8>, Fault> {
+    let id = input
+        .argument(id_field)
+        .map(|_| input.value(program, state, id_field)?.string())
+        .transpose()?;
+    let id = id.as_ref().map_or(b"".as_slice(), Bytes::get);
+    let number = input
+        .args
+        .iter()
+        .rev()
+        .find(|arg| {
+            input
+                .command
+                .arguments
+                .get(usize::from(arg.id))
+                .is_some_and(|definition| definition.name == number_field)
+        })
+        .map(|arg| {
+            layer_integer(&program.evaluate(
+                state,
+                input.id,
+                destination_bytes(input.script, arg)?,
+            )?)
+        })
+        .transpose()?;
+    let mut resolved = Vec::new();
+    resolved.try_reserve(id.len()).map_err(Fault::Allocation)?;
+    resolved.extend_from_slice(id);
+    if let Some(number) = number {
+        let suffix = format!(".{number}");
+        resolved
+            .try_reserve(suffix.len())
+            .map_err(Fault::Allocation)?;
+        resolved.extend_from_slice(suffix.as_bytes());
+    }
+    Ok(resolved)
 }
 
 fn layer_command(name: &[u8]) -> bool {

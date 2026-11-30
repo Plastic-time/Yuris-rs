@@ -90,6 +90,39 @@ impl Layers {
                 }
                 Ok(None)
             }
+            LayerOperation::Swap {
+                destination,
+                restore_presentation,
+            } => {
+                let (destination, slot) = layer_key(main_layer_name(destination), 0);
+                if name == destination && number == slot || self.get_mut(name, number).is_none() {
+                    return Ok(None);
+                }
+                self.apply(
+                    &destination,
+                    slot,
+                    LayerOperation::Change(yuris_core::vm::LayerChange {
+                        create: true,
+                        ..Default::default()
+                    }),
+                    (0, 0),
+                )?;
+                let mut source = self.groups.get_mut(name).unwrap().remove(&number).unwrap();
+                let target = self
+                    .groups
+                    .get_mut(&destination)
+                    .unwrap()
+                    .get_mut(&slot)
+                    .unwrap();
+                std::mem::swap(&mut source.width, &mut target.width);
+                std::mem::swap(&mut source.height, &mut target.height);
+                std::mem::swap(&mut source.ymv, &mut target.ymv);
+                if !restore_presentation {
+                    std::mem::swap(&mut source.enabled, &mut target.enabled);
+                }
+                self.groups.get_mut(name).unwrap().insert(number, source);
+                Ok(None)
+            }
             LayerOperation::Remove => {
                 if number == 0
                     && name.ends_with(b"/")
@@ -135,6 +168,8 @@ impl Layers {
 mod tests {
     use super::*;
     use yuris_core::vm::LayerChange;
+
+    mod swap;
 
     #[test]
     fn layer_numbers_headless_names_and_end_match_the_scene() {
