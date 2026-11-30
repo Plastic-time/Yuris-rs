@@ -1,7 +1,7 @@
 use super::*;
 use crate::run::sound::tests::{Scratch, wave};
 use std::sync::atomic::{AtomicU64, AtomicUsize};
-use yuris_host::AudioDeviceStatus;
+use yuris_host::{AudioDeviceStatus, AudioOutput};
 
 #[derive(Default)]
 struct Metrics {
@@ -76,7 +76,7 @@ fn set(id: &[u8], file: Option<&[u8]>, numbers: &[(&[u8], i64)]) -> SoundRequest
         numbers: numbers.iter().map(|(k, v)| (k.to_vec(), *v)).collect(),
     }
 }
-fn query(engine: &mut Engine<Fake>, id: &[u8], field: &[u8]) -> i64 {
+fn query(engine: &mut Engine<AudioOutput<Fake>>, id: &[u8], field: &[u8]) -> i64 {
     match engine
         .request(SoundRequest::Query {
             id: id.to_vec(),
@@ -96,7 +96,8 @@ fn first_device_failure_has_no_private_voice_and_recovery_initializes_once() {
     let fake = fake();
     let failed = fake.fail.clone();
     failed.store(true, Ordering::Relaxed);
-    let mut engine = Engine::new(481, Some(&config(481)), &scratch.0, fake).unwrap();
+    let mut engine =
+        Engine::new(481, Some(&config(481)), &scratch.0, AudioOutput::new(fake)).unwrap();
     let window = window();
     advance(&mut engine, 0, &window);
     assert!(!engine.output.enabled());
@@ -134,7 +135,8 @@ fn command_to_output_latency_includes_120_ms_queue_and_worker_gain_tick() {
     let fake = fake();
     let metrics = fake.metrics.clone();
     let clock = fake.clock.clone();
-    let mut engine = Engine::new(481, Some(&config(481)), &scratch.0, fake).unwrap();
+    let mut engine =
+        Engine::new(481, Some(&config(481)), &scratch.0, AudioOutput::new(fake)).unwrap();
     let window = window();
     advance(&mut engine, 0, &window);
     engine
@@ -164,7 +166,7 @@ fn fixture() -> Scratch {
     scratch.loose("tone.wav", &wave(2, 16, 1000, &pcm));
     scratch
 }
-fn advance(engine: &mut Engine<Fake>, time: i64, window: &WindowState) {
+fn advance(engine: &mut Engine<AudioOutput<Fake>>, time: i64, window: &WindowState) {
     engine.advance_until(time, window, || false).unwrap();
 }
 
@@ -173,7 +175,8 @@ fn sixteen_buffers_and_two_positions_of_one_file_keep_separate_decoders() {
     let scratch = fixture();
     let fake = fake();
     let clock = fake.clock.clone();
-    let mut engine = Engine::new(481, Some(&config(481)), &scratch.0, fake).unwrap();
+    let mut engine =
+        Engine::new(481, Some(&config(481)), &scratch.0, AudioOutput::new(fake)).unwrap();
     let window = window();
     advance(&mut engine, 0, &window);
     for i in 0..16 {
@@ -221,7 +224,13 @@ fn device_loss_and_five_second_stall_leave_sound_time_loops_and_fades_running() 
         let fake = fake();
         let clock = fake.clock.clone();
         let fail = fake.fail.clone();
-        let mut engine = Engine::new(version, Some(&config(version)), &scratch.0, fake).unwrap();
+        let mut engine = Engine::new(
+            version,
+            Some(&config(version)),
+            &scratch.0,
+            AudioOutput::new(fake),
+        )
+        .unwrap();
         let window = window();
         advance(&mut engine, 0, &window);
         engine
@@ -262,7 +271,13 @@ fn device_loss_and_five_second_stall_leave_sound_time_loops_and_fades_running() 
 fn background_pause_freezes_time_and_fade_without_changing_own_pause() {
     let scratch = fixture();
     for version in [290, 481, 500, 555] {
-        let mut engine = Engine::new(version, Some(&config(version)), &scratch.0, fake()).unwrap();
+        let mut engine = Engine::new(
+            version,
+            Some(&config(version)),
+            &scratch.0,
+            AudioOutput::new(fake()),
+        )
+        .unwrap();
         let window = window();
         advance(&mut engine, 0, &window);
         engine
@@ -304,7 +319,13 @@ fn background_pause_freezes_time_and_fade_without_changing_own_pause() {
 fn global_resume_does_not_replace_a_buffer_loaded_during_pause_or_retry_siblings() {
     let scratch = fixture();
     for version in [290, 481, 500, 555] {
-        let mut engine = Engine::new(version, Some(&config(version)), &scratch.0, fake()).unwrap();
+        let mut engine = Engine::new(
+            version,
+            Some(&config(version)),
+            &scratch.0,
+            AudioOutput::new(fake()),
+        )
+        .unwrap();
         let window = window();
         advance(&mut engine, 0, &window);
         // 290 visits in reverse creation order; the occupied one must be first.
@@ -347,7 +368,13 @@ fn global_resume_does_not_replace_a_buffer_loaded_during_pause_or_retry_siblings
 fn global_pause_version_switches_and_repeated_forced_visits_keep_their_order() {
     let scratch = fixture();
     for version in [247, 290, 481, 500, 555] {
-        let mut engine = Engine::new(version, Some(&config(version)), &scratch.0, fake()).unwrap();
+        let mut engine = Engine::new(
+            version,
+            Some(&config(version)),
+            &scratch.0,
+            AudioOutput::new(fake()),
+        )
+        .unwrap();
         let window = window();
         advance(&mut engine, 0, &window);
         engine
@@ -417,7 +444,8 @@ fn reconnect_retains_pitch_and_ring_position_instead_of_attaching_output_again()
     let scratch = fixture();
     let fake = fake();
     let failed = fake.fail.clone();
-    let mut engine = Engine::new(481, Some(&config(481)), &scratch.0, fake).unwrap();
+    let mut engine =
+        Engine::new(481, Some(&config(481)), &scratch.0, AudioOutput::new(fake)).unwrap();
     let window = window();
     advance(&mut engine, 0, &window);
     engine
@@ -448,7 +476,13 @@ fn reconnect_retains_pitch_and_ring_position_instead_of_attaching_output_again()
 #[test]
 fn a_long_catch_up_can_stop_between_bounded_mix_chunks() {
     let scratch = fixture();
-    let mut engine = Engine::new(481, Some(&config(481)), &scratch.0, fake()).unwrap();
+    let mut engine = Engine::new(
+        481,
+        Some(&config(481)),
+        &scratch.0,
+        AudioOutput::new(fake()),
+    )
+    .unwrap();
     let window = window();
     let mut visits = 0;
     engine
@@ -463,7 +497,13 @@ fn a_long_catch_up_can_stop_between_bounded_mix_chunks() {
 #[test]
 fn a_night_asleep_costs_one_second_of_mixing_and_sounds_resume() {
     let scratch = fixture();
-    let mut engine = Engine::new(481, Some(&config(481)), &scratch.0, fake()).unwrap();
+    let mut engine = Engine::new(
+        481,
+        Some(&config(481)),
+        &scratch.0,
+        AudioOutput::new(fake()),
+    )
+    .unwrap();
     let window = window();
     engine.tick(0, &window, || false).unwrap();
     engine
@@ -497,7 +537,13 @@ fn disabled_configuration_never_opens_the_device_or_creates_private_sound() {
     for version in [247, 290, 481, 500, 555] {
         let fake = fake();
         let metrics = fake.metrics.clone();
-        let mut engine = Engine::new(version, Some(&[0; 0x50]), &scratch.0, fake).unwrap();
+        let mut engine = Engine::new(
+            version,
+            Some(&[0; 0x50]),
+            &scratch.0,
+            AudioOutput::new(fake),
+        )
+        .unwrap();
         advance(&mut engine, 5000, &window());
         assert!(!engine.output.enabled());
         assert_eq!(metrics.lock().unwrap().opens, 0);
@@ -521,7 +567,13 @@ fn disabled_configuration_never_opens_the_device_or_creates_private_sound() {
 #[test]
 fn a_current_focus_change_is_not_backdated_into_five_seconds_of_catch_up() {
     let scratch = fixture();
-    let mut engine = Engine::new(481, Some(&config(481)), &scratch.0, fake()).unwrap();
+    let mut engine = Engine::new(
+        481,
+        Some(&config(481)),
+        &scratch.0,
+        AudioOutput::new(fake()),
+    )
+    .unwrap();
     let window = window();
     advance(&mut engine, 0, &window);
     engine
@@ -553,7 +605,8 @@ fn stop_cancels_a_joined_workers_catch_up_before_it_can_mix() {
     let (tx, requests) = mpsc::channel();
     let (_reply, rx) = mpsc::channel();
     let worker = thread::spawn(move || {
-        let mut engine = Engine::new(481, Some(&config(481)), &game, fake()).unwrap();
+        let mut engine =
+            Engine::new(481, Some(&config(481)), &game, AudioOutput::new(fake())).unwrap();
         assert!(matches!(requests.recv().unwrap(), Message::Stop));
         let mut visits = 0;
         // The extra bound keeps a broken cancellation test finite.
@@ -612,6 +665,7 @@ fn thread_runs_while_the_caller_is_idle_and_joins_before_device_drop() {
         Some(config(481)),
         scratch.0.clone(),
         window(),
+        || (),
         move || {
             let mut fake = fake();
             fake.metrics = captured;
@@ -636,6 +690,87 @@ fn thread_runs_while_the_caller_is_idle_and_joins_before_device_drop() {
     live.check().unwrap();
     drop(live);
     assert_eq!(closed.load(Ordering::Relaxed), 1);
+}
+
+fn start(configure: impl FnOnce() + Send + 'static) -> io::Result<LiveSound> {
+    let scratch = fixture();
+    LiveSound::start(
+        481,
+        Some(config(481)),
+        scratch.0.clone(),
+        window(),
+        configure,
+        fake,
+    )
+}
+
+#[test]
+fn a_sound_thread_that_panics_says_why_and_answers_nothing() {
+    let error = start(|| panic!("worker {}", "bug")).err().unwrap();
+    assert!(error.to_string().contains("worker bug"), "{error}");
+    let error = start(|| panic!("plain bug")).err().unwrap();
+    assert!(error.to_string().contains("plain bug"), "{error}");
+
+    struct Bug(Arc<AtomicBool>);
+    impl AudioDevice for Bug {
+        fn open(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+        fn status(&mut self) -> io::Result<AudioDeviceStatus> {
+            assert!(!self.0.load(Ordering::Relaxed), "driver bug");
+            Ok(AudioDeviceStatus {
+                played_frames: 0,
+                writable_frames: 0,
+            })
+        }
+        fn write(&mut self, _: &[u8]) -> io::Result<usize> {
+            Ok(0)
+        }
+        fn close(&mut self) {}
+    }
+    let scratch = fixture();
+    let bug = Arc::new(AtomicBool::new(false));
+    let trigger = bug.clone();
+    let mut live = LiveSound::start(
+        481,
+        Some(config(481)),
+        scratch.0.clone(),
+        window(),
+        || (),
+        move || Bug(trigger),
+    )
+    .unwrap();
+    assert!(live.enabled());
+    bug.store(true, Ordering::Relaxed);
+    let deadline = Instant::now() + Duration::from_secs(5);
+    let error = loop {
+        let request = SoundRequest::Remove(b"none".to_vec());
+        if let Err(error) = live.request(request) {
+            break format!("{error:?}");
+        }
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(1));
+    };
+    assert!(error.contains("audio thread stopped"), "{error}");
+    while live.enabled() {
+        assert!(Instant::now() < deadline);
+    }
+    assert!(
+        live.check()
+            .unwrap_err()
+            .to_string()
+            .contains("audio thread")
+    );
+}
+
+#[test]
+fn a_fault_in_the_last_request_reaches_the_window() {
+    let mut live = start(|| ()).unwrap();
+    *live.fault.lock().unwrap() = Some(Fault::Invalid("the reason"));
+    // The thread ends between the check and the reply.
+    let error = live.gone();
+    assert!(format!("{error:?}").contains("the reason"));
+    assert!(live.request(SoundRequest::Remove(vec![])).is_err());
 }
 
 #[test]
@@ -891,6 +1026,7 @@ fn sound_commands_work_during_a_device_loss() {
             Some(config(481)),
             scratch.0.clone(),
             window(),
+            || (),
             move || fake,
         )
         .unwrap(),
@@ -949,10 +1085,10 @@ fn live_mixing_benchmark() {
                 247,
                 Some(&config(247)),
                 &game,
-                Discard {
+                AudioOutput::new(Discard {
                     clock: clock.clone(),
                     submitted: 0,
-                },
+                }),
             )
             .unwrap();
             let window = window();

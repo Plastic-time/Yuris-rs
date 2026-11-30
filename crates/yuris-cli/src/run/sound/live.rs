@@ -1,4 +1,5 @@
 use std::io;
+use std::panic::AssertUnwindSafe;
 use std::path::{Path, PathBuf};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, mpsc};
@@ -10,7 +11,10 @@ use yuris_core::vm::{
     Fault, Host, Site, SoundAsset, SoundCursor, SoundDriver, SoundOutput, SoundReply, SoundRequest,
     SoundRuntime,
 };
-use yuris_host::{AudioDevice, AudioOutput};
+use yuris_host::AudioDevice;
+
+mod device;
+use device::{DeviceThread, Sink};
 
 #[derive(Clone)]
 pub(in crate::run) struct WindowState {
@@ -71,12 +75,12 @@ impl Host for WorkerHost {
     }
 }
 
-struct Engine<D: AudioDevice> {
+struct Engine<S> {
     version: u32,
     initialized: bool,
     runtime: SoundRuntime,
     host: WorkerHost,
-    output: AudioOutput<D>,
+    output: S,
     requested: bool,
     now: i64,
     /// System time that did not count, see `tick`.
@@ -87,15 +91,14 @@ struct Engine<D: AudioDevice> {
 /// process was suspended. Sounds go on from where they were.
 const MAX_LAG_MS: i64 = 1000;
 
-impl<D: AudioDevice> Engine<D> {
-    fn new(version: u32, config: Option<&[u8]>, game: &Path, device: D) -> Result<Self, Fault> {
+impl<S: Sink> Engine<S> {
+    fn new(version: u32, config: Option<&[u8]>, game: &Path, mut output: S) -> Result<Self, Fault> {
         let mut sound = SoundHost::new(config);
         sound.script_version(version);
         let requested = sound.requested();
         sound.live_output().map_err(Fault::Host)?;
-        let mut output = AudioOutput::new(device);
         if requested {
-            output.poll(0);
+            output.poll(0).map_err(Fault::Host)?;
         }
         let initialized = requested && output.enabled();
         Ok(Self {
@@ -162,7 +165,7 @@ impl<D: AudioDevice> Engine<D> {
             self.now = next;
             if next == now {
                 if self.requested {
-                    self.output.poll(now);
+                    self.output.poll(now).map_err(Fault::Host)?;
                     if self.output.enabled() && !self.initialized {
                         // No SOUND could run while @4 was zero. Initialize the
                         // private leaf once; later losses retain every voice.
@@ -179,6 +182,14 @@ impl<D: AudioDevice> Engine<D> {
     fn request(&mut self, request: SoundRequest) -> Result<SoundReply, Fault> {
         self.runtime.request(request, &mut self.host)
     }
+}
+
+fn panic_text(panic: &(dyn std::any::Any + Send)) -> String {
+    let text = panic
+        .downcast_ref::<String>()
+        .map(String::as_str)
+        .or_else(|| panic.downcast_ref::<&str>().copied());
+    format!("panicked: {}", text.unwrap_or("unknown"))
 }
 
 enum Message {
@@ -201,6 +212,7 @@ impl LiveSound {
         config: Option<Vec<u8>>,
         game: PathBuf,
         window: WindowState,
+        configure: impl FnOnce() + Send + 'static,
         factory: impl FnOnce() -> D + Send + 'static,
     ) -> io::Result<Self> {
         let (tx, requests) = mpsc::channel();
@@ -214,8 +226,10 @@ impl LiveSound {
             .name("yuris-sound".into())
             .spawn(move || {
                 let (enabled, fault, stopped) = state;
-                let result = (|| -> Result<(), Fault> {
-                    let mut engine = Engine::new(version, config.as_deref(), &game, factory())?;
+                let result = std::panic::catch_unwind(AssertUnwindSafe(|| -> Result<(), Fault> {
+                    configure();
+                    let output = DeviceThread::new(factory);
+                    let mut engine = Engine::new(version, config.as_deref(), &game, output)?;
                     engine.tick(0, &window, || false)?;
                     enabled.store(engine.initialized, Ordering::Relaxed);
                     if ready.send(()).is_err() {
@@ -245,8 +259,11 @@ impl LiveSound {
                         }
                     }
                     Ok(())
-                })();
+                }))
+                .unwrap_or_else(|panic| Err(Fault::Host(io::Error::other(panic_text(&*panic)))));
                 enabled.store(false, Ordering::Relaxed);
+                // Stored before the reply channel goes, so that the window
+                // reads the reason instead of a closed channel.
                 if let Err(error) = result {
                     *fault.lock().unwrap_or_else(|p| p.into_inner()) = Some(error);
                 }
@@ -289,6 +306,13 @@ impl LiveSound {
         }
         Ok(())
     }
+    fn gone(&self) -> Fault {
+        Fault::Host(
+            self.check()
+                .err()
+                .unwrap_or_else(|| io::Error::other("sound thread stopped")),
+        )
+    }
     fn stop(&mut self) {
         self.stopped.store(true, Ordering::Relaxed);
         let _ = self.tx.send(Message::Stop);
@@ -307,10 +331,8 @@ impl SoundDriver for LiveSound {
         self.check().map_err(Fault::Host)?;
         self.tx
             .send(Message::Request(request))
-            .map_err(|_| Fault::Host(io::Error::other("sound thread stopped")))?;
-        self.rx
-            .recv()
-            .map_err(|_| Fault::Host(io::Error::other("sound thread stopped")))?
+            .map_err(|_| self.gone())?;
+        self.rx.recv().map_err(|_| self.gone())?
     }
 }
 
@@ -330,10 +352,8 @@ impl SoundHost {
             config.map(<[u8]>::to_vec),
             game.to_path_buf(),
             window,
-            move || {
-                yuris_desktop::configure_sound_thread(version);
-                yuris_desktop::WaveOut::new(muted)
-            },
+            move || yuris_desktop::configure_sound_thread(version),
+            move || yuris_desktop::WaveOut::new(muted),
         )?);
         Ok(())
     }
