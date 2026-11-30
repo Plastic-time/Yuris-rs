@@ -552,6 +552,8 @@ fn thread_runs_while_the_caller_is_idle_and_joins_before_device_drop() {
     let scratch = fixture();
     let metrics = Arc::new(Mutex::new(Metrics::default()));
     let captured = metrics.clone();
+    let clock = Arc::new(AtomicU64::new(0));
+    let ticks = clock.clone();
     let closed = Arc::new(AtomicUsize::new(0));
     let count = closed.clone();
     struct Counted(Fake, Arc<AtomicUsize>);
@@ -582,6 +584,7 @@ fn thread_runs_while_the_caller_is_idle_and_joins_before_device_drop() {
         move || {
             let mut fake = fake();
             fake.metrics = captured;
+            fake.clock = ticks;
             Counted(fake, count)
         },
     )
@@ -595,6 +598,7 @@ fn thread_runs_while_the_caller_is_idle_and_joins_before_device_drop() {
     .unwrap();
     let deadline = Instant::now() + Duration::from_secs(2);
     while !metrics.lock().unwrap().pcm.iter().any(|&v| v != 0) && Instant::now() < deadline {
+        clock.fetch_add(10, Ordering::Relaxed);
         thread::sleep(Duration::from_millis(10));
     }
     assert!(metrics.lock().unwrap().pcm.iter().any(|&v| v != 0));
