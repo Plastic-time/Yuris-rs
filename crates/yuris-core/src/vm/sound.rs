@@ -189,7 +189,9 @@ pub(super) fn execute<'a>(
             b"SOUNDEND" => SoundRequest::Remove(name),
             b"SOUNDINFO" => SoundRequest::Query {
                 id: name,
-                fields: query_fields(&decoded, version),
+                fields: query_fields(&decoded, version)
+                    .map(<[u8]>::to_vec)
+                    .collect(),
             },
             _ => return Err(Fault::Unsupported("sound command")),
         };
@@ -226,46 +228,8 @@ pub(super) fn execute<'a>(
         b"SOUNDEND" => state.sound.runtime.remove(&name, host),
         b"SOUNDINFO" => {
             let output = decoded.output.as_ref();
-            let short: &[&[u8]] = if version == 247 {
-                &[b"EXIST", b"E", b"PLAY", b"VOLUME", b"PAN", b"PITCH"]
-            } else {
-                &[
-                    b"EXIST", b"E", b"PLAY", b"PAUSE", b"VOLUME", b"PAN", b"PITCH",
-                ]
-            };
-            let selected = short.iter().find(|field| decoded.int(field).is_some());
             if state.sound.runtime.exists(&name) {
-                if let Some(field) = selected {
-                    let value = state.sound.runtime.query(&name, field, host)?;
-                    write_result(
-                        program,
-                        state,
-                        input.id,
-                        output,
-                        Some(Value::Integer(value)),
-                    )?;
-                    return Ok(());
-                }
-                for field in [
-                    b"FILETYPE".as_slice(),
-                    b"FILE",
-                    b"START",
-                    b"RESTART",
-                    b"END",
-                    b"LOOP",
-                    b"LOOPCOUNT",
-                    b"TIME",
-                    b"TOTALTIME",
-                    b"CHANNEL",
-                    b"BIT",
-                    b"SAMPLING",
-                    b"DATALEFT",
-                    b"DATARIGHT",
-                    b"CODEC",
-                ] {
-                    if decoded.int(field).is_none() {
-                        continue;
-                    }
+                for field in query_fields(&decoded, version) {
                     let value = if field == b"FILE" {
                         Value::String(super::native::copy(
                             state.sound.runtime.filename(&name).unwrap_or_default(),
@@ -284,8 +248,11 @@ pub(super) fn execute<'a>(
     }
 }
 
-fn query_fields(decoded: &Decoded<'_>, version: u32) -> Vec<Vec<u8>> {
-    for field in [
+fn query_fields<'a>(
+    decoded: &'a Decoded<'_>,
+    version: u32,
+) -> impl Iterator<Item = &'static [u8]> + 'a {
+    let short = [
         b"EXIST".as_slice(),
         b"E",
         b"PLAY",
@@ -293,35 +260,30 @@ fn query_fields(decoded: &Decoded<'_>, version: u32) -> Vec<Vec<u8>> {
         b"VOLUME",
         b"PAN",
         b"PITCH",
-    ] {
-        if field == b"PAUSE" && version == 247 {
-            continue;
-        }
-        if decoded.int(field).is_some() {
-            return vec![field.to_vec()];
-        }
-    }
-    [
-        b"FILETYPE".as_slice(),
-        b"FILE",
-        b"START",
-        b"RESTART",
-        b"END",
-        b"LOOP",
-        b"LOOPCOUNT",
-        b"TIME",
-        b"TOTALTIME",
-        b"CHANNEL",
-        b"BIT",
-        b"SAMPLING",
-        b"DATALEFT",
-        b"DATARIGHT",
-        b"CODEC",
     ]
     .into_iter()
-    .filter(|field| decoded.int(field).is_some())
-    .map(<[u8]>::to_vec)
-    .collect()
+    .find(|field| !(*field == b"PAUSE" && version == 247) && decoded.int(field).is_some());
+    short.into_iter().chain(
+        [
+            b"FILETYPE".as_slice(),
+            b"FILE",
+            b"START",
+            b"RESTART",
+            b"END",
+            b"LOOP",
+            b"LOOPCOUNT",
+            b"TIME",
+            b"TOTALTIME",
+            b"CHANNEL",
+            b"BIT",
+            b"SAMPLING",
+            b"DATALEFT",
+            b"DATARIGHT",
+            b"CODEC",
+        ]
+        .into_iter()
+        .filter(move |field| short.is_none() && decoded.int(field).is_some()),
+    )
 }
 
 fn write_result<'a>(

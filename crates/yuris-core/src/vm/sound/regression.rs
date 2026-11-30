@@ -469,10 +469,12 @@ fn live_driver_receives_validated_normalized_commands_and_ordered_results() {
         requests: Vec<SoundRequest>,
         lines: Vec<Vec<u8>>,
         enabled: bool,
+        missing: bool,
     }
     impl SoundDriver for Driver {
         fn request(&mut self, request: SoundRequest) -> Result<SoundReply, Fault> {
             let reply = match &request {
+                SoundRequest::Query { .. } if self.missing => vec![None],
                 SoundRequest::Query { fields, .. } => fields
                     .iter()
                     .map(|field| {
@@ -562,6 +564,65 @@ fn live_driver_receives_validated_normalized_commands_and_ordered_results() {
             1,
             "later queries must not run after a result type fault"
         );
+        assert!(
+            matches!(&driver.requests[0], SoundRequest::Query { fields, .. } if fields == &[b"FILE".to_vec()])
+        );
+        let mut fixture = Fixture::new(version);
+        fixture.selectors(b"voice", &[b"PAN", b"TIME", b"EXIST"]);
+        let mut driver = Driver {
+            enabled: true,
+            ..Driver::default()
+        };
+        fixture.run(&mut driver).unwrap();
+        assert_eq!(driver.lines, [b"314"]);
+        assert!(
+            matches!(&driver.requests[..], [SoundRequest::Query { fields, .. }] if fields == &[b"EXIST".to_vec()])
+        );
+
+        let mut fixture = Fixture::new(version);
+        fixture.command(
+            6,
+            &[
+                (b"SET", reference(b'@', 1000), 1),
+                (b"VALUE", number(73), 1),
+            ],
+        );
+        fixture.selectors(b"voice", &[]);
+        let mut driver = Driver {
+            enabled: true,
+            ..Driver::default()
+        };
+        fixture.run(&mut driver).unwrap();
+        assert_eq!(
+            driver.lines,
+            [b"73"],
+            "no selected field preserves the destination"
+        );
+        assert!(
+            matches!(&driver.requests[..], [SoundRequest::Query { fields, .. }] if fields.is_empty())
+        );
+
+        let mut fixture = Fixture::new(version);
+        fixture.command(
+            6,
+            &[
+                (b"SET", reference(b'@', 1000), 1),
+                (b"VALUE", number(73), 1),
+            ],
+        );
+        fixture.selectors(b"missing", &[b"FILETYPE", b"TIME"]);
+        let mut driver = Driver {
+            enabled: true,
+            missing: true,
+            ..Driver::default()
+        };
+        fixture.run(&mut driver).unwrap();
+        assert_eq!(
+            driver.lines,
+            [b"0"],
+            "a missing node clears the destination once"
+        );
+        assert_eq!(driver.requests.len(), 1);
     }
 }
 
