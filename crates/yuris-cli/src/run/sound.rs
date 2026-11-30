@@ -200,6 +200,8 @@ impl SoundHost {
         let name = canonical_name(name)?;
         if let Some(index) = self.decoded.iter().position(|old| old.name == name) {
             self.decoded[..=index].rotate_right(1);
+            // Reading can have grown a decoder.
+            self.trim_decoded(MAX_DECODED_BYTES);
             return Ok(&mut self.decoded[0]);
         }
         let data = assets.read_sound(&name, MAX_AUDIO_BYTES, self.version, self.pack_first())?;
@@ -245,9 +247,7 @@ impl SoundHost {
         channel: u16,
     ) -> io::Result<Option<i16>> {
         let decoded = self.decode(assets, name)?;
-        let sample = decoded.sample(frame, channel);
-        self.trim_decoded(MAX_DECODED_BYTES);
-        Ok(sample)
+        Ok(decoded.sample(frame, channel))
     }
 }
 
@@ -657,7 +657,15 @@ mod tests {
         let mut host = host(555, [1, 2, 0, 0], false);
         host.sample(&mut assets, b"old.wav", 0, 0).unwrap();
         host.sample(&mut assets, b"new.wav", 0, 0).unwrap();
-        let bytes = host.decoded.iter().map(Decoded::resident_bytes).sum();
+        let mut bytes = 0;
+        for decoded in &mut host.decoded {
+            decoded.samples = vec![0; 1000];
+            let held = decoded.decoder.as_ref().unwrap().resident_bytes()
+                + decoded.samples.capacity() * 2
+                + decoded.name.capacity();
+            assert_eq!(decoded.resident_bytes(), held);
+            bytes += held;
+        }
         host.trim_decoded(bytes);
         assert_eq!(host.decoded.len(), 2);
         host.trim_decoded(bytes - 1);

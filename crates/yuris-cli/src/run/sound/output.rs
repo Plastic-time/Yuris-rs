@@ -64,7 +64,6 @@ impl SoundHost {
         raw.try_reserve_exact(count).map_err(io::Error::other)?;
         raw.resize(count, 0);
         let result = self.decode(assets, name)?.read_raw(source, &mut raw);
-        self.trim_decoded(super::MAX_DECODED_BYTES);
         let output = self
             .output
             .as_mut()
@@ -241,7 +240,6 @@ impl Decoded {
         if decoder.position() != frame {
             decoder.seek_frame(frame)?;
         }
-        self.frame = u64::MAX;
         let mut pcm = vec![0i16; channels * 2048];
         let mut destination = 0;
         while destination < output.len() {
@@ -292,6 +290,7 @@ mod tests {
     #[test]
     fn prepared_budget_accepts_exact_remaining_bytes_and_late_eof_discards_prefix() {
         let (_dir, mut host, mut assets, file) = fixture();
+        assert_eq!(host.output.as_ref().unwrap().prepared_bytes, 0);
         host.output.as_mut().unwrap().prepared_bytes = 64 * 1024 * 1024 - 2;
         assert!(host.output_read(&mut assets, &file.name, 0, 2).unwrap());
         assert_eq!(
@@ -500,6 +499,131 @@ mod tests {
             assert_eq!(i16::from_le_bytes([frame[2], frame[3]]), expected);
         }
         assert!(wave[44 + 44 * 4..].iter().all(|&byte| byte == 0));
+    }
+
+    fn played(host: &mut SoundHost, id: &[u8], ms: i64) {
+        let play = SoundBuffer::Play {
+            reserved: 0,
+            priority: 0,
+            flags: 1,
+        };
+        for operation in [SoundBuffer::Frequency(44100), play] {
+            host.output(SoundOutput::Buffer { id, operation }).unwrap();
+        }
+        let interval = SoundOutput::Interval {
+            audio_ms: ms,
+            game_ms: ms,
+        };
+        for event in [interval, SoundOutput::Advance { audio_ms: ms }] {
+            host.output(event).unwrap();
+        }
+    }
+
+    fn frames(dir: &Scratch, host: &mut SoundHost) -> Vec<[i16; 2]> {
+        host.finish_output().unwrap().unwrap().keep().unwrap();
+        let wave = std::fs::read(dir.0.join("out.wav")).unwrap();
+        wave[44..]
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .map(|&[a, b, c, d]| [i16::from_le_bytes([a, b]), i16::from_le_bytes([c, d])])
+            .collect()
+    }
+
+    #[test]
+    fn padding_fills_its_whole_interval_and_a_private_8_bit_wave_is_silent() {
+        for (private, source, expected) in [(false, None, -32768), (true, Some(0), 0)] {
+            let (dir, mut host, _assets, mut file) = fixture();
+            file.bits_per_sample = 8;
+            for operation in [
+                SoundBuffer::Create {
+                    file: &file,
+                    bytes: 20_000,
+                    private_wave: private,
+                },
+                SoundBuffer::Write {
+                    offset: 0,
+                    source,
+                    bytes: 20_000,
+                },
+            ] {
+                host.output(SoundOutput::Buffer {
+                    id: b"x",
+                    operation,
+                })
+                .unwrap();
+            }
+            played(&mut host, b"x", 500);
+            let frames = frames(&dir, &mut host);
+            assert_eq!(frames.len(), 22050);
+            assert!(frames.iter().all(|&frame| frame == [expected; 2]));
+        }
+    }
+
+    #[test]
+    fn written_bytes_return_to_the_budget_and_pan_reaches_the_mixer() {
+        for (pan, expected) in [(-10000, [1001, 0]), (10000, [0, 1001]), (0, [1001, 1001])] {
+            let (dir, mut host, mut assets, _file) = fixture();
+            dir.loose("flat.wav", &wave(1, 16, 44100, &1001i16.to_le_bytes()));
+            let file = loaded(host.asset(&mut assets, b"flat.wav").unwrap());
+            host.output(SoundOutput::Buffer {
+                id: b"x",
+                operation: SoundBuffer::Create {
+                    file: &file,
+                    bytes: 2,
+                    private_wave: false,
+                },
+            })
+            .unwrap();
+            for _ in 0..2 {
+                assert!(host.output_read(&mut assets, &file.name, 0, 2).unwrap());
+                assert_eq!(host.output.as_ref().unwrap().prepared_bytes, 2);
+                host.output(SoundOutput::Buffer {
+                    id: b"x",
+                    operation: SoundBuffer::Write {
+                        offset: 0,
+                        source: Some(0),
+                        bytes: 2,
+                    },
+                })
+                .unwrap();
+                assert_eq!(host.output.as_ref().unwrap().prepared_bytes, 0);
+            }
+            host.output(SoundOutput::Buffer {
+                id: b"x",
+                operation: SoundBuffer::Pan(pan),
+            })
+            .unwrap();
+            played(&mut host, b"x", 10);
+            let frames = frames(&dir, &mut host);
+            assert_eq!(frames.len(), 441);
+            assert!(frames.iter().all(|&frame| frame == expected), "{pan}");
+        }
+    }
+
+    #[test]
+    fn unaligned_reads_do_not_pass_the_frames_they_need() {
+        let dir = Scratch::new();
+        let bytes: Vec<u8> = (0..120).collect();
+        dir.loose("tone.wav", &wave(2, 16, 1000, &bytes));
+        let mut assets = Assets::new(&dir.0).unwrap();
+        let mut host = host(555, [1, 2, 0, 0], false);
+        assert!(host.output_read(&mut assets, b"tone.wav", 0, 4).unwrap());
+        let decoded = host.decode(&mut assets, b"tone.wav").unwrap();
+        for from in 0..20_usize {
+            for length in 1..20 {
+                let mut raw = vec![0; length];
+                decoded.read_raw(from as u64, &mut raw).unwrap();
+                assert_eq!(raw, bytes[from..from + length]);
+                let next = (from + length).div_ceil(4) as u64;
+                assert_eq!(decoded.decoder.as_ref().unwrap().position(), next);
+            }
+        }
+        // A cached frame survives reads elsewhere.
+        assert_eq!(decoded.sample(2, 1), Some(0x0b0a));
+        decoded.read_raw(60, &mut [0; 8]).unwrap();
+        assert_eq!(decoded.sample(2, 0), Some(0x0908));
+        assert_eq!(decoded.sample(3, 0), Some(0x0d0c));
     }
 
     #[test]
