@@ -454,14 +454,37 @@ coefficient therefore gives approximately squared VOLUME scaling.
 
 **Inferred: offline output policy.** `render --sound <file.wav>` writes
 44100 Hz stereo16 because none of the five inspected versions specifies a
-primary format. The software mixer retains the last accepted buffer controls,
-combines volume and pan attenuation, rounds gains to Q30, linearly resamples,
-truncates each scaled voice toward zero, adds voices, then clips to signed16.
-The -10000 endpoint is silent. Mono duplicates into left/right before pan.
+primary format. The software mixer retains the last accepted buffer controls
+and adds voices in float, with the gains, ramps and filters measured below.
+Only the WAV file clips to signed16. Mono duplicates into left/right before pan.
 Of 24-bit and 32-bit samples the high 16 bits are mixed. The host accepts at
 most 4096 buffers and 64 MiB of rings, and reports an error beyond that.
-These kernel choices are deterministic host policies. DirectSound's exact
-resampling filter, accumulator precision and final quantization remain Open.
+
+**Observed: the system's mixer.** The inspected versions leave mixing to
+DirectSound. Its output was read back on Windows 11 in a test process of its
+own, with a 48000 Hz float endpoint and blocks of 10 ms:
+
+- Voices are added in float and nothing clips. Three voices of 30000 gave
+  2.7466 of full scale. The endpoint's limiter takes the excess.
+- Per side, d is the volume plus that side's pan attenuation. Above -10000
+  and below 0 the gain is `floor(65536 × 10^(-n/200)) / 65535` with
+  `n = max(1, floor((|d| - 5) / 10))`; 0 is unity. From -9645 on it is zero.
+- A changed gain is reached in a straight line over 192 frames (4 ms), from
+  the gain last mixed, also across Stop and Play. A buffer that was never
+  mixed takes its gain at once.
+- Play and Stop do not fade. Volume -10000 and Stop in one block cut as hard.
+- Equal rates are passed through. Others go through a sinc with cutoff
+  0.96634, under a Kaiser window of beta 9.998 and 31.042 source frames to
+  each side, with no delay. Before the first frame it sees silence. Its
+  history survives Stop and Play.
+- After SetFrequency on a playing buffer, even to the same value, or to
+  another rate before Play, a buffer is interpolated over four frames with
+  Lagrange's cubic instead.
+
+**Inferred: mixer policy.** Controls take effect at the worker's tick instead
+of the next 10 ms block. A source above the output rate gets the same filter
+with the cutoff and width scaled by the ratio; DirectSound was not measured
+there. The filter looks up to 32 frames ahead and reads those again on Play.
 
 **Inferred: output contract.** Core owns the command queue, fades, logical
 TIME, loop bookkeeping and the source intervals already copied into each half.
@@ -761,7 +784,8 @@ The authority is monotonic system time, sampled independently of game-clock
 caption/inactive compensation. Software ring cursors, worker-sampled TIME,
 loop counts, fades and instantaneous DATA follow it. Device position only
 reports consumption; it never changes those counters. The sink uses waveOut
-at 44100 Hz stereo16, with no function or window callback. The device has a
+at 44100 Hz stereo float, with no function or window callback. Sums beyond
+full scale reach the endpoint's limiter, as they do from DirectSound. The device has a
 thread of its own, since opening or closing a driver can take seconds; startup
 waits at most three seconds for the first answer, exit two for the last.
 

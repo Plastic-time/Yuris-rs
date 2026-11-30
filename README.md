@@ -34,7 +34,7 @@ copy of the game you own.
 
 > [!NOTE]
 > This is an early version. All nine tested games go from the title screen into
-> the story. Live sound is implemented on Windows and needs listening tests.
+> the story. Live sound is implemented on Windows and is being listened to.
 > Movies do not play and saves do not work.
 > It is not ready for a full playthrough. It is ready if you want to unpack
 > archives, read scripts, follow the progress or help.
@@ -48,7 +48,7 @@ copy of the game you own.
 | Text mode | Works | Run the story in a terminal and type the number of a choice |
 | Window | Preview | Windows, mouse, keyboard, 60 Hz pacing |
 | Graphics | Partial | Backgrounds, sprites, transitions, masks, filters, 3D layers, text with outlines and shadows. Some rare operands are still stubs |
-| Sound | Preview | Streaming WAV and Ogg Vorbis, five-version sound commands and queries, Windows live output and WAV export with `render --sound`. Listening tests are still needed |
+| Sound | Preview | Streaming WAV and Ogg Vorbis, five-version sound commands and queries, Windows live output and WAV export with `render --sound`. Volume, fades and resampling follow measurements of DirectSound. Listening tests are under way |
 | Movies | Not yet | |
 | Saves, menus, settings | Not yet | |
 | Other platforms | Not yet | Archives, scripts, text mode and headless rendering do not need the window. The preview window is Windows-only |
@@ -133,7 +133,7 @@ is marked as observed, derived or inferred, with the versions it was checked on.
 - [x] M1 scripts
 - [x] M2 text virtual machine
 - [ ] M3 graphics and window (implemented, the window still needs hands-on testing)
-- [ ] **M4 sound and movies** (live sound implemented, listening tests and movies remain)
+- [ ] **M4 sound and movies** (live sound implemented and corrected after the first listening round, more listening and movies remain)
 - [ ] M5 saves, menus, settings
 - [ ] M6 a full playthrough of one game
 
