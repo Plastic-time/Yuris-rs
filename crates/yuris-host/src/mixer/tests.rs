@@ -3,7 +3,9 @@ use std::io::Cursor;
 
 fn samples(bytes: &[u8]) -> Vec<i16> {
     bytes
-        .chunks_exact(2)
+        .as_chunks::<2>()
+        .0
+        .iter()
         .map(|b| i16::from_le_bytes([b[0], b[1]]))
         .collect()
 }
@@ -128,6 +130,65 @@ fn volume_and_pan_accumulate_and_invalid_controls_keep_previous_values() {
 }
 
 #[test]
+fn control_endpoints_and_original_frequency_change_the_actual_output() {
+    let mut mixer = AudioMixer::new(1000).unwrap();
+    buffer(&mut mixer, b"x", 1, &[1000, 3000, -1000, -3000]);
+    mixer.frequency(b"x", 500);
+    let mut output = Vec::new();
+    mixer.interval(2, 2).unwrap();
+    mixer.advance(2, &mut output).unwrap();
+    assert!(mixer.frequency(b"x", 0));
+    assert!(mixer.pan(b"x", 10000));
+    mixer.interval(4, 4).unwrap();
+    mixer.advance(4, &mut output).unwrap();
+    assert_eq!(
+        samples(&output),
+        [1000, 1000, 2000, 2000, 0, 3000, 0, -1000]
+    );
+    assert!(mixer.volume(b"x", -10000));
+    mixer.interval(5, 5).unwrap();
+    mixer.advance(5, &mut output).unwrap();
+    assert_eq!(&output[16..], [0; 4]);
+    assert!(mixer.volume(b"x", 0));
+    assert!(mixer.pan(b"x", -10000));
+    mixer.interval(6, 6).unwrap();
+    mixer.advance(6, &mut output).unwrap();
+    assert_eq!(samples(&output[20..]), [1000, 0]);
+}
+
+#[test]
+fn buffer_count_and_byte_budget_allow_exact_limits_and_release_or_replacement() {
+    let mut mixer = AudioMixer::new(200000).unwrap();
+    mixer
+        .create(b"large", 1000, 1, 8, MAX_BUFFER_BYTES)
+        .unwrap();
+    assert!(mixer.create(b"next", 1000, 1, 8, 1).is_err());
+    mixer.release(b"large");
+    assert!(
+        mixer
+            .create(b"too-big", 1000, 1, 8, MAX_BUFFER_BYTES + 1)
+            .is_err()
+    );
+    for id in 0..MAX_BUFFERS {
+        mixer.create(&id.to_le_bytes(), 1000, 1, 8, 1).unwrap();
+    }
+    assert!(mixer.create(b"next", 1000, 1, 8, 1).is_err());
+    mixer.create(&0usize.to_le_bytes(), 1000, 1, 8, 2).unwrap();
+    mixer.release(&1usize.to_le_bytes());
+    mixer.create(b"next", 1000, 1, 8, 3).unwrap();
+    assert!(mixer.write(b"next", usize::MAX, &[1]).is_err());
+    let mut output = Vec::new();
+    mixer.interval(1, 1).unwrap();
+    mixer.advance(1, &mut output).unwrap();
+    assert_eq!(output, [0; 800]);
+    assert_eq!(
+        mixer.cursor(b"next"),
+        Some((0, 0)),
+        "a created buffer is stopped"
+    );
+}
+
+#[test]
 fn duration_is_floored_and_wav_header_and_bytes_repeat_exactly() {
     let render = || {
         let mut mixer = AudioMixer::new(44100).unwrap();
@@ -142,6 +203,7 @@ fn duration_is_floored_and_wav_header_and_bytes_repeat_exactly() {
     assert_eq!(first, render());
     assert_eq!(first.len(), 44 + 1367 * 4);
     assert_eq!(&first[..4], b"RIFF");
+    assert_eq!(&first[8..24], b"WAVEfmt \x10\0\0\0\x01\0\x02\0");
     assert_eq!(
         u32::from_le_bytes(first[4..8].try_into().unwrap()),
         36 + 1367 * 4
@@ -184,4 +246,6 @@ fn formats_extents_clocks_and_riff_bounds_are_checked_before_mutation() {
     assert!(writer.write(&[1, 2]).is_err());
     writer.bytes = u32::MAX - 39;
     assert!(writer.write(&[0; 4]).is_err());
+    assert!(PcmWaveWriter::new(Cursor::new(Vec::new()), 0).is_err());
+    assert!(PcmWaveWriter::new(Cursor::new(Vec::new()), u32::MAX).is_err());
 }

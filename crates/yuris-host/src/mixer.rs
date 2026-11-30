@@ -100,7 +100,7 @@ impl AudioMixer {
         let align = usize::from(channels) * usize::from(bits / 8);
         let used = self.bytes - self.buffers.get(id).map_or(0, |b| b.bytes.len());
         if bytes == 0
-            || bytes % align != 0
+            || !bytes.is_multiple_of(align)
             || bytes > MAX_BUFFER_BYTES.saturating_sub(used)
             || !self.buffers.contains_key(id) && self.buffers.len() == MAX_BUFFERS
         {
@@ -228,7 +228,12 @@ impl AudioMixer {
         while self.written_frames < end {
             let frames = (end - self.written_frames).min(2048) as usize;
             let denominator = (game_delta * i128::from(self.rate)).max(1);
-            for (index, frame) in chunk[..frames * 4].chunks_exact_mut(4).enumerate() {
+            for (index, frame) in chunk[..frames * 4]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
                 let output_frame = i128::from(self.written_frames) + index as i128;
                 let time = i128::from(a0 - self.audio_ms) * denominator
                     + (output_frame * 1000 - i128::from(g0) * i128::from(self.rate)) * delta;
@@ -246,7 +251,10 @@ impl AudioMixer {
                             as i64;
                     }
                 }
-                for (sample, dst) in mixed.into_iter().zip(frame.chunks_exact_mut(2)) {
+                for (sample, dst) in mixed
+                    .into_iter()
+                    .zip(frame.as_chunks_mut::<2>().0.iter_mut())
+                {
                     dst.copy_from_slice(&(sample.clamp(-32768, 32767) as i16).to_le_bytes());
                 }
             }
