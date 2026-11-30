@@ -30,7 +30,7 @@
 本仓库只有引擎代码，不含任何游戏数据，请自备正版游戏。
 
 > [!NOTE]
-> 项目还处于早期阶段。测试过的九部作品都能从标题画面进入正文，Windows 上也有声音了，目前还在试听。影片和存读档尚未实现，所以暂时没法完整通关。不过想解包、读脚本、关注进度或者参与开发，现在就可以开始。
+> 项目还处于早期阶段。测试过的九部作品都能从标题画面进入正文，Windows 上也有声音了，目前还在试听。YMV 动画已能播放，影片和存读档尚未实现，所以暂时没法完整通关。不过想解包、读脚本、关注进度或者参与开发，现在就可以开始。
 
 ## 目前进度
 
@@ -42,7 +42,8 @@
 | 窗口 | 预览 | 仅 Windows，支持鼠标和键盘，60 Hz 刷新 |
 | 画面 | 部分完成 | 背景、立绘、转场、遮罩、滤镜、3D 图层，以及带描边和阴影的文字。少数冷门参数还没有实现 |
 | 声音 | 预览 | 流式解码 WAV 和 Ogg Vorbis，五个 YSTB 版本的声音命令和查询都已支持。Windows 上可以实时播放，也可以用 `render --sound` 导出 WAV。音量、淡入淡出和重采样以 DirectSound 的实测结果为准，实时播放时还会限幅，并在声音被切断时做短暂淡出。目前还在试听 |
-| 影片 | 未实现 | |
+| YMV 动画 | 可用 | YSTB 481、500 和 555 的逐帧动画，只解码脚本要显示的帧 |
+| 影片 | 未实现 | `MOVIE` 播放的 MPEG 和 ASF 文件 |
 | 存读档、菜单、设置 | 未实现 | |
 | 其他平台 | 未实现 | 只有预览窗口依赖 Windows，封包、脚本、文字模式和无窗口渲染都不需要它 |
 
@@ -108,7 +109,7 @@ cargo run --release --bin yuris -- render "游戏目录" --at line:30 --out scen
 | `yuris-desktop` | Windows 上的窗口、显示和输入 |
 | `yuris-cli` | `yuris` 命令行程序 |
 
-文件格式和引擎行为都有详细文档：[YPF](docs/formats/ypf.md)、[YBN](docs/formats/ybn.md)、[虚拟机](docs/formats/vm.md)、[画面](docs/formats/graphics.md)、[声音](docs/formats/sound.md)、[MATH3D](docs/formats/math3d.md)。每条结论都注明是直接观察、推导得出还是推测，以及在哪些版本上核对过。
+文件格式和引擎行为都有详细文档：[YPF](docs/formats/ypf.md)、[YBN](docs/formats/ybn.md)、[虚拟机](docs/formats/vm.md)、[画面](docs/formats/graphics.md)、[声音](docs/formats/sound.md)、[YMV](docs/formats/ymv.md)、[MATH3D](docs/formats/math3d.md)。每条结论都注明是直接观察、推导得出还是推测，以及在哪些版本上核对过。
 
 ## 路线图
 
@@ -116,7 +117,7 @@ cargo run --release --bin yuris -- render "游戏目录" --at line:30 --out scen
 - [x] M1 脚本
 - [x] M2 文字虚拟机
 - [x] M3 画面和窗口（已实现，窗口还需要实际上手测试）
-- [ ] **M4 声音和影片**（Windows 上已能实时播放声音。试听发现的爆音已修复，并在其中一部作品上复听确认；接下来试听其他作品，并实现影片）
+- [ ] **M4 声音和影片**（Windows 上已能实时播放声音。试听发现的爆音已修复，并在其中一部作品上复听确认；YMV 动画已能播放；接下来试听其他作品，并实现影片）
 - [ ] M5 存读档、菜单、设置
 - [ ] M6 完整通关一部作品
 

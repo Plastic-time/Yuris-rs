@@ -35,9 +35,9 @@ need your own copy of a game.
 > [!NOTE]
 > yuris-rs is at an early stage. All nine games we test get from the title screen
 > into the story, and sound plays on Windows, though it is still being checked by
-> ear. Movies and saves don't work yet, so it isn't ready for a full playthrough.
-> It is ready if you want to unpack archives, read scripts, follow along or help
-> out.
+> ear. YMV animations work. Movie files and saves don't yet, so it isn't ready for
+> a full playthrough. It is ready if you want to unpack archives, read scripts,
+> follow along or help out.
 
 ## What works
 
@@ -49,7 +49,8 @@ need your own copy of a game.
 | Window | Preview | Windows only, with mouse and keyboard input and 60 Hz pacing |
 | Graphics | Partial | Backgrounds, sprites, transitions, masks, filters, 3D layers, and text with outlines and shadows. A few rarely used operands are still stubs |
 | Sound | Preview | Streams WAV and Ogg Vorbis, covers the sound commands and queries of all five YSTB versions, plays live on Windows and exports WAV with `render --sound`. Volume, fades and resampling match measurements of DirectSound; live playback also has a limiter and softens abrupt cuts. Still being checked by ear |
-| Movies | Not yet | |
+| YMV animations | Works | The frame-by-frame animations of YSTB 481, 500 and 555. Only the frames the script shows are decoded |
+| Movies | Not yet | MPEG and ASF files played by `MOVIE` |
 | Saves, menus, settings | Not yet | |
 | Other platforms | Not yet | Only the preview window is tied to Windows. Archives, scripts, text mode and headless rendering don't depend on it |
 
@@ -124,9 +125,9 @@ See [docs/cli.md](docs/cli.md) for every command.
 The formats and the engine's behavior are documented in detail:
 [YPF](docs/formats/ypf.md), [YBN](docs/formats/ybn.md), the
 [virtual machine](docs/formats/vm.md), [graphics](docs/formats/graphics.md),
-[sound](docs/formats/sound.md) and [MATH3D](docs/formats/math3d.md). Every claim
-is marked as observed, derived or inferred, along with the versions it was checked
-against.
+[sound](docs/formats/sound.md), [YMV](docs/formats/ymv.md) and
+[MATH3D](docs/formats/math3d.md). Every claim is marked as observed, derived or
+inferred, along with the versions it was checked against.
 
 ## Roadmap
 
@@ -134,7 +135,7 @@ against.
 - [x] M1 scripts
 - [x] M2 text virtual machine
 - [x] M3 graphics and window (implemented; the window still needs hands-on testing)
-- [ ] **M4 sound and movies** (live sound works, and the popping we heard is gone in the one game rechecked by ear; the other games and movies are next)
+- [ ] **M4 sound and movies** (live sound works, and the popping we heard is gone in the one game rechecked by ear; YMV animations work; the other games and movies are next)
 - [ ] M5 saves, menus, settings
 - [ ] M6 a full playthrough of one game
 
