@@ -52,3 +52,34 @@ fn decode_every_system_sample_and_rewind_without_a_device() {
         );
     }
 }
+
+#[cfg(windows)]
+mod failure_fixture {
+    use super::*;
+    use std::io::{self, Read, Seek, SeekFrom};
+    use std::sync::{Arc, atomic::{AtomicBool, Ordering}};
+    struct Once { file: File, armed: Arc<AtomicBool> }
+    impl Read for Once {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            if self.armed.swap(false, Ordering::AcqRel) { return Err(io::Error::other("injected metadata read failure")); }
+            self.file.read(out)
+        }
+    }
+    impl Seek for Once { fn seek(&mut self, to: SeekFrom) -> io::Result<u64> { self.file.seek(to) } }
+    #[test]
+    fn a_failed_duration_scan_still_rewinds_to_decodable_output() {
+        let Some(path) = std::env::var_os("YURIS_MOVIE_ASF") else { return; };
+        let armed = Arc::new(AtomicBool::new(false));
+        let input = || Once { file: File::open(&path).unwrap(), armed: armed.clone() };
+        let mut movie = MovieDecoder::open(input(), input()).unwrap();
+        let first = movie.next_video().unwrap().unwrap().timing.pts;
+        armed.store(true, Ordering::Release);
+        assert!(movie.scan_duration().is_err());
+        let restarted = movie.next_video().unwrap().unwrap();
+        assert_eq!(restarted.timing.pts, first);
+        assert!(movie.next_audio().unwrap().is_some());
+        movie.scan_duration().unwrap();
+        assert!(movie.metadata().duration.is_some());
+        assert_eq!(movie.next_video().unwrap().unwrap().timing.pts, first);
+    }
+}
