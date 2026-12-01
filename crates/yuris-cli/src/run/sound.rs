@@ -1,7 +1,7 @@
 use std::collections::BTreeMap;
 use std::io;
 
-use yuris_core::vm::{SoundAsset, SoundFile};
+use yuris_core::vm::{SoundAsset, SoundFile, SoundPlayRetry};
 use yuris_host::{AudioDecoder, AudioInfo, probe_stream_audio};
 
 use super::assets::{Assets, ResourceData, canonical_name, native_name};
@@ -13,6 +13,7 @@ const MAX_METADATA_ENTRIES: usize = 8192;
 const MAX_METADATA_BYTES: usize = 8 * 1024 * 1024;
 
 pub(super) struct SoundHost {
+    pub(super) play_retry: Option<SoundPlayRetry>,
     version: u32,
     request_247: u8,
     request: u8,
@@ -49,6 +50,7 @@ impl SoundHost {
                 .unwrap_or(0)
         };
         Self {
+            play_retry: None,
             version: 0,
             request_247: byte(0x24),
             request: byte(0x30),

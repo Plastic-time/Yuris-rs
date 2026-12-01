@@ -9,6 +9,13 @@ pub use driver::{SoundDriver, SoundReply, SoundRequest, SoundRuntime, SoundValue
 
 pub use state::output::{SoundBuffer, SoundCursor, SoundOutput};
 
+/// Completion of a PLAY that interrupts an unfinished fade-out.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum SoundPlayRetry {
+    Acknowledge,
+    Retry,
+}
+
 pub(super) struct Sound {
     version: u32,
     runtime: state::Runtime,
@@ -21,10 +28,18 @@ pub(super) struct Sound {
 }
 
 impl Sound {
-    pub(super) fn new(version: u32, enabled: bool) -> Result<Self, Fault> {
+    pub(super) fn new(
+        version: u32,
+        enabled: bool,
+        play_retry: Option<SoundPlayRetry>,
+    ) -> Result<Self, Fault> {
+        let mut runtime = state::Runtime::new(version, enabled)?;
+        if let Some(play_retry) = play_retry {
+            runtime.set_play_retry(play_retry);
+        }
         Ok(Self {
             version,
-            runtime: state::Runtime::new(version, enabled)?,
+            runtime,
             virtual_ms: 0,
             last_game_ms: 0,
             spins: 0,

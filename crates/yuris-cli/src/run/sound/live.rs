@@ -176,6 +176,9 @@ impl<S: Sink> Engine<S> {
                         // No SOUND could run while @4 was zero. Initialize the
                         // private leaf once; later losses retain every voice.
                         self.runtime = SoundRuntime::new_at(self.version, true, now)?;
+                        if let Some(play_retry) = self.host.sound.play_retry {
+                            self.runtime.set_play_retry(play_retry);
+                        }
                         self.runtime.advance(now, &mut self.host)?;
                         self.initialized = true;
                     }
@@ -215,6 +218,7 @@ pub(in crate::run) struct LiveSound {
 impl LiveSound {
     pub(in crate::run) fn start<D: AudioDevice + 'static>(
         version: u32,
+        play_retry: Option<yuris_core::vm::SoundPlayRetry>,
         config: Option<Vec<u8>>,
         game: PathBuf,
         window: WindowState,
@@ -237,6 +241,10 @@ impl LiveSound {
                     configure();
                     let output = DeviceThread::with_movies(factory, window.movies.clone());
                     let mut engine = Engine::new(version, config.as_deref(), &game, output)?;
+                    engine.host.sound.play_retry = play_retry;
+                    if let Some(play_retry) = play_retry {
+                        engine.runtime.set_play_retry(play_retry);
+                    }
                     engine.tick(0, &window, || false)?;
                     enabled.store(engine.initialized, Ordering::Relaxed);
                     if ready.send(()).is_err() {
@@ -357,6 +365,7 @@ impl SoundHost {
         self.script_version(version);
         self.live = Some(LiveSound::start(
             version,
+            self.play_retry,
             config.map(<[u8]>::to_vec),
             game.to_path_buf(),
             window,

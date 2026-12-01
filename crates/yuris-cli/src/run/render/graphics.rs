@@ -11,7 +11,7 @@ use yuris_host::{
 
 use super::Assets;
 use super::text_window::TextWindow;
-use crate::run::product::{self, BlurVariant};
+use crate::run::product::BlurVariant;
 use crate::run::text_font::FontState;
 
 const FIXED_RESIZE: [&[u8]; 6] = [b"FX", b"FX2", b"FSX", b"FY", b"FY2", b"FSY"];
@@ -1122,7 +1122,7 @@ impl Graphics {
                 } else if let Some(variant) = self.blur_variant {
                     variant
                 } else {
-                    let variant = product::blur(assets.root(), self.version)?;
+                    let variant = assets.engine_behaviors(self.version)?.blur;
                     self.blur_variant = Some(variant);
                     variant
                 };
@@ -1198,7 +1198,7 @@ impl Graphics {
             let profile = match self.text_cross {
                 Some(profile) => profile,
                 None => {
-                    let profile = product::text_cross(assets.root())?;
+                    let profile = assets.engine_behaviors(self.version)?.text_cross;
                     self.text_cross = Some(profile);
                     profile
                 }

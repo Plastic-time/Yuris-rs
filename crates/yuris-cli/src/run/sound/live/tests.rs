@@ -922,6 +922,7 @@ fn thread_runs_while_the_caller_is_idle_and_joins_before_device_drop() {
     }
     let mut live = LiveSound::start(
         481,
+        None,
         Some(config(481)),
         scratch.0.clone(),
         window(),
@@ -956,12 +957,47 @@ fn start(configure: impl FnOnce() + Send + 'static) -> io::Result<LiveSound> {
     let scratch = fixture();
     LiveSound::start(
         481,
+        None,
         Some(config(481)),
         scratch.0.clone(),
         window(),
         configure,
         fake,
     )
+}
+
+#[test]
+fn live_sound_receives_both_555_play_retry_values() {
+    use yuris_core::vm::{SoundPlayRetry, SoundValue};
+    for (policy, expected) in [(SoundPlayRetry::Acknowledge, 0), (SoundPlayRetry::Retry, 1)] {
+        let scratch = fixture();
+        let mut live = LiveSound::start(
+            555,
+            Some(policy),
+            Some(config(555)),
+            scratch.0.clone(),
+            window(),
+            || (),
+            fake,
+        )
+        .unwrap();
+        live.request(set(
+            b"voice",
+            Some(b"tone.wav"),
+            &[(b"LOOP", 1), (b"PLAY", 1)],
+        ))
+        .unwrap();
+        live.request(set(b"voice", None, &[(b"PLAY", 0), (b"FADE", 1000)]))
+            .unwrap();
+        live.request(set(b"voice", None, &[(b"PLAY", 1)])).unwrap();
+        let reply = live
+            .request(SoundRequest::Query {
+                id: b"voice".to_vec(),
+                fields: vec![b"PLAY".to_vec()],
+            })
+            .unwrap();
+        assert_eq!(reply, [Some(SoundValue::Integer(expected))], "{policy:?}");
+    }
 }
 
 #[test]
@@ -995,6 +1031,7 @@ fn a_sound_thread_that_panics_says_why_and_answers_nothing() {
     let failed = window.failed.clone();
     let mut live = LiveSound::start(
         481,
+        None,
         Some(config(481)),
         scratch.0.clone(),
         window,
@@ -1295,6 +1332,7 @@ fn sound_commands_work_during_a_device_loss() {
     sound.live = Some(
         LiveSound::start(
             481,
+            None,
             Some(config(481)),
             scratch.0.clone(),
             window(),

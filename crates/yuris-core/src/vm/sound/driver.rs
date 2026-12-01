@@ -103,6 +103,43 @@ mod tests {
             )
             .unwrap();
     }
+
+    #[test]
+    fn play_retry_is_selected_once_before_the_live_runtime_starts() {
+        use crate::vm::SoundPlayRetry::{Acknowledge, Retry};
+        for (first, later, expected) in [
+            (Some(Acknowledge), Retry, 0),
+            (Some(Retry), Acknowledge, 1),
+            (None, Retry, 0),
+        ] {
+            let mut runtime = SoundRuntime::new(555, false).unwrap();
+            let mut host = Silent::default();
+            if let Some(first) = first {
+                runtime.set_play_retry(first);
+            } else {
+                runtime.advance(0, &mut host).unwrap();
+            }
+            runtime.set_play_retry(later);
+            fade_voice(&mut runtime, &mut host);
+            for play in [0, 1] {
+                runtime
+                    .request(
+                        SoundRequest::Set {
+                            id: b"voice".to_vec(),
+                            file: None,
+                            numbers: vec![(b"PLAY".to_vec(), play), (b"FADE".to_vec(), 1000)],
+                        },
+                        &mut host,
+                    )
+                    .unwrap();
+            }
+            runtime.set_play_retry(later);
+            assert_eq!(
+                snapshot(&mut runtime, &mut host)[3],
+                Some(SoundValue::Integer(expected))
+            );
+        }
+    }
     #[test]
     fn default_background_execution_keeps_time_and_fade_running_while_inactive() {
         for version in [247, 290, 481, 500, 555] {
@@ -193,6 +230,7 @@ pub trait SoundDriver {
 pub struct SoundRuntime {
     runtime: state::Runtime,
     now: i64,
+    play_retry_fixed: bool,
 }
 
 impl SoundRuntime {
@@ -208,11 +246,25 @@ impl SoundRuntime {
     pub fn new_at(version: u32, enabled: bool, now: i64) -> Result<Self, Fault> {
         let mut runtime = state::Runtime::new(version, enabled)?;
         runtime.clock_origin(now);
-        Ok(Self { runtime, now })
+        Ok(Self {
+            runtime,
+            now,
+            play_retry_fixed: false,
+        })
+    }
+
+    /// Select once, before the first advance or request. Later calls do nothing.
+    /// Other script versions retain their native completion rules.
+    pub fn set_play_retry(&mut self, play_retry: super::SoundPlayRetry) {
+        if !self.play_retry_fixed {
+            self.runtime.set_play_retry(play_retry);
+            self.play_retry_fixed = true;
+        }
     }
 
     /// A monotonic millisecond clock drives both output and buffer cursors.
     pub fn advance(&mut self, now: i64, host: &mut impl Host) -> Result<(), Fault> {
+        self.play_retry_fixed = true;
         if now < self.now {
             return Err(Fault::Invalid("sound clock moved backwards"));
         }
@@ -233,6 +285,7 @@ impl SoundRuntime {
         request: SoundRequest,
         host: &mut impl Host,
     ) -> Result<SoundReply, Fault> {
+        self.play_retry_fixed = true;
         match request {
             SoundRequest::Set { id, file, numbers } => {
                 let input = Decoded {

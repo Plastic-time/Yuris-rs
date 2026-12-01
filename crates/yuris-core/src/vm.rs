@@ -46,8 +46,8 @@ pub use native_text::{NativeTextActions, NativeTextState};
 use realtime::{CaptionClock, Live};
 pub use realtime::{INPUT_KEYS, InputFrame, Time};
 pub use sound::{
-    SoundAsset, SoundBuffer, SoundCursor, SoundDriver, SoundFile, SoundOutput, SoundPosition,
-    SoundReply, SoundRequest, SoundRuntime, SoundSamplePosition, SoundValue,
+    SoundAsset, SoundBuffer, SoundCursor, SoundDriver, SoundFile, SoundOutput, SoundPlayRetry,
+    SoundPosition, SoundReply, SoundRequest, SoundRuntime, SoundSamplePosition, SoundValue,
 };
 use storage::{Declarations, Variable};
 use tasks::{Context, Scheduler, Task, Wake};
@@ -280,6 +280,11 @@ pub trait Host {
     /// initialization succeeded; the game's configuration can disable either.
     fn sound_enabled(&self) -> bool {
         true
+    }
+
+    /// Snapshotted when sound state is created. None keeps the version default.
+    fn sound_play_retry(&self) -> Option<SoundPlayRetry> {
+        None
     }
 
     /// A live host can service sound independently of window/VM scheduling.
@@ -634,7 +639,8 @@ impl<'a> Program<'a> {
             // euphoria 500 at 0x41b06a returns zero even with a device.
             texture_backend: version != 500 && host.uses_texture_backend(),
             text_files: file_text::TextFiles::default(),
-            sound: sound::Sound::new(version, host.sound_enabled()).map_err(entry)?,
+            sound: sound::Sound::new(version, host.sound_enabled(), host.sound_play_retry())
+                .map_err(entry)?,
             movie: movie::MovieRuntime::new(version, host.movie_config(version)),
             word_buffer: text::WordBuffer::default(),
             native_text: NativeTextState::for_version(version)

@@ -483,6 +483,7 @@ fn private_wave(version: u32, name: Vec<u8>) -> SoundFile {
 
 pub(super) struct Runtime {
     version: u32,
+    play_retry: super::SoundPlayRetry,
     pub(super) enabled: bool,
     nodes: HashMap<Vec<u8>, Node>,
     order: Vec<Vec<u8>>,
@@ -497,9 +498,20 @@ pub(super) struct Runtime {
 }
 
 impl Runtime {
+    pub(super) fn set_play_retry(&mut self, play_retry: super::SoundPlayRetry) {
+        if self.version == 555 {
+            self.play_retry = play_retry;
+        }
+    }
+
     pub(super) fn new(version: u32, enabled: bool) -> Result<Self, Fault> {
         let mut result = Self {
             version,
+            play_retry: if version == 555 {
+                super::SoundPlayRetry::Acknowledge
+            } else {
+                super::SoundPlayRetry::Retry
+            },
             enabled,
             nodes: HashMap::new(),
             order: Vec::new(),
@@ -850,7 +862,7 @@ impl Runtime {
                     }
                     node.state = 0;
                     node.cleanup();
-                    if self.version == 555 {
+                    if self.play_retry == super::SoundPlayRetry::Acknowledge {
                         return Ok(());
                     }
                     // Earlier dispatchers retain this entry after return 0.

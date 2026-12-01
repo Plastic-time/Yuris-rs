@@ -47,7 +47,7 @@ impl Fixture {
         Self(root)
     }
 
-    pub(in crate::run) fn host(&self, version: u32) -> TextHost<'_, Vec<u8>, Vec<u8>> {
+    pub(in crate::run) fn host(&self, version: u32) -> TextHost<Vec<u8>, Vec<u8>> {
         let play = Play::new(Options::default(), (17, 11), b"YMV frame regression", true).unwrap();
         let mut host = TextHost {
             stdout: Vec::new(),
@@ -56,7 +56,6 @@ impl Fixture {
             choices: None,
             choices_shown: 0,
             product_code: None,
-            game: &self.0,
             assets: Assets::new(&self.0).unwrap(),
             fonts: text_font::FontState::new(BTreeMap::new()),
             layers: layer::Layers::default(),
@@ -88,7 +87,7 @@ impl Drop for Fixture {
     }
 }
 
-fn play<'a>(host: &'a TextHost<'_, Vec<u8>, Vec<u8>>) -> &'a Play {
+fn play(host: &TextHost<Vec<u8>, Vec<u8>>) -> &Play {
     let Some(Display::Desktop(play)) = &host.display else {
         panic!("no desktop host")
     };
@@ -96,7 +95,7 @@ fn play<'a>(host: &'a TextHost<'_, Vec<u8>, Vec<u8>>) -> &'a Play {
 }
 
 fn visual(
-    host: &mut TextHost<'_, Vec<u8>, Vec<u8>>,
+    host: &mut TextHost<Vec<u8>, Vec<u8>>,
     name: &[u8],
     strings: &[(&[u8], &[u8])],
     numbers: &[(&[u8], i64)],
@@ -122,7 +121,7 @@ fn visual(
     .unwrap();
 }
 
-fn command(host: &mut TextHost<'_, Vec<u8>, Vec<u8>>, version: u32, operation: YmvOperation<'_>) {
+fn command(host: &mut TextHost<Vec<u8>, Vec<u8>>, version: u32, operation: YmvOperation<'_>) {
     host.ymv(
         version,
         Some(YmvTarget {
@@ -134,7 +133,7 @@ fn command(host: &mut TextHost<'_, Vec<u8>, Vec<u8>>, version: u32, operation: Y
     .unwrap();
 }
 
-fn snapshot(host: &TextHost<'_, Vec<u8>, Vec<u8>>) -> Vec<u8> {
+fn snapshot(host: &TextHost<Vec<u8>, Vec<u8>>) -> Vec<u8> {
     let (size, bytes) =
         yuris_desktop::testing::presented_frame(&play(host).views[0].as_ref().unwrap().native)
             .unwrap();
@@ -142,7 +141,7 @@ fn snapshot(host: &TextHost<'_, Vec<u8>, Vec<u8>>) -> Vec<u8> {
     bytes
 }
 
-fn same_frame(host: &TextHost<'_, Vec<u8>, Vec<u8>>, before: &[u8], version: u32, phase: &str) {
+fn same_frame(host: &TextHost<Vec<u8>, Vec<u8>>, before: &[u8], version: u32, phase: &str) {
     let after = snapshot(host);
     assert!(
         after == before,
@@ -152,7 +151,7 @@ fn same_frame(host: &TextHost<'_, Vec<u8>, Vec<u8>>, before: &[u8], version: u32
     );
 }
 
-fn hit(host: &mut TextHost<'_, Vec<u8>, Vec<u8>>, alpha: bool) -> i64 {
+fn hit(host: &mut TextHost<Vec<u8>, Vec<u8>>, alpha: bool) -> i64 {
     let query = VisualCommand {
         name: b"CGINFO",
         operands: vec![

@@ -165,7 +165,7 @@ pub(in crate::vm) fn state<'a>(program: &Program<'a>, version: u32) -> State<'a>
         layout: crate::ybn::registers(version).unwrap(),
         texture_backend: version != 500,
         text_files: Default::default(),
-        sound: crate::vm::sound::Sound::new(version, true).unwrap(),
+        sound: crate::vm::sound::Sound::new(version, true, None).unwrap(),
         movie: crate::vm::movie::MovieRuntime::new(version, Default::default()),
         word_buffer: Default::default(),
         native_text: crate::vm::NativeTextState::for_version(version).unwrap(),

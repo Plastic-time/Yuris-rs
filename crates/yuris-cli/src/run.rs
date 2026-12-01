@@ -154,6 +154,8 @@ fn execute(
         sound.export(partial)?;
     }
     let assets = Assets::new(game)?;
+    let behaviors = assets.engine_behaviors(program.version().unwrap_or_default())?;
+    sound.play_retry = behaviors.sound_play_retry;
     let movie = movie::MovieHost::new(&assets)?;
     let mut host = TextHost {
         stdout: BufWriter::new(io::stdout().lock()),
@@ -161,8 +163,7 @@ fn execute(
         trace,
         choices,
         choices_shown: 0,
-        product_code: None,
-        game,
+        product_code: Some(behaviors.product_code),
         assets,
         fonts: text_font::FontState::new(BTreeMap::new()),
         layers: layer::Layers::default(),
@@ -188,6 +189,9 @@ fn execute(
         commands: [false; 256],
         stubs: BTreeMap::new(),
     };
+    if program.version() == Some(555) && behaviors.sound_play_retry.is_none() {
+        host.record_stub(b"SOUND PLAY retry guessed for an unidentified 555 engine");
+    }
     #[cfg(windows)]
     if let Some(Display::Desktop(play)) = &host.display
         && let Some(version) = program.version()
@@ -271,14 +275,13 @@ fn execute(
     Ok(())
 }
 
-struct TextHost<'a, O, E> {
+struct TextHost<O, E> {
     stdout: O,
     stderr: E,
     trace: bool,
     choices: Option<VecDeque<NonZeroUsize>>,
     choices_shown: usize,
     product_code: Option<Option<i64>>,
-    game: &'a Path,
     assets: Assets,
     fonts: text_font::FontState,
     layers: layer::Layers,
@@ -293,7 +296,7 @@ struct TextHost<'a, O, E> {
     stubs: BTreeMap<Vec<u8>, usize>,
 }
 
-impl<O, E> TextHost<'_, O, E> {
+impl<O, E> TextHost<O, E> {
     fn record_stub(&mut self, name: &[u8]) {
         if let Some(count) = self.stubs.get_mut(name) {
             *count += 1;
@@ -303,7 +306,7 @@ impl<O, E> TextHost<'_, O, E> {
     }
 }
 
-impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
+impl<O: Write, E: Write> Host for TextHost<O, E> {
     fn movie_window_state(&mut self, _method: u8, _play: bool, _mci_active: bool) {
         #[cfg(windows)]
         if let Some(Display::Desktop(play)) = &mut self.display {
@@ -575,6 +578,10 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
         self.sound.enabled()
     }
 
+    fn sound_play_retry(&self) -> Option<yuris_core::vm::SoundPlayRetry> {
+        self.sound.play_retry
+    }
+
     fn sound_driver(&mut self) -> Option<&mut dyn yuris_core::vm::SoundDriver> {
         #[cfg(windows)]
         {
@@ -782,7 +789,7 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
         if let Some(code) = self.product_code {
             return Ok(code);
         }
-        let code = product::code(self.game)?;
+        let code = self.assets.engine_behaviors(0)?.product_code;
         self.product_code = Some(code);
         Ok(code)
     }

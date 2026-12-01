@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::{HashMap, VecDeque};
 use std::io;
 use std::num::NonZeroUsize;
@@ -635,6 +636,8 @@ pub(super) struct Recording {
     samples: usize,
     instructions: usize,
     pub(super) prepare_results: VecDeque<bool>,
+    retry_555: bool,
+    play_retry_reads: Cell<usize>,
 }
 
 impl Host for Recording {
@@ -651,6 +654,14 @@ impl Host for Recording {
     }
     fn sound_enabled(&self) -> bool {
         !self.disabled
+    }
+    fn sound_play_retry(&self) -> Option<super::SoundPlayRetry> {
+        self.play_retry_reads.set(self.play_retry_reads.get() + 1);
+        Some(if self.retry_555 {
+            super::SoundPlayRetry::Retry
+        } else {
+            super::SoundPlayRetry::Acknowledge
+        })
     }
     fn sound_asset(&mut self, name: &[u8]) -> io::Result<SoundAsset> {
         self.assets += 1;
@@ -1762,7 +1773,7 @@ fn state_for_sound<'a>(program: &Program<'a>, version: u32) -> State<'a> {
         layout: crate::ybn::registers(version).unwrap(),
         texture_backend: version != 500,
         text_files: Default::default(),
-        sound: super::Sound::new(version, true).unwrap(),
+        sound: super::Sound::new(version, true, None).unwrap(),
         word_buffer: Default::default(),
         native_text: crate::vm::NativeTextState::for_version(version).unwrap(),
         text_input_frame: None,
@@ -2531,7 +2542,14 @@ fn playing_again_retargets_fade_without_seeking_and_stopped_replay_starts_at_zer
 
 #[test]
 fn play_during_fade_out_obeys_each_versions_retry_ack_and_target_rules() {
-    for version in [247, 290, 481, 500, 555] {
+    for (version, retry_555) in [
+        (247, false),
+        (290, false),
+        (481, false),
+        (500, false),
+        (555, false),
+        (555, true),
+    ] {
         for play_again in [false, true] {
             let mut fixture = Fixture::new(version);
             fixture.file(b"voice", b"tone");
@@ -2547,20 +2565,28 @@ fn play_during_fade_out_obeys_each_versions_retry_ack_and_target_rules() {
             if play_again {
                 fixture.query(b"voice", b"VOLUME");
             }
-            let mut host = Recording::default();
+            let mut host = Recording {
+                retry_555,
+                ..Recording::default()
+            };
             assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
-            // State 4 PLAY releases the buffer. Only 555 acknowledges it;
-            // earlier dispatchers retry before synchronous PLAY returns.
+            // State 4 PLAY releases the buffer. The selected dispatcher can
+            // acknowledge it or retry before synchronous PLAY returns.
             // Old versions retain target 0; modern versions swap in origin 173.
             let expected = if play_again {
                 lines(&[1, if version <= 290 { 0 } else { 173 }])
             } else {
-                lines(&[i64::from(version != 555)])
+                lines(&[i64::from(version != 555 || retry_555)])
             };
-            assert_eq!(host.lines, expected, "{version}/{play_again}");
+            assert_eq!(host.lines, expected, "{version}/{retry_555}/{play_again}");
+            assert_eq!(host.play_retry_reads.get(), 1);
             assert_eq!(
                 host.prepared,
-                if !play_again && version == 555 { 1 } else { 2 }
+                if !play_again && version == 555 && !retry_555 {
+                    1
+                } else {
+                    2
+                }
             );
         }
     }

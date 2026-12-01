@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -31,6 +32,7 @@ pub(super) struct Assets {
     members: BTreeMap<String, (usize, usize)>,
     resource_members: BTreeMap<String, ResourceMember>,
     indexed: bool,
+    behaviors: Cell<Option<super::product::Behaviors>>,
 }
 
 impl Assets {
@@ -41,11 +43,21 @@ impl Assets {
             members: BTreeMap::new(),
             resource_members: BTreeMap::new(),
             indexed: false,
+            behaviors: Cell::new(None),
         })
     }
 
     pub(super) fn root(&self) -> &Path {
         &self.root
+    }
+
+    pub(super) fn engine_behaviors(&self, version: u32) -> io::Result<super::product::Behaviors> {
+        if let Some(behaviors) = self.behaviors.get() {
+            return Ok(behaviors);
+        }
+        let behaviors = super::product::read(&self.root, version)?;
+        self.behaviors.set(Some(behaviors));
+        Ok(behaviors)
     }
 
     /// Resolve native FILE bytes once, using the shared sound path rules and
