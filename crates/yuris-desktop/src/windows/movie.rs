@@ -197,3 +197,155 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wp: WPARAM, lp: LP
         DefWindowProcW(hwnd, message, wp, lp)
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::windows::testing::on_hidden_desktop;
+    use std::sync::Arc;
+    use windows_sys::Win32::UI::Input::KeyboardAndMouse::{GetFocus, SetFocus};
+    use yuris_host::movie::{MediaTime, MovieSurface, PresentedMovie};
+
+    fn playing(colour: [u8; 4], size: (u32, u32)) -> MoviePlayback {
+        let playback = MoviePlayback::new(MediaTime::default(), false, 1, 1.0);
+        playback.resize(size);
+        playback.play(1);
+        playback.queue_video(picture(colour, size));
+        playback
+    }
+    fn picture(colour: [u8; 4], size: (u32, u32)) -> PresentedMovie {
+        PresentedMovie {
+            pts_ns: 0,
+            end_ns: 1,
+            surface: Arc::new(MovieSurface {
+                size,
+                bgra: colour.repeat((size.0 * size.1) as usize),
+            }),
+        }
+    }
+    /// What the window and its children put on the screen.
+    fn pixel(window: HWND, x: i32, y: i32) -> u32 {
+        unsafe {
+            let dc = GetDC(window);
+            let value = GetPixel(dc, x, y);
+            ReleaseDC(window, dc);
+            value
+        }
+    }
+    fn fixture(colour: [u8; 4]) -> (Window, MovieWindow, MoviePlayback) {
+        let window = Window::open("YU-RIS movie test", (160, 100)).unwrap();
+        window.show(true);
+        let grey = [90, 90, 90, 255].repeat(160 * 100);
+        window.present((160, 100), &grey).unwrap();
+        assert!(messages());
+        let movie = MovieWindow::open(&window).unwrap();
+        let playback = playing(colour, (40, 30));
+        movie.configure(playback.clone(), |_, _| (20, 10, 40, 30));
+        (window, movie, playback)
+    }
+    const RED: [u8; 4] = [0, 0, 255, 255];
+    const BLUE: [u8; 4] = [255, 0, 0, 255];
+    const GREY: u32 = 0x5a5a5a;
+
+    #[test]
+    fn a_movie_covers_the_game_without_taking_input_or_focus() {
+        on_hidden_desktop(|| unsafe {
+            let (window, movie, _playback) = fixture(RED);
+            SetFocus(window.handle);
+            movie.update().unwrap();
+            assert!(messages());
+            assert_eq!(GetTopWindow(window.handle), movie.handle);
+            assert_eq!(GetFocus(), window.handle);
+            assert_eq!(pixel(movie.handle, 0, 0), 0xff);
+            assert_eq!(pixel(movie.handle, 39, 29), 0xff);
+            assert_eq!(SendMessageW(movie.handle, WM_NCHITTEST, 0, 0), -1);
+            let activate = SendMessageW(movie.handle, WM_MOUSEACTIVATE, 0, 0);
+            assert_eq!(activate, MA_NOACTIVATE as LRESULT);
+            assert_eq!(
+                GetWindowLongW(movie.handle, GWL_STYLE) as u32 & WS_TABSTOP,
+                0
+            );
+            let mut rect = RECT::default();
+            GetWindowRect(movie.handle, &mut rect);
+            assert_eq!((rect.right - rect.left, rect.bottom - rect.top), (40, 30));
+            // The game goes on drawing around the movie and not over it.
+            window.present((1, 1), &[1, 2, 3, 255]).unwrap();
+            assert_eq!(pixel(movie.handle, 20, 15), 0xff);
+            assert_eq!(pixel(window.handle, 40, 5), 0x030201);
+        });
+    }
+
+    #[test]
+    fn a_stopped_movie_keeps_its_picture_and_a_released_one_uncovers_the_game() {
+        on_hidden_desktop(|| unsafe {
+            let (window, movie, playback) = fixture(RED);
+            movie.update().unwrap();
+            playback.stop();
+            movie.update().unwrap();
+            InvalidateRect(movie.handle, null(), 1);
+            UpdateWindow(movie.handle);
+            assert_ne!(IsWindowVisible(movie.handle), 0);
+            assert_eq!(pixel(movie.handle, 20, 15), 0xff);
+            // A resized movie stretches the picture it has.
+            movie.configure(playback.clone(), |_, _| (0, 0, 80, 60));
+            movie.update().unwrap();
+            InvalidateRect(movie.handle, null(), 1);
+            UpdateWindow(movie.handle);
+            assert_eq!(pixel(movie.handle, 79, 59), 0xff);
+            playback.retire();
+            movie.update().unwrap();
+            assert_eq!(IsWindowVisible(movie.handle), 0);
+            assert!(messages());
+            let mut update = RECT::default();
+            let stale = GetUpdateRect(window.handle, &mut update, 0) != 0;
+            UpdateWindow(window.handle);
+            assert!(stale || pixel(window.handle, 30, 20) == GREY);
+            assert_eq!(pixel(window.handle, 30, 20), GREY);
+        });
+    }
+
+    #[test]
+    fn timer_messages_alone_show_new_pictures_and_hide_a_released_movie() {
+        on_hidden_desktop(|| unsafe {
+            let (_window, movie, playback) = fixture(RED);
+            SendMessageW(movie.handle, WM_TIMER, 1, 0);
+            assert_eq!(pixel(movie.handle, 20, 15), 0xff);
+            playback.queue_video(picture(BLUE, (40, 30)));
+            SendMessageW(movie.handle, WM_TIMER, 1, 0);
+            assert_eq!(pixel(movie.handle, 20, 15), 0xff0000);
+            playback.retire();
+            SendMessageW(movie.handle, WM_TIMER, 1, 0);
+            assert_eq!(IsWindowVisible(movie.handle), 0);
+        });
+    }
+
+    #[test]
+    fn a_minimized_window_keeps_playing_and_either_window_can_close_first() {
+        on_hidden_desktop(|| unsafe {
+            let (window, movie, playback) = fixture(RED);
+            movie.update().unwrap();
+            ShowWindow(window.handle, SW_MINIMIZE);
+            playback.queue_video(picture(BLUE, (40, 30)));
+            movie.update().unwrap();
+            assert!(playback.running());
+            ShowWindow(window.handle, SW_RESTORE);
+            assert!(messages());
+            movie.update().unwrap();
+            InvalidateRect(movie.handle, null(), 1);
+            UpdateWindow(movie.handle);
+            assert_eq!(pixel(movie.handle, 20, 15), 0xff0000);
+            let child = movie.handle;
+            drop(window);
+            assert_eq!(IsWindow(child), 0);
+            drop(movie);
+            assert!(messages());
+
+            let (window, movie, _) = fixture(RED);
+            let child = movie.handle;
+            drop(movie);
+            assert_eq!(IsWindow(child), 0);
+            assert!(messages());
+            drop(window);
+        });
+    }
+}
