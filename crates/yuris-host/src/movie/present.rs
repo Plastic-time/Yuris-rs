@@ -93,6 +93,20 @@ impl MovieSurface {
             let luma = &frame.y[source_y * frame.stride..][..w];
             let cb = &frame.cb[source_y / 2 * frame.chroma_stride..][..cw];
             let cr = &frame.cr[source_y / 2 * frame.chroma_stride..][..cw];
+            if out_w == w {
+                // Adjacent luma samples share chroma. Keeping the pair in one
+                // iteration also shares the conversion's chroma products.
+                for (x, pair) in luma.as_chunks::<2>().0.iter().enumerate() {
+                    let [r0, g0, b0] = bt601_limited_rgb(pair[0], cb[x], cr[x]);
+                    let [r1, g1, b1] = bt601_limited_rgb(pair[1], cb[x], cr[x]);
+                    row[x * 8..][..8].copy_from_slice(&[b0, g0, r0, 255, b1, g1, r1, 255]);
+                }
+                if !w.is_multiple_of(2) {
+                    let [r, g, b] = bt601_limited_rgb(luma[w - 1], cb[cw - 1], cr[cw - 1]);
+                    row[(w - 1) * 4..].copy_from_slice(&[b, g, r, 255]);
+                }
+                continue;
+            }
             for (pixel, &x) in row.as_chunks_mut::<4>().0.iter_mut().zip(&columns) {
                 let [r, g, b] = bt601_limited_rgb(luma[x], cb[x / 2], cr[x / 2]);
                 *pixel = [b, g, r, 255];
