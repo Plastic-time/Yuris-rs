@@ -152,6 +152,12 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wp: WPARAM, lp: LP
                 if let Some(surface) = surface {
                     let mut rect = RECT::default();
                     GetClientRect(hwnd, &mut rect);
+                    if (rect.right, rect.bottom) != (surface.size.0 as i32, surface.size.1 as i32) {
+                        // Resize may retain the old image until the worker has a
+                        // replacement. Stopped movies retain it indefinitely.
+                        SetStretchBltMode(dc, HALFTONE);
+                        SetBrushOrgEx(dc, 0, 0, null_mut());
+                    }
                     let info = BITMAPINFO {
                         bmiHeader: BITMAPINFOHEADER {
                             biSize: std::mem::size_of::<BITMAPINFOHEADER>() as u32,
