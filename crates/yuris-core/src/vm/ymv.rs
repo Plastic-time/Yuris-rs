@@ -62,7 +62,7 @@ pub(super) fn execute<'a>(
             ));
             continue;
         }
-        let value = program.evaluate(state, input.id, bytes)?;
+        let value = program.evaluate(state, input.id, argument.value_type, bytes)?;
         match definition.name {
             b"ID" => id = Some(value.string()?),
             b"FILE" => file = Some(value.string()?),

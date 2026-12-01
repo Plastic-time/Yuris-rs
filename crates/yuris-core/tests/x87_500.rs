@@ -18,6 +18,10 @@ fn binary(a: f64, op: u8, b: f64) -> Vec<u8> {
 }
 
 fn coordinate(version: u32, expression: Vec<u8>) -> i64 {
+    coordinate_kind(version, 2, expression)
+}
+
+fn coordinate_kind(version: u32, kind: u8, expression: Vec<u8>) -> i64 {
     let commands = Commands {
         reserved: 0,
         commands: vec![
@@ -50,7 +54,7 @@ fn coordinate(version: u32, expression: Vec<u8>) -> i64 {
     let mut arguments = Vec::new();
     for (id, kind, size, offset) in [
         (0u16, 3, expression_offset, 0),
-        (1, 2, expression_length, expression_offset),
+        (1, kind, expression_length, expression_offset),
     ] {
         arguments.extend(id.to_le_bytes());
         arguments.extend([kind, 0]);
@@ -154,4 +158,17 @@ fn the_other_versions_keep_their_existing_expression_precision() {
             "{version}"
         );
     }
+}
+
+#[test]
+fn version_500_uses_the_descriptor_mode_for_the_whole_expression() {
+    assert_eq!(coordinate_kind(500, 1, binary(0.9, b'+', 0.9)), 0);
+    let mut expression = b"L\x08\0".to_vec();
+    expression.extend(5i64.to_le_bytes());
+    expression.extend(b"L\x08\0");
+    expression.extend(2i64.to_le_bytes());
+    expression.extend(b"/\0\0");
+    expression.extend(floating(0.5));
+    expression.extend(b"+\0\0");
+    assert_eq!(coordinate(500, expression), 3);
 }

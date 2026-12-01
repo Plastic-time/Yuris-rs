@@ -174,17 +174,32 @@ impl<'a> Operand<'a> {
 pub(super) fn evaluate<'a>(
     precision: Precision,
     bytes: &'a [u8],
+    read: impl FnMut(&Place) -> Result<Value<'a>, Fault>,
+) -> Result<Operand<'a>, Fault> {
+    evaluate_mode(precision, 0, bytes, read)
+}
+
+pub(super) fn evaluate_mode<'a>(
+    precision: Precision,
+    mode: u8,
+    bytes: &'a [u8],
     mut read: impl FnMut(&Place) -> Result<Value<'a>, Fault>,
 ) -> Result<Operand<'a>, Fault> {
     let mut stack = Stack::default();
     let mut tokens = Expression::new(bytes);
+    let mut index_depth = 0;
     while let Some(token) = tokens.next() {
+        let numeric_mode = if index_depth > 0 { 1 } else { mode };
+        let convert = |value| numeric_value(numeric_mode, value);
         let operand = match token.map_err(|_| Fault::Invalid("expression framing"))? {
             Token::Integer(value) => Operand::Value(Value::Integer(value)),
             Token::Float(value) => Operand::Value(Value::Float(value)),
             Token::String { bytes, .. } => Operand::Value(Value::String(string_literal(bytes)?)),
             Token::Variable { form, prefix, slot } => match form {
-                VariableForm::IndexBase => Operand::IndexBase(prefix, slot),
+                VariableForm::IndexBase => {
+                    index_depth += 1;
+                    Operand::IndexBase(prefix, slot)
+                }
                 VariableForm::Scalar | VariableForm::Array => Operand::Place(Place {
                     prefix,
                     slot,
@@ -201,6 +216,7 @@ pub(super) fn evaluate<'a>(
                 loop {
                     match stack.pop()? {
                         Operand::IndexBase(prefix, slot) => {
+                            index_depth -= 1;
                             indices.reverse();
                             break Operand::Place(Place {
                                 prefix,
@@ -216,7 +232,7 @@ pub(super) fn evaluate<'a>(
                 }
             }
             Token::Operator(op @ ("neg" | "number" | "string")) => {
-                let arg = stack.pop()?.value(&mut read)?;
+                let arg = convert(stack.pop()?.value(&mut read)?);
                 Operand::Value(match op {
                     "neg" => match arg {
                         Value::Integer(value) => Value::Integer(value.wrapping_neg()),
@@ -227,14 +243,25 @@ pub(super) fn evaluate<'a>(
                 })
             }
             Token::Operator(op) => {
-                let rhs = stack.pop()?.value(&mut read)?;
-                let lhs = stack.pop()?.value(&mut read)?;
+                let rhs = convert(stack.pop()?.value(&mut read)?);
+                let lhs = convert(stack.pop()?.value(&mut read)?);
                 Operand::Value(binary(precision, op, lhs, rhs)?)
             }
             Token::Raw { opcode, .. } => return Err(Fault::Token(opcode)),
         };
+        let operand = match operand {
+            Operand::Value(value) => Operand::Value(convert(value)),
+            operand => operand,
+        };
         if stack.is_empty() && tokens.is_empty() {
-            return Ok(operand);
+            return if matches!(mode, 1 | 2) {
+                Ok(Operand::Value(numeric_value(
+                    mode,
+                    operand.value(&mut read)?,
+                )))
+            } else {
+                Ok(operand)
+            };
         }
         // An operand needs at least one framed token in the argument.
         stack.push(operand)?;
@@ -244,6 +271,14 @@ pub(super) fn evaluate<'a>(
         return Err(Fault::Invalid("expression result"));
     }
     Ok(result)
+}
+
+fn numeric_value(mode: u8, value: Value<'_>) -> Value<'_> {
+    match (mode, value) {
+        (1, Value::Float(value)) => Value::Integer(value as i64),
+        (2, Value::Integer(value)) => Value::Float(value as f64),
+        (_, value) => value,
+    }
 }
 
 fn string_literal(bytes: &[u8]) -> Result<Bytes<'_>, Fault> {
@@ -356,6 +391,33 @@ mod tests {
             .unwrap()
             .value(no_refs)
             .unwrap()
+    }
+
+    #[test]
+    fn native_numeric_modes_apply_before_each_operation() {
+        let expression =
+            b"L\x08\0\x05\0\0\0\0\0\0\0L\x08\0\x02\0\0\0\0\0\0\0/\0\0F\x08\0\0\0\0\0\0\0\xe0?+\0\0";
+        let read = |_: &Place| panic!("unexpected variable");
+        for (mode, expected) in [(1, Value::Integer(2)), (2, Value::Float(3.0))] {
+            assert_eq!(
+                evaluate_mode(Precision::Bits24, mode, expression, read)
+                    .unwrap()
+                    .value(read)
+                    .unwrap(),
+                expected
+            );
+        }
+        let mut expression = b"F\x08\0".to_vec();
+        expression.extend(0.9f64.to_le_bytes());
+        expression.extend_from_within(..);
+        expression.extend(b"+\0\0");
+        assert_eq!(
+            evaluate_mode(Precision::Bits24, 1, &expression, read)
+                .unwrap()
+                .value(read)
+                .unwrap(),
+            Value::Integer(0)
+        );
     }
 
     #[test]

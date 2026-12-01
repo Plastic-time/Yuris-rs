@@ -24,7 +24,12 @@ impl<'a> Operands<'a, '_> {
         let arg = self
             .argument(name)
             .ok_or(Fault::Invalid("missing command operand"))?;
-        program.evaluate(state, self.id, expression_bytes(self.script, arg)?)
+        program.evaluate(
+            state,
+            self.id,
+            arg.value_type,
+            expression_bytes(self.script, arg)?,
+        )
     }
 
     pub(super) fn int(
@@ -177,7 +182,12 @@ pub(super) fn variables<'a>(
             return Err(Fault::Invalid("VARACT DIMSIZE array"));
         }
         let value = program
-            .evaluate(state, input.id, destination_bytes(input.script, arg)?)?
+            .evaluate(
+                state,
+                input.id,
+                arg.value_type,
+                destination_bytes(input.script, arg)?,
+            )?
             .int()?;
         let variable = program.variable_mut(state, input.id, place.slot)?;
         let &[old] = variable.sizes() else {

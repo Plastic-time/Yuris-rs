@@ -96,7 +96,7 @@ pub(super) fn visual<'a>(
         let mut value = if matches!(name, b"LET" | b"LETSTR") {
             None
         } else if let Ok(bytes) = destination_bytes(input.script, arg) {
-            Some(program.evaluate(state, input.id, bytes)?)
+            Some(program.evaluate(state, input.id, arg.value_type, bytes)?)
         } else {
             None
         };
@@ -143,7 +143,12 @@ pub(super) fn graphics<'a>(
         if let Some(definition) = input.command.arguments.get(usize::from(arg.id))
             && layer_number(definition.name)
         {
-            let value = program.evaluate(state, input.id, destination_bytes(input.script, arg)?)?;
+            let value = program.evaluate(
+                state,
+                input.id,
+                arg.value_type,
+                destination_bytes(input.script, arg)?,
+            )?;
             let integer = layer_integer(&value)?;
             check_layer_number(definition.flags, integer)?;
         }
@@ -331,6 +336,7 @@ fn resolved_name<'a>(
             layer_integer(&program.evaluate(
                 state,
                 input.id,
+                arg.value_type,
                 destination_bytes(input.script, arg)?,
             )?)
         })

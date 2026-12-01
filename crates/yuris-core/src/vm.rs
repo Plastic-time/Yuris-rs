@@ -901,6 +901,7 @@ impl<'a> Program<'a> {
                         .evaluate(
                             &state,
                             pc.script,
+                            arg.value_type,
                             expression_bytes(script, arg).map_err(at)?,
                         )
                         .and_then(Value::string)
@@ -933,6 +934,7 @@ impl<'a> Program<'a> {
                         .evaluate(
                             &state,
                             pc.script,
+                            target.value_type,
                             expression_bytes(script, target).map_err(at)?,
                         )
                         .map_err(at)?;
@@ -1041,6 +1043,7 @@ impl<'a> Program<'a> {
                         .evaluate(
                             &state,
                             pc.script,
+                            condition.value_type,
                             expression_bytes(script, condition).map_err(at)?,
                         )
                         .map_err(at)?;
@@ -1069,6 +1072,7 @@ impl<'a> Program<'a> {
                             .evaluate(
                                 &state,
                                 pc.script,
+                                arg.value_type,
                                 expression_bytes(script, arg).map_err(at)?,
                             )
                             .and_then(|value| value.int())
@@ -1096,6 +1100,7 @@ impl<'a> Program<'a> {
                             .evaluate(
                                 &state,
                                 pc.script,
+                                arg.value_type,
                                 expression_bytes(script, arg).map_err(at)?,
                             )
                             .and_then(|value| value.int())
@@ -1123,6 +1128,7 @@ impl<'a> Program<'a> {
                         .evaluate(
                             &state,
                             pc.script,
+                            value.value_type,
                             expression_bytes(script, value).map_err(at)?,
                         )
                         .map_err(at)?;
@@ -1760,10 +1766,21 @@ impl<'a> Program<'a> {
         &self,
         state: &State<'a>,
         script: u32,
+        mode: u8,
         bytes: &'a [u8],
     ) -> Result<Value<'a>, Fault> {
         let read = |place: &Place| self.read(state, script, place);
-        value::evaluate(state.precision, bytes, read)?.value(read)
+        value::evaluate_mode(
+            state.precision,
+            if state.precision == crate::x87::Precision::Bits24 {
+                mode
+            } else {
+                0
+            },
+            bytes,
+            read,
+        )?
+        .value(read)
     }
 
     fn read(&self, state: &State<'a>, script: u32, place: &Place) -> Result<Value<'a>, Fault> {
@@ -2149,7 +2166,9 @@ impl<'a> Program<'a> {
         let priority = match input.argument(b"Z") {
             Some(arg) => {
                 let bytes = destination_bytes(input.script, arg)?;
-                let value = self.evaluate(state, input.id, bytes)?.int()?;
+                let value = self
+                    .evaluate(state, input.id, arg.value_type, bytes)?
+                    .int()?;
                 Some((arg.assignment, value))
             }
             None => None,
@@ -2166,7 +2185,12 @@ impl<'a> Program<'a> {
                 .iter()
                 .any(|prefix| name.starts_with(prefix))
             {
-                let value = self.evaluate(state, input.id, expression_bytes(input.script, arg)?)?;
+                let value = self.evaluate(
+                    state,
+                    input.id,
+                    arg.value_type,
+                    expression_bytes(input.script, arg)?,
+                )?;
                 arguments.put(name, b"T", state.layout, value)?;
             }
         }
@@ -2406,7 +2430,12 @@ impl<'a> Program<'a> {
             if name == b"#" && !result {
                 continue;
             }
-            let value = self.evaluate(state, script_id, expression_bytes(script, arg)?)?;
+            let value = self.evaluate(
+                state,
+                script_id,
+                arg.value_type,
+                expression_bytes(script, arg)?,
+            )?;
             values.put(name, if result { b"R" } else { b"P" }, state.layout, value)?;
         }
         Ok(values)

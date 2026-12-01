@@ -118,7 +118,7 @@ fn decode<'a>(
             ));
             continue;
         }
-        let evaluated = program.evaluate(state, input.id, bytes)?;
+        let evaluated = program.evaluate(state, input.id, argument.value_type, bytes)?;
         match definition.name {
             b"ID" => result.id = Some(evaluated.string()?),
             b"FILE" if input.command.name == b"SOUND" => result.file = Some(evaluated.string()?),

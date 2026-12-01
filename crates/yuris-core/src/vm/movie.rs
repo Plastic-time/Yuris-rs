@@ -541,7 +541,7 @@ fn decode<'a>(
             ));
             continue;
         }
-        let value = program.evaluate(state, input.id, bytes)?;
+        let value = program.evaluate(state, input.id, argument.value_type, bytes)?;
         match definition.name {
             b"FILE" => result.file = Some(value.string()?),
             b"CODEC" => result.codec = Some(value.string()?),
