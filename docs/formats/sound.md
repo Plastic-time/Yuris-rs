@@ -176,6 +176,15 @@ operation to complete. Most other fields are queued asynchronously.
 SOUNDINFO takes the shared lock without flushing the queue. A query
 immediately after a command can therefore race the sound thread.
 
+**Observed and open (555).** Drapri guards the inspected handler and worker
+critical sections with its execution-mode value at `0x8726ec`; Neko-nin
+enters them unconditionally. The inspected queue emission and field order
+are unchanged by those guards. A lock does not flush pending operations,
+so it does not make SOUNDINFO observe a later worker update. The complete
+mode-zero scheduling and shared-state mapping remain open. These lock
+differences alone do not establish identical query values or playback
+ordering; queue completion has the separate difference below.
+
 **Observed.** PLAY during state 4 first cleans up that playback. In
 247/290, the worker retains the fade-out target. In 481/500/555 it swaps
 origin and target. The helper then returns zero. Dispatchers in

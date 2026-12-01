@@ -107,17 +107,28 @@ mod tests {
     #[test]
     fn play_retry_is_selected_once_before_the_live_runtime_starts() {
         use crate::vm::SoundPlayRetry::{Acknowledge, Retry};
-        for (first, later, expected) in [
-            (Some(Acknowledge), Retry, 0),
-            (Some(Retry), Acknowledge, 1),
-            (None, Retry, 0),
+        for (first, later, expected, advance_first) in [
+            (Some(Acknowledge), Retry, 0, false),
+            (Some(Retry), Acknowledge, 1, false),
+            (None, Retry, 0, true),
+            (None, Retry, 0, false),
         ] {
             let mut runtime = SoundRuntime::new(555, false).unwrap();
             let mut host = Silent::default();
             if let Some(first) = first {
                 runtime.set_play_retry(first);
-            } else {
+            } else if advance_first {
                 runtime.advance(0, &mut host).unwrap();
+            } else {
+                runtime
+                    .request(
+                        SoundRequest::Query {
+                            id: b"missing".to_vec(),
+                            fields: vec![b"PLAY".to_vec()],
+                        },
+                        &mut host,
+                    )
+                    .unwrap();
             }
             runtime.set_play_retry(later);
             fade_voice(&mut runtime, &mut host);
