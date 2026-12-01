@@ -84,10 +84,12 @@ pub(super) fn duration(
     path: std::path::PathBuf,
     cancel: Arc<AtomicBool>,
 ) -> io::Result<yuris_host::movie::MovieMetadata> {
+    let failed = Arc::new(AtomicBool::new(false));
     let input = || -> io::Result<Input> {
         Ok(Input {
             file: File::open(&path)?,
             cancel: cancel.clone(),
+            failed: failed.clone(),
         })
     };
     let mut movie = MovieDecoder::open_with_duration(input()?, input()?)?;
@@ -95,12 +97,22 @@ pub(super) fn duration(
     if metadata.duration.is_none() {
         metadata.duration = super::measure(&mut movie)?;
     }
+    input_check(&failed)?;
     Ok(metadata)
+}
+
+fn input_check(failed: &AtomicBool) -> io::Result<()> {
+    if failed.load(Ordering::Acquire) {
+        Err(io::Error::other("movie input I/O failed"))
+    } else {
+        Ok(())
+    }
 }
 
 struct Input {
     file: File,
     cancel: Arc<AtomicBool>,
+    failed: Arc<AtomicBool>,
 }
 impl Input {
     fn check(&self) -> io::Result<()> {
@@ -114,13 +126,17 @@ impl Input {
 impl Read for Input {
     fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
         self.check()?;
-        self.file.read(data)
+        self.file
+            .read(data)
+            .inspect_err(|_| self.failed.store(true, Ordering::Release))
     }
 }
 impl Seek for Input {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
         self.check()?;
-        self.file.seek(position)
+        self.file
+            .seek(position)
+            .inspect_err(|_| self.failed.store(true, Ordering::Release))
     }
 }
 
@@ -405,19 +421,22 @@ impl LiveMovies {
         let thread = thread::Builder::new()
             .name("yuris-movie".into())
             .spawn(move || {
+                let failed = Arc::new(AtomicBool::new(false));
                 let result = (|| -> io::Result<()> {
                     let input = || -> io::Result<Input> {
                         Ok(Input {
                             file: File::open(&path)?,
                             cancel: cancel_worker.clone(),
+                            failed: failed.clone(),
                         })
                     };
                     let mut movie = MovieDecoder::open_for_playback(input()?, input()?, size)?;
                     let prepared = Prepared::read(&mut movie, generation, gain, size, None)?;
+                    input_check(&failed)?;
                     if ready.send(Ok(prepared.playback.clone())).is_err() {
                         return Ok(());
                     }
-                    decode(&mut movie, prepared, &cancel_worker, &controls);
+                    decode(&mut movie, prepared, &cancel_worker, &failed, &controls);
                     Ok(())
                 })();
                 if let Err(error) = result {
@@ -469,7 +488,7 @@ fn next_video(movie: &mut MovieDecoder) -> io::Result<Option<Arc<VideoFrame>>> {
         match movie.next_video() {
             Ok(value) => return Ok(value),
             Err(error) if error.class == FailureClass::Recoverable => {}
-            Err(error) => return Err(io::Error::other(error)),
+            Err(error) => return Err(error.into()),
         }
     }
 }
@@ -478,7 +497,7 @@ fn next_audio(movie: &mut MovieDecoder) -> io::Result<Option<yuris_host::movie::
         match movie.next_audio() {
             Ok(value) => return Ok(value),
             Err(error) if error.class == FailureClass::Recoverable => {}
-            Err(error) => return Err(io::Error::other(error)),
+            Err(error) => return Err(error.into()),
         }
     }
 }
@@ -592,21 +611,29 @@ fn decode(
     movie: &mut MovieDecoder,
     mut prepared: Prepared,
     cancel: &AtomicBool,
+    input_failed: &AtomicBool,
     controls: &mpsc::Receiver<Resume>,
 ) {
     let origin = Instant::now();
     while !cancel.load(Ordering::Acquire) && !prepared.playback.retired() {
         if let Ok(request) = controls.try_recv() {
+            input_failed.store(false, Ordering::Release);
             let size = prepared.playback.target_size();
-            let result = movie.rewind().and_then(|()| {
-                Prepared::read(
-                    movie,
-                    request.generation,
-                    request.gain,
-                    size,
-                    request.position,
-                )
-            });
+            let result = movie
+                .rewind()
+                .and_then(|()| {
+                    Prepared::read(
+                        movie,
+                        request.generation,
+                        request.gain,
+                        size,
+                        request.position,
+                    )
+                })
+                .and_then(|prepared| {
+                    input_check(input_failed)?;
+                    Ok(prepared)
+                });
             match result {
                 Ok(next) => {
                     prepared.playback.retire();
@@ -619,6 +646,10 @@ fn decode(
             }
         }
         let playback = &prepared.playback;
+        if input_failed.load(Ordering::Acquire) {
+            playback.video_done(true);
+            playback.audio_done(true);
+        }
         if playback.stopped() {
             thread::sleep(Duration::from_millis(1));
             continue;

@@ -1,6 +1,78 @@
 use super::*;
 
 #[test]
+fn source_io_failures_are_distinct_from_cancellation_and_cannot_open_successfully() {
+    let path = std::env::temp_dir().join(format!("yuris-input-failure-{}.mpg", std::process::id()));
+    let failed = Arc::new(AtomicBool::new(false));
+    let mut input = Input {
+        file: File::create(&path).unwrap(),
+        cancel: Arc::default(),
+        failed: failed.clone(),
+    };
+    // A write-only handle fails real ReadFile; no decoder damage is involved.
+    assert!(input.read(&mut [0; 1]).is_err());
+    assert!(input_check(&failed).is_err());
+    failed.store(false, Ordering::Release);
+    assert!(input.seek(SeekFrom::Current(i64::MIN)).is_err());
+    assert!(input_check(&failed).is_err());
+    let cancelled_failure = Arc::new(AtomicBool::new(false));
+    let mut cancelled = Input {
+        file: File::open(&path).unwrap(),
+        cancel: Arc::new(AtomicBool::new(true)),
+        failed: cancelled_failure.clone(),
+    };
+    assert!(cancelled.read(&mut [0; 1]).is_err());
+    assert!(input_check(&cancelled_failure).is_ok());
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn a_source_io_failure_never_becomes_success_when_the_other_track_is_usable() {
+    let cancel = Arc::new(AtomicBool::new(false));
+    let failed = Arc::new(AtomicBool::new(false));
+    let (ready, received) = mpsc::sync_channel(1);
+    let (go, start) = mpsc::sync_channel(1);
+    let (_control, controls) = mpsc::sync_channel(1);
+    let worker_cancel = cancel.clone();
+    let worker_failed = failed.clone();
+    let thread = thread::spawn(move || {
+        let data = fixture_packets(4);
+        let mut movie = MovieDecoder::open(
+            std::io::Cursor::new(data.clone()),
+            std::io::Cursor::new(data),
+        )
+        .unwrap();
+        let prepared = Prepared::read(&mut movie, 1, 1.0, (32, 24), None).unwrap();
+        prepared.playback.seek_ns(1_000_000_000);
+        prepared.playback.play(1);
+        ready.send(prepared.playback.clone()).unwrap();
+        start.recv().unwrap();
+        decode(
+            &mut movie,
+            prepared,
+            &worker_cancel,
+            &worker_failed,
+            &controls,
+        );
+    });
+    let p = received.recv_timeout(Duration::from_secs(1)).unwrap();
+    assert!(p.has_audio());
+    failed.store(true, Ordering::Release);
+    go.send(()).unwrap();
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while p.completed() != Some(true) {
+        if Instant::now() >= deadline {
+            cancel.store(true, Ordering::Release);
+            thread.join().unwrap();
+            panic!("source I/O failure did not become ErrorAbort");
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    cancel.store(true, Ordering::Release);
+    thread.join().unwrap();
+}
+
+#[test]
 fn an_unanswered_open_only_presents_and_close_cancels_at_once() {
     let (_tx, rx) = mpsc::channel::<()>();
     let opening = AtomicBool::new(false);
