@@ -112,6 +112,7 @@ fn allocation_limit_is_checked_before_any_surface_allocation() {
 #[test]
 fn media_type_refresh_preserves_format_and_color_changes() {
     let runtime = Runtime::new().unwrap();
+    // SAFETY: Runtime keeps MF initialized and its DLL loaded; MFCreateMediaType writes an owned interface to valid output.
     let media = Com::create("MFCreateMediaType", |out| unsafe {
         (runtime.api.media_type)(out)
     })
@@ -120,6 +121,7 @@ fn media_type_refresh_preserves_format_and_color_changes() {
     type Set = unsafe extern "system" fn(Raw, *const GUID, u64) -> Hr;
     let set = |key: &GUID, a: u32, b: u32| {
         check(
+            // SAFETY: IMFAttributes::SetUINT64 slot 22 borrows this live test media type and key with the exact SDK signature.
             unsafe { media.slot::<Set>(22)(media.raw(), key, (u64::from(a) << 32) | u64::from(b)) },
             "SetUINT64",
         )
@@ -184,6 +186,7 @@ fn stream_fills_short_reads_seeks_and_releases_every_reference() {
     let mut output = [0_u8; 4];
     let mut read = 999;
     assert_eq!(
+        // SAFETY: ISequentialStream::Read slot 3 receives a writable three-byte test buffer and a valid count output.
         unsafe {
             stream.slot::<ReadCall>(3)(stream.raw(), output.as_mut_ptr().cast(), 4, &mut read)
         },
@@ -192,10 +195,12 @@ fn stream_fills_short_reads_seeks_and_releases_every_reference() {
     assert_eq!(read, 3);
     assert_eq!(output, [1, 2, 3, 0]);
     assert_eq!(
+        // SAFETY: IStream::Seek slot 5 receives a live test stream and the SDK end-relative origin; the optional output is null.
         unsafe { stream.slot::<SeekCall>(5)(stream.raw(), -2, 2, ptr::null_mut()) },
         0
     );
     assert_eq!(
+        // SAFETY: ISequentialStream::Read slot 3 receives valid test buffer and count output storage for the requested length.
         unsafe {
             stream.slot::<ReadCall>(3)(stream.raw(), output.as_mut_ptr().cast(), 2, &mut read)
         },

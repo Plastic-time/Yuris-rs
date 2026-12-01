@@ -74,6 +74,7 @@ pub(super) fn create(mut source: Input) -> io::Result<Com> {
     });
     // The first field is the IStream vtable. The initial reference belongs
     // to Com; Release frees the allocation after MF releases its references.
+    // SAFETY: Box supplies a non-null repr(C) IStream object with a static SDK-layout vtable and one initial owned reference.
     Ok(unsafe { Com::owned(Box::into_raw(object).cast()) })
 }
 
@@ -81,6 +82,7 @@ unsafe extern "system" fn query(this: *mut Stream, iid: *const GUID, out: *mut *
     if iid.is_null() || out.is_null() {
         return E_POINTER;
     }
+    // SAFETY: The COM caller supplies a writable interface out pointer; its null case was rejected above.
     unsafe {
         *out = std::ptr::null_mut();
     }
@@ -92,8 +94,10 @@ unsafe extern "system" fn query(this: *mut Stream, iid: *const GUID, out: *mut *
     ]; // IAgileObject
     if supported
         .iter()
+        // SAFETY: The COM caller supplies a readable IID; its null case was rejected above.
         .any(|value| unsafe { super::same_guid(value, &*iid) })
     {
+        // SAFETY: The caller owns a live reference to this object; the valid output receives the same interface with an added reference.
         unsafe {
             *out = this.cast();
             add_ref(this);
@@ -105,14 +109,17 @@ unsafe extern "system" fn query(this: *mut Stream, iid: *const GUID, out: *mut *
 }
 
 unsafe extern "system" fn add_ref(this: *mut Stream) -> u32 {
+    // SAFETY: The COM caller holds a live reference to this repr(C) Stream; its reference counter is atomic for MF workers.
     unsafe { (*this).references.fetch_add(1, Ordering::Relaxed) + 1 }
 }
 
 unsafe extern "system" fn release(this: *mut Stream) -> u32 {
+    // SAFETY: The COM caller releases one live reference; the atomic decrement identifies the sole final owner.
     let remaining = unsafe { (*this).references.fetch_sub(1, Ordering::Release) - 1 };
     if remaining == 0 {
         std::sync::atomic::fence(Ordering::Acquire);
         // User-defined readers may have a panicking Drop; never unwind through COM.
+        // SAFETY: This is the final reference and the acquire fence observes previous owners; this allocation came from Box::into_raw.
         let _ = catch_unwind(AssertUnwindSafe(|| unsafe {
             drop(Box::from_raw(this));
         }));
@@ -127,6 +134,7 @@ unsafe extern "system" fn read(
     written: *mut u32,
 ) -> i32 {
     if !written.is_null() {
+        // SAFETY: A non-null optional pcbRead points to caller-owned writable u32 storage for this call.
         unsafe {
             *written = 0;
         }
@@ -138,10 +146,12 @@ unsafe extern "system" fn read(
         return E_POINTER;
     }
     catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: The COM caller holds a reference throughout Read; Mutex serializes access to the Send input across MF workers.
         let Ok(mut source) = (unsafe { &*this }).source.lock() else {
             return E_FAIL;
         };
         // IStream::Read's caller owns a writable region of count bytes.
+        // SAFETY: IStream::Read grants exclusive writable count bytes; null, zero length and isize bounds were checked above.
         let output = unsafe { std::slice::from_raw_parts_mut(output.cast::<u8>(), count as usize) };
         let mut total = 0;
         while total < output.len() {
@@ -150,6 +160,7 @@ unsafe extern "system" fn read(
                 Ok(count) => {
                     total += count;
                     if !written.is_null() {
+                        // SAFETY: The optional writable count output remains valid throughout this COM call; total never exceeds the u32 request.
                         unsafe {
                             *written = total as u32;
                         }
@@ -177,12 +188,14 @@ unsafe extern "system" fn seek(
         _ => return INVALID_FUNCTION,
     };
     catch_unwind(AssertUnwindSafe(|| {
+        // SAFETY: The COM caller holds a live reference throughout Seek; Mutex serializes all underlying cursor operations.
         let Ok(mut source) = (unsafe { &*this }).source.lock() else {
             return E_FAIL;
         };
         match source.seek(target) {
             Ok(value) => {
                 if !position.is_null() {
+                    // SAFETY: The optional COM position output points to writable u64 storage valid throughout this call.
                     unsafe {
                         *position = value;
                     }
@@ -199,6 +212,7 @@ unsafe extern "system" fn stat(this: *mut Stream, result: *mut STATSTG, _flags: 
     if result.is_null() {
         return E_POINTER;
     }
+    // SAFETY: The caller holds a live Stream reference and supplies writable STATSTG storage; the null output was rejected.
     unsafe {
         *result = STATSTG {
             r#type: 2,
@@ -210,6 +224,7 @@ unsafe extern "system" fn stat(this: *mut Stream, result: *mut STATSTG, _flags: 
 }
 unsafe extern "system" fn write(_: *mut Stream, _: *const c_void, _: u32, count: *mut u32) -> i32 {
     if !count.is_null() {
+        // SAFETY: A non-null optional COM output points to writable u32 storage even though this read-only method fails.
         unsafe {
             *count = 0;
         }
@@ -227,11 +242,13 @@ unsafe extern "system" fn copy_to(
     written: *mut u64,
 ) -> i32 {
     if !read.is_null() {
+        // SAFETY: A non-null optional COM output points to writable u64 storage valid throughout this call.
         unsafe {
             *read = 0;
         }
     }
     if !written.is_null() {
+        // SAFETY: A non-null optional COM output points to writable u64 storage valid throughout this call.
         unsafe {
             *written = 0;
         }
@@ -251,6 +268,7 @@ unsafe extern "system" fn clone_stream(_: *mut Stream, out: *mut *mut c_void) ->
     if out.is_null() {
         return E_POINTER;
     }
+    // SAFETY: The COM caller supplies writable interface-pointer storage; its null case was rejected above.
     unsafe {
         *out = std::ptr::null_mut();
     }

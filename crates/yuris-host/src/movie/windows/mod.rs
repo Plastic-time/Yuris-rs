@@ -115,6 +115,7 @@ impl VideoLayout {
             type Blob = unsafe extern "system" fn(Raw, *const GUID, *mut u8, u32, *mut u32) -> Hr;
             let mut bytes = [0; 16];
             let mut count = 0;
+            // SAFETY: IMFAttributes::GetBlob slot 15 receives a live media type and a writable 16-byte stack buffer.
             let hr = unsafe {
                 media.slot::<Blob>(15)(media.raw(), key, bytes.as_mut_ptr(), 16, &mut count)
             };
@@ -218,6 +219,7 @@ impl Locked {
                 let mut start = ptr::null_mut();
                 let mut pitch = 0;
                 let mut length = 0;
+                // SAFETY: IMF2DBuffer2::Lock2DSize slot 10 receives live query ownership and writable output pointers; the guard balances the lock.
                 let hr = unsafe {
                     two_d.slot::<Lock>(10)(
                         two_d.raw(),
@@ -253,6 +255,7 @@ impl Locked {
         let mut maximum = 0;
         let mut length = 0;
         check(
+            // SAFETY: IMFMediaBuffer::Lock slot 3 receives live buffer ownership and stack output pointers; the guard balances the lock.
             unsafe {
                 buffer.slot::<Lock>(3)(buffer.raw(), &mut pointer, &mut maximum, &mut length)
             },
@@ -284,12 +287,14 @@ impl Locked {
     fn bytes(&self) -> &[u8] {
         // Lock/Lock2DSize supplied this accessible allocation. Its length was
         // bounded above; the guard keeps it locked until this borrow ends.
+        // SAFETY: The successful lock grants this bounded allocation; this guard keeps the allocation locked throughout the borrow.
         unsafe { std::slice::from_raw_parts(self.pointer.as_ptr(), self.length) }
     }
 }
 impl Drop for Locked {
     fn drop(&mut self) {
         type Unlock = unsafe extern "system" fn(Raw) -> Hr;
+        // SAFETY: Slot 4 is Unlock or Unlock2D on the interface that acquired this guard; the owned reference is still live.
         unsafe {
             self.buffer.slot::<Unlock>(4)(self.buffer.raw());
         }
@@ -390,6 +395,7 @@ fn nv12_frame(
 
 fn contiguous(sample: &Com) -> io::Result<Com> {
     type Convert = unsafe extern "system" fn(Raw, *mut Raw) -> Hr;
+    // SAFETY: IMFSample::ConvertToContiguousBuffer slot 41 writes an owned reference into the initialized out pointer.
     Com::create("ConvertToContiguousBuffer", |out| unsafe {
         sample.slot::<Convert>(41)(sample.raw(), out)
     })
@@ -398,6 +404,7 @@ fn contiguous(sample: &Com) -> io::Result<Com> {
 fn sample_duration(sample: &Com) -> io::Result<Option<MediaTime>> {
     type Get = unsafe extern "system" fn(Raw, *mut i64) -> Hr;
     let mut value = 0;
+    // SAFETY: IMFSample::GetSampleDuration slot 37 writes to a valid i64 while sample ownership remains live.
     let hr = unsafe { sample.slot::<Get>(37)(sample.raw(), &mut value) };
     if hr < 0 || value <= 0 {
         return Ok(None);
@@ -429,6 +436,7 @@ impl Reader {
         if !complete {
             type Get = unsafe extern "system" fn(Raw, u32, *const GUID, *mut PROPVARIANT) -> Hr;
             let mut value = Variant(PROPVARIANT::default());
+            // SAFETY: IMFSourceReader::GetPresentationAttribute slot 12 writes an initialized PROPVARIANT; Variant clears any returned allocation.
             let hr = unsafe {
                 self.reader.slot::<Get>(12)(
                     self.reader.raw(),
@@ -437,7 +445,9 @@ impl Reader {
                     &mut value.0,
                 )
             };
+            // SAFETY: PROPVARIANT has a common vt discriminator, initialized before the COM call and readable for every active variant.
             if hr >= 0 && unsafe { value.0.Anonymous.Anonymous.vt } == 21 {
+                // SAFETY: The preceding successful result and VT_UI8 discriminator select the uhVal union field.
                 let ticks = i64::try_from(unsafe { value.0.Anonymous.Anonymous.Anonymous.uhVal })
                     .map_err(|_| invalid("ASF duration overflow"))?;
                 end = Some(MediaTime::new(ticks, 10_000_000)?);
@@ -599,11 +609,13 @@ impl AsfMovie {
         let mut end = None;
         for reader in [&mut self.video, &mut self.audio].into_iter().flatten() {
             type Native = unsafe extern "system" fn(Raw, u32, u32, *mut Raw) -> Hr;
+            // SAFETY: IMFSourceReader::GetNativeMediaType slot 5 returns an owned media type through the valid initialized out pointer.
             let native = Com::create("GetNativeMediaType", |out| unsafe {
                 reader.reader.slot::<Native>(5)(reader.reader.raw(), reader.stream, 0, out)
             })?;
             type Set = unsafe extern "system" fn(Raw, u32, *mut u32, Raw) -> Hr;
             check(
+                // SAFETY: IMFSourceReader::SetCurrentMediaType slot 7 borrows the live native type only for this synchronous call.
                 unsafe {
                     reader.reader.slot::<Set>(7)(
                         reader.reader.raw(),
@@ -668,20 +680,25 @@ impl Com {
     }
     // Only SDK-defined interface/slot/signature combinations below call this.
     unsafe fn slot<T: Copy>(&self, index: usize) -> T {
+        // SAFETY: Every Com owns a non-null SDK COM interface whose first word is its valid vtable for the reference lifetime.
         let table = unsafe { *(self.raw().cast::<*const usize>()) };
+        // SAFETY: The caller supplies an SDK slot belonging to this interface; that vtable entry is valid for its lifetime.
         let address = unsafe { *table.add(index) };
         assert_eq!(std::mem::size_of::<T>(), std::mem::size_of::<usize>());
+        // SAFETY: The caller supplies the exact SDK function signature for this entry; the size assertion checks pointer width.
         unsafe { std::mem::transmute_copy(&address) }
     }
     fn create(operation: &'static str, call: impl FnOnce(*mut Raw) -> Hr) -> io::Result<Self> {
         let mut pointer = ptr::null_mut();
         let hr = call(&mut pointer);
+        // SAFETY: A non-null SDK out interface carries one owned reference, including on error, which this guard releases.
         let reference = NonNull::new(pointer).map(|_| unsafe { Self::owned(pointer) });
         check(hr, operation)?;
         reference.ok_or_else(|| invalid("system returned a null COM object"))
     }
     fn query(&self, iid: &GUID) -> io::Result<Self> {
         type Call = unsafe extern "system" fn(Raw, *const GUID, *mut Raw) -> Hr;
+        // SAFETY: IUnknown::QueryInterface slot 0 borrows a valid IID and writes an owned reference to the initialized out pointer.
         Self::create("QueryInterface", |out| unsafe {
             self.slot::<Call>(0)(self.raw(), iid, out)
         })
@@ -689,6 +706,7 @@ impl Com {
     fn u32(&self, key: &GUID) -> io::Result<Option<u32>> {
         type Call = unsafe extern "system" fn(Raw, *const GUID, *mut u32) -> Hr;
         let mut value = 0;
+        // SAFETY: IMFAttributes::GetUINT32 slot 7 borrows a valid key and writes to a live u32 stack value.
         let hr = unsafe { self.slot::<Call>(7)(self.raw(), key, &mut value) };
         if hr == NO_ATTRIBUTE {
             return Ok(None);
@@ -699,6 +717,7 @@ impl Com {
     fn u64(&self, key: &GUID) -> io::Result<Option<u64>> {
         type Call = unsafe extern "system" fn(Raw, *const GUID, *mut u64) -> Hr;
         let mut value = 0;
+        // SAFETY: IMFAttributes::GetUINT64 slot 8 borrows a valid key and writes to a live u64 stack value.
         let hr = unsafe { self.slot::<Call>(8)(self.raw(), key, &mut value) };
         if hr == NO_ATTRIBUTE {
             return Ok(None);
@@ -710,6 +729,7 @@ impl Com {
         type Call = unsafe extern "system" fn(Raw, *const GUID, *mut GUID) -> Hr;
         let mut value = NULL_GUID;
         check(
+            // SAFETY: IMFAttributes::GetGUID slot 10 borrows a valid key and writes to a live GUID stack value.
             unsafe { self.slot::<Call>(10)(self.raw(), key, &mut value) },
             "GetGUID",
         )?;
@@ -718,6 +738,7 @@ impl Com {
     fn set_u32(&self, key: &GUID, value: u32) -> io::Result<()> {
         type Call = unsafe extern "system" fn(Raw, *const GUID, u32) -> Hr;
         check(
+            // SAFETY: IMFAttributes::SetUINT32 slot 21 borrows the live attribute interface and key for this call.
             unsafe { self.slot::<Call>(21)(self.raw(), key, value) },
             "SetUINT32",
         )
@@ -725,6 +746,7 @@ impl Com {
     fn set_guid(&self, key: &GUID, value: &GUID) -> io::Result<()> {
         type Call = unsafe extern "system" fn(Raw, *const GUID, *const GUID) -> Hr;
         check(
+            // SAFETY: IMFAttributes::SetGUID slot 24 borrows live interface, key and GUID values for this call.
             unsafe { self.slot::<Call>(24)(self.raw(), key, value) },
             "SetGUID",
         )
@@ -733,6 +755,7 @@ impl Com {
 impl Drop for Com {
     fn drop(&mut self) {
         type Release = unsafe extern "system" fn(Raw) -> u32;
+        // SAFETY: This guard owns exactly one reference to this live IUnknown; slot 2 releases it once.
         unsafe {
             self.slot::<Release>(2)(self.raw());
         }
@@ -742,6 +765,7 @@ impl Drop for Com {
 struct Library(HMODULE);
 impl Library {
     fn open(name: *const u16) -> io::Result<Self> {
+        // SAFETY: All callers pass static NUL-terminated UTF-16 names; the restricted load owns the returned system module handle.
         let module = unsafe { LoadLibraryExW(name, ptr::null_mut(), LOAD_LIBRARY_SEARCH_SYSTEM32) };
         if module.is_null() {
             return Err(io::Error::new(
@@ -752,6 +776,7 @@ impl Library {
         Ok(Self(module))
     }
     unsafe fn function<T: Copy>(&self, name: &'static [u8]) -> io::Result<T> {
+        // SAFETY: The module remains loaded and the caller supplies a static NUL-terminated SDK export name.
         let Some(function) = (unsafe { GetProcAddress(self.0, name.as_ptr()) }) else {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -759,11 +784,13 @@ impl Library {
             ));
         };
         assert_eq!(std::mem::size_of::<T>(), std::mem::size_of_val(&function));
+        // SAFETY: The caller supplies the matching SDK export signature; the size assertion checks function pointer width.
         Ok(unsafe { std::mem::transmute_copy(&function) })
     }
 }
 impl Drop for Library {
     fn drop(&mut self) {
+        // SAFETY: This guard owns the successful LoadLibraryExW handle and releases it once after its function pointers are unused.
         unsafe {
             FreeLibrary(self.0);
         }
@@ -785,6 +812,7 @@ impl Api {
         let platform = Library::open(w!("mfplat.dll"))?;
         let readwrite = Library::open(w!("mfreadwrite.dll"))?;
         // Each signature is the corresponding SDK STDAPI declaration.
+        // SAFETY: Each export signature matches its SDK declaration, and the containing Api retains both DLLs until after shutdown.
         unsafe {
             Ok(Self {
                 startup: platform.function(b"MFStartup\0")?,
@@ -807,6 +835,7 @@ struct Runtime {
 impl Runtime {
     fn new() -> io::Result<Rc<Self>> {
         let api = Api::load()?;
+        // SAFETY: COM initialization takes no caller allocation; Runtime balances successful initialization on this same thread.
         let hr = unsafe { CoInitializeEx(ptr::null(), 0) }; // COINIT_MULTITHREADED
         let initialized = hr >= 0;
         // An already initialized STA is also supported; its owner retains
@@ -820,6 +849,7 @@ impl Runtime {
             started: false,
         };
         check(
+            // SAFETY: The loaded MFStartup signature is exact; Runtime retains the DLL and balances success with MFShutdown.
             unsafe { (runtime.api.startup)(0x0002_0070, 1) },
             "MFStartup",
         )?; // MFSTARTUP_LITE
@@ -830,11 +860,13 @@ impl Runtime {
 impl Drop for Runtime {
     fn drop(&mut self) {
         if self.started {
+            // SAFETY: Startup succeeded and all readers retain Runtime ownership, so they have been released before this final shutdown.
             unsafe {
                 (self.api.shutdown)();
             }
         }
         if self.initialized {
+            // SAFETY: This Runtime successfully initialized COM on this thread; changed apartment mode never enters this branch.
             unsafe {
                 CoUninitialize();
             }
@@ -853,6 +885,7 @@ impl Variant {
 }
 impl Drop for Variant {
     fn drop(&mut self) {
+        // SAFETY: The PROPVARIANT is initialized and owns any SDK-returned payload; it is cleared exactly once.
         unsafe {
             PropVariantClear(&mut self.0);
         }
@@ -875,6 +908,7 @@ struct ByteStream(Com);
 impl Drop for ByteStream {
     fn drop(&mut self) {
         type Close = unsafe extern "system" fn(Raw) -> Hr;
+        // SAFETY: IMFByteStream::Close slot 17 is invoked while its owned reference remains live, after Source Reader release.
         unsafe {
             self.0.slot::<Close>(17)(self.0.raw());
         }
@@ -885,20 +919,25 @@ impl Reader {
     fn open(input: Input, stream: u32, runtime: Rc<Runtime>) -> io::Result<Option<Self>> {
         let input = stream::create(input)?;
         let api = &runtime.api;
+        // SAFETY: MFCreateMFByteStreamOnStream borrows the live IStream and returns owned byte-stream output; both guards outlive Reader.
         let byte_stream = ByteStream(Com::create("MFCreateMFByteStreamOnStream", |out| unsafe {
             (api.byte_stream)(input.raw(), out)
         })?);
+        // SAFETY: MFCreateAttributes receives an initialized writable out pointer and returns one owned attribute interface.
         let attributes = Com::create("MFCreateAttributes", |out| unsafe {
             (api.attributes)(out, 2)
         })?;
         attributes.set_u32(&MF_SOURCE_READER_DISABLE_DXVA, 1)?;
         attributes.set_u32(&MF_SOURCE_READER_DISCONNECT_MEDIASOURCE_ON_SHUTDOWN, 1)?;
+        // SAFETY: MFCreateSourceReaderFromByteStream borrows live byte-stream and attribute interfaces and returns owned output.
         let reader = Com::create("MFCreateSourceReaderFromByteStream", |out| unsafe {
             (api.reader)(byte_stream.0.raw(), attributes.raw(), out)
         })?;
         type Native = unsafe extern "system" fn(Raw, u32, u32, *mut Raw) -> Hr;
         let mut native = ptr::null_mut();
+        // SAFETY: IMFSourceReader::GetNativeMediaType slot 5 writes owned output to an initialized pointer for this live reader.
         let hr = unsafe { reader.slot::<Native>(5)(reader.raw(), stream, 0, &mut native) };
+        // SAFETY: The non-null SDK output carries one owned reference, including on failure; this guard releases it.
         let native = NonNull::new(native).map(|_| unsafe { Com::owned(native) });
         if hr == NO_STREAM {
             return Ok(None);
@@ -926,10 +965,12 @@ impl Reader {
         }
         type Select = unsafe extern "system" fn(Raw, u32, i32) -> Hr;
         check(
+            // SAFETY: IMFSourceReader::SetStreamSelection slot 4 accepts the SDK ALL pseudo-index and a Boolean scalar.
             unsafe { reader.slot::<Select>(4)(reader.raw(), ALL, 0) },
             "SetStreamSelection",
         )?;
         check(
+            // SAFETY: IMFSourceReader::SetStreamSelection slot 4 accepts the previously validated stream pseudo-index.
             unsafe { reader.slot::<Select>(4)(reader.raw(), stream, 1) },
             "SetStreamSelection",
         )?;
@@ -947,6 +988,7 @@ impl Reader {
     }
 
     fn configure(&mut self) -> io::Result<()> {
+        // SAFETY: MFCreateMediaType writes an owned interface to the initialized out pointer while Runtime keeps its DLL loaded.
         let media = Com::create("MFCreateMediaType", |out| unsafe {
             (self._runtime.api.media_type)(out)
         })?;
@@ -961,6 +1003,7 @@ impl Reader {
         }
         type SetType = unsafe extern "system" fn(Raw, u32, *mut u32, Raw) -> Hr;
         check(
+            // SAFETY: IMFSourceReader::SetCurrentMediaType slot 7 borrows the live configured media type only for this call.
             unsafe {
                 self.reader.slot::<SetType>(7)(
                     self.reader.raw(),
@@ -976,6 +1019,7 @@ impl Reader {
 
     fn current_type(&self) -> io::Result<Com> {
         type GetType = unsafe extern "system" fn(Raw, u32, *mut Raw) -> Hr;
+        // SAFETY: IMFSourceReader::GetCurrentMediaType slot 6 returns an owned interface to the initialized out pointer.
         Com::create("GetCurrentMediaType", |out| unsafe {
             self.reader.slot::<GetType>(6)(self.reader.raw(), self.stream, out)
         })
@@ -1016,6 +1060,7 @@ impl Reader {
             let mut flags = 0;
             let mut timestamp = 0;
             let mut pointer = ptr::null_mut();
+            // SAFETY: IMFSourceReader::ReadSample slot 9 receives writable stack outputs; returned sample ownership is guarded immediately.
             let hr = unsafe {
                 self.reader.slot::<ReadSample>(9)(
                     self.reader.raw(),
@@ -1027,6 +1072,7 @@ impl Reader {
                     &mut pointer,
                 )
             };
+            // SAFETY: A non-null returned sample owns one reference even when the HRESULT fails, so this guard must release it.
             let sample = NonNull::new(pointer).map(|_| unsafe { Com::owned(pointer) });
             check(hr, "ReadSample")?;
             if flags & 1 != 0 {
@@ -1047,6 +1093,7 @@ impl Reader {
         type Position = unsafe extern "system" fn(Raw, *const GUID, *const PROPVARIANT) -> Hr;
         let zero = Variant::zero_position();
         check(
+            // SAFETY: IMFSourceReader::SetCurrentPosition slot 8 borrows a live initialized VT_I8 position value for this call.
             unsafe { self.reader.slot::<Position>(8)(self.reader.raw(), &NULL_GUID, &zero.0) },
             "SetCurrentPosition",
         )?;
@@ -1058,6 +1105,7 @@ impl Reader {
     fn timing(&self, sample: &Com) -> io::Result<FrameTiming> {
         type GetTime = unsafe extern "system" fn(Raw, *mut i64) -> Hr;
         let mut value = 0;
+        // SAFETY: IMFSample::GetSampleTime slot 35 writes to a valid i64 while the sample reference remains owned.
         let hr = unsafe { sample.slot::<GetTime>(35)(sample.raw(), &mut value) };
         Ok(FrameTiming {
             pts: if hr >= 0 {
