@@ -36,10 +36,11 @@ immutable bytes with **independent seek positions**. Open a file twice;
 discard other tracks instead of accumulating their packets. The Windows reader
 is confined to its opening thread. Move the inputs to that worker before opening.
 
-`open` reads initial formats and presentation times. A valid PS system header
-can establish that a track is absent. After finding a usable track, probing is
-limited to 1 MiB plus bounded packet/read lookahead. Very late or unknown tracks
-remain pending instead of delaying playback. `pending_streams()` distinguishes
+`open` reads initial formats and presentation times. After finding a usable
+track, probing is limited to 1 MiB plus bounded packet/read lookahead. It also
+stops when the system headers seen so far announce no other track. A later header
+can still list one, as on Video CDs, and that track stays pending. Very late or
+unknown tracks are pending too instead of delaying playback. `pending_streams()` distinguishes
 unknown video/audio from confirmed absence. Requesting that track with
 `next_video`/`next_audio` discovers its first usable unit and updates metadata,
 or reports absence at EOF. The earliest start can also update on discovery.
@@ -49,7 +50,8 @@ and feeds two syntax parsers, each with at most one queued PES. MP2 duration
 scanning validates the same frame payload and CRC but omits synthesis. ASF
 duration measurement uses one Source Reader for native video timestamps and
 decoded audio sample counts. Compressed ASF audio durations can be quantized
-to milliseconds and cannot determine an exact PCM end.
+to milliseconds and cannot determine an exact PCM end. A scan that fails leaves
+the duration unknown; the movie still opens.
 
 `scan_duration` supplies the separate duration operation. It resets both
 decoding cursors to the beginning, even after an unsuccessful scan. Call it
@@ -64,7 +66,9 @@ seen during the probe and an optional duration. A full scan uses the last PTS
 plus unit duration, taking the longer track and subtracting the earliest start.
 Each video frame carries its own format, including changes during the stream.
 Frames preserve pixel aspect ratio, frame rate, matrix, range and fractional
-display aperture; plane data remains uncropped. MPEG uses BT.601 limited range.
+display aperture; plane data remains uncropped. ASF files need not store a frame
+rate, so `frame_rate` is optional. Unknown (zero) pixel aspects, matrices and
+ranges use the same defaults as missing ones. MPEG uses BT.601 limited range.
 `bt601_limited_rgb` is the single integer YUV-to-RGB conversion boundary.
 
 `MediaTime` is signed integer ticks over a nonzero 64-bit rate. Rational
@@ -85,12 +89,26 @@ bytes from a truncated PES and buffered reference pictures are delivered first.
 Actual source I/O errors remain terminal, including I/O errors whose kind is
 `InvalidData` or `UnexpectedEof`.
 
-Bad PS headers and stray start codes resynchronize to a later packet. A bad
+Bad PS headers and stray start codes resynchronize to a later packet. A payload
+is read only after its header is valid. MPEG-2 marks make a file `Unsupported`
+only before its first MPEG-1 pack or picture; later ones are damage. A bad
 video header is skipped. Bad slices conceal missing macroblocks from a reference
 or neutral samples, set `damaged`, and retain that picture in the reference and
-display queues. A lost MP2 header reports recovery and preserves an inferred
+display queues. Slices that decode more than four times the picture are dropped.
+
+A B picture whose later reference is missing is returned after the reference
+that remains, so display order holds. B pictures stay marked as damaged until
+the next reference. A temporal reference more than 64 pictures from the last
+reference is taken for damage. One that jumps back to the start of a group is
+taken for a lost group header. A damaged one can still move pictures without a
+PTS by up to 64 frames, until the next PTS.
+
+Any bytes between two Layer II frames report recovery and preserve an inferred
 time gap; a later explicit PTS takes precedence. When the lost frame size is
-unknown, the gap uses the preceding frame size and rate. Reserved MP2 scale
+unknown, the gap uses the preceding frame size and rate. A header that differs
+from the previous one counts only when another header follows its frame. An
+ID3v2 tag of at most 4092 bytes is skipped without a gap when a frame or the end
+follows it. Reserved MP2 scale
 factor 63 conceals its subband. Out-of-range grouped codes retain the complete
 third radix digit and mark damage.
 
@@ -99,7 +117,14 @@ Opening can retain a usable track when the other has no usable access units.
 the first 64 issues. Each issue has a class and position: container offsets are
 file bytes; video/audio offsets are elementary-stream bytes. Clock ranges are
 bounded at 4096. Overflow evicts the oldest mapping, records its position and
-allows affected units to infer timestamps.
+allows affected units to infer timestamps. Issues found while opening and again
+while decoding are counted each time. ASF issues are not recorded; the system
+reader does not report them.
+
+A PTS is not checked against the pack clock. One wrong bit in it can move the
+start or the end of a movie by hours. A program end code ends the stream even
+when packs follow it. **Open:** what the native decoders do in both cases, and
+for an ASF file with one damaged region, which the system reader can refuse.
 
 Internal work buffers have a 64 MiB budget checked before allocating from
 dimensions. MPEG start-code units are limited to 8 MiB, PES payloads to 65,535
@@ -250,3 +275,5 @@ ASF decoding uses the installed Microsoft system codecs. Their pixels can
 differ from FFmpeg; DirectShow with the Microsoft decoders is the reference.
 Use `YURIS_MOVIE_MEASURE_ONLY` only to collect ASF comparison statistics;
 a successful measurement does not establish a match with DirectShow.
+Each time `MFCreateSourceReaderFromByteStream` refuses a file, two more process
+handles stay open. The system's own memory stream shows the same.
