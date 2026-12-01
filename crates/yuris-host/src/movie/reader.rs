@@ -233,13 +233,40 @@ fn scan<R: Read + Seek + Send>(
         if let Err(error) = &a {
             diagnostics.unavailable(false, &error.to_string());
         }
+        let unsupported = a
+            .as_ref()
+            .err()
+            .filter(|e| e.kind() == io::ErrorKind::Unsupported)
+            .map(|e| e.to_string());
         let v = v.ok().flatten();
         let a = a.ok().flatten();
         if v.is_none() {
             diagnostics.unavailable(true, "no usable video access unit");
+            if video_id.is_some() {
+                diagnostics.record(
+                    super::MovieStream::Video,
+                    0,
+                    FailureClass::Recoverable,
+                    "no usable video access unit",
+                );
+            }
         }
         if a.is_none() {
             diagnostics.unavailable(false, "no usable audio access unit");
+            if audio_id.is_some() {
+                diagnostics.record(
+                    super::MovieStream::Audio,
+                    0,
+                    FailureClass::Recoverable,
+                    "no usable audio access unit",
+                );
+            }
+        }
+        if v.is_none()
+            && a.is_none()
+            && let Some(reason) = unsupported
+        {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, reason));
         }
         let start = v
             .as_ref()

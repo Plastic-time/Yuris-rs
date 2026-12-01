@@ -126,7 +126,10 @@ impl<R: Read + Seek> Read for ElementaryStream<R> {
                 if self.clocks.len() == 4096 {
                     let lost = self.clocks.pop_front().unwrap();
                     self.diagnostics.record(
-                        MovieStream::Container,
+                        match self.kind {
+                            PacketKind::Video(_) => MovieStream::Video,
+                            PacketKind::Audio(_) => MovieStream::Audio,
+                        },
                         lost.start,
                         FailureClass::Recoverable,
                         "packet clock retention exceeded; infer presentation time",
@@ -198,6 +201,31 @@ impl<R: Read + Seek> Seek for ElementaryStream<R> {
 mod tests {
     use super::*;
     use std::io::Cursor;
+
+    #[test]
+    fn excessive_clock_fragmentation_evicts_oldest_without_ending_the_stream() {
+        let mut bytes = Vec::new();
+        for _ in 0..5000 {
+            bytes.extend([0, 0, 1, 0xc0, 0, 2, 15, 42]);
+        }
+        let mut stream = ElementaryStream::new(Cursor::new(bytes), PacketKind::Audio(0));
+        stream.manual_retention();
+        let mut output = Vec::new();
+        stream.read_to_end(&mut output).unwrap();
+        assert_eq!(output, [42; 5000]);
+        assert_eq!(stream.clocks.len(), 4096);
+        assert!(stream.clock(0, true).is_none());
+        assert!(stream.clock(4999, true).is_some());
+        let diagnostics = stream.diagnostics.snapshot();
+        assert_eq!(diagnostics.total, 904);
+        assert_eq!(diagnostics.issues.len(), 64);
+        assert!(
+            diagnostics
+                .issues
+                .iter()
+                .all(|issue| issue.stream == MovieStream::Audio)
+        );
+    }
 
     #[test]
     fn packet_clock_retention_is_bounded_by_the_consumer_window() {

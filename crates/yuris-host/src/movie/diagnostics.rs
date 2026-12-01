@@ -55,7 +55,9 @@ impl Diagnostics {
         } else {
             &mut data.audio_failure
         };
-        *slot = Some(reason.chars().take(256).collect());
+        if slot.is_none() {
+            *slot = Some(reason.chars().take(256).collect());
+        }
     }
     pub fn snapshot(&self) -> MovieDiagnostics {
         self.0.lock().unwrap().clone()
