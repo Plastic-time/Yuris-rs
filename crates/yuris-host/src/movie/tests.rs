@@ -77,19 +77,19 @@ fn idct_zero_dc_and_coefficient_limits() {
 #[test]
 fn all_vlc_assignments_are_prefix_free_and_reachable() {
     for (codes, count) in [
-        (tables::AC, 113),
-        (tables::ADDRESS, 35),
-        (tables::PATTERN, 64),
-        (tables::MOTION, 33),
-        (tables::INTRA, 2),
-        (tables::PREDICTED, 7),
-        (tables::BIDIRECTIONAL, 11),
-        (tables::DC_LUMA, 12),
-        (tables::DC_CHROMA, 12),
+        (&tables::AC, 113),
+        (&tables::ADDRESS, 35),
+        (&tables::PATTERN, 64),
+        (&tables::MOTION, 33),
+        (&tables::INTRA, 2),
+        (&tables::PREDICTED, 7),
+        (&tables::BIDIRECTIONAL, 11),
+        (&tables::DC_LUMA, 12),
+        (&tables::DC_CHROMA, 12),
     ] {
-        assert_eq!(codes.len(), count);
-        for (i, code) in codes.iter().enumerate() {
-            for other in &codes[i + 1..] {
+        assert_eq!(codes.codes().len(), count);
+        for (i, code) in codes.codes().iter().enumerate() {
+            for other in &codes.codes()[i + 1..] {
                 let common = code.len.min(other.len);
                 assert_ne!(code.bits >> (code.len - common), other.bits >> (other.len - common));
             }
@@ -99,10 +99,10 @@ fn all_vlc_assignments_are_prefix_free_and_reachable() {
             assert_eq!(reader.position(), usize::from(code.len));
         }
     }
-    let mut patterns: Vec<_> = tables::PATTERN.iter().map(|code| code.value).collect();
+    let mut patterns: Vec<_> = tables::PATTERN.codes().iter().map(|code| code.value).collect();
     patterns.sort_unstable();
     assert_eq!(patterns, (0..64).collect::<Vec<_>>());
-    let mut motion: Vec<_> = tables::MOTION.iter().map(|code| code.value).collect();
+    let mut motion: Vec<_> = tables::MOTION.codes().iter().map(|code| code.value).collect();
     motion.sort_unstable();
     assert_eq!(motion, (-16..=16).collect::<Vec<_>>());
 }
@@ -115,6 +115,6 @@ fn bounded_bit_reads_and_invalid_vlc() {
     assert_eq!(bits.read(7).unwrap(), 30);
     assert_eq!(bits.read(13).unwrap(), 6753);
     assert!(bits.read(1).is_err());
-    assert!(Bits::new(&[]).vlc(tables::AC).is_err());
-    assert!(Bits::new(&[0; 3]).vlc(tables::AC).is_err());
+    assert!(Bits::new(&[]).vlc(&tables::AC).is_err());
+    assert!(Bits::new(&[0; 3]).vlc(&tables::AC).is_err());
 }
