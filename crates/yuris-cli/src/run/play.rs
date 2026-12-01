@@ -188,6 +188,7 @@ impl Pointer {
 }
 
 pub(super) struct Play {
+    movie_wait_started: Option<Instant>,
     deferred: yuris_desktop::DeferredState,
     movies: [Option<MovieView>; 2],
     movie_game: (i32, i32),
@@ -240,6 +241,7 @@ impl Play {
         sound_window.forced = view.native.sound_pause();
         let start = Instant::now();
         Ok(Self {
+            movie_wait_started: None,
             movies: [None, None],
             deferred: yuris_desktop::DeferredState::default(),
             movie_game: (size.0 as i32, size.1 as i32),
@@ -419,6 +421,10 @@ impl Play {
         Ok(true)
     }
     pub(super) fn defer_movie_input(&mut self, active: bool) {
+        let now = Instant::now();
+        if exclude_movie_wait(&mut self.movie_wait_started, &mut self.paused, active, now) {
+            self.clock.rebase(now);
+        }
         if active
             && self
                 .views
@@ -1441,10 +1447,67 @@ fn milliseconds(duration: Duration) -> i64 {
     duration.as_millis().min(i64::MAX as u128) as i64
 }
 
+fn exclude_movie_wait(
+    started: &mut Option<Instant>,
+    paused: &mut Duration,
+    active: bool,
+    now: Instant,
+) -> bool {
+    if active {
+        started.get_or_insert(now);
+    } else if let Some(start) = started.take() {
+        *paused += now.saturating_duration_since(start);
+        return true;
+    }
+    false
+}
+
 #[cfg(test)]
 mod tests {
     use super::{Assets, Options, Play, Pointer, Site, View, VisualCommand};
     use yuris_core::vm::{VisualOperand, VisualResult};
+
+    #[test]
+    fn movie_opening_time_never_catches_up_the_game_clock_after_the_wait() {
+        use std::time::{Duration, Instant};
+        let origin = Instant::now();
+        let mut started = None;
+        let mut paused = Duration::ZERO;
+        let at = |ms| origin + Duration::from_millis(ms);
+        assert!(!super::exclude_movie_wait(
+            &mut started,
+            &mut paused,
+            true,
+            at(100)
+        ));
+        assert!(!super::exclude_movie_wait(
+            &mut started,
+            &mut paused,
+            true,
+            at(200)
+        ));
+        assert!(super::exclude_movie_wait(
+            &mut started,
+            &mut paused,
+            false,
+            at(2100)
+        ));
+        assert_eq!(
+            Duration::from_millis(2100).saturating_sub(paused),
+            Duration::from_millis(100)
+        );
+        assert_eq!(
+            Duration::from_millis(2200).saturating_sub(paused),
+            Duration::from_millis(200)
+        );
+        assert!(!super::exclude_movie_wait(
+            &mut started,
+            &mut paused,
+            false,
+            at(2300)
+        ));
+        assert_eq!(paused, Duration::from_millis(2000));
+    }
 
     fn run(play: &mut Play, name: &[u8], numbers: &[(&str, i64)]) -> std::io::Result<()> {
         let site = Site {
