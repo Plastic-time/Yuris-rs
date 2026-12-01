@@ -105,22 +105,36 @@ fn crc_damage_consumes_one_frame_then_resynchronizes() {
 
 #[test]
 fn reserved_scale_factor_conceals_only_its_subband() {
-    let mut frame = silence(8, 0, false);
+    let block = Mp2Audio::new(Cursor::new(allocated_subband(63, 0))).next_block().unwrap().unwrap();
+    assert!(block.damaged);
+    assert!(block.samples.iter().all(|&sample| sample == 0.0));
+}
+
+#[test]
+fn reserved_group_code_retains_the_full_third_radix_digit() {
+    let block = Mp2Audio::new(Cursor::new(allocated_subband(3, 28))).next_block().unwrap().unwrap();
+    assert!(block.damaged);
+    let peak = block.samples.iter().map(|s| s.abs()).fold(0.0_f32, f32::max);
+    // Independently generated one-band impulse, checked with a black-box
+    // floating-point decoder. Reserved codes still consume one whole group.
+    assert!((peak - 1.55837214).abs() < 1.0 / 32768.0);
+}
+
+fn allocated_subband(scale: u32, group: u32) -> Vec<u8> {
+    let mut frame = silence(8, 3, false);
     let mut fields = Vec::new();
     let mut put = |value: u32, count: usize| {
         for i in (0..count).rev() { fields.push(((value >> i) & 1) as u8); }
     };
     for band in 0..27 {
         let width = if band < 11 { 4 } else if band < 23 { 3 } else { 2 };
-        for channel in 0..2 { put(u32::from(band == 0 && channel == 0), width); }
+        put(u32::from(band == 0), width);
     }
     put(2, 2); // one scale factor for all three groups
-    put(63, 6); // undefined in Table 3-B.1; conceal the allocated subband
-    for _ in 0..12 { put(0, 5); } // nonzero quantized input, muted by concealment
+    put(scale, 6);
+    for i in 0..12 { put(if i == 0 { group } else { 13 }, 5); }
     for (i, bit) in fields.into_iter().enumerate() { frame[4 + i / 8] |= bit << (7 - i % 8); }
-    let block = Mp2Audio::new(Cursor::new(frame)).next_block().unwrap().unwrap();
-    assert!(block.damaged);
-    assert!(block.samples.iter().all(|&sample| sample == 0.0));
+    frame
 }
 
 #[test]
