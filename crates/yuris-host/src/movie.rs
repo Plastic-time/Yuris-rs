@@ -3,3 +3,6 @@
 mod ps;
 
 pub use ps::{Packet, PacketKind, ProgramStream, Timestamp};
+
+#[cfg(test)]
+mod tests;
