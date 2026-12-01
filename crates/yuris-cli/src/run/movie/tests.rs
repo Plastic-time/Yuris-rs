@@ -286,8 +286,13 @@ fn codec_uses_five_zero_filled_bytes_and_does_not_probe_a_decoder() {
     for (bytes, expected) in [
         (vec![], 255),
         (vec![0, 0, 1, 0xba], 255),
+        (vec![0, 0, 1, 0xba, 0x1f], 255),
         (vec![0, 0, 1, 0xba, 0x20], 1),
+        (vec![0, 0, 1, 0xba, 0x2f], 1),
+        (vec![0, 0, 1, 0xba, 0x30], 255),
         (vec![0, 0, 1, 0xba, 0x40], 2),
+        (vec![0, 0, 1, 0xba, 0x7f], 2),
+        (vec![0, 0, 1, 0xba, 0x80], 255),
         (vec![0x30, 0x26, 0xb2, 0x75, 0], 255),
     ] {
         fs::write(dir.0.join("pac/header.ypf"), bytes).unwrap();
@@ -383,4 +388,93 @@ fn a_prepared_slot_answers_only_for_its_file_and_is_lost_when_reopening_fails() 
     fs::remove_file(&a.path).unwrap();
     assert_eq!(send(&a, false), MovieReply::Failed(MovieFailure::Missing));
     assert_eq!(send(&a, true), invalid);
+}
+
+#[test]
+fn releasing_a_backend_forgets_its_prepared_file() {
+    let dir = Scratch::new();
+    fs::write(dir.0.join("pac/a.ypf"), generated_movie()).unwrap();
+    let assets = Assets::new(&dir.0).unwrap();
+    let file = assets.loose_native_file(b"pac/a.ypf").unwrap().unwrap();
+    for (released, expected) in [
+        (
+            MovieBackend::DirectShow,
+            MovieReply::Opened { duration_ms: 40 },
+        ),
+        (MovieBackend::Mci, MovieReply::Failed(MovieFailure::Invalid)),
+    ] {
+        let mut host = MovieHost::default();
+        let backend = MovieBackend::Mci;
+        let rect = MovieRect::default();
+        for (event, reply) in [
+            (
+                MovieEvent::Prepare {
+                    backend,
+                    generation: 1,
+                    file: &file,
+                    rect,
+                    volume: 256,
+                },
+                MovieReply::Opened { duration_ms: 40 },
+            ),
+            (
+                MovieEvent::Release {
+                    backend: released,
+                    generation: 1,
+                },
+                MovieReply::Done,
+            ),
+            (
+                MovieEvent::Play {
+                    backend,
+                    generation: 2,
+                    file: Some(&file),
+                    rect,
+                    volume: 256,
+                    reuse: true,
+                },
+                expected,
+            ),
+        ] {
+            assert_eq!(host.event(event).unwrap(), reply);
+        }
+    }
+}
+
+#[test]
+fn a_movie_without_a_stored_duration_is_measured_by_decoding_it() {
+    let bytes = generated_movie();
+    let source = || std::io::Cursor::new(bytes.clone());
+    let mut movie = MovieDecoder::open(source(), source()).unwrap();
+    assert!(movie.metadata().duration.is_none());
+    assert_eq!(
+        measure(&mut movie).unwrap(),
+        Some(MediaTime::new(40, 1000).unwrap())
+    );
+}
+
+#[test]
+fn user_settings_come_from_yscfg_dat_in_the_game_root() {
+    let dir = Scratch::new();
+    let settings = || {
+        MovieHost::new(&Assets::new(&dir.0).unwrap())
+            .unwrap()
+            .settings
+    };
+    assert_eq!(settings(), None);
+    fs::write(dir.0.join("yscfg.dat"), [7; 300]).unwrap();
+    assert_eq!(settings(), Some(vec![7; 128]));
+}
+
+#[test]
+fn only_a_file_that_opens_is_a_movie_file() {
+    let dir = Scratch::new();
+    fs::create_dir(dir.0.join("pac/folder.ypf")).unwrap();
+    let assets = Assets::new(&dir.0).unwrap();
+    assert!(
+        assets
+            .loose_native_file(b"pac/folder.ypf")
+            .unwrap()
+            .is_none()
+    );
 }

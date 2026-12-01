@@ -302,20 +302,9 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
         )
     }
     fn movie_file(&mut self, name: &[u8]) -> io::Result<Option<yuris_core::vm::MovieFile>> {
-        match self.assets.loose_native_file(name) {
-            Ok(file) => Ok(file),
-            Err(error)
-                if matches!(
-                    error.kind(),
-                    io::ErrorKind::InvalidInput
-                        | io::ErrorKind::InvalidData
-                        | io::ErrorKind::PermissionDenied
-                ) =>
-            {
-                Ok(None)
-            }
-            Err(error) => Err(error),
-        }
+        // The native preflight only asks whether the file opens. A locked or
+        // unreadable file is a missing one.
+        Ok(self.assets.loose_native_file(name).unwrap_or(None))
     }
     fn movie_event(
         &mut self,
