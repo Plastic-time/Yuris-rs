@@ -1,6 +1,6 @@
 use std::collections::VecDeque;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::mpsc::Receiver;
+use std::sync::mpsc::{Receiver, Sender};
 
 use super::{
     FailureClass, MovieStream, Packet, PacketClock, PacketKind, ProgramStream,
@@ -29,6 +29,7 @@ pub struct ElementaryStream<R> {
     automatic_retention: bool,
     keep_from: u64,
     packets: Option<Receiver<Packet>>,
+    requests: Option<Sender<()>>,
     diagnostics: Diagnostics,
     select_first: bool,
 }
@@ -46,6 +47,7 @@ impl<R: Read + Seek> ElementaryStream<R> {
             automatic_retention: true,
             keep_from: 0,
             packets: None,
+            requests: None,
             diagnostics: Diagnostics::default(),
             select_first: false,
         }
@@ -70,6 +72,10 @@ impl<R: Read + Seek> ElementaryStream<R> {
 
     pub(super) fn source_mut(&mut self) -> &mut R {
         self.stream.source_mut()
+    }
+
+    pub(super) fn notify_packet_requests(&mut self, sender: Sender<()>) {
+        self.requests = Some(sender);
     }
 
     pub(super) fn clock(&mut self, offset: u64, consume: bool) -> Option<PacketClock> {
@@ -119,6 +125,9 @@ impl<R: Read + Seek> Read for ElementaryStream<R> {
         self.trim();
         while self.position == self.packet.len() {
             let packet = if let Some(packets) = &self.packets {
+                if let Some(requests) = &self.requests {
+                    let _ = requests.send(());
+                }
                 packets.recv().ok()
             } else {
                 loop {

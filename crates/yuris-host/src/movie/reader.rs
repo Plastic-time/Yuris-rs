@@ -235,6 +235,8 @@ fn scan<R: Read + Seek + Send>(
     std::thread::scope(|scope| {
         let (vtx, vrx) = mpsc::sync_channel(1);
         let (atx, arx) = mpsc::sync_channel(1);
+        let (vprogress, vrequests) = mpsc::channel();
+        let (aprogress, arequests) = mpsc::channel();
         let vd = diagnostics.clone();
         let ad = diagnostics.clone();
         let vdone = &video_done;
@@ -242,23 +244,38 @@ fn scan<R: Read + Seek + Send>(
         let vready = ready.clone();
         let aready = ready.clone();
         let video = scope.spawn(move || {
-            let input = PacketReader::from_packets(vrx, PacketKind::Video(0), vd.clone());
+            let mut input = PacketReader::from_packets(vrx, PacketKind::Video(0), vd.clone());
+            if !full {
+                input.notify_packet_requests(vprogress.clone());
+            }
             let result = MpegVideo::from_packets(input, vd).scan_headers(full);
             if result.as_ref().is_ok_and(|info| info.is_some()) {
                 vready.store(true, Ordering::Release);
             }
             vdone.store(true, Ordering::Release);
+            let _ = vprogress.send(());
             result
         });
         let audio = scope.spawn(move || {
-            let input = PacketReader::from_packets(arx, PacketKind::Audio(0), ad.clone());
+            let mut input = PacketReader::from_packets(arx, PacketKind::Audio(0), ad.clone());
+            if !full {
+                input.notify_packet_requests(aprogress.clone());
+            }
             let result = Mp2Audio::from_packets(input, ad).scan_headers(full);
             if result.as_ref().is_ok_and(|info| info.is_some()) {
                 aready.store(true, Ordering::Release);
             }
             adone.store(true, Ordering::Release);
+            let _ = aprogress.send(());
             result
         });
+        if !full {
+            // Each parser either needs its next packet or has finished. Wait
+            // for that acknowledgement before reading ahead: scheduling must
+            // not delay publishing a usable track past the probe byte budget.
+            let _ = vrequests.recv();
+            let _ = arequests.recv();
+        }
         let mut stream = ProgramStream::new(source);
         stream.diagnostics = diagnostics.clone();
         if !full {
@@ -269,10 +286,14 @@ fn scan<R: Read + Seek + Send>(
             match stream.next_packet() {
                 Ok(Some(packet)) => match packet.kind {
                     PacketKind::Video(id) if id == *video_id.get_or_insert(id) => {
-                        let _ = vtx.send(packet);
+                        if vtx.send(packet).is_ok() && !full {
+                            let _ = vrequests.recv();
+                        }
                     }
                     PacketKind::Audio(id) if id == *audio_id.get_or_insert(id) => {
-                        let _ = atx.send(packet);
+                        if atx.send(packet).is_ok() && !full {
+                            let _ = arequests.recv();
+                        }
                     }
                     _ => {}
                 },
