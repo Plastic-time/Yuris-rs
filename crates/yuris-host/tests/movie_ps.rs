@@ -1,0 +1,155 @@
+use std::io::{self, Cursor, Read, Seek, SeekFrom};
+
+use yuris_host::movie::{PacketKind, ProgramStream, Timestamp};
+
+fn stamp(prefix: u8, value: u64) -> [u8; 5] {
+    [
+        (prefix << 4) | (((value >> 30) as u8 & 7) << 1) | 1,
+        (value >> 22) as u8,
+        (((value >> 15) as u8 & 127) << 1) | 1,
+        (value >> 7) as u8,
+        ((value as u8 & 127) << 1) | 1,
+    ]
+}
+
+fn pack(scr: u64) -> Vec<u8> {
+    let mut out = vec![0, 0, 1, 0xba];
+    out.extend(stamp(2, scr));
+    out.extend([0x80, 0, 1]);
+    out
+}
+
+fn pes(id: u8, pts: Option<u64>, dts: Option<u64>, data: &[u8]) -> Vec<u8> {
+    let mut header = match (pts, dts) {
+        (Some(pts), Some(dts)) => [stamp(3, pts), stamp(1, dts)].concat(),
+        (Some(pts), None) => stamp(2, pts).to_vec(),
+        (None, None) => vec![0x0f],
+        _ => unreachable!(),
+    };
+    header.extend(data);
+    let mut out = vec![0, 0, 1, id];
+    out.extend((header.len() as u16).to_be_bytes());
+    out.extend(header);
+    out
+}
+
+#[test]
+fn timestamps_preserve_decode_order_and_the_33_bit_wrap() {
+    let wrap = 1_u64 << 33;
+    let mut bytes = pack(wrap - 90);
+    bytes.extend(pes(0xe0, Some(wrap - 30), Some(wrap - 60), b"first"));
+    bytes.extend(pack(0));
+    bytes.extend(pes(0xc0, Some(10), None, b"audio"));
+    bytes.extend(pes(0xe0, Some(30), Some(0), b"second"));
+    bytes.extend([0, 0, 1, 0xb9]);
+    let mut stream = ProgramStream::new(Cursor::new(bytes));
+    let first = stream.next_packet().unwrap().unwrap();
+    assert_eq!(first.kind, PacketKind::Video(0));
+    assert_eq!(first.pts, Some(Timestamp((wrap - 30) as i64)));
+    assert_eq!(first.dts, Some(Timestamp((wrap - 60) as i64)));
+    assert_eq!(first.scr, Some(Timestamp((wrap - 90) as i64)));
+    assert_eq!(first.data, b"first");
+    let audio = stream.next_packet().unwrap().unwrap();
+    assert_eq!(audio.kind, PacketKind::Audio(0));
+    assert_eq!(audio.pts, Some(Timestamp((wrap + 10) as i64)));
+    let second = stream.next_packet().unwrap().unwrap();
+    assert_eq!(second.pts, Some(Timestamp((wrap + 30) as i64)));
+    assert_eq!(second.dts, Some(Timestamp(wrap as i64)));
+    assert!(stream.next_packet().unwrap().is_none());
+    stream.rewind().unwrap();
+    assert_eq!(stream.next_packet().unwrap().unwrap(), first);
+}
+
+struct Chunks(Cursor<Vec<u8>>);
+
+impl Read for Chunks {
+    fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+        let length = output.len().min(3);
+        self.0.read(&mut output[..length])
+    }
+}
+
+impl Seek for Chunks {
+    fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
+        self.0.seek(position)
+    }
+}
+
+#[test]
+fn chunk_boundaries_stuffing_system_headers_and_private_packets() {
+    let mut bytes = pack(120);
+    bytes.extend([0, 0, 1, 0xbb, 0, 6, 0x80, 0, 1, 0, 0x21, 0x7f]);
+    for id in [0xbe, 0xbf, 0xbd] {
+        bytes.extend([0, 0, 1, id, 0, 3, 7, 8, 9]);
+    }
+    // MPEG-1 stuffing and optional STD-buffer fields precede the PTS.
+    let data = pes(0xe2, None, None, &[0, 0, 1, 0xb3, 17]);
+    bytes.extend(&data[..6]);
+    bytes.extend([0xff, 0xff, 0x40, 0]);
+    bytes.extend(&data[6..]);
+    let end = bytes.len() - data.len() - 4;
+    let length = (data.len() - 6 + 4) as u16;
+    bytes[end + 4..end + 6].copy_from_slice(&length.to_be_bytes());
+    let mut stream = ProgramStream::new(Chunks(Cursor::new(bytes)));
+    let packet = stream.next_packet().unwrap().unwrap();
+    assert_eq!(packet.kind, PacketKind::Video(2));
+    assert_eq!(packet.data, [0, 0, 1, 0xb3, 17]);
+    assert_eq!(packet.pts, None);
+    assert!(stream.next_packet().unwrap().is_none());
+}
+
+#[test]
+fn bad_lengths_and_timestamp_markers_are_errors() {
+    let mut valid = pack(90);
+    valid.extend(pes(0xe0, Some(123), None, b"payload"));
+    for length in [0, 1, 4, u16::MAX] {
+        let mut bytes = valid.clone();
+        bytes[16..18].copy_from_slice(&length.to_be_bytes());
+        assert!(ProgramStream::new(Cursor::new(bytes)).next_packet().is_err());
+    }
+    let mut bytes = valid.clone();
+    bytes[18] &= !1;
+    assert!(ProgramStream::new(Cursor::new(bytes)).next_packet().is_err());
+    for length in 1..valid.len() {
+        // Every nonempty prefix ends inside a pack or PES. A complete pack
+        // alone is allowed to have no elementary streams.
+        let result = ProgramStream::new(Cursor::new(&valid[..length])).next_packet();
+        if length == 12 {
+            assert!(result.unwrap().is_none());
+        } else {
+            assert!(result.is_err(), "prefix {length}");
+        }
+    }
+}
+
+#[test]
+fn mpeg2_pack_is_classified_as_unsupported() {
+    let error = ProgramStream::new(Cursor::new([0, 0, 1, 0xba, 0x44]))
+        .next_packet()
+        .unwrap_err();
+    assert_eq!(error.kind(), io::ErrorKind::Unsupported);
+}
+
+#[test]
+fn deterministic_corruption_always_makes_progress() {
+    let mut valid = pack(9000);
+    valid.extend(pes(0xc1, Some(123), None, b"audio"));
+    valid.extend(pes(0xe0, Some(145), Some(123), b"video"));
+    let mut seed = 0x7c3a_94d1_u32;
+    for _ in 0..4096 {
+        let mut bytes = valid.clone();
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        let position = seed as usize % bytes.len();
+        bytes[position] ^= (seed >> 8) as u8;
+        let limit = bytes.len();
+        let mut stream = ProgramStream::new(Cursor::new(bytes));
+        for count in 0..=limit {
+            match stream.next_packet() {
+                Ok(Some(_)) => assert!(count < limit),
+                Ok(None) | Err(_) => break,
+            }
+        }
+    }
+}
