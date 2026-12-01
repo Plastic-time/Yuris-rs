@@ -60,7 +60,8 @@ fn metadata_has_both_formats_and_preserves_different_stream_starts() {
     let mut sound = audio();
     sound.extend(audio());
     source.extend(packet(0xc2, &sound, 18000));
-    let mut movie = MovieDecoder::open(Cursor::new(source.clone()), Cursor::new(source)).unwrap();
+    let mut movie =
+        MovieDecoder::open_with_duration(Cursor::new(source.clone()), Cursor::new(source)).unwrap();
     let metadata = movie.metadata();
     let format = metadata.video.as_ref().unwrap();
     assert_eq!((format.width, format.height), (16, 16));
@@ -87,7 +88,9 @@ fn metadata_has_both_formats_and_preserves_different_stream_starts() {
 fn metadata_and_end_are_defined_for_single_stream_movies() {
     for (id, data) in [(0xc0, audio()), (0xe0, video())] {
         let bytes = packet(id, &data, 0);
-        let mut movie = MovieDecoder::open(Cursor::new(bytes.clone()), Cursor::new(bytes)).unwrap();
+        let mut movie =
+            MovieDecoder::open_with_duration(Cursor::new(bytes.clone()), Cursor::new(bytes))
+                .unwrap();
         assert_eq!(movie.metadata().video.is_some(), id == 0xe0);
         assert_eq!(movie.metadata().audio.is_some(), id == 0xc0);
         if id == 0xc0 {

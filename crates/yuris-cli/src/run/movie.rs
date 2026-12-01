@@ -66,7 +66,8 @@ impl MovieHost {
         // crosses the join, including when a GUI host already uses an STA.
         let path = file.path.clone();
         let result = std::thread::spawn(move || -> io::Result<MovieMetadata> {
-            let mut movie = MovieDecoder::open(File::open(&path)?, File::open(&path)?)?;
+            let mut movie =
+                MovieDecoder::open_with_duration(File::open(&path)?, File::open(&path)?)?;
             let mut metadata = movie.metadata().clone();
             if metadata.duration.is_none() {
                 metadata.duration = measure(&mut movie)?;

@@ -3,12 +3,13 @@ use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::sync::OnceLock;
 
 use super::bits::{Bits, invalid};
-use super::elementary::ClockReader;
+use super::elementary::{ClockReader, PacketReader};
 use super::metadata::StreamInfo;
 use super::tables::ANALYSIS_WINDOW_Q21;
 use super::{
     AudioFormat, DecodeError, ElementaryStream, FailureClass, FrameTiming, MediaTime, PacketKind,
 };
+use super::{MovieStream, diagnostics::Diagnostics};
 
 #[cfg(test)]
 mod tests;
@@ -146,6 +147,12 @@ pub struct Mp2Audio<R> {
     next_time: MediaTime,
     history: [[f64; 1024]; 2],
     channels: usize,
+    diagnostics: Diagnostics,
+    scan_only: bool,
+    gap_start: Option<u64>,
+    last_size: usize,
+    last_rate: u32,
+    resync_error: bool,
 }
 
 impl<R: Read> Mp2Audio<R> {
@@ -163,6 +170,12 @@ impl<R: Read> Mp2Audio<R> {
             next_time: MediaTime::default(),
             history: [[0.0; 1024]; 2],
             channels: 0,
+            diagnostics: Diagnostics::default(),
+            scan_only: false,
+            gap_start: None,
+            last_size: 0,
+            last_rate: 0,
+            resync_error: false,
         }
     }
 
@@ -227,6 +240,9 @@ impl<R: Read> Mp2Audio<R> {
             }
             let word = self.word(0);
             if !audio_header(word) {
+                if self.synced {
+                    self.gap_start = Some(self.position);
+                }
                 self.synced = false;
                 self.consume(1);
                 continue;
@@ -277,6 +293,19 @@ impl<R: Read> Mp2Audio<R> {
                 continue;
             }
             let offset = self.position;
+            if let Some(start) = self.gap_start.take() {
+                let lost = (offset - start)
+                    .div_ceil(self.last_size.max(1) as u64)
+                    .max(1);
+                self.next_time = self
+                    .next_time
+                    .add_units((lost * 1152) as i64, u64::from(self.last_rate))?;
+                self.resync_error = true;
+                self.history = [[0.0; 1024]; 2];
+                return Err(invalid(
+                    "lost Layer II synchronization; presentation gap retained",
+                ));
+            }
             let clock = self
                 .clock
                 .and_then(|clock| clock(self.reader.get_mut(), offset, true));
@@ -291,6 +320,8 @@ impl<R: Read> Mp2Audio<R> {
                 .collect();
             self.consume(header.bytes);
             self.synced = true;
+            self.last_size = header.bytes;
+            self.last_rate = header.rate;
             return Ok(Some(Frame {
                 header,
                 offset,
@@ -300,6 +331,12 @@ impl<R: Read> Mp2Audio<R> {
         }
         if let Some(error) = self.source_error.take() {
             return Err(error);
+        }
+        if self.synced && !self.input.is_empty() {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated Layer II frame header",
+            ));
         }
         if truncated {
             return Err(io::Error::new(
@@ -326,13 +363,26 @@ impl<R: Read> Mp2Audio<R> {
                 return Ok(None);
             }
             Err(error) => {
-                self.finished = true;
-                return Err(DecodeError::new(FailureClass::Fatal, error));
+                let class = if std::mem::take(&mut self.resync_error) {
+                    FailureClass::Recoverable
+                } else {
+                    FailureClass::Fatal
+                };
+                self.finished = class == FailureClass::Fatal;
+                self.diagnostics
+                    .record(MovieStream::Audio, self.position, class, &error);
+                return Err(DecodeError::new(class, error));
             }
         };
         match self.decode(&frame.header, frame.offset, frame.timing, &frame.data) {
             Ok(block) => Ok(Some(block)),
             Err(error) => {
+                self.diagnostics.record(
+                    MovieStream::Audio,
+                    frame.offset,
+                    FailureClass::Recoverable,
+                    &error,
+                );
                 self.synced = false;
                 self.history = [[0.0; 1024]; 2];
                 Err(DecodeError::new(FailureClass::Recoverable, error))
@@ -416,7 +466,11 @@ impl<R: Read> Mp2Audio<R> {
             self.history = [[0.0; 1024]; 2];
             self.channels = header.channels;
         }
-        let mut samples = vec![0.0; 1152 * header.channels];
+        let mut samples = if self.scan_only {
+            Vec::new()
+        } else {
+            vec![0.0; 1152 * header.channels]
+        };
         for granule in 0..12 {
             let mut subbands = [[[0.0; 32]; 3]; 2];
             for band in 0..header.limit {
@@ -438,6 +492,9 @@ impl<R: Read> Mp2Audio<R> {
                 }
             }
             for index in 0..3 {
+                if self.scan_only {
+                    continue;
+                }
                 for channel in 0..header.channels {
                     let output = synthesize(&mut self.history[channel], &subbands[channel][index]);
                     for (i, &sample) in output.iter().enumerate() {
@@ -470,6 +527,10 @@ impl<R: Read + Seek> Mp2Audio<R> {
         self.next_time = MediaTime::default();
         self.history = [[0.0; 1024]; 2];
         self.channels = 0;
+        self.gap_start = None;
+        self.last_size = 0;
+        self.last_rate = 0;
+        self.resync_error = false;
         Ok(())
     }
 }
@@ -484,21 +545,57 @@ impl<R: Read + Seek> Mp2Audio<ElementaryStream<R>> {
         decoder
     }
 
-    pub(super) fn scan_headers(&mut self) -> io::Result<Option<StreamInfo<AudioFormat>>> {
+    pub(super) fn diagnostics(&mut self, diagnostics: Diagnostics) {
+        self.reader.get_mut().diagnostics(diagnostics.clone());
+        self.diagnostics = diagnostics;
+    }
+}
+
+impl Mp2Audio<PacketReader> {
+    pub(super) fn from_packets(mut input: PacketReader, diagnostics: Diagnostics) -> Self {
+        input.manual_retention();
+        let mut result = Self::new(input);
+        result.clock = Some(PacketReader::clock);
+        result.retain = Some(PacketReader::retain_from);
+        result.diagnostics = diagnostics;
+        result
+    }
+}
+
+impl<R: Read> Mp2Audio<R> {
+    pub(super) fn scan_headers(
+        &mut self,
+        full: bool,
+    ) -> io::Result<Option<StreamInfo<AudioFormat>>> {
+        self.scan_only = true;
         let mut info: Option<StreamInfo<AudioFormat>> = None;
-        while let Some(frame) = self.frame()? {
+        loop {
+            let block = match self.next_block() {
+                Ok(Some(block)) => block,
+                Ok(None) => break,
+                Err(error) if error.class == FailureClass::Recoverable => continue,
+                Err(error) => {
+                    if info.is_none() {
+                        return Err(error.into());
+                    }
+                    break;
+                }
+            };
             if let Some(info) = &mut info {
-                info.start = info.start.min(frame.timing.pts);
+                info.start = info.start.min(block.timing.pts);
                 info.end = info.end.max(self.next_time);
             } else {
                 info = Some(StreamInfo {
                     format: AudioFormat {
-                        sample_rate: frame.header.rate,
-                        channels: frame.header.channels as u16,
+                        sample_rate: block.sample_rate,
+                        channels: block.channels,
                     },
-                    start: frame.timing.pts,
+                    start: block.timing.pts,
                     end: self.next_time,
                 });
+            }
+            if !full {
+                break;
             }
         }
         Ok(info)

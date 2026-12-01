@@ -1,4 +1,36 @@
+use super::{FailureClass, MovieStream, diagnostics::Diagnostics};
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
+
+struct Tracked<R> {
+    source: R,
+    failed: bool,
+    position: u64,
+}
+impl<R: Read> Read for Tracked<R> {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        match self.source.read(out) {
+            Ok(n) => {
+                self.position += n as u64;
+                Ok(n)
+            }
+            Err(e) => {
+                self.failed |= e.kind() != io::ErrorKind::Interrupted;
+                Err(e)
+            }
+        }
+    }
+}
+impl<R: Seek> Seek for Tracked<R> {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let result = self.source.seek(to);
+        if let Ok(position) = result {
+            self.position = position;
+        } else {
+            self.failed = true;
+        }
+        result
+    }
+}
 
 /// An extended MPEG timestamp, in units of 1/90,000 second. Values before
 /// the first clock reference may be negative; presentation order can differ
@@ -59,23 +91,36 @@ fn stamp(bytes: &[u8], prefix: u8) -> io::Result<u64> {
 /// and a 16 KiB input buffer are retained. It does not accumulate the other
 /// stream when audio and video are interleaved far apart.
 pub struct ProgramStream<R> {
-    reader: BufReader<R>,
+    reader: BufReader<Tracked<R>>,
     scr: Option<Timestamp>,
     clock: Option<Timestamp>,
     ended: bool,
     deferred: Option<io::Error>,
     complete_record: bool,
+    pub(super) diagnostics: Diagnostics,
+    class: FailureClass,
+    pub(super) bounds: Option<(u8, u8)>,
 }
 
 impl<R: Read + Seek> ProgramStream<R> {
     pub fn new(source: R) -> Self {
         Self {
-            reader: BufReader::with_capacity(16 * 1024, source),
+            reader: BufReader::with_capacity(
+                16 * 1024,
+                Tracked {
+                    source,
+                    failed: false,
+                    position: 0,
+                },
+            ),
             scr: None,
             clock: None,
             ended: false,
             deferred: None,
             complete_record: false,
+            diagnostics: Diagnostics::default(),
+            class: FailureClass::Fatal,
+            bounds: None,
         }
     }
 
@@ -86,7 +131,25 @@ impl<R: Read + Seek> ProgramStream<R> {
         self.ended = false;
         self.deferred = None;
         self.complete_record = false;
+        self.reader.get_mut().failed = false;
+        self.bounds = None;
         Ok(())
+    }
+
+    pub fn failure_class(&self) -> FailureClass {
+        self.class
+    }
+    pub(super) fn input_failed(&self) -> bool {
+        self.reader.get_ref().failed
+    }
+    pub fn position(&self) -> u64 {
+        self.reader
+            .get_ref()
+            .position
+            .saturating_sub(self.reader.buffer().len() as u64)
+    }
+    pub(super) fn source_mut(&mut self) -> &mut R {
+        &mut self.reader.get_mut().source
     }
 
     fn byte(&mut self) -> io::Result<u8> {
@@ -101,6 +164,14 @@ impl<R: Read + Seek> ProgramStream<R> {
         loop {
             let mut value = [0];
             if self.reader.read(&mut value)? == 0 {
+                if seen && self.complete_record {
+                    self.diagnostics.record(
+                        MovieStream::Container,
+                        self.position(),
+                        FailureClass::Recoverable,
+                        "unverified trailing bytes or incomplete end marker",
+                    );
+                }
                 // A cut start-code prefix is not a complete stream end.
                 if seen && prefix & 0xff == 0 && !self.complete_record {
                     return Err(invalid("truncated start code"));
@@ -116,16 +187,30 @@ impl<R: Read + Seek> ProgramStream<R> {
     }
 
     pub fn next_packet(&mut self) -> io::Result<Option<Packet>> {
+        let offset = self.position();
         if let Some(error) = self.deferred.take() {
             self.ended = true;
+            self.class = FailureClass::Fatal;
+            self.diagnostics
+                .record(MovieStream::Container, offset, self.class, &error);
             return Err(error);
         }
         if self.ended {
             return Ok(None);
         }
         let result = self.read_packet();
-        if result.is_err() {
-            self.ended = true;
+        if let Err(error) = &result {
+            self.class = if error.kind() == io::ErrorKind::InvalidData
+                && !self.reader.get_ref().failed
+                && !self.ended
+            {
+                FailureClass::Recoverable
+            } else {
+                FailureClass::Fatal
+            };
+            self.ended |= self.class == FailureClass::Fatal;
+            self.diagnostics
+                .record(MovieStream::Container, offset, self.class, error);
         }
         result
     }
@@ -193,6 +278,9 @@ impl<R: Read + Seek> ProgramStream<R> {
                             if let Some(error) = self.deferred.take() {
                                 return Err(error);
                             }
+                            if bytes[0] & bytes[2] & 1 != 0 && bytes[4] & 0x20 != 0 {
+                                self.bounds = Some((bytes[3] >> 2, bytes[4] & 31));
+                            }
                             continue;
                         }
                         _ => {
@@ -204,7 +292,20 @@ impl<R: Read + Seek> ProgramStream<R> {
                     };
                     let (header, pts, dts) = match self.pes_header(&bytes) {
                         Ok(header) => header,
-                        Err(error) => return Err(self.deferred.take().unwrap_or(error)),
+                        Err(error) => {
+                            // A damaged length can swallow the following pack/PES.
+                            // Resume at its prefix rather than discarding that packet.
+                            if let Some(next) = bytes
+                                .windows(4)
+                                .position(|w| w[..3] == [0, 0, 1] && w[3] >= 0xb9)
+                            {
+                                self.reader
+                                    .seek(SeekFrom::Current(-((bytes.len() - next) as i64)))?;
+                                self.deferred = None;
+                                self.ended = false;
+                            }
+                            return Err(self.deferred.take().unwrap_or(error));
+                        }
                     };
                     bytes.drain(..header);
                     return Ok(Some(Packet {

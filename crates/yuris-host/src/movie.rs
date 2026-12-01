@@ -1,6 +1,7 @@
 //! Bounded, decode-only movie input with exact presentation timestamps.
 
 mod bits;
+mod diagnostics;
 mod elementary;
 mod error;
 mod metadata;
@@ -15,6 +16,7 @@ mod video;
 #[allow(unsafe_code)]
 mod windows;
 
+pub use diagnostics::{MovieDiagnostics, MovieIssue, MovieStream};
 pub use elementary::ElementaryStream;
 pub use error::{DecodeError, FailureClass};
 pub use metadata::{

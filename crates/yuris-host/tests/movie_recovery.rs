@@ -1,5 +1,8 @@
 use std::io::{Cursor, Read, Seek, SeekFrom};
-use std::sync::{Arc, atomic::{AtomicUsize, Ordering}};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
 use yuris_host::movie::{FailureClass, MovieDecoder};
 
 fn pes(id: u8, data: &[u8]) -> Vec<u8> {
@@ -28,17 +31,28 @@ fn movie() -> Vec<u8> {
 }
 
 fn positions(bytes: &[u8], code: u8) -> Vec<usize> {
-    bytes.windows(4).enumerate().filter_map(|(i, b)| (b == [0, 0, 1, code]).then_some(i)).collect()
+    bytes
+        .windows(4)
+        .enumerate()
+        .filter_map(|(i, b)| (b == [0, 0, 1, code]).then_some(i))
+        .collect()
 }
 
 fn count(bytes: Vec<u8>, expected: usize, damaged: bool) {
-    let mut movie = MovieDecoder::open_with_duration(Cursor::new(bytes.clone()), Cursor::new(bytes)).unwrap();
+    let mut movie =
+        MovieDecoder::open_with_duration(Cursor::new(bytes.clone()), Cursor::new(bytes)).unwrap();
     let mut frames = 0;
     for _ in 0..128 {
         match movie.next_video() {
             Ok(Some(_)) => frames += 1,
             Ok(None) => break,
-            Err(e) => assert_eq!(e.class, FailureClass::Recoverable),
+            Err(e) => {
+                if e.class == FailureClass::Fatal {
+                    assert_eq!(e.kind(), std::io::ErrorKind::UnexpectedEof);
+                    assert!(movie.next_video().unwrap().is_none());
+                    break;
+                }
+            }
         }
     }
     assert_eq!(frames, expected);
@@ -89,7 +103,10 @@ fn unified_open_keeps_complete_video_before_a_truncated_audio_tail() {
     }
 }
 
-struct Counted { inner: Cursor<Vec<u8>>, count: Arc<AtomicUsize> }
+struct Counted {
+    inner: Cursor<Vec<u8>>,
+    count: Arc<AtomicUsize>,
+}
 impl Read for Counted {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
         let count = self.inner.read(out)?;
@@ -98,14 +115,19 @@ impl Read for Counted {
     }
 }
 impl Seek for Counted {
-    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> { self.inner.seek(to) }
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(to)
+    }
 }
 
 #[test]
 fn duration_reads_one_pass_and_fast_open_does_not_wait_for_the_tail() {
     let bytes = movie().repeat(100);
     let count = Arc::new(AtomicUsize::new(0));
-    let source = || Counted { inner: Cursor::new(bytes.clone()), count: count.clone() };
+    let source = || Counted {
+        inner: Cursor::new(bytes.clone()),
+        count: count.clone(),
+    };
     let mut fast = MovieDecoder::open(source(), source()).unwrap();
     assert!(fast.metadata().duration.is_none());
     assert!(count.load(Ordering::Relaxed) < bytes.len() / 10);
@@ -120,8 +142,11 @@ fn duration_reads_one_pass_and_fast_open_does_not_wait_for_the_tail() {
 #[test]
 fn an_unusable_audio_track_does_not_hide_usable_video() {
     let mut bytes = movie();
-    for offset in positions(&bytes, 0xc0) { bytes[offset + 7] = 0; }
-    let movie = MovieDecoder::open_with_duration(Cursor::new(bytes.clone()), Cursor::new(bytes)).unwrap();
+    for offset in positions(&bytes, 0xc0) {
+        bytes[offset + 7] = 0;
+    }
+    let movie =
+        MovieDecoder::open_with_duration(Cursor::new(bytes.clone()), Cursor::new(bytes)).unwrap();
     assert!(movie.metadata().video.is_some());
     assert!(movie.metadata().audio.is_none());
     assert!(movie.diagnostics().audio_failure.is_some());

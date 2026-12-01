@@ -219,7 +219,7 @@ fn failed_source_creation_releases_both_readers_and_system_startup() {
             drops: drops.clone(),
         }) as Input
     };
-    assert!(AsfMovie::open(reader(), reader()).is_err());
+    assert!(AsfMovie::open(reader(), reader(), false).is_err());
     for _ in 0..100 {
         if drops.load(Ordering::SeqCst) == 2 {
             break;

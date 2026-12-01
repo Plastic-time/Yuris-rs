@@ -1,7 +1,11 @@
 use std::collections::VecDeque;
 use std::io::{self, Read, Seek, SeekFrom};
+use std::sync::mpsc::Receiver;
 
-use super::{PacketClock, PacketKind, ProgramStream};
+use super::{
+    FailureClass, MovieStream, Packet, PacketClock, PacketKind, ProgramStream,
+    diagnostics::Diagnostics,
+};
 
 struct ClockRange {
     start: u64,
@@ -24,6 +28,8 @@ pub struct ElementaryStream<R> {
     clocks: VecDeque<ClockRange>,
     automatic_retention: bool,
     keep_from: u64,
+    packets: Option<Receiver<Packet>>,
+    diagnostics: Diagnostics,
 }
 
 impl<R: Read + Seek> ElementaryStream<R> {
@@ -38,7 +44,18 @@ impl<R: Read + Seek> ElementaryStream<R> {
             clocks: VecDeque::new(),
             automatic_retention: true,
             keep_from: 0,
+            packets: None,
+            diagnostics: Diagnostics::default(),
         }
+    }
+
+    pub(super) fn diagnostics(&mut self, diagnostics: Diagnostics) {
+        self.stream.diagnostics = diagnostics.clone();
+        self.diagnostics = diagnostics;
+    }
+
+    pub(super) fn source_mut(&mut self) -> &mut R {
+        self.stream.source_mut()
     }
 
     pub(super) fn clock(&mut self, offset: u64, consume: bool) -> Option<PacketClock> {
@@ -87,18 +104,33 @@ impl<R: Read + Seek> Read for ElementaryStream<R> {
         }
         self.trim();
         while self.position == self.packet.len() {
-            let Some(packet) = self.stream.next_packet()? else {
+            let packet = if let Some(packets) = &self.packets {
+                packets.recv().ok()
+            } else {
+                loop {
+                    match self.stream.next_packet() {
+                        Err(_) if self.stream.failure_class() == FailureClass::Recoverable => {
+                            continue;
+                        }
+                        result => break result?,
+                    }
+                }
+            };
+            let Some(packet) = packet else {
                 return Ok(0);
             };
-            if packet.kind != self.kind {
+            if self.packets.is_none() && packet.kind != self.kind {
                 continue;
             }
             if !packet.data.is_empty() {
                 if self.clocks.len() == 4096 {
-                    return Err(io::Error::new(
-                        io::ErrorKind::InvalidData,
-                        "too many unconsumed packet clocks",
-                    ));
+                    let lost = self.clocks.pop_front().unwrap();
+                    self.diagnostics.record(
+                        MovieStream::Container,
+                        lost.start,
+                        FailureClass::Recoverable,
+                        "packet clock retention exceeded; infer presentation time",
+                    );
                 }
                 let end = self
                     .produced
@@ -126,6 +158,20 @@ impl<R: Read + Seek> Read for ElementaryStream<R> {
         self.position += count;
         self.delivered += count as u64;
         Ok(count)
+    }
+}
+
+pub(super) type PacketReader = ElementaryStream<std::io::Cursor<[u8; 0]>>;
+impl PacketReader {
+    pub(super) fn from_packets(
+        packets: Receiver<Packet>,
+        kind: PacketKind,
+        diagnostics: Diagnostics,
+    ) -> Self {
+        let mut result = Self::new(std::io::Cursor::new([]), kind);
+        result.packets = Some(packets);
+        result.diagnostics(diagnostics);
+        result
     }
 }
 

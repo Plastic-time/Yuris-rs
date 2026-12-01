@@ -2,12 +2,13 @@ use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
 use super::bits::{Bits, invalid};
-use super::elementary::ClockReader;
+use super::elementary::{ClockReader, PacketReader};
 use super::metadata::{StreamInfo, frame_rate};
 use super::{
     DecodeError, ElementaryStream, FailureClass, FrameTiming, MediaTime, PacketClock, PacketKind,
     VideoFormat,
 };
+use super::{MovieStream, diagnostics::Diagnostics};
 use super::{tables, transform::inverse_dct};
 
 #[cfg(test)]
@@ -364,6 +365,7 @@ pub struct MpegVideo<R> {
     terminal: Option<io::Error>,
     pending_damage: bool,
     progress: u64,
+    diagnostics: Diagnostics,
 }
 
 impl<R: Read> MpegVideo<R> {
@@ -379,6 +381,7 @@ impl<R: Read> MpegVideo<R> {
             terminal: None,
             pending_damage: false,
             progress: 0,
+            diagnostics: Diagnostics::default(),
         }
     }
 
@@ -418,6 +421,8 @@ impl<R: Read> MpegVideo<R> {
                 } else {
                     self.pending_damage = true;
                 }
+                self.diagnostics
+                    .record(MovieStream::Video, before.0, class, &error);
                 Err(DecodeError::new(class, error))
             }
         }
@@ -497,8 +502,14 @@ impl<R: Read> MpegVideo<R> {
                                     self.past.as_deref(),
                                     self.future.as_deref(),
                                 );
-                                if result.is_err() {
+                                if let Err(error) = result {
                                     frame.damaged = true;
+                                    self.diagnostics.record(
+                                        MovieStream::Video,
+                                        unit.offset,
+                                        FailureClass::Recoverable,
+                                        error,
+                                    );
                                 }
                             }
                             0xb2 => {}
@@ -516,6 +527,12 @@ impl<R: Read> MpegVideo<R> {
                     }
                     if slices == 0 {
                         frame.damaged = true;
+                        self.diagnostics.record(
+                            MovieStream::Video,
+                            frame.offset,
+                            FailureClass::Recoverable,
+                            "picture has no slices",
+                        );
                     }
                     let reference = if picture.kind == 3 {
                         self.past.as_deref().or(self.future.as_deref())
@@ -546,6 +563,12 @@ impl<R: Read> MpegVideo<R> {
                 0xb2 => {}
                 _ => {
                     self.pending_damage = true;
+                    self.diagnostics.record(
+                        MovieStream::Video,
+                        unit.offset,
+                        FailureClass::Recoverable,
+                        "unexpected video start code",
+                    );
                 }
             }
         }
@@ -580,9 +603,61 @@ impl<R: Read + Seek> MpegVideo<ElementaryStream<R>> {
         decoder
     }
 
-    pub(super) fn scan_headers(&mut self) -> io::Result<Option<StreamInfo<VideoFormat>>> {
+    pub(super) fn diagnostics(&mut self, diagnostics: Diagnostics) {
+        self.units.reader.get_mut().diagnostics(diagnostics.clone());
+        self.diagnostics = diagnostics;
+    }
+    pub(super) fn source_mut(&mut self) -> &mut R {
+        self.units.reader.get_mut().source_mut()
+    }
+}
+
+impl MpegVideo<PacketReader> {
+    pub(super) fn from_packets(input: PacketReader, diagnostics: Diagnostics) -> Self {
+        let mut result = Self::new(input);
+        result.units.clock = Some(PacketReader::clock);
+        result.diagnostics = diagnostics;
+        result
+    }
+}
+
+impl<R: Read> MpegVideo<R> {
+    pub(super) fn scan_headers(
+        &mut self,
+        full: bool,
+    ) -> io::Result<Option<StreamInfo<VideoFormat>>> {
         let mut info: Option<StreamInfo<VideoFormat>> = None;
-        while let Some(unit) = self.units.next()? {
+        loop {
+            let offset = self.units.position;
+            let result = self.scan_unit(&mut info);
+            match result {
+                Ok(false) => break,
+                Ok(true) if !full && info.is_some() => break,
+                Ok(true) => {}
+                Err(error) => {
+                    let class = if error.kind() == io::ErrorKind::InvalidData
+                        && !self.units.source_failed
+                    {
+                        FailureClass::Recoverable
+                    } else {
+                        FailureClass::Fatal
+                    };
+                    self.diagnostics
+                        .record(MovieStream::Video, offset, class, &error);
+                    if class == FailureClass::Fatal {
+                        if error.kind() == io::ErrorKind::Unsupported {
+                            return Err(error);
+                        }
+                        break;
+                    }
+                }
+            }
+        }
+        Ok(info)
+    }
+
+    fn scan_unit(&mut self, info: &mut Option<StreamInfo<VideoFormat>>) -> io::Result<bool> {
+        if let Some(unit) = self.units.next()? {
             match unit.code {
                 0xb3 => {
                     let next = Sequence::parse(&unit.data)?;
@@ -603,11 +678,11 @@ impl<R: Read + Seek> MpegVideo<ElementaryStream<R>> {
                     let picture = Picture::parse(&unit.data)?;
                     let timing = self.timeline.timing(&picture, sequence.rate, unit.clock)?;
                     let end = add_frames(timing.pts, 1, sequence.rate)?;
-                    if let Some(info) = &mut info {
+                    if let Some(info) = info {
                         info.start = info.start.min(timing.pts);
                         info.end = info.end.max(end);
                     } else {
-                        info = Some(StreamInfo {
+                        *info = Some(StreamInfo {
                             format: VideoFormat::mpeg(
                                 sequence.width,
                                 sequence.height,
@@ -628,8 +703,10 @@ impl<R: Read + Seek> MpegVideo<ElementaryStream<R>> {
                 }
                 _ => {}
             }
+        } else {
+            return Ok(false);
         }
-        Ok(info)
+        Ok(true)
     }
 }
 

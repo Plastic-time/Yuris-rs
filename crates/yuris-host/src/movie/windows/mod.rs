@@ -515,12 +515,24 @@ pub(super) struct AsfMovie {
     first_audio: Option<AudioBlock>,
 }
 impl AsfMovie {
-    pub(super) fn open(video: Input, audio: Input) -> io::Result<(Self, MovieMetadata)> {
+    pub(super) fn open(
+        video: Input,
+        audio: Input,
+        full: bool,
+    ) -> io::Result<(Self, MovieMetadata)> {
         let runtime = Runtime::new()?;
         let mut video = Reader::open(video, VIDEO, runtime.clone())?;
         let mut audio = Reader::open(audio, AUDIO, runtime)?;
-        let video_end = video.as_mut().map(|v| v.probe_end()).transpose()?.flatten();
-        let audio_end = audio.as_mut().map(|a| a.probe_end()).transpose()?.flatten();
+        let video_end = if full {
+            video.as_mut().map(|v| v.probe_end()).transpose()?.flatten()
+        } else {
+            None
+        };
+        let audio_end = if full {
+            audio.as_mut().map(|a| a.probe_end()).transpose()?.flatten()
+        } else {
+            None
+        };
         if let Some(video) = &mut video {
             video.configure()?;
         }
@@ -581,6 +593,39 @@ impl AsfMovie {
             video.ended = true;
             DecodeError::new(FailureClass::Fatal, error)
         })
+    }
+    pub(super) fn scan_duration(&mut self, start: MediaTime) -> io::Result<Option<MediaTime>> {
+        self.rewind()?;
+        let mut end = None;
+        for reader in [&mut self.video, &mut self.audio].into_iter().flatten() {
+            type Native = unsafe extern "system" fn(Raw, u32, u32, *mut Raw) -> Hr;
+            let native = Com::create("GetNativeMediaType", |out| unsafe {
+                reader.reader.slot::<Native>(5)(reader.reader.raw(), reader.stream, 0, out)
+            })?;
+            type Set = unsafe extern "system" fn(Raw, u32, *mut u32, Raw) -> Hr;
+            check(
+                unsafe {
+                    reader.reader.slot::<Set>(7)(
+                        reader.reader.raw(),
+                        reader.stream,
+                        ptr::null_mut(),
+                        native.raw(),
+                    )
+                },
+                "SetCurrentMediaType(native)",
+            )?;
+            reader.video = None;
+            reader.audio = None;
+            let next = reader.probe_end()?;
+            reader.configure()?;
+            if let Some(next) = next {
+                end = Some(end.map_or(next, |old: MediaTime| old.max(next)));
+            } else {
+                return Ok(None);
+            }
+        }
+        self.rewind()?;
+        end.map(|end| end.checked_sub(start)).transpose()
     }
     pub(super) fn next_audio(&mut self) -> Result<Option<AudioBlock>, DecodeError> {
         if self.first_audio.is_some() {
