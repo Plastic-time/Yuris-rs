@@ -1001,6 +1001,50 @@ fn live_sound_receives_both_555_play_retry_values() {
 }
 
 #[test]
+fn play_retry_survives_delayed_device_initialization() {
+    use yuris_core::vm::SoundPlayRetry;
+    for (policy, expected) in [(SoundPlayRetry::Acknowledge, 0), (SoundPlayRetry::Retry, 1)] {
+        let scratch = fixture();
+        let device = fake();
+        let failed = device.fail.clone();
+        failed.store(true, Ordering::Relaxed);
+        let mut engine = Engine::new(
+            555,
+            Some(&config(555)),
+            &scratch.0,
+            AudioOutput::new(device),
+        )
+        .unwrap();
+        engine.host.sound.play_retry = Some(policy);
+        engine.runtime.set_play_retry(policy);
+        let window = window();
+        advance(&mut engine, 0, &window);
+        assert!(!engine.initialized);
+        failed.store(false, Ordering::Relaxed);
+        advance(&mut engine, 1000, &window);
+        assert!(engine.initialized);
+        engine
+            .request(set(
+                b"voice",
+                Some(b"tone.wav"),
+                &[(b"LOOP", 1), (b"PLAY", 1)],
+            ))
+            .unwrap();
+        engine
+            .request(set(b"voice", None, &[(b"PLAY", 0), (b"FADE", 1000)]))
+            .unwrap();
+        engine
+            .request(set(b"voice", None, &[(b"PLAY", 1)]))
+            .unwrap();
+        assert_eq!(
+            query(&mut engine, b"voice", b"PLAY"),
+            expected,
+            "{policy:?}"
+        );
+    }
+}
+
+#[test]
 fn a_sound_thread_that_panics_says_why_and_answers_nothing() {
     let error = start(|| panic!("worker {}", "bug")).err().unwrap();
     assert!(error.to_string().contains("worker bug"), "{error}");
