@@ -300,6 +300,26 @@ struct PictureClock {
 }
 
 impl PictureClock {
+    fn picture(&mut self, unit: &Unit, rate: u8) -> io::Result<Picture> {
+        let picture = Picture::parse(&unit.data);
+        // A corrupt coding type still consumes this PES's first-AU timestamp.
+        // Preserve that epoch when its temporal reference remains readable.
+        if picture.is_err()
+            && unit.data.len() >= 2
+            && let Some(pts) = unit.clock.and_then(|c| c.pts)
+        {
+            let raw = (i64::from(unit.data[0]) << 2) | i64::from(unit.data[1] >> 6);
+            let temporal = if let Some(reference) = self.reference_index {
+                reference
+                    .checked_add((raw - reference.rem_euclid(1024) + 512).rem_euclid(1024) - 512)
+                    .ok_or_else(|| invalid("temporal reference overflow"))?
+            } else {
+                raw
+            };
+            self.base = add_frames(MediaTime::new(pts.0, 90000)?, -temporal, rate)?;
+        }
+        picture
+    }
     fn timing(
         &mut self,
         picture: &Picture,
@@ -488,7 +508,7 @@ impl<R: Read> MpegVideo<R> {
                         .sequence
                         .as_ref()
                         .ok_or_else(|| invalid("picture has no sequence header"))?;
-                    let picture = Picture::parse(&unit.data)?;
+                    let picture = self.timeline.picture(&unit, sequence.rate)?;
                     let mut frame = sequence.frame(&picture, unit.offset)?;
                     frame.damaged = std::mem::take(&mut self.pending_damage);
                     frame.timing = self.timeline.timing(&picture, sequence.rate, unit.clock)?;
@@ -699,7 +719,7 @@ impl<R: Read> MpegVideo<R> {
                         .sequence
                         .as_ref()
                         .ok_or_else(|| invalid("picture has no sequence header"))?;
-                    let picture = Picture::parse(&unit.data)?;
+                    let picture = self.timeline.picture(&unit, sequence.rate)?;
                     let timing = self.timeline.timing(&picture, sequence.rate, unit.clock)?;
                     let end = add_frames(timing.pts, 1, sequence.rate)?;
                     if let Some(info) = info {
