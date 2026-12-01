@@ -1,11 +1,92 @@
 use std::io::Cursor;
 
-use yuris_host::movie::MpegVideo;
+use yuris_host::movie::{MediaTime, MpegVideo, TimestampOrigin};
 
 #[derive(Default)]
 struct Writer {
     bytes: Vec<u8>,
     bits: usize,
+}
+
+fn timestamp(prefix: u8, value: u64) -> [u8; 5] {
+    [(prefix<<4) | (((value>>30) as u8 & 7)<<1) | 1, (value>>22) as u8,
+     (((value>>15) as u8 & 127)<<1)|1, (value>>7) as u8, (((value as u8)&127)<<1)|1]
+}
+
+fn packet(data: &[u8], pts: Option<u64>, dts: Option<u64>, scr: u64) -> Vec<u8> {
+    let mut bytes = vec![0,0,1,0xba];
+    bytes.extend(timestamp(2,scr));
+    bytes.extend([0x80,0,1]);
+    let mut header = match (pts,dts) {
+        (Some(pts),Some(dts)) => [timestamp(3,pts),timestamp(1,dts)].concat(),
+        (Some(pts),None) => timestamp(2,pts).to_vec(),
+        (None,None) => vec![15],
+        _ => unreachable!(),
+    };
+    header.extend(data);
+    bytes.extend([0,0,1,0xe0]);
+    bytes.extend((header.len() as u16).to_be_bytes());
+    bytes.extend(header);
+    bytes
+}
+
+#[test]
+fn a_pes_timestamp_belongs_to_its_first_picture_after_display_reordering() {
+    let mut data = Writer::default();
+    data.sequence(16,16,3);
+    for (kind,temporal) in [(1,0),(2,3),(3,1),(3,2)] { data.picture(kind,temporal,16,16); }
+    let stream = packet(&data.bytes,Some(9000),Some(5000),4000);
+    let mut video = MpegVideo::from_program_stream(Cursor::new(stream),0);
+    for (i,temporal) in [0,1,2,3].into_iter().enumerate() {
+        let frame = video.next_frame().unwrap().unwrap();
+        assert_eq!(frame.temporal_reference,temporal);
+        assert_eq!(frame.timing.pts,MediaTime::new(9000+i as i64*3600,90000).unwrap());
+        assert_eq!(frame.timing.origin,if i==0 {TimestampOrigin::File} else {TimestampOrigin::Inferred});
+        if i==0 {
+            assert_eq!(frame.timing.dts,Some(MediaTime::new(5000,90000).unwrap()));
+            assert_eq!(frame.timing.scr,Some(MediaTime::new(4000,90000).unwrap()));
+        }
+    }
+    assert!(video.next_frame().unwrap().is_none());
+}
+
+#[test]
+fn a_picture_prefix_crossing_pes_keeps_the_first_byte_packet_clock() {
+    let mut data = Writer::default();
+    data.sequence(16,16,3);
+    data.picture(1,0,16,16);
+    data.picture(2,1,16,16);
+    let split=13; // sequence header plus the first byte of picture_start_code
+    let mut stream=packet(&data.bytes[..split],Some(9000),None,8000);
+    stream.extend(packet(&data.bytes[split..],Some(14000),None,12000));
+    let mut video=MpegVideo::from_program_stream(Cursor::new(stream),0);
+    for ticks in [9000,14000] {
+        let frame=video.next_frame().unwrap().unwrap();
+        assert_eq!(frame.timing.pts,MediaTime::new(ticks,90000).unwrap());
+        assert_eq!(frame.timing.origin,TimestampOrigin::File);
+    }
+}
+
+#[test]
+fn presentation_times_are_monotonic_across_the_mid_stream_33_bit_wrap() {
+    let wrap=1_u64<<33;
+    let mut data=Writer::default();
+    data.sequence(16,16,6);
+    data.picture(1,0,16,16);
+    let mut stream=packet(&data.bytes,Some(wrap-3600),None,wrap-4000);
+    for (kind,temporal,pts,scr) in [(2,2,0,0),(3,1,wrap-1800,1800)] {
+        let mut data=Writer::default();
+        data.picture(kind,temporal,16,16);
+        stream.extend(packet(&data.bytes,Some(pts),None,scr));
+    }
+    let mut video=MpegVideo::from_program_stream(Cursor::new(stream),0);
+    let mut previous=MediaTime::default();
+    for ticks in [wrap-3600,wrap-1800,wrap] {
+        let time=video.next_frame().unwrap().unwrap().timing.pts;
+        assert_eq!(time,MediaTime::new(ticks as i64,90000).unwrap());
+        assert!(time>previous);
+        previous=time;
+    }
 }
 
 impl Writer {

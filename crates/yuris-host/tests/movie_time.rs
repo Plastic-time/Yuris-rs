@@ -1,6 +1,5 @@
 use std::cmp::Ordering;
-use yuris_host::movie::{MediaTime, PacketClock, PacketKind, ProgramStream, Timestamp};
-use std::io::Cursor;
+use yuris_host::movie::MediaTime;
 
 #[test]
 fn time_keeps_source_units_and_adds_audio_frames_exactly() {
@@ -15,11 +14,3 @@ fn time_keeps_source_units_and_adds_audio_frames_exactly() {
     assert!(MediaTime::new(i64::MAX, 1).unwrap().add_units(1, 1).is_err());
 }
 
-#[test]
-fn a_packet_clock_preserves_all_three_native_timestamps() {
-    let clock = PacketClock { pts: Some(Timestamp(9)), dts: Some(Timestamp(7)), scr: Some(Timestamp(5)) };
-    assert_eq!(clock.pts, Some(Timestamp(9)));
-    assert_eq!(clock.dts, Some(Timestamp(7)));
-    assert_eq!(clock.scr, Some(Timestamp(5)));
-    let _ = (PacketKind::Video(0), ProgramStream::new(Cursor::new(Vec::<u8>::new())));
-}
