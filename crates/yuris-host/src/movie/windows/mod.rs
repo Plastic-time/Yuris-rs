@@ -414,17 +414,32 @@ fn sample_duration(sample: &Com) -> io::Result<Option<MediaTime>> {
 
 impl Reader {
     fn probe_end(&mut self) -> io::Result<Option<MediaTime>> {
-        let media = self.current_type()?;
-        let frame = media
-            .u64(&MF_MT_FRAME_RATE)?
-            .filter(|&r| r as u32 != 0 && r >> 32 != 0)
-            .map(|r| MediaTime::new(i64::from(r as u32), r >> 32))
-            .transpose()?;
         let mut end = None;
         let mut complete = true;
+        let mut fallback = Vec::new();
         while let Some(sample) = self.sample()? {
             let time = self.timing(&sample)?.pts;
-            let duration = sample_duration(&sample)?.or(frame);
+            let mut duration = sample_duration(&sample)?;
+            if duration.is_none() {
+                let frame = if let Some((_, frame)) =
+                    fallback.iter().find(|&&(id, _)| id == self.actual_stream)
+                {
+                    *frame
+                } else {
+                    if fallback.len() == 32 {
+                        return Err(invalid("too many ASF streams"));
+                    }
+                    let media = self.native_type(self.actual_stream)?;
+                    let frame = media
+                        .u64(&MF_MT_FRAME_RATE)?
+                        .filter(|&r| r as u32 != 0 && r >> 32 != 0)
+                        .map(|r| MediaTime::new(i64::from(r as u32), r >> 32))
+                        .transpose()?;
+                    fallback.push((self.actual_stream, frame));
+                    frame
+                };
+                duration = frame;
+            }
             if let Some(duration) = duration {
                 let next = time.add_units(duration.ticks(), duration.rate())?;
                 end = Some(end.map_or(next, |old: MediaTime| old.max(next)));
@@ -450,13 +465,41 @@ impl Reader {
                 // SAFETY: The preceding successful result and VT_UI8 discriminator select the uhVal union field.
                 let ticks = i64::try_from(unsafe { value.0.Anonymous.Anonymous.Anonymous.uhVal })
                     .map_err(|_| invalid("ASF duration overflow"))?;
-                end = Some(MediaTime::new(ticks, 10_000_000)?);
+                let duration = MediaTime::new(ticks, 10_000_000)?;
+                end = Some(end.map_or(duration, |old| old.max(duration)));
             } else {
                 end = None;
             }
         }
         self.rewind()?;
         Ok(end)
+    }
+
+    fn probe_movie_end(&mut self) -> io::Result<Option<MediaTime>> {
+        type Select = unsafe extern "system" fn(Raw, u32, i32) -> Hr;
+        let select = |stream, enabled| {
+            // SAFETY: IMFSourceReader::SetStreamSelection slot 4 borrows this live reader with SDK stream indices.
+            check(
+                unsafe { self.reader.slot::<Select>(4)(self.reader.raw(), stream, enabled) },
+                "SetStreamSelection(duration)",
+            )
+        };
+        select(ALL, 1)?;
+        let selected = self.stream;
+        self.stream = ALL; // MF_SOURCE_READER_ANY_STREAM has the same SDK value.
+        let result = self.probe_end();
+        self.stream = selected;
+        // SAFETY: IMFSourceReader::SetStreamSelection slot 4 receives the live reader and the SDK all-streams index.
+        check(
+            unsafe { self.reader.slot::<Select>(4)(self.reader.raw(), ALL, 0) },
+            "SetStreamSelection(duration reset)",
+        )?;
+        // SAFETY: The selected stream was validated when this reader opened; it remains owned on this thread.
+        check(
+            unsafe { self.reader.slot::<Select>(4)(self.reader.raw(), selected, 1) },
+            "SetStreamSelection(duration restore)",
+        )?;
+        result
     }
 
     fn video_frame(&mut self) -> io::Result<Option<Arc<VideoFrame>>> {
@@ -533,13 +576,13 @@ impl AsfMovie {
         let runtime = Runtime::new()?;
         let mut video = Reader::open(video, VIDEO, runtime.clone())?;
         let mut audio = Reader::open(audio, AUDIO, runtime)?;
-        let video_end = if full {
-            video.as_mut().map(|v| v.probe_end()).transpose()?.flatten()
-        } else {
-            None
-        };
-        let audio_end = if full {
-            audio.as_mut().map(|a| a.probe_end()).transpose()?.flatten()
+        let end = if full {
+            video
+                .as_mut()
+                .or(audio.as_mut())
+                .map(|r| r.probe_movie_end())
+                .transpose()?
+                .flatten()
         } else {
             None
         };
@@ -566,14 +609,7 @@ impl AsfMovie {
             .chain(first_audio.as_ref().map(|a| a.timing.pts))
             .min()
             .ok_or_else(|| invalid("ASF contains no decoded access units"))?;
-        let end = video_end.into_iter().chain(audio_end).max();
-        let complete =
-            (video.is_none() || video_end.is_some()) && (audio.is_none() || audio_end.is_some());
-        let duration = if complete {
-            end.map(|end| end.checked_sub(start)).transpose()?
-        } else {
-            None
-        };
+        let duration = end.map(|end| end.checked_sub(start)).transpose()?;
         let metadata = MovieMetadata {
             video: video
                 .as_ref()
@@ -606,8 +642,7 @@ impl AsfMovie {
     }
     pub(super) fn scan_duration(&mut self, start: MediaTime) -> io::Result<Option<MediaTime>> {
         self.rewind()?;
-        let mut end = None;
-        for reader in [&mut self.video, &mut self.audio].into_iter().flatten() {
+        let end = if let Some(reader) = self.video.as_mut().or(self.audio.as_mut()) {
             type Native = unsafe extern "system" fn(Raw, u32, u32, *mut Raw) -> Hr;
             // SAFETY: IMFSourceReader::GetNativeMediaType slot 5 returns an owned media type through the valid initialized out pointer.
             let native = Com::create("GetNativeMediaType", |out| unsafe {
@@ -628,14 +663,12 @@ impl AsfMovie {
             )?;
             reader.video = None;
             reader.audio = None;
-            let next = reader.probe_end()?;
+            let next = reader.probe_movie_end()?;
             reader.configure()?;
-            if let Some(next) = next {
-                end = Some(end.map_or(next, |old: MediaTime| old.max(next)));
-            } else {
-                return Ok(None);
-            }
-        }
+            next
+        } else {
+            None
+        };
         self.rewind()?;
         end.map(|end| end.checked_sub(start)).transpose()
     }
@@ -897,6 +930,7 @@ struct Reader {
     _byte_stream: ByteStream,
     _input: Com,
     stream: u32,
+    actual_stream: u32,
     ended: bool,
     next_time: MediaTime,
     video: Option<VideoLayout>,
@@ -979,6 +1013,7 @@ impl Reader {
             _byte_stream: byte_stream,
             _input: input,
             stream,
+            actual_stream: 0,
             ended: false,
             next_time: MediaTime::default(),
             video: None,
@@ -1025,6 +1060,14 @@ impl Reader {
         })
     }
 
+    fn native_type(&self, stream: u32) -> io::Result<Com> {
+        type Native = unsafe extern "system" fn(Raw, u32, u32, *mut Raw) -> Hr;
+        // SAFETY: IMFSourceReader::GetNativeMediaType slot 5 receives the actual stream index returned by ReadSample and initialized output storage.
+        Com::create("GetNativeMediaType(duration)", |out| unsafe {
+            self.reader.slot::<Native>(5)(self.reader.raw(), stream, 0, out)
+        })
+    }
+
     fn refresh(&mut self) -> io::Result<()> {
         let media = self.current_type()?;
         if self.stream == VIDEO {
@@ -1060,13 +1103,14 @@ impl Reader {
             let mut flags = 0;
             let mut timestamp = 0;
             let mut pointer = ptr::null_mut();
+            let mut actual = 0;
             // SAFETY: IMFSourceReader::ReadSample slot 9 receives writable stack outputs; returned sample ownership is guarded immediately.
             let hr = unsafe {
                 self.reader.slot::<ReadSample>(9)(
                     self.reader.raw(),
                     self.stream,
                     0,
-                    ptr::null_mut(),
+                    &mut actual,
                     &mut flags,
                     &mut timestamp,
                     &mut pointer,
@@ -1074,6 +1118,7 @@ impl Reader {
             };
             // SAFETY: A non-null returned sample owns one reference even when the HRESULT fails, so this guard must release it.
             let sample = NonNull::new(pointer).map(|_| unsafe { Com::owned(pointer) });
+            self.actual_stream = actual;
             check(hr, "ReadSample")?;
             if flags & 1 != 0 {
                 return Err(invalid("system reader reported a stream error"));

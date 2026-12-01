@@ -18,6 +18,9 @@ fn decode_every_system_sample_and_rewind_without_a_device() {
     #[cfg(windows)]
     {
         let mut decoder = opened.unwrap();
+        assert!(decoder.metadata().duration.is_none());
+        decoder.scan_duration().unwrap();
+        assert!(decoder.metadata().duration.is_some());
         let metadata = decoder.metadata().clone();
         let mut first_video = None;
         let mut previous = None;

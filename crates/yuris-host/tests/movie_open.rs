@@ -43,6 +43,7 @@ fn measure_movie_open_without_an_output_device() {
                 MovieDecoder::open(source(), source())
             }
             .unwrap();
+            assert_eq!(movie.metadata().duration.is_some(), full);
             println!(
                 "full={full} repetition={repetition} elapsed_ms={:.3} bytes={} video={} audio={} issues={}",
                 started.elapsed().as_secs_f64() * 1000.0,
