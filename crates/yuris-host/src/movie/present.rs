@@ -91,7 +91,7 @@ impl MovieSurface {
         columns.try_reserve_exact(out_w).map_err(io::Error::other)?;
         columns.extend((0..out_w).map(|x| coordinate(x, w, out_w)));
         let mut scratch = filled(w * 4, 0u8)?;
-        let mut rows = [filled(out_w, [0u32; 3])?, filled(out_w, [0u32; 3])?];
+        let mut rows = [filled(out_w, [0u16; 3])?, filled(out_w, [0u16; 3])?];
         let mut cached = [None, None];
         for y in 0..out_h {
             let (top, fraction) = coordinate(y, h, out_h);
@@ -105,23 +105,27 @@ impl MovieSurface {
                 rgb_row(frame, source_y, &mut scratch);
                 for (pixel, &(left, fraction)) in rows[slot].iter_mut().zip(&columns) {
                     let right = (left + 1).min(w - 1);
+                    let left = &scratch[left * 4..][..4];
+                    let right = &scratch[right * 4..][..4];
                     for (channel, out) in pixel.iter_mut().enumerate() {
-                        *out = u32::from(scratch[left * 4 + channel]) * (65536 - fraction)
-                            + u32::from(scratch[right * 4 + channel]) * fraction;
+                        *out = (u32::from(left[channel]) * (256 - fraction)
+                            + u32::from(right[channel]) * fraction)
+                            as u16;
                     }
                 }
                 cached[slot] = Some(source_y);
             }
-            for (x, pixel) in bgra[y * out_w * 4..][..out_w * 4]
+            for ((pixel, top), bottom) in bgra[y * out_w * 4..][..out_w * 4]
                 .as_chunks_mut::<4>()
                 .0
                 .iter_mut()
-                .enumerate()
+                .zip(&rows[a])
+                .zip(&rows[b])
             {
                 for channel in 0..3 {
-                    let sum = u64::from(rows[a][x][channel]) * u64::from(65536 - fraction)
-                        + u64::from(rows[b][x][channel]) * u64::from(fraction);
-                    pixel[channel] = ((sum + (1 << 31)) >> 32) as u8;
+                    let sum = u32::from(top[channel]) * (256 - fraction)
+                        + u32::from(bottom[channel]) * fraction;
+                    pixel[channel] = ((sum + (1 << 15)) >> 16) as u8;
                 }
                 pixel[3] = 255;
             }
@@ -140,7 +144,12 @@ fn coordinate(at: usize, source: usize, target: usize) -> (usize, u32) {
     let position = (((2 * at as u128 + 1) * source as u128 * 65536 / (2 * target as u128))
         .saturating_sub(32768))
     .min((source as u128 - 1) * 65536);
-    ((position / 65536) as usize, (position % 65536) as u32)
+    // Rounded 8-bit weights keep two-axis error below one RGB code value.
+    // Both products then fit u32, including the final rounding offset.
+    (
+        (position / 65536) as usize,
+        ((position % 65536 + 128) >> 8) as u32,
+    )
 }
 fn rgb_row(frame: &VideoFrame, y: usize, row: &mut [u8]) {
     let w = frame.width as usize;
