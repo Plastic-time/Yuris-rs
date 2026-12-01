@@ -4,6 +4,14 @@ YMV stores individually obfuscated JPEG frames. Scripts select frames explicitly
 the FPS field is query metadata and does not advance an animation on its own.
 This is separate from the MPEG/ASF [MOVIE family](movie.md).
 
+**Observed (555 build comparison).** Drapri's YMV loader at `0x458660`
+and Neko-nin disc/Steam at `0x4585e0/0x4585dc` share the registered-resource
+distinction described in [the VM notes](vm.md#registered-resources-within-version-555).
+Neko-nin can copy kind-4 bytes; Drapri's generic reader fails that case.
+FILEACT registration remains a host stub. Other resource backends and the
+complete paired YMV call chain remain open; the TEXT stand-in probe does
+not validate YMV decoding or attachment lifetime.
+
 ## Native command behavior
 
 **Observed.** The inspected 247 and 290 command tables have no YMV commands.

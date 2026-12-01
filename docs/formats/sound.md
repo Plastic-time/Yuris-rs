@@ -1,5 +1,9 @@
 # Sound
 
+Unless a build is named, the 555 native addresses and failure rules below
+refer to Drapri. Neko-nin disc and Steam share its YSTB number but have a
+different queue-completion rule, described below.
+
 ## Command tables and native entries
 
 **Observed.** The tables below use each of the nine sampled titles' own YSCM.
@@ -175,12 +179,62 @@ immediately after a command can therefore race the sound thread.
 **Observed.** PLAY during state 4 first cleans up that playback. In
 247/290, the worker retains the fade-out target. In 481/500/555 it swaps
 origin and target. The helper then returns zero. Dispatchers in
-247/290/481/500 retain that queue item, retry in state 0, and only then
-acknowledge the synchronous PLAY. 555 acknowledges it immediately without
-retry, leaving PLAY zero until another PLAY command. Thus the helper's
+247/290/481/500 and both Neko-nin 555 builds retain that queue item, retry
+in state 0, and only then acknowledge the synchronous PLAY. Drapri and
+Sacrifice Villains acknowledge it immediately without retry, leaving PLAY
+zero until another PLAY command. Thus the helper's
 zero return is not itself the synchronous command's result. With volume
 173 before STOP and no new VOLUME, the retried 247/290 target is zero;
-the 481/500 target is 173. 555 retains 173 for the next separate PLAY.
+the 481/500/Neko-nin target is 173. Drapri and Sacrifice retain 173 for
+the next separate PLAY.
+
+### Queue completion within 555
+
+**Observed.** Drapri `0x41d8a0` and Sacrifice Villains `0x41d8a0` write
+ACK and advance after an operation returns, regardless of its result.
+Neko-nin disc and Steam `0x419df4` retain the queue head on zero and end
+that consume pass. Operations behind it cannot execute until a later
+pass completes that head. Positive results write ACK and advance.
+A stand-in returning -1, 0 or 1 to the original consumers confirms their
+actual ACK and index writes. This probe does not execute a codec or device.
+
+The operation table has the following normal zero-return paths. Addresses
+are Drapri / Neko-nin disc; Steam uses the same listed operation entries
+except STOP, which is at `0x46b674`.
+
+| Slot | Operation | Entries | Zero with a non-null queued object |
+| ---: | --- | --- | --- |
+| 1 | FILE | `0x41e84c / 0x41ad50` | Existing nonzero playback state is cleaned up first. |
+| 2 | PLAY | `0x41ea70 / 0x41b0d8` | State 4 is cleaned up; an unsupported state also falls through to zero. |
+| 3 | PAUSE | `0x41f1b0 / 0x41b818` | None; a successful recursive helper is converted to 1. |
+| 4 | STOP (`PLAY=0`) | `0x46ae50 / 0x46c508` | None; normal exits return 1. |
+| 5 | VOLUME | `0x41f23c / 0x41b8a4` | None. |
+| 6 | Target volume | `0x41f284 / 0x41b8ec` | None. |
+| 7 | LOOP | `0x41f2bc / 0x41b924` | None. |
+| 8 | END | `0x41f3b8 / 0x41ba20` | None. |
+| 9 | START | `0x41f2f8 / 0x41b960` | None. |
+| 10 | RESTART | `0x41f358 / 0x41b9c0` | None. |
+| 11 | PAN | `0x41f420 / 0x41ba88` | None. |
+| 12 | PITCH | `0x41f470 / 0x41bad8` | None. |
+| 13 | SPEED | `0x41f4c0 / 0x41bb28` | None. |
+| 14 | Clear FILE | `0x41f4d8 / 0x41bb40` | None. |
+
+**Observed and derived.** All slots except STOP also have a null-object
+zero exit. The consumer checks that pointer first, acknowledges a null
+entry and skips the operation call. Those exits therefore do not retain
+an ordinary queue head. SOUND FILE first queues slot 14 and waits for state
+zero before it queues slot 1 (Neko-nin `0x44de6c..0x44e041`). Its ordinary
+replacement path does not exercise slot 1's nonzero-state retry. A PLAY
+from state 4 does exercise slot 2's zero result and delays all following
+operations until its state-0 retry succeeds.
+
+**Host implementation.** PLAY retry is selected from its own unique
+instruction feature, independently of glyph and blur behavior. Each executable
+is read once per asset context. The value is captured when VM or live sound
+state is created. Missing or ambiguous evidence retains Drapri's 555 rule
+and adds a coverage entry. Other versions retain their existing rules.
+**Open.** Exact native 3 ms retry timing, abnormal playback-state bytes and
+the complete device/decoder failure paths are not reproduced by this change.
 
 ## Queries
 
@@ -441,8 +495,18 @@ pause and refill request both play and write cursors. TIME and pause use
 play; refill uses write. Modern DATA queries request play with a NULL write
 pointer and lock one frame. Lock/Play/GetCurrentPosition treat any nonzero
 HRESULT as failure, without a DSERR_BUFFERLOST branch or Restore call in
-these paths. Legacy worker failures can request termination; 555 acknowledges
-queued helper failures and continues after natural/refill failures.
+these paths. Legacy worker failures can request termination; Drapri 555
+acknowledges queued helper failures and continues after natural/refill failures.
+
+**Observed (Neko-nin disc and Steam).** A negative queued result branches
+at `0x419e5b` to `0x419ea3` and returns the failure unchanged. The head is
+not acknowledged or consumed, and later operations are not run. The worker
+at `0x418a43..0x418c39` takes its error/exit path. A synchronous caller
+polling only ACK can remain waiting; the negative value is not a normal
+SOUND result. FILE, PLAY and PAUSE can propagate such helper failures.
+**Open; host boundary.** The PLAY-retry feature does not select all of
+these failure policies. Failed source/buffer creation, recursive pause/resume,
+natural-end and refill behavior in the Neko-nin worker remain separate work.
 
 **Derived from the public API.** SetVolume uses hundredths of a decibel,
 and pan attenuates one channel while the other remains at full volume.

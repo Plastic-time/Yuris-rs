@@ -412,6 +412,47 @@ file. The terminal emits the argument passed to `es.ScenarioAddText` after
 the callback returns. The lexer has already taken out macro operands and
 record IDs by that point. Speaker names embedded in the dialogue remain.
 
+### Registered resources within version 555
+
+**Observed.** Neko-nin Japanese disc and Steam can register memory resources
+through `FILEACT CGCASH=1..4` (bank = value minus one). `SOUNDCASH=1` uses
+bank 0 with the sound flag. The disc handler calls `0x43e104` at
+`0x43dab9`, `0x43dad0`, `0x43db09` and `0x43db23`. Each bank holds 512
+entries before replacing its oldest entry. A hit already in the selected
+bank moves to the end. The only direct caller of the removal helper
+`0x43e484` is that move path at `0x43e1c5`. It frees the old name and shifts
+entries; it retains the data and count for reinsertion. It is not a separate
+script command that unregisters a resource.
+
+**Observed.** Drapri instead queues `CGCASH` at `0x43dcf2..0x43ddde` when
+its cache-enabled setting is nonzero. The consumer `0x417de8` calls
+`0x417f09`, which caches decoded bitmaps with a 128-entry bank limit.
+Its reorder helper `0x418504` has one direct caller, `0x418064`. The
+declared `SOUNDCASH` argument has no presence read in this handler.
+
+**Observed.** The generic resource reader treats registered kind 4
+differently. Neko-nin's `0x40bbd8` copies the registered byte length into a
+new buffer and succeeds. Drapri's `0x40bc29`, case `0x40bd79`, reports a
+failure and returns -1. The distinction also occurs in the resource dispatch
+used by CSV, CSVINFO, YMV and YSTB loading. A complete TEXT-handler probe
+with explicit resource and variable-writer stand-ins isolates this branch;
+it does not establish equivalence of the file and archive backends.
+
+**Derived; host boundary.** These registrations are script-reachable, but
+`FILEACT` remains a host stub. No synthetic registration API is provided.
+Implementing FILEACT must account for raw versus decoded caches, bank
+selection, eviction, reorder ownership and dependent readers together.
+**Open.** `SOUNDCASH=0`, indirect clearing of banks, shutdown ownership and
+the remaining FILEACT branches have not been established here.
+
+**Open (build comparison).** Matching IF/GOSUB/RETURN handler instructions
+do not establish the entire VM. The additional 555 checks reached the
+argument switches at Drapri `0x42557a` and Neko-nin `0x421baa`; switch bounds,
+variable/address mappings and indirect callbacks remain open. Their YSTB
+loaders are `0x450dfd` and `0x450dc5`. The corresponding 481 loaders are
+Erewhon `0x4531b5`, Maggot Baits `0x452c7d` and Fraternite HD `0x4531b5`.
+Full fetch/scheduler and cross-stack restoration equivalence remains open.
+
 **Observed and inferred (555).** In `nekonin.exe`, `PRODUCT COM=21` branches
 to `0x45a2e4` to normalize a path and enumerate entries. The `COM=23` helper
 at `0x45be34` counts bytes up to NUL and writes each length, including a

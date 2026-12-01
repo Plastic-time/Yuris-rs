@@ -130,6 +130,12 @@ REA records for Eroge `ev_0f58eb9988a17cbfac181e7638195811d807515cb15e090abab51a
 
 **Derived.** In 481 and 555, BLUR5 filters alpha horizontally and vertically and truncates after each pass. The observed 481 and Sacrifice paths use clipped box windows. Neko-nin and Drapri have weighted workers. Their clipped windows restart at the beginning of the weight table. X, Y, X2 and Y2 are 32-bit values that the engine moves into the source one by one before it forms the rectangle (Erewhon `0x42c2f1–0x42c56c`). The host recognizes the worker in the executable's code without loading the executable. The 555 recognition includes the glyph call following the first outline stamp, which distinguishes the game worker from the 481 installer bundled with Neko-nin.
 
+**Observed (per executable).** Drapri and both Neko-nin builds use the
+five-stamp cross outline and weighted BLUR5. Sacrifice Villains uses the
+nine-stamp outline and coloured box BLUR5. Erewhon and Fraternite HD use
+the coloured box; Maggot Baits uses the black box. These are independent
+behaviors, not consequences of the shared YSTB version.
+
 **Observed.** Cropped BLUR5 writes with the source X/Y and source row stride.
 The visible output is the prefix at the crop's dimensions. The worker does not
 clear it, so the engine leaves other positions as allocated. The host starts
@@ -284,6 +290,46 @@ invalidates a real window with erase enabled. It counts its
 `WM_PAINT`, `WM_ERASEBKGND`, frame blits and any `FillRect` targeting
 the window DC. Fills of the memory DC are allowed.
 
+**Observed; deliberate difference.** Initial client sizing differs within
+555. Drapri's main-window creation at `0x457523..0x45758b` limits each axis
+to the work area. Neko-nin disc `0x4574ed..0x457533` keeps the requested
+size and centers it even when it extends off screen. A 3000x2000 request
+in a 1920x1040 work area becomes 1920x1040 in Drapri and stays 3000x2000
+in Neko-nin. The host reserves room for the frame and fits the initial
+client while preserving aspect ratio. This deliberately avoids cropping
+or placing the initial window off screen. `Viewport::fit` remains the
+host's presentation policy.
+
+**Observed (native scaling mode 0).** The oversized-buffer limiter in
+Drapri `0x4127ed..0x412816` uses the whole display limit; Neko-nin disc
+and Steam `0x413161..0x41319e` halve both limit axes. With a 1920x1080
+limit and a 1921x1080 request, these spans produce 1920x1080 and 960x540.
+This is a presentation-buffer size, separate from the window's logical
+SX/SY. `SYSTEM` updates the logical fields before calling the scaler;
+`WINDOWINFO SX/SY` reads those logical fields. `MOUSE X/Y` uses the buffer
+dimensions in its coordinate scaling, so the difference can affect a
+script's pointer warp as well as the picture.
+
+**Observed; host boundary.** Drapri and both Neko-nin builds default to
+scaling mode 1. All seven checked sample settings files store zero at
+`yscfg.dat:0x1c`; each checked reader maps that setting to mode 1. The
+host keeps its own fit policy and does not load these native scaling
+settings. Native scaling modes belong to the settings milestone.
+**Open.** The other modes have no complete paired function probe here.
+
+**Observed; deliberate difference.** Drapri's presenter `0x45e7a8` can
+leave its main-window centering offset in globals `0x8721fc/0x872200`.
+Its direct nonzero stores are `0x45eaba/0x45ead1` and
+`0x45eb01/0x45eb18`, behind main-window fullscreen/maximize scaling.
+The constructor at `0x466d38` stores window numbers 0..3 in the record;
+the test at `0x45e8e5` reads that number. A later secondary-window paint
+can therefore inherit the main window's remaining offset. Neko-nin's
+presenter `0x45e764` clears it for a secondary window, as does Sacrifice
+Villains `0x45eb38`. MOUSE also reads these shared offsets. Drapri's
+leftover offset is an original flaw that the host deliberately does not
+reproduce: each host window keeps its own viewport. Indirect stores and
+the complete native frame ordering remain open.
+
 **Observed and derived.** Pointer warps preserve native version differences.
 247 and 290 use client pixels directly. 481 and 500 add the viewport offset
 without scaling. 555 adds that offset before signed low-32-bit scaling.
@@ -377,6 +423,24 @@ compared separately. Their differing instructions retain the per-build native
 comparisons already performed; same-version labels are not substituted for
 those results. Math precision limitations and allocation overruns below still
 apply. Family entry-span comparisons alone do not establish callee equivalence.
+
+**Open (additional build audit).** CG name normalization in Drapri's
+`0x457024` uses a local buffer where Neko-nin `0x40ce84` uses shared storage.
+The CG wrapper `0x435684` supplies the extra flag before calling that
+normalizer. Naming tables, all suffix/error paths and concurrent ownership
+are not fully paired. Drapri also adds bitmap-byte `+0xb1` writes in the
+cache job and allocator (`0x418652`, `0x4187a3`, `0x425b7c`). Direct
+displacement readers found in codec objects have not been proved to alias
+that bitmap field. This is not a claim that the byte has no reader.
+Glyph measurement at `0x441fd8/0x4420cc` has matching normalized
+instructions; GDI state, remaining layout callbacks, texture dispatch and
+the complete drawing loop still require separate evidence.
+
+**Observed and open (481 displays).** Maggot Baits `0x41c1d8` enumerates
+display rectangles through callback `0x45b85c`, with a reported count capped
+at 15. If enumeration is unavailable, it records primary-display metrics
+at origin zero. Selection, display-mode changes and failure behavior of
+the full chain are not established by this callback comparison.
 
 **Observed (290, 481, 500 and 555).** `CG MID` copies the mask's blue channel
 to the target alpha at command time. A hidden mask is valid. A missing

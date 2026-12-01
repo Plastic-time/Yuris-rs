@@ -12,6 +12,16 @@ device. `run` and `render` keep duration emulation. The ordinary renderer and so
 
 ## Reader contract
 
+**Observed (481 MOVIEINFO).** Erewhon `0x44cea0` reads a four-byte word
+and five further bytes from a newly opened file. Maggot Baits `0x44ca04`
+reads the same word and only one further byte. Both close that stream before
+classifying CODEC from the first five bytes (`0x44d044/0x44cb54`).
+**Derived.** With five readable header bytes, the four extra reads do not
+change that classification. Their different positions belong to a private
+stream that has already been closed, not a retained playback cursor.
+**Open.** Headers shorter than five bytes, native CRT partial-read/error
+behavior and unrelated selectors have not been proved equivalent.
+
 ```rust,no_run
 use std::fs::File;
 use yuris_host::movie::MovieDecoder;
