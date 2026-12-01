@@ -4,7 +4,7 @@ use std::ffi::c_void;
 use std::io::{self, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{
-    Mutex,
+    Arc, Mutex,
     atomic::{AtomicU32, Ordering},
 };
 use windows_sys::Win32::System::Com::STATSTG;
@@ -12,6 +12,63 @@ use windows_sys::core::GUID;
 
 use super::{Com, guids::guid};
 use crate::movie::reader::Input;
+
+/// Independent logical cursors let a temporary metadata reader fail without
+/// changing the live Source Reader's format, cursor or error state.
+#[derive(Clone)]
+pub(super) struct Source {
+    input: Arc<Mutex<Input>>,
+    length: u64,
+}
+impl Source {
+    pub fn new(mut input: Input) -> io::Result<Self> {
+        let length = input.seek(SeekFrom::End(0))?;
+        input.rewind()?;
+        Ok(Self {
+            input: Arc::new(Mutex::new(input)),
+            length,
+        })
+    }
+    pub fn cursor(&self) -> Input {
+        Box::new(Cursor {
+            source: self.clone(),
+            position: 0,
+        })
+    }
+}
+struct Cursor {
+    source: Source,
+    position: u64,
+}
+impl std::io::Read for Cursor {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let mut input = self
+            .source
+            .input
+            .lock()
+            .map_err(|_| io::Error::other("movie input lock poisoned"))?;
+        input.seek(SeekFrom::Start(self.position))?;
+        let count = input.read(out)?;
+        self.position = self
+            .position
+            .checked_add(count as u64)
+            .ok_or_else(|| io::Error::other("movie cursor overflow"))?;
+        Ok(count)
+    }
+}
+impl std::io::Seek for Cursor {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        let next = match to {
+            SeekFrom::Start(position) => i128::from(position),
+            SeekFrom::End(delta) => i128::from(self.source.length) + i128::from(delta),
+            SeekFrom::Current(delta) => i128::from(self.position) + i128::from(delta),
+        };
+        self.position = u64::try_from(next).map_err(|_| {
+            io::Error::new(io::ErrorKind::InvalidInput, "invalid movie cursor position")
+        })?;
+        Ok(self.position)
+    }
+}
 
 const E_POINTER: i32 = 0x80004003_u32 as i32;
 const E_NOTIMPL: i32 = 0x80004001_u32 as i32;

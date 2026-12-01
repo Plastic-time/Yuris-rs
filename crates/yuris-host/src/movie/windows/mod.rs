@@ -488,6 +488,13 @@ impl Reader {
         let selected = self.stream;
         self.stream = ALL; // MF_SOURCE_READER_ANY_STREAM has the same SDK value.
         let result = self.probe_end();
+        if result.is_err() {
+            // MF_SOURCE_READERF_ERROR forbids further reader method calls.
+            // A failed metadata reader is dropped, never repositioned/reused.
+            self.failed = true;
+            self.ended = true;
+            return result;
+        }
         self.stream = selected;
         // SAFETY: IMFSourceReader::SetStreamSelection slot 4 receives the live reader and the SDK all-streams index.
         check(
@@ -641,35 +648,17 @@ impl AsfMovie {
         })
     }
     pub(super) fn scan_duration(&mut self, start: MediaTime) -> io::Result<Option<MediaTime>> {
-        self.rewind()?;
-        let end = if let Some(reader) = self.video.as_mut().or(self.audio.as_mut()) {
-            type Native = unsafe extern "system" fn(Raw, u32, u32, *mut Raw) -> Hr;
-            // SAFETY: IMFSourceReader::GetNativeMediaType slot 5 returns an owned media type through the valid initialized out pointer.
-            let native = Com::create("GetNativeMediaType", |out| unsafe {
-                reader.reader.slot::<Native>(5)(reader.reader.raw(), reader.stream, 0, out)
-            })?;
-            type Set = unsafe extern "system" fn(Raw, u32, *mut u32, Raw) -> Hr;
-            check(
-                // SAFETY: IMFSourceReader::SetCurrentMediaType slot 7 borrows the live native type only for this synchronous call.
-                unsafe {
-                    reader.reader.slot::<Set>(7)(
-                        reader.reader.raw(),
-                        reader.stream,
-                        ptr::null_mut(),
-                        native.raw(),
-                    )
-                },
-                "SetCurrentMediaType(native)",
-            )?;
-            reader.video = None;
-            reader.audio = None;
-            let next = reader.probe_movie_end()?;
-            reader.configure()?;
-            next
+        let end = if let Some(template) = self.video.as_ref().or(self.audio.as_ref()) {
+            let mut reader = Reader::from_source(
+                template.source.clone(),
+                template.stream,
+                template._runtime.clone(),
+            )?
+            .ok_or_else(|| invalid("ASF stream disappeared during duration scan"))?;
+            reader.probe_movie_end()?
         } else {
             None
         };
-        self.rewind()?;
         end.map(|end| end.checked_sub(start)).transpose()
     }
     pub(super) fn next_audio(&mut self) -> Result<Option<AudioBlock>, DecodeError> {
@@ -931,6 +920,8 @@ struct Reader {
     _input: Com,
     stream: u32,
     actual_stream: u32,
+    source: stream::Source,
+    failed: bool,
     ended: bool,
     next_time: MediaTime,
     video: Option<VideoLayout>,
@@ -951,7 +942,15 @@ impl Drop for ByteStream {
 
 impl Reader {
     fn open(input: Input, stream: u32, runtime: Rc<Runtime>) -> io::Result<Option<Self>> {
-        let input = stream::create(input)?;
+        Self::from_source(stream::Source::new(input)?, stream, runtime)
+    }
+
+    fn from_source(
+        source: stream::Source,
+        stream: u32,
+        runtime: Rc<Runtime>,
+    ) -> io::Result<Option<Self>> {
+        let input = stream::create(source.cursor())?;
         let api = &runtime.api;
         // SAFETY: MFCreateMFByteStreamOnStream borrows the live IStream and returns owned byte-stream output; both guards outlive Reader.
         let byte_stream = ByteStream(Com::create("MFCreateMFByteStreamOnStream", |out| unsafe {
@@ -1014,6 +1013,8 @@ impl Reader {
             _input: input,
             stream,
             actual_stream: 0,
+            source,
+            failed: false,
             ended: false,
             next_time: MediaTime::default(),
             video: None,
@@ -1119,6 +1120,10 @@ impl Reader {
             // SAFETY: A non-null returned sample owns one reference even when the HRESULT fails, so this guard must release it.
             let sample = NonNull::new(pointer).map(|_| unsafe { Com::owned(pointer) });
             self.actual_stream = actual;
+            if hr < 0 || flags & 1 != 0 {
+                self.failed = true;
+                self.ended = true;
+            }
             check(hr, "ReadSample")?;
             if flags & 1 != 0 {
                 return Err(invalid("system reader reported a stream error"));
@@ -1135,15 +1140,30 @@ impl Reader {
     }
 
     fn rewind(&mut self) -> io::Result<()> {
+        if self.failed {
+            return self.rebuild();
+        }
         type Position = unsafe extern "system" fn(Raw, *const GUID, *const PROPVARIANT) -> Hr;
         let zero = Variant::zero_position();
-        check(
-            // SAFETY: IMFSourceReader::SetCurrentPosition slot 8 borrows a live initialized VT_I8 position value for this call.
-            unsafe { self.reader.slot::<Position>(8)(self.reader.raw(), &NULL_GUID, &zero.0) },
-            "SetCurrentPosition",
-        )?;
+        // SAFETY: IMFSourceReader::SetCurrentPosition slot 8 borrows a live initialized VT_I8 position value for this call.
+        let hr = unsafe { self.reader.slot::<Position>(8)(self.reader.raw(), &NULL_GUID, &zero.0) };
+        if hr < 0 {
+            self.failed = true;
+            return self.rebuild();
+        }
         self.ended = false;
         self.next_time = MediaTime::default();
+        Ok(())
+    }
+
+    fn rebuild(&mut self) -> io::Result<()> {
+        let mut reader =
+            Self::from_source(self.source.clone(), self.stream, self._runtime.clone())?
+                .ok_or_else(|| invalid("ASF stream disappeared during rewind"))?;
+        if self.video.is_some() || self.audio.is_some() {
+            reader.configure()?;
+        }
+        *self = reader;
         Ok(())
     }
 

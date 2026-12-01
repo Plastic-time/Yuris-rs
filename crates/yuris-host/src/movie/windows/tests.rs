@@ -1,4 +1,105 @@
 use super::*;
+
+#[test]
+fn metadata_input_cursors_have_independent_positions() {
+    use std::io::{Read, Seek, SeekFrom};
+    let source = stream::Source::new(Box::new(Cursor::new(vec![1, 2, 3, 4]))).unwrap();
+    let (mut a, mut b) = (source.cursor(), source.cursor());
+    let mut byte = [0];
+    a.seek(SeekFrom::Start(2)).unwrap();
+    a.read_exact(&mut byte).unwrap();
+    assert_eq!(byte, [3]);
+    b.read_exact(&mut byte).unwrap();
+    assert_eq!(byte, [1]);
+    a.read_exact(&mut byte).unwrap();
+    assert_eq!(byte, [4]);
+    b.read_exact(&mut byte).unwrap();
+    assert_eq!(byte, [2]);
+    assert!(b.seek(SeekFrom::Current(-3)).is_err());
+    assert_eq!(b.stream_position().unwrap(), 2);
+}
+
+#[test]
+fn a_source_reader_error_is_followed_only_by_release() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    #[repr(C)]
+    struct Failed {
+        _table: *const usize,
+        _storage: Box<[usize; 15]>,
+        calls: Arc<AtomicUsize>,
+    }
+    unsafe extern "system" fn release(this: Raw) -> u32 {
+        // SAFETY: This is the sole owned reference to the Box allocated below; no mock QueryInterface/AddRef is invoked.
+        unsafe {
+            drop(Box::from_raw(this.cast::<Failed>()));
+        }
+        0
+    }
+    unsafe extern "system" fn select(this: Raw, _: u32, _: i32) -> Hr {
+        // SAFETY: The mock COM interface borrows this live Failed allocation for the synchronous call.
+        unsafe { &*this.cast::<Failed>() }
+            .calls
+            .fetch_add(1, Ordering::Relaxed);
+        0
+    }
+    unsafe extern "system" fn read(
+        this: Raw,
+        _: u32,
+        _: u32,
+        _: *mut u32,
+        flags: *mut u32,
+        _: *mut i64,
+        sample: *mut Raw,
+    ) -> Hr {
+        // SAFETY: Reader::sample supplies valid writable flags/sample outputs and holds the mock allocation live.
+        unsafe {
+            *flags = 1;
+            *sample = ptr::null_mut();
+            &*this.cast::<Failed>()
+        }
+        .calls
+        .fetch_add(1, Ordering::Relaxed);
+        0
+    }
+    let calls = Arc::new(AtomicUsize::new(0));
+    let mut storage = Box::new([0; 15]);
+    storage[2] = release as *const () as usize;
+    storage[4] = select as *const () as usize;
+    storage[9] = read as *const () as usize;
+    let object = Box::new(Failed {
+        _table: storage.as_ptr(),
+        _storage: storage,
+        calls: calls.clone(),
+    });
+    // SAFETY: The mock has a COM first-word vtable and initializes every SDK slot exercised by this test, with exact signatures.
+    let reader = unsafe { Com::owned(Box::into_raw(object).cast()) };
+    let runtime = Runtime::new().unwrap();
+    let source = stream::Source::new(Box::new(Cursor::new(Vec::new()))).unwrap();
+    let input = stream::create(source.cursor()).unwrap();
+    // SAFETY: MFCreateMFByteStreamOnStream receives a live IStream and an initialized output pointer; the guards own both references.
+    let byte_stream = Com::create("MFCreateMFByteStreamOnStream", |out| unsafe {
+        (runtime.api.byte_stream)(input.raw(), out)
+    })
+    .unwrap();
+    let mut reader = Reader {
+        reader,
+        _byte_stream: ByteStream(byte_stream),
+        _input: input,
+        stream: VIDEO,
+        actual_stream: 0,
+        source,
+        failed: false,
+        ended: false,
+        next_time: MediaTime::default(),
+        video: None,
+        audio: None,
+        _runtime: runtime,
+    };
+    assert!(reader.probe_movie_end().is_err());
+    assert!(reader.failed);
+    // One selection before reading, then the error. No selection or seek afterward.
+    assert_eq!(calls.load(Ordering::Relaxed), 2);
+}
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::sync::{
     Arc,
