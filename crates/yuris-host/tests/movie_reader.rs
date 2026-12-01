@@ -192,6 +192,13 @@ fn a_track_found_after_opening_can_move_the_start_earlier() {
     );
     assert!(movie.next_audio().unwrap().is_some());
     assert_eq!(movie.metadata().start, MediaTime::new(1, 10).unwrap());
+    // Without a time stamp it begins with the track found while opening.
+    let begin = MediaTime::new(1, 5).unwrap();
+    let audio = audio().repeat(2);
+    let mut movie = late(packet(0xc0, &audio, 18000), untimed(0xe0, &video()));
+    assert_eq!(movie.next_video().unwrap().unwrap().timing.pts, begin);
+    let mut movie = late(packet(0xe0, &video(), 18000), untimed(0xc0, &audio));
+    assert_eq!(movie.next_audio().unwrap().unwrap().timing.pts, begin);
 }
 
 fn pack() -> [u8; 12] {
@@ -713,4 +720,16 @@ fn measuring_corrects_the_stream_of_a_track_found_late() {
     let [mut fast, _] = open(&source);
     fast.scan_duration().unwrap();
     assert_eq!(elapsed(&mut fast)[1].len(), 19);
+    let mut source = pack().to_vec();
+    source.extend(system(1, 0));
+    for index in 0..4 {
+        source.extend(packet(0xc0, &audio(), index * 2160));
+    }
+    source.extend(packet(0xe5, &video(), 0));
+    for index in 1..20 {
+        source.extend(packet(0xe0, &video(), index * 3600));
+    }
+    let [mut fast, _] = open(&source);
+    fast.scan_duration().unwrap();
+    assert_eq!(elapsed(&mut fast)[0].len(), 19);
 }

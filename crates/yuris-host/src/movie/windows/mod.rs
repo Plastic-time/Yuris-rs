@@ -456,7 +456,7 @@ impl Reader {
             let sample = match self.sample() {
                 Ok(Some(sample)) => sample,
                 // Playback reaches the damage too and ends there.
-                Err(_) if end.is_some() && complete && !self.source.failed() => return Ok(end),
+                Err(_) if end.is_some() && complete => return Ok(end),
                 result => match result? {
                     Some(sample) => sample,
                     None => break,
