@@ -1,0 +1,162 @@
+//! x87 precision control, independent of binary32's restricted exponent range.
+
+/// Precision of arithmetic in the original thread, not the host's CPU thread.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Precision {
+    Bits53,
+    Bits24,
+}
+
+impl Precision {
+    /// The selected 500 renderer changes its main thread's control word.
+    /// Native sound and image workers retain `Bits53` in every supported build.
+    pub const fn main_thread(version: u32) -> Self {
+        if version == 500 {
+            Self::Bits24
+        } else {
+            Self::Bits53
+        }
+    }
+
+    #[inline]
+    pub fn add(self, a: f64, b: f64) -> f64 {
+        let sum = a + b;
+        if self == Self::Bits53 || !sum.is_finite() {
+            return sum;
+        }
+        let (large, small) = if a.abs() >= b.abs() { (a, b) } else { (b, a) };
+        // FastTwoSum retains the bit that a binary64 intermediate can discard
+        // at a PC24 midpoint, even when the operands' exponents are far apart.
+        rounded(sum, small - (sum - large))
+    }
+
+    #[inline]
+    pub fn sub(self, a: f64, b: f64) -> f64 {
+        if self == Self::Bits53 {
+            a - b
+        } else {
+            self.add(a, -b)
+        }
+    }
+
+    #[inline]
+    pub fn mul(self, a: f64, b: f64) -> f64 {
+        if self == Self::Bits53 {
+            return a * b;
+        }
+        if a == 0.0 || b == 0.0 || !a.is_finite() || !b.is_finite() {
+            return a * b;
+        }
+        let (a_mantissa, a_exponent) = parts(a);
+        let (b_mantissa, b_exponent) = parts(b);
+        let product = a_mantissa * b_mantissa;
+        let error = a_mantissa.mul_add(b_mantissa, -product);
+        signed_scale(rounded(product, error), a_exponent + b_exponent, a, b)
+    }
+
+    #[inline]
+    pub fn div(self, a: f64, b: f64) -> f64 {
+        if self == Self::Bits53 {
+            return a / b;
+        }
+        if a == 0.0 || b == 0.0 || !a.is_finite() || !b.is_finite() {
+            return a / b;
+        }
+        let (a_mantissa, a_exponent) = parts(a);
+        let (b_mantissa, b_exponent) = parts(b);
+        let quotient = a_mantissa / b_mantissa;
+        let error = (-quotient).mul_add(b_mantissa, a_mantissa);
+        signed_scale(rounded(quotient, error), a_exponent - b_exponent, a, b)
+    }
+
+    #[inline]
+    pub fn sqrt(self, a: f64) -> f64 {
+        if self == Self::Bits53 || a <= 0.0 || !a.is_finite() {
+            return a.sqrt();
+        }
+        let (mut mantissa, mut exponent) = parts(a);
+        if exponent & 1 != 0 {
+            mantissa *= 2.0;
+            exponent -= 1;
+        }
+        let root = mantissa.sqrt();
+        let error = (-root).mul_add(root, mantissa);
+        scale(rounded(root, error), exponent / 2)
+    }
+}
+
+// The residual is needed only at an exact PC24 midpoint. Its sign tells which
+// side contains the exact result; a zero residual uses nearest-even.
+fn rounded(value: f64, error: f64) -> f64 {
+    let bits = value.to_bits();
+    let magnitude = bits & 0x7fff_ffff_ffff_ffff;
+    let drop = if magnitude >> 52 == 0 {
+        (64 - magnitude.leading_zeros()).saturating_sub(24)
+    } else {
+        29
+    };
+    if drop == 0 {
+        return value;
+    }
+    let mask = (1u64 << drop) - 1;
+    let tail = magnitude & mask;
+    let half = 1u64 << (drop - 1);
+    let outward = if value.is_sign_negative() {
+        -error
+    } else {
+        error
+    };
+    let up = tail > half
+        || tail == half && (outward > 0.0 || outward == 0.0 && magnitude >> drop & 1 != 0);
+    f64::from_bits((bits & !mask) + if up { 1 << drop } else { 0 })
+}
+
+// Normalize before product, quotient or root residuals: even a subnormal's
+// residual must retain its sign. Both significands are then near one, so FMA
+// cannot overflow or underflow. This is coefficient preparation, not a pixel loop.
+fn parts(value: f64) -> (f64, i32) {
+    let bits = value.to_bits() & 0x7fff_ffff_ffff_ffff;
+    let exponent = (bits >> 52) as i32;
+    let fraction = bits & 0x000f_ffff_ffff_ffff;
+    if exponent == 0 {
+        let shift = fraction.leading_zeros() - 11;
+        (
+            f64::from_bits(0x3ff0_0000_0000_0000 | (fraction << shift & 0x000f_ffff_ffff_ffff)),
+            -1022 - shift as i32,
+        )
+    } else {
+        (
+            f64::from_bits(0x3ff0_0000_0000_0000 | fraction),
+            exponent - 1023,
+        )
+    }
+}
+
+fn signed_scale(value: f64, exponent: i32, a: f64, b: f64) -> f64 {
+    let value = scale(value, exponent);
+    if a.is_sign_negative() != b.is_sign_negative() {
+        -value
+    } else {
+        value
+    }
+}
+
+// A PC24 intermediate is exactly representable in binary64 unless its exponent
+// escapes that format. Keep that exponent separately until the final m64 store.
+fn scale(value: f64, exponent: i32) -> f64 {
+    let (mantissa, own_exponent) = parts(value);
+    let exponent = exponent + own_exponent;
+    if exponent > 1023 {
+        return f64::INFINITY;
+    }
+    if exponent < -1075 {
+        return 0.0;
+    }
+    if exponent >= -1022 {
+        mantissa * f64::from_bits(((exponent + 1023) as u64) << 52)
+    } else {
+        // The first product is exact. Only the final product rounds to the
+        // subnormal binary64 lattice, as FSTP m64 does after x87 arithmetic.
+        mantissa * f64::MIN_POSITIVE * f64::from_bits(((exponent + 2045) as u64) << 52)
+    }
+}

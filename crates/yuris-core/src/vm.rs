@@ -489,6 +489,7 @@ struct State<'a> {
     folded_labels: HashMap<Vec<u8>, Option<&'a Label<'a>>>,
     declarations: Declarations<'a>,
     layout: RegisterLayout,
+    precision: crate::x87::Precision,
     texture_backend: bool,
     text_files: file_text::TextFiles,
     sound: sound::Sound,
@@ -636,6 +637,7 @@ impl<'a> Program<'a> {
             folded_labels,
             declarations: Declarations::new(self.variables, self.script_index).map_err(entry)?,
             layout,
+            precision: crate::x87::Precision::main_thread(version),
             // euphoria 500 at 0x41b06a returns zero even with a device.
             texture_backend: version != 500 && host.uses_texture_backend(),
             text_files: file_text::TextFiles::default(),
@@ -1761,7 +1763,7 @@ impl<'a> Program<'a> {
         bytes: &'a [u8],
     ) -> Result<Value<'a>, Fault> {
         let read = |place: &Place| self.read(state, script, place);
-        value::evaluate(bytes, read)?.value(read)
+        value::evaluate(state.precision, bytes, read)?.value(read)
     }
 
     fn read(&self, state: &State<'a>, script: u32, place: &Place) -> Result<Value<'a>, Fault> {
@@ -1960,9 +1962,11 @@ impl<'a> Program<'a> {
             return value.read(place);
         }
         storage::cell(state.declarations.dimensions(index), place)?;
-        state.declarations.initial(index, |source, place| {
-            self.read_at(state, source, place, depth + 1)
-        })
+        state
+            .declarations
+            .initial(index, state.precision, |source, place| {
+                self.read_at(state, source, place, depth + 1)
+            })
     }
 
     fn assign(
@@ -1974,8 +1978,10 @@ impl<'a> Program<'a> {
         command: &[u8],
         assignment: u8,
     ) -> Result<(), Fault> {
-        let place =
-            value::evaluate(destination, |place| self.read(state, script, place))?.place()?;
+        let place = value::evaluate(state.precision, destination, |place| {
+            self.read(state, script, place)
+        })?
+        .place()?;
         let slot = place.slot;
         if command == b"LET"
             && place.prefix == b'@'
@@ -2012,7 +2018,12 @@ impl<'a> Program<'a> {
             0 => value,
             1..=8 => {
                 let op = ["+", "-", "*", "/", "%", "&", "|", "^"][usize::from(assignment) - 1];
-                value::binary(op, self.read(state, script, &place)?, value)?
+                value::binary(
+                    state.precision,
+                    op,
+                    self.read(state, script, &place)?,
+                    value,
+                )?
             }
             _ => return Err(Fault::Unsupported("assignment operator")),
         };
@@ -2092,7 +2103,9 @@ impl<'a> Program<'a> {
                 state.declarations.dimensions(index),
                 state
                     .declarations
-                    .initial(index, |source, place| self.read_at(state, source, place, 1))?,
+                    .initial(index, state.precision, |source, place| {
+                        self.read_at(state, source, place, 1)
+                    })?,
             )?;
             state.shared.try_reserve(1).map_err(Fault::Allocation)?;
             state.shared.insert(index, var);

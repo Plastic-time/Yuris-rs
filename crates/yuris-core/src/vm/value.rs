@@ -2,6 +2,7 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 
 use super::Fault;
+use crate::x87::Precision;
 use crate::ybn::{Expression, Token, VariableForm};
 
 pub(super) const MAX_TEXT: usize = 1024 * 1024;
@@ -171,6 +172,7 @@ impl<'a> Operand<'a> {
 }
 
 pub(super) fn evaluate<'a>(
+    precision: Precision,
     bytes: &'a [u8],
     mut read: impl FnMut(&Place) -> Result<Value<'a>, Fault>,
 ) -> Result<Operand<'a>, Fault> {
@@ -227,7 +229,7 @@ pub(super) fn evaluate<'a>(
             Token::Operator(op) => {
                 let rhs = stack.pop()?.value(&mut read)?;
                 let lhs = stack.pop()?.value(&mut read)?;
-                Operand::Value(binary(op, lhs, rhs)?)
+                Operand::Value(binary(precision, op, lhs, rhs)?)
             }
             Token::Raw { opcode, .. } => return Err(Fault::Token(opcode)),
         };
@@ -269,6 +271,7 @@ fn string_literal(bytes: &[u8]) -> Result<Bytes<'_>, Fault> {
 }
 
 pub(super) fn binary<'a>(
+    precision: Precision,
     op: &'static str,
     lhs: Value<'a>,
     rhs: Value<'a>,
@@ -331,10 +334,10 @@ pub(super) fn binary<'a>(
                 let a = a.float()?;
                 let b = b.float()?;
                 Ok(Value::Float(match op {
-                    "+" => a + b,
-                    "-" => a - b,
-                    "*" => a * b,
-                    "/" => a / b,
+                    "+" => precision.add(a, b),
+                    "-" => precision.sub(a, b),
+                    "*" => precision.mul(a, b),
+                    "/" => precision.div(a, b),
                     _ => a % b,
                 }))
             }
@@ -349,7 +352,7 @@ mod tests {
 
     fn value(bytes: &[u8]) -> Value<'_> {
         let no_refs = |_: &Place| panic!("unexpected variable");
-        evaluate(bytes, |_| panic!("unexpected variable"))
+        evaluate(Precision::Bits53, bytes, |_| panic!("unexpected variable"))
             .unwrap()
             .value(no_refs)
             .unwrap()
@@ -390,14 +393,17 @@ mod tests {
         let zero = Value::Float(-0.0);
         assert_eq!(half.int().unwrap(), 0);
         assert_eq!(
-            binary("&&", half.clone(), Value::Float(-0.5)).unwrap(),
+            binary(Precision::Bits53, "&&", half.clone(), Value::Float(-0.5)).unwrap(),
             Value::Integer(1)
         );
         assert_eq!(
-            binary("||", zero.clone(), half.clone()).unwrap(),
+            binary(Precision::Bits53, "||", zero.clone(), half.clone()).unwrap(),
             Value::Integer(1)
         );
-        assert_eq!(binary("&&", zero, half).unwrap(), Value::Integer(0));
+        assert_eq!(
+            binary(Precision::Bits53, "&&", zero, half).unwrap(),
+            Value::Integer(0)
+        );
     }
 
     #[test]

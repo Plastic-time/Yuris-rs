@@ -1771,6 +1771,7 @@ fn state_for_sound<'a>(program: &Program<'a>, version: u32) -> State<'a> {
         folded_labels: HashMap::new(),
         declarations: crate::vm::storage::Declarations::new(program.variables, None).unwrap(),
         layout: crate::ybn::registers(version).unwrap(),
+        precision: crate::x87::Precision::main_thread(version),
         texture_backend: version != 500,
         text_files: Default::default(),
         sound: super::Sound::new(version, true, None).unwrap(),

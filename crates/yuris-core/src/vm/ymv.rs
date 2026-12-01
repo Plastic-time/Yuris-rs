@@ -54,7 +54,10 @@ pub(super) fn execute<'a>(
         let bytes = destination_bytes(input.script, argument)?;
         if definition.name == b"LET" {
             output = Some((
-                value::evaluate(bytes, |place| program.read(state, input.id, place))?.place()?,
+                value::evaluate(state.precision, bytes, |place| {
+                    program.read(state, input.id, place)
+                })?
+                .place()?,
                 argument.value_type,
             ));
             continue;
