@@ -38,6 +38,93 @@ fn opening_failure_and_present_failure_release_the_reentry_guard() {
 }
 
 #[test]
+fn a_worker_that_never_answers_cannot_hold_the_window_open() {
+    let opening = AtomicBool::new(false);
+    let (entered, start) = mpsc::sync_channel(1);
+    let (release, held) = mpsc::sync_channel(1);
+    let (finished, done) = mpsc::sync_channel(1);
+    let answer = background(
+        &opening,
+        move |cancel| {
+            entered.send(()).unwrap();
+            // Deliberately ignores cancellation and cannot answer before the test
+            // window returned. It still owns its storage while it is detached.
+            held.recv().unwrap();
+            assert!(cancel.load(Ordering::Acquire));
+            finished.send(()).unwrap();
+            Ok(9)
+        },
+        || Ok(start.try_recv().is_err()),
+    )
+    .unwrap();
+    assert_eq!(answer, None);
+    assert!(!opening.load(Ordering::Acquire));
+    release.send(()).unwrap();
+    done.recv_timeout(Duration::from_secs(1)).unwrap();
+}
+
+#[test]
+fn reentry_rejects_the_command_before_creating_another_worker() {
+    let opening = AtomicBool::new(true);
+    let (called, observed) = mpsc::sync_channel(1);
+    assert!(
+        background(
+            &opening,
+            move |_| {
+                let _ = called.send(());
+                Ok(())
+            },
+            || panic!("re-entry presented")
+        )
+        .is_err()
+    );
+    assert!(
+        observed.recv_timeout(Duration::from_millis(100)).is_err(),
+        "re-entry started another worker"
+    );
+    assert!(
+        opening.load(Ordering::Acquire),
+        "the original wait lost its guard"
+    );
+}
+
+#[test]
+fn a_stale_release_or_stop_does_not_touch_a_new_movie_session() {
+    let playback = MoviePlayback::new(yuris_host::movie::MediaTime::default(), false, 12, 1.0);
+    playback.play(12);
+    let mut movies = LiveMovies::new(MovieAudioBus::default());
+    movies.sessions[0] = Some(Session {
+        file: MovieFile {
+            name: b"new.mpg".to_vec(),
+            path: "new.mpg".into(),
+        },
+        rect: MovieRect::default(),
+        playback: playback.clone(),
+        cancel: Arc::default(),
+        target: Arc::new(AtomicU64::new(packed((1, 1)))),
+        thread: None,
+        completed: false,
+    });
+    for event in [
+        MovieEvent::Stop {
+            backend: MovieBackend::DirectShow,
+            generation: 11,
+        },
+        MovieEvent::Release {
+            backend: MovieBackend::DirectShow,
+            generation: 11,
+        },
+    ] {
+        movies
+            .event(event, (1, 1), || panic!("stale command waited"))
+            .unwrap();
+        assert!(playback.running());
+        assert!(!playback.retired());
+    }
+    assert!(movies.sessions[0].is_some());
+}
+
+#[test]
 fn movie_volume_uses_the_native_request_for_both_backends() {
     assert_eq!(native_gain(MovieBackend::DirectShow, -10000), 0.0);
     assert_eq!(native_gain(MovieBackend::DirectShow, 0), 1.0);

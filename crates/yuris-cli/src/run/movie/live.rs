@@ -16,22 +16,34 @@ use yuris_host::movie::{
 
 /// The only callback allowed while a movie command waits: dispatch window
 /// messages and present. False means close, with no script or completion work.
+struct Opening<'a>(&'a AtomicBool);
+impl<'a> Opening<'a> {
+    fn enter(opening: &'a AtomicBool) -> io::Result<Self> {
+        opening
+            .compare_exchange(false, true, Ordering::AcqRel, Ordering::Acquire)
+            .map_err(|_| io::Error::other("movie command re-entry while opening"))?;
+        Ok(Self(opening))
+    }
+}
+impl Drop for Opening<'_> {
+    fn drop(&mut self) {
+        self.0.store(false, Ordering::Release);
+    }
+}
 pub(super) fn wait<T>(
     rx: &mpsc::Receiver<T>,
     opening: &AtomicBool,
     cancel: &AtomicBool,
+    present: impl FnMut() -> io::Result<bool>,
+) -> io::Result<Option<T>> {
+    let _guard = Opening::enter(opening)?;
+    receive(rx, cancel, present)
+}
+fn receive<T>(
+    rx: &mpsc::Receiver<T>,
+    cancel: &AtomicBool,
     mut present: impl FnMut() -> io::Result<bool>,
 ) -> io::Result<Option<T>> {
-    if opening.swap(true, Ordering::AcqRel) {
-        return Err(io::Error::other("movie command re-entry while opening"));
-    }
-    struct Guard<'a>(&'a AtomicBool);
-    impl Drop for Guard<'_> {
-        fn drop(&mut self) {
-            self.0.store(false, Ordering::Release);
-        }
-    }
-    let _guard = Guard(opening);
     loop {
         if !present()? {
             cancel.store(true, Ordering::Release);
@@ -52,6 +64,7 @@ pub(in crate::run) fn background<T: Send + 'static>(
     work: impl FnOnce(Arc<AtomicBool>) -> io::Result<T> + Send + 'static,
     present: impl FnMut() -> io::Result<bool>,
 ) -> io::Result<Option<T>> {
+    let _guard = Opening::enter(opening)?;
     let cancel = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::sync_channel(1);
     let cancelled = cancel.clone();
@@ -60,7 +73,7 @@ pub(in crate::run) fn background<T: Send + 'static>(
         .spawn(move || {
             let _ = tx.send(work(cancelled));
         })?;
-    let result = wait(&rx, opening, &cancel, present);
+    let result = receive(&rx, &cancel, present);
     cancel.store(true, Ordering::Release);
     result?.transpose()
 }
