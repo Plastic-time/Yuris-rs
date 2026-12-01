@@ -876,6 +876,17 @@ mod tests {
     }
 
     #[test]
+    fn native_movie_lookup_does_not_fall_back_to_archive_members() {
+        let dir = Scratch::new();
+        dir.pack("media.ypf", &[(b"clip.ypf", b"generated media")]);
+        let mut assets = Assets::new(&dir.0).unwrap();
+        assert_eq!(assets.size(b"clip.ypf", false).unwrap(), Some(15));
+        assert!(assets.loose_native_file(b"clip.ypf").unwrap().is_none());
+        dir.loose("clip.ypf", b"loose media");
+        assert!(assets.loose_native_file(b"CLIP.YPF").unwrap().is_some());
+    }
+
+    #[test]
     fn sound_waves_are_pcm_and_skip_padded_chunks() {
         let dir = Scratch::new();
         let mut padded = wave(1, 16, 1000, &7i16.to_le_bytes());

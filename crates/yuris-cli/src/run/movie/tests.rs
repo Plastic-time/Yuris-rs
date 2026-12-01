@@ -44,6 +44,102 @@ fn census_movie_commands_in_opt_in_script_archives() {
     }
 }
 
+#[test]
+fn capture_system_movie_for_an_external_reference() {
+    use sha2::{Digest, Sha256};
+    use std::io::Write;
+    let (Some(path), Some(output)) = (
+        std::env::var_os("YURIS_SYSTEM_CAPTURE"),
+        std::env::var_os("YURIS_SYSTEM_CAPTURE_OUT"),
+    ) else {
+        return;
+    };
+    let output = PathBuf::from(output);
+    std::fs::create_dir(&output).unwrap();
+    let create = |name| {
+        std::io::BufWriter::new(
+            std::fs::OpenOptions::new()
+                .write(true)
+                .create_new(true)
+                .open(output.join(name))
+                .unwrap(),
+        )
+    };
+    let mut video_log = create("video.tsv");
+    let mut audio_log = create("audio.tsv");
+    let mut audio_data = create("audio.f32");
+    let mut movie =
+        MovieDecoder::open(File::open(&path).unwrap(), File::open(&path).unwrap()).unwrap();
+    let mut frames = 0_u64;
+    while let Some(frame) = movie.next_video().unwrap() {
+        let mut hash = Sha256::new();
+        for (plane, stride, width, height) in [
+            (
+                &frame.y,
+                frame.stride,
+                frame.width as usize,
+                frame.height as usize,
+            ),
+            (
+                &frame.cb,
+                frame.chroma_stride,
+                frame.width.div_ceil(2) as usize,
+                frame.height.div_ceil(2) as usize,
+            ),
+            (
+                &frame.cr,
+                frame.chroma_stride,
+                frame.width.div_ceil(2) as usize,
+                frame.height.div_ceil(2) as usize,
+            ),
+        ] {
+            for row in plane.chunks_exact(stride).take(height) {
+                hash.update(&row[..width]);
+            }
+        }
+        writeln!(
+            video_log,
+            "{}\t{}\t{}\t{}\t{}\t{:x}",
+            frames,
+            frame.timing.pts.ticks(),
+            frame.timing.pts.rate(),
+            frame.width,
+            frame.height,
+            hash.finalize()
+        )
+        .unwrap();
+        frames += 1;
+    }
+    let mut blocks = 0_u64;
+    let mut values = 0_u64;
+    let mut hash = Sha256::new();
+    while let Some(block) = movie.next_audio().unwrap() {
+        writeln!(
+            audio_log,
+            "{}\t{}\t{}\t{}\t{}\t{}",
+            blocks,
+            block.timing.pts.ticks(),
+            block.timing.pts.rate(),
+            block.samples.len() / usize::from(block.channels),
+            block.sample_rate,
+            block.channels
+        )
+        .unwrap();
+        for value in &block.samples {
+            let bytes = value.to_le_bytes();
+            hash.update(bytes);
+            audio_data.write_all(&bytes).unwrap();
+        }
+        blocks += 1;
+        values += block.samples.len() as u64;
+    }
+    writeln!(create("audio.sha256"), "{:x}", hash.finalize()).unwrap();
+    eprintln!(
+        "captured video={frames} audio_blocks={blocks} audio_values={values} diagnostics={:?}",
+        movie.diagnostics()
+    );
+}
+
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
@@ -143,6 +239,23 @@ fn loose_movies_share_sound_path_rules_and_are_reopened_without_reparsing() {
         .unwrap(),
         MovieReply::Failed(MovieFailure::Missing)
     );
+}
+
+#[test]
+fn movie_paths_preserve_cp932_trail_bytes_and_shared_whitespace_rules() {
+    let dir = Scratch::new();
+    fs::write(dir.0.join("pac/\u{8868}.ypf"), generated_movie()).unwrap();
+    let assets = Assets::new(&dir.0).unwrap();
+    let file = assets
+        .loose_native_file(b"PAC/\x95\x5c.YPF")
+        .unwrap()
+        .unwrap();
+    assert_eq!(file.name, b"pac\\\x95\x5c.ypf");
+    assert_eq!(
+        crate::run::assets::canonical_name(b"Clip.YPF \t").unwrap(),
+        b"clip.ypf \t"
+    );
+    assert!(assets.loose_native_file(b"").unwrap().is_none());
 }
 
 #[test]

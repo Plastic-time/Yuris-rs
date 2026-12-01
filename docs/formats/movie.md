@@ -218,3 +218,5 @@ IStream short reads/seek/refcounts, and failed source creation cleanup. Actual
 mid-stream ASF format changes and a system without installed codecs require
 additional platform fixtures; media-type tests alone do not establish those
 runtime cases.
+ASF decoding uses the installed Microsoft system codecs. Their pixels can
+differ from FFmpeg; DirectShow with the Microsoft decoders is the reference.

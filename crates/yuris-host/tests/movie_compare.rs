@@ -263,6 +263,12 @@ fn compare_elementary_video_with_ffmpeg() {
             "pixel difference exceeds the IDCT tolerance"
         );
         assert!(measure || psnr >= 48.0);
+        if asf(&path) {
+            assert!(
+                psnr >= 50.0,
+                "system video quality fell below the ASF check"
+            );
+        }
         eprintln!("measurement_only={measure}");
         Ok(())
     })();

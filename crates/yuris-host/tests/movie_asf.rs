@@ -63,6 +63,15 @@ fn decode_every_system_sample_and_rewind_without_a_device() {
         }
         assert_eq!(video_frames != 0, metadata.video.is_some());
         assert_eq!(audio_samples != 0, metadata.audio.is_some());
+        for (key, actual) in [
+            ("YURIS_ASF_EXPECT_VIDEO", video_frames),
+            ("YURIS_ASF_EXPECT_AUDIO", audio_samples),
+        ] {
+            if let Ok(expected) = std::env::var(key) {
+                assert_eq!(actual, expected.parse::<u64>().unwrap(), "{key}");
+            }
+        }
+        assert_eq!(decoder.diagnostics().total, 0);
         assert_eq!(
             metadata.duration,
             Some(end.checked_sub(metadata.start).unwrap())
