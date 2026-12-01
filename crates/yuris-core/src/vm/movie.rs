@@ -74,7 +74,12 @@ pub enum MovieFailure {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum MovieReply {
     Done,
-    Opened { duration_ms: i64 },
+    /// Decode-only emulation completes after this many game milliseconds.
+    Opened {
+        duration_ms: i64,
+    },
+    /// Playback owns its media clock and reports a generation-bound EOF.
+    Started,
     Failed(MovieFailure),
 }
 
@@ -313,14 +318,19 @@ impl MovieRuntime {
                         reuse,
                     },
                 )?;
-                if let MovieReply::Opened { duration_ms } = reply {
-                    if duration_ms < 0 {
-                        return Err(Fault::Invalid("negative movie duration"));
-                    }
+                if matches!(reply, MovieReply::Opened { .. } | MovieReply::Started) {
+                    let end = if let MovieReply::Opened { duration_ms } = reply {
+                        if duration_ms < 0 {
+                            return Err(Fault::Invalid("negative movie duration"));
+                        }
+                        Some(now.saturating_add(duration_ms))
+                    } else {
+                        None
+                    };
                     self.backends[backend.index()] = BackendState {
                         file,
                         generation,
-                        end: Some(now.saturating_add(duration_ms)),
+                        end,
                         running: true,
                     };
                     self.play = true;
@@ -396,6 +406,9 @@ impl MovieRuntime {
     }
     pub(super) fn has_timed_playback(&self) -> bool {
         self.backends.iter().any(|b| b.running && b.end.is_some())
+    }
+    pub(super) fn has_playback(&self) -> bool {
+        self.backends.iter().any(|b| b.running)
     }
 }
 

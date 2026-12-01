@@ -284,19 +284,35 @@ impl Host for Recording {
 
 #[test]
 fn a_host_clock_owns_completion_until_the_matching_eof_arrives() {
-    fixture(555, vec![(b"MOVIE", vec![file(), n(b"PLAY", 1)])], |program| {
-        let mut state = state(program, 555);
-        let mut host = Recording { external_completion: true, ..Default::default() };
-        run(program, &mut state, &mut host, 0).unwrap();
-        host.calls.clear();
-        state.movie.advance(&mut host, i64::MAX).unwrap();
-        assert!(state.movie.play);
-        assert!(host.calls.is_empty());
-        state.movie.complete(&mut host, MovieCompletion { backend: MovieBackend::DirectShow,
-            generation: state.movie.generation, reason: MovieCompletionReason::Complete }).unwrap();
-        assert!(!state.movie.play);
-        assert_eq!(host.calls, ["release"]);
-    });
+    fixture(
+        555,
+        vec![(b"MOVIE", vec![file(), n(b"PLAY", 1)])],
+        |program| {
+            let mut state = state(program, 555);
+            let mut host = Recording {
+                external_completion: true,
+                ..Default::default()
+            };
+            run(program, &mut state, &mut host, 0).unwrap();
+            host.calls.clear();
+            state.movie.advance(&mut host, i64::MAX).unwrap();
+            assert!(state.movie.play);
+            assert!(host.calls.is_empty());
+            state
+                .movie
+                .complete(
+                    &mut host,
+                    MovieCompletion {
+                        backend: MovieBackend::DirectShow,
+                        generation: state.movie.generation,
+                        reason: MovieCompletionReason::Complete,
+                    },
+                )
+                .unwrap();
+            assert!(!state.movie.play);
+            assert_eq!(host.calls, ["release"]);
+        },
+    );
 }
 
 #[test]

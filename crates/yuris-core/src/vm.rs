@@ -1202,8 +1202,7 @@ impl<'a> Program<'a> {
                     }
                     let request_button = presentation_wait.is_none()
                         && interaction.requests_button(wait)
-                        && !(interaction.requests_movie_button(wait)
-                            && state.movie.has_timed_playback());
+                        && !(interaction.requests_movie_button(wait) && state.movie.has_playback());
                     if request_button && host.stop_at_click() {
                         return Ok(Stop::ClickWait);
                     }
