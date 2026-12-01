@@ -320,11 +320,9 @@ impl<R: Read + Seek> ProgramStream<R> {
             match code {
                 0xb9 => {
                     self.boundary = true;
-                    match self.trusted.take() {
-                        Some(end) => self.join = Some((end, self.shift)),
-                        // Without a usable clock there is nothing to join to.
-                        None if self.join.is_none() => (self.scr, self.clock) = (None, None),
-                        None => {}
+                    // Without a usable clock there is nothing to join to.
+                    if let Some(end) = self.trusted.take() {
+                        self.join = Some((end, self.shift));
                     }
                 }
                 0xba => match self.pack() {
@@ -439,7 +437,7 @@ impl<R: Read + Seek> ProgramStream<R> {
         } else {
             self.scr.or(self.clock)
         };
-        let mut scr = extend(raw, last.or(self.join.map(|(end, _)| end)))?;
+        let mut scr = extend(raw, last)?;
         let moved = last.is_none_or(|last| (scr.0 - last.0).abs() > FAR);
         if moved && let Some((end, shift)) = self.join {
             // Another part starts here, or the first clock of it was damaged.

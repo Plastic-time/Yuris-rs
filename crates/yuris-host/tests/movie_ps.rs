@@ -708,6 +708,29 @@ fn a_damaged_clock_beside_an_end_code_moves_nothing() {
 }
 
 #[test]
+fn a_joined_part_keeps_its_own_clock_from_its_second_pack_on() {
+    let jump = 1_500;
+    for (clocks, place) in [
+        (&[0, 1, 2][..], 11),
+        // The first two packs agree, so the third one is not another start.
+        (&[0, 1, 1 + jump], 10 + jump),
+    ] {
+        let last = clocks.last().unwrap() * 3600;
+        let mut bytes = [part(0), END_CODE.to_vec()].concat();
+        bytes.extend(clocks.iter().flat_map(|clock| pack(clock * 3600)));
+        bytes.extend(pes(0xe0, Some(last + 900), None, b"v"));
+        assert_eq!(places(&bytes)[10..], [Some(place as i64)], "{clocks:?}");
+    }
+    // A time stamp beside the first clock is enough.
+    let mut bytes = [part(0), END_CODE.to_vec()].concat();
+    for clock in [0, jump] {
+        bytes.extend(pack(clock * 3600));
+        bytes.extend(pes(0xe0, Some(clock * 3600 + 900), None, b"v"));
+    }
+    assert_eq!(places(&bytes)[10..], [Some(9), Some(9 + jump as i64)]);
+}
+
+#[test]
 fn a_part_without_a_usable_clock_is_not_continued() {
     let mut first = part(0);
     first.truncate(first.len() / 10);
@@ -726,7 +749,8 @@ fn a_part_without_a_usable_clock_is_not_continued() {
 fn rewinding_forgets_clocks_and_far_time_stamps() {
     let far = [pack(0), pes(0xe0, Some(2_000_000), None, b"v")].concat();
     let joined = [part(0), END_CODE.to_vec(), part(0), END_CODE.to_vec()].concat();
-    for bytes in [far, joined] {
+    let led = [END_CODE.to_vec(), part(0)].concat();
+    for bytes in [far, joined, led] {
         let mut stream = ProgramStream::new(Cursor::new(bytes));
         let mut seen = Vec::new();
         for _ in 0..3 {
