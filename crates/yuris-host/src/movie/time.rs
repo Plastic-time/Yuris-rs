@@ -1,6 +1,6 @@
 use std::cmp::Ordering;
 use std::io;
-use std::num::NonZeroU32;
+use std::num::NonZeroU64;
 
 use super::bits::invalid;
 use super::{Packet, Timestamp};
@@ -10,34 +10,34 @@ use super::{Packet, Timestamp};
 #[derive(Clone, Copy, Debug)]
 pub struct MediaTime {
     ticks: i64,
-    rate: NonZeroU32,
+    rate: NonZeroU64,
 }
 
 impl Default for MediaTime {
     fn default() -> Self {
         Self {
             ticks: 0,
-            rate: NonZeroU32::MIN,
+            rate: NonZeroU64::MIN,
         }
     }
 }
 
 impl MediaTime {
-    pub fn new(ticks: i64, rate: u32) -> io::Result<Self> {
+    pub fn new(ticks: i64, rate: u64) -> io::Result<Self> {
         Ok(Self {
             ticks,
-            rate: NonZeroU32::new(rate).ok_or_else(|| invalid("zero timestamp rate"))?,
+            rate: NonZeroU64::new(rate).ok_or_else(|| invalid("zero timestamp rate"))?,
         })
     }
 
     pub fn ticks(self) -> i64 {
         self.ticks
     }
-    pub fn rate(self) -> u32 {
+    pub fn rate(self) -> u64 {
         self.rate.get()
     }
 
-    pub fn add_units(self, ticks: i64, rate: u32) -> io::Result<Self> {
+    pub fn add_units(self, ticks: i64, rate: u64) -> io::Result<Self> {
         self.combine(i128::from(ticks), rate)
     }
 
@@ -45,15 +45,21 @@ impl MediaTime {
         self.combine(-i128::from(other.ticks), other.rate())
     }
 
-    fn combine(self, ticks: i128, rate: u32) -> io::Result<Self> {
+    fn combine(self, ticks: i128, rate: u64) -> io::Result<Self> {
         if rate == 0 {
             return Err(invalid("zero timestamp rate"));
         }
         let common = (self.rate() / gcd(self.rate(), rate))
             .checked_mul(rate)
             .ok_or_else(|| invalid("timestamp rate overflow"))?;
-        let value = i128::from(self.ticks) * i128::from(common / self.rate())
-            + ticks * i128::from(common / rate);
+        let value = i128::from(self.ticks)
+            .checked_mul(i128::from(common / self.rate()))
+            .and_then(|left| {
+                ticks
+                    .checked_mul(i128::from(common / rate))
+                    .and_then(|right| left.checked_add(right))
+            })
+            .ok_or_else(|| invalid("timestamp arithmetic overflow"))?;
         let value = i64::try_from(value).map_err(|_| invalid("timestamp overflow"))?;
         Self::new(value, common)
     }
@@ -66,12 +72,12 @@ impl MediaTime {
     pub(super) fn mpeg(Timestamp(ticks): Timestamp) -> Self {
         Self {
             ticks,
-            rate: NonZeroU32::new(90_000).unwrap(),
+            rate: NonZeroU64::new(90_000).unwrap(),
         }
     }
 }
 
-fn gcd(mut left: u32, mut right: u32) -> u32 {
+fn gcd(mut left: u64, mut right: u64) -> u64 {
     while right != 0 {
         (left, right) = (right, left % right);
     }

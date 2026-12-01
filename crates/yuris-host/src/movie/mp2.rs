@@ -281,7 +281,7 @@ impl<R: Read> Mp2Audio<R> {
                 .clock
                 .and_then(|clock| clock(self.reader.get_mut(), offset, true));
             let timing = FrameTiming::new(clock, self.next_time);
-            self.next_time = timing.pts.add_units(1152, header.rate)?;
+            self.next_time = timing.pts.add_units(1152, u64::from(header.rate))?;
             let bytes = self
                 .input
                 .iter()

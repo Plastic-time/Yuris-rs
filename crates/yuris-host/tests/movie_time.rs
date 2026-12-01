@@ -6,7 +6,10 @@ fn system_ticks_and_44100_hz_audio_keep_an_exact_common_timebase() {
     let start = MediaTime::new(1234567, 10_000_000).unwrap();
     let end = start.add_units(1152, 44100).unwrap();
     assert_eq!(end.rate(), 4_410_000_000_u64);
-    assert_eq!(end.checked_sub(start).unwrap(), MediaTime::new(1152,44100).unwrap());
+    assert_eq!(
+        end.checked_sub(start).unwrap(),
+        MediaTime::new(1152, 44100).unwrap()
+    );
 }
 
 #[test]

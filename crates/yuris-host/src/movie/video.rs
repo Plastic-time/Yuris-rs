@@ -635,7 +635,7 @@ impl<R: Read + Seek> MpegVideo<ElementaryStream<R>> {
 
 pub(super) fn add_frames(time: MediaTime, frames: i64, code: u8) -> io::Result<MediaTime> {
     let (numerator, denominator) = frame_rate(code)?;
-    time.add_units(frames * i64::from(denominator), numerator)
+    time.add_units(frames * i64::from(denominator), u64::from(numerator))
 }
 
 struct SliceState {

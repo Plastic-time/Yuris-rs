@@ -411,7 +411,7 @@ impl Reader {
         let frame = media
             .u64(&MF_MT_FRAME_RATE)?
             .filter(|&r| r as u32 != 0 && r >> 32 != 0)
-            .map(|r| MediaTime::new(i64::from(r as u32), (r >> 32) as u32))
+            .map(|r| MediaTime::new(i64::from(r as u32), r >> 32))
             .transpose()?;
         let mut end = None;
         let mut complete = true;
@@ -468,7 +468,7 @@ impl Reader {
         )?;
         self.next_time = timing.pts.add_units(
             i64::from(frame.format.frame_rate.denominator()),
-            frame.format.frame_rate.numerator(),
+            u64::from(frame.format.frame_rate.numerator()),
         )?;
         Ok(Some(Arc::new(frame)))
     }
@@ -495,7 +495,7 @@ impl Reader {
         }
         self.next_time = timing.pts.add_units(
             (samples.len() / usize::from(format.channels)) as i64,
-            format.sample_rate,
+            u64::from(format.sample_rate),
         )?;
         Ok(Some(AudioBlock {
             sample_rate: format.sample_rate,

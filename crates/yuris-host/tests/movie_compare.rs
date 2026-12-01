@@ -48,7 +48,7 @@ fn reference_times(path: &std::ffi::OsStr, stream: &str) -> VecDeque<Option<Medi
                 None
             } else {
                 let pts: i64 = pts.parse().unwrap();
-                Some(MediaTime::new(pts.checked_mul(num).unwrap(), den).unwrap())
+                Some(MediaTime::new(pts.checked_mul(num).unwrap(), u64::from(den)).unwrap())
             }
         })
         .collect()
@@ -65,7 +65,7 @@ fn compare_time(
         return;
     };
     let difference = actual.checked_sub(expected).unwrap();
-    let ticks = difference.ticks() as f64 * 90000.0 / f64::from(difference.rate());
+    let ticks = difference.ticks() as f64 * 90000.0 / difference.rate() as f64;
     *maximum = maximum.max(ticks.abs());
     assert!(
         ticks.abs() <= 1.000001,
