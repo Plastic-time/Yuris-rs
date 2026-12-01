@@ -679,3 +679,72 @@ fn repeated_slices_stop_being_decoded() {
         assert_eq!(frames, [(0, 0, damaged)], "{copies}");
     }
 }
+
+/// The times of pictures that share one inferred timeline. None ends a group.
+fn inferred(pictures: &[Option<(u32, u32)>], bad: Option<usize>) -> Vec<i64> {
+    let mut data = Writer::default();
+    data.sequence(16, 16, 3);
+    for (index, picture) in pictures.iter().enumerate() {
+        let start = data.bytes.len();
+        match picture {
+            Some((kind, temporal)) => data.picture(*kind, *temporal, 16, 16),
+            None => {
+                data.code(0xb8);
+                data.put(0, 27);
+            }
+        }
+        if bad == Some(index) {
+            data.bytes[start + 5] &= 0xc7; // forbidden coding type
+        }
+    }
+    data.code(0xb7);
+    times(&mut MpegVideo::new(Cursor::new(data.bytes)))
+        .into_iter()
+        .map(|(_, time, _)| time / 40)
+        .collect()
+}
+
+#[test]
+fn a_lost_group_header_continues_the_timeline() {
+    let group = [(1, 2), (3, 0), (3, 1), (2, 5), (3, 3), (3, 4)].map(Some);
+    for header in [None, Some(None)] {
+        let pictures: Vec<_> = group
+            .into_iter()
+            .chain(header)
+            .chain(group)
+            .chain(header)
+            .chain(group)
+            .collect();
+        assert_eq!(inferred(&pictures, None), (0..18).collect::<Vec<_>>());
+    }
+}
+
+#[test]
+fn one_wrong_temporal_reference_of_any_kind_stays_local() {
+    // A B picture, then the first picture of a group.
+    let pictures = [(1, 0), (2, 3), (3, 600), (3, 2), (2, 4)].map(Some);
+    assert_eq!(inferred(&pictures, None), [0, 2, 2, 3, 4]);
+    let pictures = [
+        Some((1, 0)),
+        Some((2, 1)),
+        None,
+        Some((1, 512)),
+        Some((2, 1)),
+    ];
+    assert_eq!(inferred(&pictures, None), [0, 1, 2, 3]);
+}
+
+#[test]
+fn a_bad_reference_at_the_end_of_a_group_still_takes_its_time() {
+    let pictures = [Some((1, 0)), Some((2, 1)), Some((2, 2)), None, Some((1, 0))];
+    assert_eq!(inferred(&pictures, Some(2)), [0, 1, 3]);
+    // Its temporal reference is ignored when it is damaged as well.
+    let pictures = [
+        Some((1, 0)),
+        Some((2, 1)),
+        Some((2, 700)),
+        None,
+        Some((1, 0)),
+    ];
+    assert_eq!(inferred(&pictures, Some(2)), [0, 1, 2]);
+}

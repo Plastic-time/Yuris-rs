@@ -325,21 +325,23 @@ fn bad_packet_headers_do_not_read_their_whole_declared_length() {
 }
 
 #[test]
-fn one_wrong_bit_in_a_later_pack_is_not_mpeg2() {
-    let mut bytes = pack(90);
-    bytes.extend(pes(0xe0, Some(123), None, b"first"));
-    let mut bad = pack(180);
-    bad[4] ^= 0x40;
-    bytes.extend(bad);
-    bytes.extend(pes(0xe0, Some(223), None, b"second"));
-    let mut stream = ProgramStream::new(Cursor::new(bytes));
-    assert_eq!(stream.next_packet().unwrap().unwrap().data, b"first");
-    assert_eq!(
-        stream.next_packet().unwrap_err().kind(),
-        io::ErrorKind::InvalidData
-    );
-    assert_eq!(stream.next_packet().unwrap().unwrap().data, b"second");
-    assert!(stream.next_packet().unwrap().is_none());
+fn a_wrong_byte_in_a_later_pack_is_not_mpeg2() {
+    for first in [0x61, 0x44, 0x65] {
+        let mut bytes = pack(90);
+        bytes.extend(pes(0xe0, Some(123), None, b"first"));
+        let mut bad = pack(180);
+        bad[4] = first;
+        bytes.extend(bad);
+        bytes.extend(pes(0xe0, Some(223), None, b"second"));
+        let mut stream = ProgramStream::new(Cursor::new(bytes));
+        assert_eq!(stream.next_packet().unwrap().unwrap().data, b"first");
+        assert_eq!(
+            stream.next_packet().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(stream.next_packet().unwrap().unwrap().data, b"second");
+        assert!(stream.next_packet().unwrap().is_none());
+    }
 }
 
 #[test]

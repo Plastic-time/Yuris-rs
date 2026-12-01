@@ -327,3 +327,20 @@ fn every_pixel_aspect_and_frame_rate_code_has_its_standard_value() {
         }
     }
 }
+
+#[test]
+fn opening_waits_for_every_stream_the_system_headers_list() {
+    for headers in [
+        [system(1, 0), system(0, 1)].concat(),
+        [system(0, 1), system(1, 0)].concat(),
+    ] {
+        let mut bytes = pack().to_vec();
+        bytes.extend(headers);
+        bytes.extend(packet(0xe0, &video(), 0));
+        bytes.extend(packet(0xc0, &audio().repeat(2), 0));
+        let movie = MovieDecoder::open(Cursor::new(bytes.clone()), Cursor::new(bytes)).unwrap();
+        assert!(movie.metadata().video.is_some());
+        assert!(movie.metadata().audio.is_some());
+        assert_eq!(movie.pending_streams(), [false, false]);
+    }
+}
