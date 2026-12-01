@@ -284,19 +284,20 @@ fn scan<R: Read + Seek + Send>(
         let (mut video_id, mut audio_id) = (None, None);
         let result = loop {
             match stream.next_packet() {
-                Ok(Some(packet)) => match packet.kind {
-                    PacketKind::Video(id) if id == *video_id.get_or_insert(id) => {
-                        if vtx.send(packet).is_ok() && !full {
-                            let _ = vrequests.recv();
+                Ok(Some(packet)) => {
+                    let requests = match packet.kind {
+                        PacketKind::Video(id) if id == *video_id.get_or_insert(id) => {
+                            vtx.send(packet).is_ok().then_some(&vrequests)
                         }
-                    }
-                    PacketKind::Audio(id) if id == *audio_id.get_or_insert(id) => {
-                        if atx.send(packet).is_ok() && !full {
-                            let _ = arequests.recv();
+                        PacketKind::Audio(id) if id == *audio_id.get_or_insert(id) => {
+                            atx.send(packet).is_ok().then_some(&arequests)
                         }
+                        _ => None,
+                    };
+                    if !full && let Some(requests) = requests {
+                        let _ = requests.recv();
                     }
-                    _ => {}
-                },
+                }
                 Ok(None) => break Ok(()),
                 Err(_) if stream.failure_class() == FailureClass::Recoverable => continue,
                 Err(e) if e.kind() == io::ErrorKind::UnexpectedEof && !stream.input_failed() => {
