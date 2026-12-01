@@ -137,7 +137,7 @@ fn bad_lengths_and_timestamp_markers_are_errors() {
         // alone is allowed to have no elementary streams.
         let mut stream = ProgramStream::new(Cursor::new(&valid[..length]));
         let result = stream.next_packet();
-        if length == 12 {
+        if (12..=14).contains(&length) {
             assert!(result.unwrap().is_none());
         } else if let Ok(Some(packet)) = result {
             assert!(packet.truncated);
@@ -146,6 +146,18 @@ fn bad_lengths_and_timestamp_markers_are_errors() {
         } else {
             assert!(result.is_err(), "prefix {length}");
         }
+    }
+}
+
+#[test]
+fn zero_padding_after_a_complete_packet_is_a_clean_end() {
+    for count in [1, 2, 3, 2048] {
+        let mut bytes = pack(90);
+        bytes.extend(pes(0xc0, None, None, b"audio"));
+        bytes.resize(bytes.len() + count, 0);
+        let mut stream = ProgramStream::new(Cursor::new(bytes));
+        assert_eq!(stream.next_packet().unwrap().unwrap().data, b"audio");
+        assert!(stream.next_packet().unwrap().is_none());
     }
 }
 
