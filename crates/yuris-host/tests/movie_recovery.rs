@@ -113,6 +113,35 @@ struct Counted {
     inner: Cursor<Vec<u8>>,
     count: Arc<AtomicUsize>,
 }
+
+#[test]
+fn fast_open_defers_an_unknown_late_track_without_reading_the_whole_file() {
+    let original = movie();
+    let first = positions(&original, 0xe0)[0];
+    let length = u16::from_be_bytes([original[first+4], original[first+5]]) as usize;
+    let mut bytes = original[first..first+6+length].to_vec();
+    for _ in 0..64 {
+        bytes.extend([0, 0, 1, 0xbe, 0xff, 0xff]);
+        bytes.extend([0x55; 65535]);
+    }
+    let mut audio = vec![0; 384];
+    audio[..4].copy_from_slice(&0xfffd_8400_u32.to_be_bytes());
+    bytes.extend(pes(0xc2, &audio.repeat(2)));
+    bytes.extend([0, 0, 1, 0xb9]);
+    let count = Arc::new(AtomicUsize::new(0));
+    let source = || Counted { inner: Cursor::new(bytes.clone()), count: count.clone() };
+    let mut movie = MovieDecoder::open(source(), source()).unwrap();
+    assert!(count.load(Ordering::Relaxed) < 2*1024*1024);
+    assert!(movie.metadata().video.is_some());
+    assert!(movie.metadata().audio.is_none());
+    assert_eq!(movie.pending_streams(), [false, true]);
+    assert!(movie.diagnostics().audio_failure.is_none());
+    assert_eq!(movie.next_audio().unwrap().unwrap().sample_rate, 48000);
+    assert!(movie.metadata().audio.is_some());
+    assert_eq!(movie.pending_streams(), [false, false]);
+    movie.rewind().unwrap();
+    assert_eq!(movie.next_audio().unwrap().unwrap().offset, 0);
+}
 impl Read for Counted {
     fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
         let count = self.inner.read(out)?;
