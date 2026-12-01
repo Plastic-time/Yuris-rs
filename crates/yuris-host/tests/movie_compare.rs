@@ -30,6 +30,16 @@ impl Drop for Reference {
     }
 }
 
+fn reference_format(path: &std::ffi::OsStr) -> Vec<&'static str> {
+    let mut prefix = [0; 4];
+    File::open(path).unwrap().read_exact(&mut prefix).unwrap();
+    if prefix == [0, 0, 1, 0xba] {
+        vec!["-f", "mpeg"]
+    } else {
+        Vec::new()
+    }
+}
+
 #[test]
 fn compare_elementary_video_with_ffmpeg() {
     let Some(path) = std::env::var_os("YURIS_MOVIE_VIDEO") else {
@@ -39,7 +49,9 @@ fn compare_elementary_video_with_ffmpeg() {
     let executable = std::env::var_os("YURIS_MOVIE_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
     let mut reference = Reference(
         Command::new(executable)
-            .args(["-nostdin", "-v", "error", "-threads", "1", "-i"])
+            .args(["-nostdin", "-v", "error", "-threads", "1"])
+            .args(reference_format(&path))
+            .arg("-i")
             .arg(&path)
             .args([
                 "-map",
@@ -164,8 +176,10 @@ fn compare_elementary_audio_with_ffmpeg() {
     let mut reference = Reference(
         Command::new(executable)
             .args([
-                "-nostdin", "-v", "error", "-threads", "1", "-c:a", "mp2float", "-i",
+                "-nostdin", "-v", "error", "-threads", "1", "-c:a", "mp2float",
             ])
+            .args(reference_format(&path))
+            .arg("-i")
             .arg(&path)
             .args([
                 "-map",
