@@ -93,6 +93,31 @@ impl<'a> Value<'a> {
             Self::Integer(0)
         }
     }
+
+    pub(super) fn integer_number(self) -> Self {
+        let Self::String(bytes) = self else {
+            return self;
+        };
+        let mut input = bytes
+            .get()
+            .iter()
+            .copied()
+            .skip_while(u8::is_ascii_whitespace)
+            .peekable();
+        let negative = input.peek() == Some(&b'-');
+        if matches!(input.peek(), Some(b'-' | b'+')) {
+            input.next();
+        }
+        let mut value = 0i64;
+        for byte in input.take_while(u8::is_ascii_digit) {
+            value = value.wrapping_mul(10).wrapping_add(i64::from(byte - b'0'));
+        }
+        Self::Integer(if negative {
+            value.wrapping_neg()
+        } else {
+            value
+        })
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -238,6 +263,7 @@ pub(super) fn evaluate_mode<'a>(
                         Value::Integer(value) => Value::Integer(value.wrapping_neg()),
                         _ => Value::Float(-arg.float()?),
                     },
+                    "number" if precision == Precision::Bits24 => arg.integer_number(),
                     "number" => arg.converted_number(),
                     _ => Value::String(arg.string()?),
                 })
@@ -372,7 +398,9 @@ pub(super) fn binary<'a>(
                     "+" => precision.add(a, b),
                     "-" => precision.sub(a, b),
                     "*" => precision.mul(a, b),
+                    "/" if precision == Precision::Bits24 && b == 0.0 => 0.0,
                     "/" => precision.div(a, b),
+                    _ if precision == Precision::Bits24 => a,
                     _ => a % b,
                 }))
             }
@@ -381,9 +409,83 @@ pub(super) fn binary<'a>(
     }
 }
 
+pub(super) fn compound<'a>(
+    precision: Precision,
+    op: &'static str,
+    lhs: Value<'a>,
+    rhs: Value<'a>,
+) -> Result<Value<'a>, Fault> {
+    if precision == Precision::Bits24
+        && op == "/"
+        && matches!(lhs, Value::Float(_))
+        && rhs.float()? == 0.0
+    {
+        return Ok(lhs);
+    }
+    binary(precision, op, lhs, rhs)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_500_keeps_the_native_float_division_and_remainder_rules() {
+        for (op, rhs, expected) in [("/", 0.0, 0.0), ("/", -0.0, 0.0), ("%", 2.0, 5.5)] {
+            assert_eq!(
+                binary(Precision::Bits24, op, Value::Float(5.5), Value::Float(rhs)).unwrap(),
+                Value::Float(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn version_500_number_reads_a_wrapping_decimal_integer_prefix() {
+        for (text, expected) in [
+            ("1.5", 1),
+            ("  -12.75", -12),
+            ("+12tail", 12),
+            ("\t00123", 123),
+            ("nan", 0),
+            ("1e6", 1),
+            ("", 0),
+            ("9223372036854775808", i64::MIN),
+            ("18446744073709551616", 0),
+            ("-9223372036854775809", i64::MAX),
+        ] {
+            let mut expression = vec![b'M'];
+            expression.extend(((text.len() + 2) as u16).to_le_bytes());
+            expression.push(b'\'');
+            expression.extend(text.as_bytes());
+            expression.push(b'\'');
+            expression.extend(b"i\0\0");
+            let read = |_: &Place| panic!("unexpected variable");
+            assert_eq!(
+                evaluate(Precision::Bits24, &expression, read)
+                    .unwrap()
+                    .value(read)
+                    .unwrap(),
+                Value::Integer(expected),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn version_500_divide_assign_zero_preserves_the_float_destination() {
+        for zero in [0.0, -0.0] {
+            assert_eq!(
+                compound(
+                    Precision::Bits24,
+                    "/",
+                    Value::Float(5.5),
+                    Value::Float(zero)
+                )
+                .unwrap(),
+                Value::Float(5.5)
+            );
+        }
+    }
 
     fn value(bytes: &[u8]) -> Value<'_> {
         let no_refs = |_: &Place| panic!("unexpected variable");

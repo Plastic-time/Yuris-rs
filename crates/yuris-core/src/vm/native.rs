@@ -245,6 +245,9 @@ pub(super) fn variables<'a>(
     let value = input.value(program, state, b"SET")?;
     let result = if present(b"TYPE") {
         match value {
+            Value::String(_) if state.precision == crate::x87::Precision::Bits24 => {
+                value.integer_number()
+            }
             Value::String(_) => value.converted_number(),
             _ => Value::String(value.string()?),
         }

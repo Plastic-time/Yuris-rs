@@ -2035,7 +2035,7 @@ impl<'a> Program<'a> {
             0 => value,
             1..=8 => {
                 let op = ["+", "-", "*", "/", "%", "&", "|", "^"][usize::from(assignment) - 1];
-                value::binary(
+                value::compound(
                     state.precision,
                     op,
                     self.read(state, script, &place)?,
