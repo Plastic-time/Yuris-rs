@@ -247,8 +247,32 @@ struct Recording {
     live_frames: usize,
     release_times: Vec<i64>,
     stop_at_click: bool,
+    completion_after_frames: Option<usize>,
+    pending_completion: Option<MovieCompletion>,
+    completion_delivered: bool,
+    text_until: Option<usize>,
+    text_samples: Vec<(usize, bool)>,
 }
 impl Host for Recording {
+    fn native_text_frame(&mut self, _: i64, _: bool, _: bool) -> io::Result<u8> {
+        let Some(until) = self.text_until else {
+            return Ok(0);
+        };
+        self.text_samples
+            .push((self.live_frames, self.released.len() >= 2));
+        Ok(u8::from(self.text_samples.len() < until))
+    }
+    fn movie_completed(&mut self) -> io::Result<[Option<MovieCompletion>; 2]> {
+        if self
+            .completion_after_frames
+            .is_some_and(|after| self.live_frames >= after)
+            && let Some(completion) = self.pending_completion.take()
+        {
+            self.completion_delivered = true;
+            return Ok([Some(completion), None]);
+        }
+        Ok([None, None])
+    }
     fn draws(&self) -> bool {
         self.draws
     }
@@ -308,7 +332,16 @@ impl Host for Recording {
                 self.released.push(backend);
                 self.release_times.extend(self.live);
             }
-            MovieEvent::Play { .. } => {
+            MovieEvent::Play {
+                backend,
+                generation,
+                ..
+            } => {
+                self.pending_completion = Some(MovieCompletion {
+                    backend,
+                    generation,
+                    reason: MovieCompletionReason::Complete,
+                });
                 if let Some(now) = &mut self.live {
                     *now += self.open_cost;
                 }
@@ -347,6 +380,88 @@ impl Host for Recording {
     fn movie_codec(&mut self, _: &[u8]) -> io::Result<u8> {
         self.codecs += 1;
         Ok(2)
+    }
+}
+
+#[test]
+fn a_started_movie_completes_inside_a_live_task_switch() {
+    for version in VERSIONS {
+        fixture(
+            version,
+            vec![
+                (b"MOVIE", vec![file(), n(b"PLAY", 1)]),
+                (b"WAIT", vec![n(b"FRAME", 5)]),
+                (b"END", vec![]),
+            ],
+            |program| {
+                let mut host = Recording {
+                    live: Some(0),
+                    external_completion: true,
+                    completion_after_frames: Some(3),
+                    ..Recording::default()
+                };
+                program
+                    .run(&mut host, crate::vm::Limits::default())
+                    .unwrap();
+                assert!(host.completion_delivered, "version {version}");
+                assert_eq!(
+                    host.released,
+                    [MovieBackend::DirectShow, MovieBackend::DirectShow]
+                );
+                assert!(
+                    host.release_times[1] >= 3 * 16 && host.release_times[1] < 5 * 16,
+                    "version {version}"
+                );
+            },
+        );
+    }
+}
+
+#[test]
+fn movie_eof_is_delivered_while_a_live_producer_waits_for_text_progress() {
+    for version in VERSIONS {
+        fixture(
+            version,
+            vec![(b"MOVIE", vec![file(), n(b"PLAY", 1)]), (b"END", vec![])],
+            |program| {
+                let mut s = state(program, version);
+                s.live = Some(crate::vm::Live::new(version, program.commands.trailing).unwrap());
+                let mut host = Recording {
+                    live: Some(0),
+                    external_completion: true,
+                    completion_after_frames: Some(2),
+                    text_until: Some(5),
+                    ..Recording::default()
+                };
+                run(program, &mut s, &mut host, 0).unwrap();
+                s.current.text_wait = true;
+                let wake = s.frame_wait(1);
+                let resumed = s
+                    .switch(
+                        crate::vm::Pc {
+                            script: 1,
+                            index: 1,
+                        },
+                        Some(wake),
+                        &mut host,
+                    )
+                    .unwrap();
+                assert!(resumed.is_some());
+                assert!(
+                    host.completion_delivered && !s.movie.play,
+                    "version {version}"
+                );
+                assert_eq!(
+                    host.text_samples,
+                    [(1, false), (2, true), (3, true), (4, true), (5, true)],
+                    "version {version}"
+                );
+                assert_eq!(
+                    host.instructions, 0,
+                    "the producer ran during its text wait"
+                );
+            },
+        );
     }
 }
 
