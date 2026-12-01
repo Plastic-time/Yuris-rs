@@ -357,16 +357,17 @@ impl yuris_host::AudioDevice for FakeDevice {
 }
 
 #[test]
-fn an_mpeg_movie_opens_decodes_presents_and_completes_through_the_live_host() {
+fn a_movie_opens_decodes_presents_and_completes_through_the_live_host() {
     use yuris_host::{
         AudioDevice,
         movie::{MovieAudioBus, MovieDevice},
     };
     let path = std::env::temp_dir().join(format!("yuris-live-movie-{}.mpg", std::process::id()));
-    let bytes = std::env::var_os("YURIS_LIVE_MOVIE")
-        .map(|path| std::fs::read(path).unwrap())
-        .unwrap_or_else(fixture);
-    std::fs::write(&path, &bytes).unwrap();
+    if let Some(input) = std::env::var_os("YURIS_LIVE_MOVIE") {
+        std::fs::copy(input, &path).unwrap();
+    } else {
+        std::fs::write(&path, fixture()).unwrap();
+    }
     struct Remove(std::path::PathBuf);
     impl Drop for Remove {
         fn drop(&mut self) {
@@ -374,13 +375,10 @@ fn an_mpeg_movie_opens_decodes_presents_and_completes_through_the_live_host() {
         }
     }
     let _remove = Remove(path.clone());
-    let mut reference = MovieDecoder::open(
-        std::io::Cursor::new(bytes.clone()),
-        std::io::Cursor::new(bytes),
-    )
-    .unwrap();
+    let mut reference =
+        MovieDecoder::open(File::open(&path).unwrap(), File::open(&path).unwrap()).unwrap();
     let mut expected = std::collections::BTreeMap::new();
-    while let Some(frame) = reference.next_video().unwrap() {
+    while let Some(frame) = next_video(&mut reference).unwrap() {
         expected.insert(
             time_ns(frame.timing.pts),
             MovieSurface::convert(&frame, (32, 24)).unwrap().bgra,
@@ -421,7 +419,7 @@ fn an_mpeg_movie_opens_decodes_presents_and_completes_through_the_live_host() {
         .unwrap();
     assert_eq!(started, MovieReply::Started);
     let playback = movies.views()[0].as_ref().unwrap().0.clone();
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(10 + expected.len() as u64 / 60);
     let mut shown = 0;
     let completion = loop {
         assert!(Instant::now() < deadline, "movie did not complete");
@@ -447,7 +445,7 @@ fn an_mpeg_movie_opens_decodes_presents_and_completes_through_the_live_host() {
     );
     assert_eq!(movies.completed(), [None, None]);
     eprintln!(
-        "live MPEG decoded_pictures={} presented_pictures={shown} completion_generation=17",
+        "live movie decoded_pictures={} presented_pictures={shown} completion_generation=17",
         expected.len()
     );
 }
