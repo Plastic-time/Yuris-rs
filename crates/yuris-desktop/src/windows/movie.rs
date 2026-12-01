@@ -88,9 +88,13 @@ fn update(handle: HWND, frame: &Frame) -> io::Result<()> {
             .movie
             .borrow_mut()
             .update((client.right, client.bottom), fit);
+        let old = frame.rect.get();
+        let mut repaint = next.repaint;
         if let Some((rect, visible)) = next.placement
             && frame.rect.replace(next.placement) != next.placement
         {
+            // The system keeps the old pixels, which are of the old size.
+            repaint |= old.is_none_or(|(old, _)| (old.2, old.3) != (rect.2, rect.3));
             ok(SetWindowPos(
                 handle,
                 HWND_TOP,
@@ -106,7 +110,7 @@ fn update(handle: HWND, frame: &Frame) -> io::Result<()> {
                     },
             ))?;
         }
-        if next.repaint {
+        if repaint {
             ok(InvalidateRect(handle, null(), 0))?;
             UpdateWindow(handle);
         }
@@ -296,8 +300,6 @@ mod tests {
             // A resized movie stretches the picture it has.
             movie.configure(playback.clone(), |_, _| (0, 0, 80, 60));
             movie.update().unwrap();
-            InvalidateRect(movie.handle, null(), 1);
-            UpdateWindow(movie.handle);
             assert_eq!(pixel(movie.handle, 79, 59), 0xff);
             playback.retire();
             movie.update().unwrap();
@@ -308,6 +310,29 @@ mod tests {
             UpdateWindow(window.handle);
             assert!(stale || pixel(window.handle, 30, 20) == GREY);
             assert_eq!(pixel(window.handle, 30, 20), GREY);
+        });
+    }
+
+    #[test]
+    fn a_resized_movie_is_scaled_as_a_whole() {
+        on_hidden_desktop(|| {
+            let (_window, movie, playback) = fixture(RED);
+            movie.update().unwrap();
+            let halves = [RED.repeat(20), BLUE.repeat(20)].concat().repeat(30);
+            let mut frame = picture(RED, (40, 30));
+            frame.surface = Arc::new(MovieSurface {
+                size: (40, 30),
+                bgra: halves,
+            });
+            playback.queue_video(frame);
+            movie.update().unwrap();
+            for size in [40, 80, 20] {
+                movie.configure(playback.clone(), move |_, _| (0, 0, size, 30));
+                movie.update().unwrap();
+                let at = |x| pixel(movie.handle, x, 15);
+                assert_eq!((at(0), at(size / 2 - 1)), (0xff, 0xff), "{size}");
+                assert_eq!((at(size / 2), at(size - 1)), (0xff0000, 0xff0000));
+            }
         });
     }
 
