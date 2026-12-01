@@ -50,8 +50,9 @@ and feeds two syntax parsers, each with at most one queued PES. MP2 duration
 scanning validates the same frame payload and CRC but omits synthesis. ASF
 duration measurement uses one Source Reader for native video timestamps and
 decoded audio sample counts. Compressed ASF audio durations can be quantized
-to milliseconds and cannot determine an exact PCM end. A scan that fails leaves
-the duration unknown; the movie still opens.
+to milliseconds and cannot determine an exact PCM end. A scan that reaches
+damage measures up to it. One that fails earlier leaves the duration unknown;
+the movie still opens.
 
 `scan_duration` supplies the separate duration operation. It resets both
 decoding cursors to the beginning, even after an unsuccessful scan. Call it
@@ -77,6 +78,8 @@ PTS, DTS and SCR retain their file epoch, including 33-bit wrap. Subtract
 metadata `start` to obtain elapsed time. A PES timestamp belongs to the first
 access unit beginning in that packet; a split prefix belongs to the packet
 containing its first byte. Further units infer time from frame/sample counts.
+Units before the first timestamp of a stream infer it backwards. Opening searches
+64 units for that timestamp. A stream without any starts with the other one.
 `TimestampOrigin` distinguishes those cases. B pictures are returned in display
 order. Ten-bit temporal references also unwrap across long GOPs.
 
@@ -112,19 +115,28 @@ follows it. Reserved MP2 scale
 factor 63 conceals its subband. Out-of-range grouped codes retain the complete
 third radix digit and mark damage.
 
-Opening can retain a usable track when the other has no usable access units.
-`diagnostics()` returns the unavailable-track reasons, total issue count and
-the first 64 issues. Each issue has a class and position: container offsets are
+A timestamp more than ten seconds from its pack clock, or a PTS that far from its
+DTS, is ignored and its unit infers the time. A second one in the same stream
+that agrees with the first is accepted: that stream has its own clock. A pack
+clock that moves by about half of its 26.5 hour range is ignored.
+
+A program end code ends the stream unless a pack follows it. A pack clock that
+starts over there continues from the last one, so joined files play in sequence.
+Anything else after an end code is ignored.
+
+The first video and the first audio stream are decoded. If only one packet of
+such a stream appears and eight of another one follow within the first 1 MiB,
+the id of the first packet was damaged and the other stream is decoded.
+
+Opening can retain a usable track when the other has no usable access units, an
+unsupported ASF codec or damage in its first unit.
+`diagnostics()` returns the unavailable-track reasons, the number of different
+issues up to 4096 and the first 64 of them. Each issue has a class and position: container offsets are
 file bytes; video/audio offsets are elementary-stream bytes. Clock ranges are
 bounded at 4096. Overflow evicts the oldest mapping, records its position and
-allows affected units to infer timestamps. Issues found while opening and again
-while decoding are counted each time. ASF issues are not recorded; the system
-reader does not report them.
-
-A PTS is not checked against the pack clock. One wrong bit in it can move the
-start or the end of a movie by hours. A program end code ends the stream even
-when packs follow it. **Open:** what the native decoders do in both cases, and
-for an ASF file with one damaged region, which the system reader can refuse.
+allows affected units to infer timestamps. Probing, decoding, measuring and
+rewinding read the same bytes; an issue counts once. The system reader reports
+only terminal ASF errors, without a position.
 
 Internal work buffers have a 64 MiB budget checked before allocating from
 dimensions. MPEG start-code units are limited to 8 MiB, PES payloads to 65,535
@@ -161,7 +173,8 @@ filenames or installation paths:
 | Confirmed: END | Release selected backend; clear filename only for DS | Always clear filename | Same | Same | Same |
 | Confirmed: settings (`yscfg.dat`) | Ignore file; default method 1 | First DWORD 0/1 selects method | Same | Same | Same |
 | Inferred: host emulation | Game-clock duration completion, common decoder | Same | Same | Same | Same |
-| Open: OS display, input forwarding and focus/sleep effects | Runtime observation needed | Same | Same | Same | Same |
+| Window, input and focus | [Measured](#playback-window) | Same | Same | Same | Same |
+| Open: system sleep during playback | Runtime observation needed | Same | Same | Same | Same |
 
 All operands are evaluated and guarded before any state or host call changes.
 PLAY, METHOD and numeric INFO selectors accept a low unsigned DWORD of 0 or 1;
@@ -187,18 +200,19 @@ releases/reopens it; an empty DS filename fails before release. A failed reopen
 can leave the old PLAY byte equal to 1. PLAY=0 stops the selected backend and
 retains its resource. END releases only that backend, clears PLAY and restores
 volume 256; coordinates persist.
-The settings file name is prefixed with a buffer whose content was not traced
-(290 `0x571440`, 555 `0x660c20`). Reading it from the game root is inferred.
+The settings file name is prefixed with the directory of the executable (290
+`0x571440`, built at `0x4071d8`; 555 `0x660c20`, built at `0x410e1d` from
+`GetModuleFileNameA`). Here it is read from the game root.
 
 247 MCI keeps one MCIWnd window: PLAY=1 sends `0x806` without reopening or
 seeking, and PLAY=0 sends `0x808` (`0x4258bc`, `0x430938`). What the window
 does was measured with a separate program on Windows 11, not in the game.
 STOP keeps the position and the next PLAY resumes there. PLAY after the end
-starts over. A window is returned even for a missing or unreadable file; the
+starts over. The natural end posts one stop notification and leaves the window
+visible. A window is returned even for a missing or unreadable file; the
 system shows an error dialog and `0x806` still returns 0. No stop notification
 follows opening. Duration emulation does the same without the dialog. A script
 that waits for PLAY to clear then waits forever. Other versions reopen on PLAY.
-Whether a natural end always posts the stop notification is **Open**.
 
 DS empty-name/open diagnostics are `0x18c86`/`0x18c90`, state 0. The handler
 yields this task for one round; it does not stop the whole game. Those sites
@@ -223,10 +237,11 @@ setter, including its default destination and bounds/type behavior.
 CODEC decides from the first five bytes; 481 reads nine (`0x44cfcf`), 555 five
 (`0x44a3bb`). Missing file -> 0; MPEG-1 pack -> 1; MPEG-2 pack -> 2; other
 opened content -> 255. Short reads are zero-filled by this implementation. The original used an uninitialized short-read tail.
-**Open:** native CODEC prepends a separate buffer (481 `0x683680`,
-555 `0x660d40`); its upstream initialization and IAT contracts remain unknown.
-The CLI uses its mounted game-root path service. This policy does not establish
-that the native prefix was empty or followed the SOUND directory.
+Native CODEC prepends a directory (481 `0x683680`, 555 `0x660d40`). 481 copies the
+executable's directory into it (`0x463cf1`). Only under the development system,
+where the engine starts the compiler, it is the project directory that the
+compiler returns (`0x461574`, `0x4618b2`). It does not follow the SOUND directory.
+The CLI uses its mounted game-root path service.
 
 Native DS Complete/UserAbort release the graph and clear PLAY; ErrorAbort
 leaves the byte/resource intact. Completion events carry backend and generation
@@ -248,6 +263,88 @@ loop after about 15 minutes of movie time. Every movie loop in the samples waits
 A census of twelve script archives found zero uses of all three. They retain
 their existing stubs. Their DLL-backed object and cross-reads of MOVIE state
 are not implemented; table presence alone does not prove operand consumption.
+
+## Reference measurements
+
+The native executables give a file to DirectShow. The same 32-bit chain was
+measured on Windows 11 without a window or a sound device: `RenderFile`, then
+sample grabbers in place of the two renderers. MPEG-1 uses the MPEG-I Stream
+Splitter, MPEG Video Codec and MPEG Audio Codec, ASF the WM ASF Reader and the
+Windows Media decoders. The executables were not run or changed for this.
+
+40 sample movies, 36 of them MPEG-1: the number of pictures, every picture time,
+the number of audio samples and the end of playback agree, except as listed.
+"Intentional" marks where this implementation differs on purpose.
+
+- A video stream without `sequence_end_code` loses its last coded picture, or two
+  when B pictures end it. Intentional: every decoded picture is returned.
+- Two movies lose their first audio frame, 26 ms. Intentional: it is returned.
+- `GetDuration` leaves out the last picture of one movie and adds 466 ms of
+  preroll to ASF files. The executables do not call it. They wait for
+  `EC_COMPLETE`, which the duration here matches.
+- One movie is MPEG-2 and plays through the system MPEG-2 decoder. It is
+  unsupported here.
+
+84 copies of two movies with one kind of damage each:
+
+- A PTS that is wrong by a few seconds is used as it is, by both. One after the
+  end of the file loses its picture. The last one sets that end, and its picture
+  can wait for hours. Intentional: a time that far away is inferred. A wrong bit
+  in a pack clock has no effect in either.
+- Times that jump and stay there are kept by both. Here one unit passes first.
+- Pictures and audio before the first PTS are dropped. Without any PTS in one
+  stream almost nothing plays. Intentional: times are inferred.
+- An end code before another pack is skipped by both. Joined files play in
+  sequence; the second part starts 3 ms later there. An end code in place of the
+  system header makes the file unreadable there. Intentional: it plays here.
+- A damaged id of the first video packet leaves no picture there.
+- ASF files with a missing or zeroed region play up to it and end with
+  `EC_ERRORABORT`. The executables ignore that event, so PLAY stays 1. Playback
+  here also reaches the damage.
+
+VMR-7 reports `GetAspectRatioMode` 0: a picture fills the movie rectangle and its
+pixel aspect ratio has no effect, as for the 200:219 sample. On an interactive
+desktop the graph connects YUY2 for MPEG-1, marked as limited-range BT.601, and
+unmarked NV12 for WMV; the display hardware converts them. Without a suitable
+surface the decoders convert to RGB32 themselves. The MPEG-1 decoder does this,
+with `u` and `v` around zero, arithmetic shifts and 1 for a true condition:
+
+```text
+t = (y-16)*298 >> 8;  rv = 409*v >> 8;  gu = -100*u >> 8;  gv = -209*v >> 8;  bu = 516*u >> 8
+r = t + rv
+g = t + gu + gv + (t<0) + (rv<0) - (r<0)
+b = t + bu + (t<0) + (gu<0) + (gv<0) - (g<0)
+```
+
+14,592 colors agree exactly, except that a blue of 512 or more wraps to zero. WMV
+has the same form with 208 in place of 209, within two levels and also at 1080p.
+Intentional: `bt601_limited_rgb` rounds and saturates.
+The luma of the native MPEG-1 decoder differs by 0.5 to 1.3 on average and by up
+to 20 in single samples, the error of its faster IDCT.
+**Open:** the matrix a display driver selects for unmarked HD pictures.
+
+### Playback window
+
+Measured with separate programs on Windows 11 that make the same calls as the
+executables, with a movie on a hidden desktop and without a sound device. The
+executables were not run.
+
+- The renderer makes a window of class `VideoRenderer` on a thread of its own and
+  puts it into the main window, above everything that the game draws.
+- Mouse buttons, movement and keys that arrive at that window are not passed on:
+  no message drain is set. The wheel is passed on. The keyboard focus stays with
+  the main window, so keys arrive there.
+- The thread of that window shares its keyboard state with the main window. The
+  executables read the mouse buttons with `GetKeyboardState` each round (247
+  `0x402585`, 290 `0x403dd8`, 481 `0x4040d4`, 500 `0x403e43`, 555 `0x404138`), so a
+  held button on the movie is seen. A press and release within one round would be
+  seen only in the window messages, which do not arrive. Intentional: they do here.
+- Activation messages and minimizing do not pause playback.
+- PLAY=0 only stops the graph. The last picture stays visible above the game, also
+  after repainting, until END, until PLAY=1 opens the movie again or until the
+  program ends. The natural end and `EC_USERABORT` run the cleanup and hide it.
+- In 247 the MCIWnd window behaves the same. It also keeps the last picture after
+  the natural end, because the stop notification does not close it.
 
 ## Standards and checks
 
@@ -275,9 +372,11 @@ ASF decoding uses the installed Microsoft system codecs. Their pixels can
 differ from FFmpeg; DirectShow with the Microsoft decoders is the reference.
 Use `YURIS_MOVIE_MEASURE_ONLY` only to collect ASF comparison statistics;
 a successful measurement does not establish a match with DirectShow.
-Several system decoders running in one process sometimes change a few pictures
-of one of them. Measured on Windows 11: 48 of 2778 pictures in one run; in
-another 3 pictures, by at most 18 levels and 0.0025 on average. One decoder at a
-time gave identical output in every run. The cause is not established.
+The system WMV decoder has worker threads of its own, as many as the machine has
+processors unless `MFPKEY_NUMTHREADSDEC` says otherwise. Measured on Windows 11
+with several decoders in one process: about a third of the runs changed some
+pictures at the default and at 8 to 24 threads, one of 250 at 3, none of 250 at
+1, 2 and 4, and none of 200 more at 1. The reader sets one. A 1080p picture then
+takes 2 to 2.5 ms on average and 7.5 ms at most.
 Each time `MFCreateSourceReaderFromByteStream` refuses a file, two more process
 handles stay open. The system's own memory stream shows the same.
