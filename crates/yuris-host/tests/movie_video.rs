@@ -36,6 +36,22 @@ fn packet(data: &[u8], pts: Option<u64>, dts: Option<u64>, scr: u64) -> Vec<u8> 
 }
 
 #[test]
+fn a_bad_first_picture_does_not_lose_its_packet_presentation_epoch() {
+    let mut data = Writer::default();
+    data.sequence(16, 16, 3);
+    data.picture(1, 0, 16, 16);
+    data.picture(2, 1, 16, 16);
+    let first = data.bytes.windows(4).position(|b| b == [0, 0, 1, 0]).unwrap();
+    data.bytes[first+5] &= 0xc7;
+    let stream = packet(&data.bytes, Some(9000), None, 8000);
+    let mut video = yuris_host::movie::MovieDecoder::open_with_duration(Cursor::new(stream.clone()), Cursor::new(stream)).unwrap();
+    let expected = MediaTime::new(12600, 90000).unwrap();
+    assert_eq!(video.metadata().start, expected);
+    assert_eq!(video.next_video().unwrap_err().class, FailureClass::Recoverable);
+    assert_eq!(video.next_video().unwrap().unwrap().timing.pts, expected);
+}
+
+#[test]
 fn long_gops_unwrap_temporal_references_before_and_after_b_reordering() {
     let mut data = Writer::default();
     data.sequence(16, 16, 3);
