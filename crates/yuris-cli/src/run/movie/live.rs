@@ -1,3 +1,4 @@
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -62,43 +63,20 @@ fn receive<T>(
     }
 }
 
+/// Runs file access of a command away from the window thread.
 pub(in crate::run) fn background<T: Send + 'static>(
     opening: &AtomicBool,
-    work: impl FnOnce(Arc<AtomicBool>) -> io::Result<T> + Send + 'static,
+    work: impl FnOnce() -> io::Result<T> + Send + 'static,
     present: impl FnMut() -> io::Result<bool>,
 ) -> io::Result<Option<T>> {
     let _guard = Opening::enter(opening)?;
-    let cancel = Arc::new(AtomicBool::new(false));
     let (tx, rx) = mpsc::sync_channel(1);
-    let cancelled = cancel.clone();
     thread::Builder::new()
         .name("yuris-movie-open".into())
         .spawn(move || {
-            let _ = tx.send(work(cancelled));
+            let _ = tx.send(work());
         })?;
-    let result = receive(&rx, &cancel, present);
-    cancel.store(true, Ordering::Release);
-    result?.transpose()
-}
-pub(super) fn duration(
-    path: std::path::PathBuf,
-    cancel: Arc<AtomicBool>,
-) -> io::Result<yuris_host::movie::MovieMetadata> {
-    let failed = Arc::new(AtomicBool::new(false));
-    let input = || -> io::Result<Input> {
-        Ok(Input {
-            file: File::open(&path)?,
-            cancel: cancel.clone(),
-            failed: failed.clone(),
-        })
-    };
-    let mut movie = MovieDecoder::open_with_duration(input()?, input()?)?;
-    let mut metadata = movie.metadata().clone();
-    if metadata.duration.is_none() {
-        metadata.duration = super::measure(&mut movie)?;
-    }
-    input_check(&failed)?;
-    Ok(metadata)
+    receive(&rx, &AtomicBool::new(false), present)?.transpose()
 }
 
 fn input_check(failed: &AtomicBool) -> io::Result<()> {
@@ -365,7 +343,7 @@ impl LiveMovies {
                         }
                         match wait(&rx, &self.opening, &session.cancel, &mut present)? {
                             Some(Ok(playback)) => {
-                                session.playback.retire();
+                                // Not retired: the window keeps its picture.
                                 session.playback = playback;
                             }
                             Some(Err(_)) | None => {
@@ -603,6 +581,18 @@ impl Prepared {
     }
 }
 
+/// Makes a picture again at the size its window has now.
+fn remake(playback: &MoviePlayback, stale: Option<(i64, Arc<VideoFrame>)>) -> bool {
+    let Some((pts, frame)) = stale else {
+        return false;
+    };
+    match MovieSurface::convert(&frame, playback.target_size()) {
+        Ok(surface) => playback.refresh(pts, Arc::new(surface)),
+        Err(_) => return false,
+    }
+    true
+}
+
 fn period(frame: &VideoFrame, previous: Option<i64>) -> i64 {
     frame
         .format
@@ -619,6 +609,9 @@ fn decode(
     controls: &mpsc::Receiver<Resume>,
 ) {
     let origin = Instant::now();
+    // The two queued pictures and the one in the window.
+    let mut recent = VecDeque::with_capacity(4);
+    let mut queued = origin;
     while !cancel.load(Ordering::Acquire) && !prepared.playback.retired() {
         if let Ok(request) = controls.try_recv() {
             input_failed.store(false, Ordering::Release);
@@ -640,7 +633,7 @@ fn decode(
                 });
             match result {
                 Ok(next) => {
-                    prepared.playback.retire();
+                    recent.clear();
                     prepared = next;
                     let _ = request.reply.send(Ok(prepared.playback.clone()));
                 }
@@ -654,13 +647,20 @@ fn decode(
             playback.video_done(true);
             playback.audio_done(true);
         }
+        let stale = playback.stale().and_then(|pts| {
+            let found = recent.iter().find(|(at, _)| *at == pts);
+            found.map(|(_, frame): &(i64, Arc<VideoFrame>)| (pts, frame.clone()))
+        });
         if playback.stopped() {
-            thread::sleep(Duration::from_millis(1));
+            if !remake(playback, stale) {
+                thread::sleep(Duration::from_millis(1));
+            }
             continue;
         }
         playback.monotonic(origin.elapsed().as_nanos().min(i64::MAX as u128) as i64);
         let mut worked = false;
-        if playback.wants_audio() {
+        // Sound first: one picture can take longer than one block of it lasts.
+        while playback.wants_audio() && !cancel.load(Ordering::Acquire) {
             worked = true;
             let next = prepared
                 .pcm
@@ -679,6 +679,7 @@ fn decode(
                 Err(_) => playback.audio_done(true),
             }
         }
+        worked |= remake(playback, stale);
         if playback.wants_video() {
             worked = true;
             let next = prepared
@@ -697,8 +698,12 @@ fn decode(
                     .map(|n| time_ns(n.timing.pts))
                     .unwrap_or_else(|| pts.saturating_add(period(&frame, prepared.period)));
                 prepared.period = Some(end.saturating_sub(pts));
-                // Late pictures still passed through the reference decoder.
-                if end > playback.position_ns() || next.is_none() {
+                // Late pictures still passed through the reference decoder. A
+                // machine that is always late sees four of them a second.
+                if end > playback.position_ns()
+                    || next.is_none()
+                    || queued.elapsed() >= Duration::from_millis(250)
+                {
                     if cancel.load(Ordering::Acquire) || playback.retired() {
                         break;
                     }
@@ -707,11 +712,18 @@ fn decode(
                         continue;
                     }
                     match MovieSurface::convert(&frame, playback.target_size()) {
-                        Ok(surface) => playback.queue_video(PresentedMovie {
-                            pts_ns: pts,
-                            end_ns: end,
-                            surface: Arc::new(surface),
-                        }),
+                        Ok(surface) => {
+                            playback.queue_video(PresentedMovie {
+                                pts_ns: pts,
+                                end_ns: end,
+                                surface: Arc::new(surface),
+                            });
+                            queued = Instant::now();
+                            if recent.len() == 3 {
+                                recent.pop_front();
+                            }
+                            recent.push_back((pts, frame));
+                        }
                         Err(_) => {
                             playback.video_done(true);
                             prepared.video = None;

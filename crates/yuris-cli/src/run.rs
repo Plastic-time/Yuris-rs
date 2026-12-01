@@ -199,15 +199,14 @@ fn execute(
             play.sound_window.clone(),
             muted,
         )?;
-        if host.sound.enabled() {
-            host.movie.live = Some(movie::live::LiveMovies::new(
-                play.sound_window.movies.clone(),
-            ));
-        }
+        host.movie.live = Some(movie::live::LiveMovies::new(
+            play.sound_window.movies.clone(),
+        ));
     }
     let result = program.run(&mut host, limits);
     #[cfg(windows)]
-    let result = if matches!(&host.display, Some(Display::Desktop(play)) if play.closed()) {
+    let result = if matches!(&host.display, Some(Display::Desktop(play)) if play.movie_cancelled())
+    {
         Ok(Stop::Closed)
     } else {
         result
@@ -330,14 +329,12 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
         if let Some(Display::Desktop(play)) = &mut self.display {
             let root = self.assets.root().to_path_buf();
             let name = name.to_vec();
-            play.defer_movie_input(true);
-            let result = movie::live::background(
+            return movie::live::background(
                 &self.movie.opening,
-                move |_| Ok(Assets::new(&root)?.loose_native_file(&name).unwrap_or(None)),
+                move || Ok(Assets::new(&root)?.loose_native_file(&name).unwrap_or(None)),
                 || play.movie_wait(),
-            );
-            play.defer_movie_input(false);
-            return result.map(Option::flatten);
+            )
+            .map(Option::flatten);
         }
         Ok(self.assets.loose_native_file(name).unwrap_or(None))
     }
@@ -366,19 +363,9 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
                 rect,
                 true,
             )?;
-            play.defer_movie_input(true);
-            let reply = live.event(event, size, || play.movie_wait());
-            play.defer_movie_input(false);
-            let reply = reply?;
+            let reply = live.event(event, size, || play.movie_wait())?;
             play.movies(live.views())?;
             return Ok(reply);
-        }
-        #[cfg(windows)]
-        if let Some(Display::Desktop(play)) = &mut self.display {
-            play.defer_movie_input(true);
-            let reply = self.movie.event_pumped(event, || play.movie_wait());
-            play.defer_movie_input(false);
-            return reply;
         }
         self.movie.event(event)
     }
@@ -400,14 +387,12 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
         if let Some(Display::Desktop(play)) = &mut self.display {
             let root = self.assets.root().to_path_buf();
             let name = name.to_vec();
-            play.defer_movie_input(true);
-            let result = movie::live::background(
+            return movie::live::background(
                 &self.movie.opening,
-                move |_| movie::codec(&Assets::new(&root)?, &name),
+                move || movie::codec(&Assets::new(&root)?, &name),
                 || play.movie_wait(),
-            );
-            play.defer_movie_input(false);
-            return result.map(|result| result.unwrap_or(0));
+            )
+            .map(|result| result.unwrap_or(0));
         }
         movie::codec(&self.assets, name)
     }

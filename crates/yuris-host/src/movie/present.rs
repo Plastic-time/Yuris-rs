@@ -15,7 +15,8 @@ pub struct PlaybackStorage {
 }
 
 impl PlaybackStorage {
-    /// MPEG retains two references and two lookahead/work pictures, including macroblock
+    /// MPEG retains two references and two lookahead/work pictures, the player
+    /// three to make again for another window size, all including macroblock
     /// padding and coverage bits. The input allowance includes unit growth.
     pub fn new(source: (u32, u32)) -> io::Result<Self> {
         let calculate = || {
@@ -32,7 +33,7 @@ impl PlaybackStorage {
             let picture = pixels.checked_add(pixels / 2)?.checked_add(pixels / 256)?;
             INPUT_BYTES
                 .checked_add(AUDIO_BYTES)?
-                .checked_add(picture.checked_mul(4)?)?
+                .checked_add(picture.checked_mul(7)?)?
                 .checked_add(w.checked_mul(4)?)
         };
         let bytes = calculate()
@@ -268,7 +269,7 @@ mod tests {
         let pixels = 1920 * 1088;
         assert_eq!(
             budget.bytes,
-            INPUT_BYTES + AUDIO_BYTES + 4 * (pixels * 3 / 2 + pixels / 256) + 1920 * 4
+            INPUT_BYTES + AUDIO_BYTES + 7 * (pixels * 3 / 2 + pixels / 256) + 1920 * 4
         );
         assert!(budget.bytes <= PLAYBACK_BYTES);
         for size in [(0, 1), (1, 0), (4095, 4095), (u32::MAX, u32::MAX)] {

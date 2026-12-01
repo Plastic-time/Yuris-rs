@@ -11,7 +11,8 @@ use yuris_core::vm::{
     VisualResult,
 };
 use yuris_desktop::{
-    DragMask, FrameClock, Gamepads, MovieWindow, Viewport, Window, keyboard, messages, system_time,
+    DragMask, FrameClock, Gamepads, MovieWindow, Viewport, Window, keyboard, messages,
+    messages_but_input, system_time,
 };
 use yuris_host::dimensions;
 
@@ -188,8 +189,7 @@ impl Pointer {
 }
 
 pub(super) struct Play {
-    movie_wait_started: Option<Instant>,
-    deferred: yuris_desktop::DeferredState,
+    movie_cancelled: bool,
     movies: [Option<MovieView>; 2],
     movie_game: (i32, i32),
     movie_layout: u8,
@@ -241,9 +241,8 @@ impl Play {
         sound_window.forced = view.native.sound_pause();
         let start = Instant::now();
         Ok(Self {
-            movie_wait_started: None,
+            movie_cancelled: false,
             movies: [None, None],
-            deferred: yuris_desktop::DeferredState::default(),
             movie_game: (size.0 as i32, size.1 as i32),
             movie_layout: 1,
             movie_fullscreen: true,
@@ -390,57 +389,27 @@ impl Play {
         }
         Ok(())
     }
-    /// Opening blocks script dispatch, not the window's message queue. This
-    /// deliberately omits poll(), input consumption, game time and EOF delivery.
+    /// Opening blocks the script, not the window. Keys and buttons stay in the
+    /// system queue, so afterwards they arrive as if nothing had waited.
     pub(super) fn movie_wait(&mut self) -> io::Result<bool> {
-        if !messages() {
-            self.closed = true;
-        }
-        if self
-            .views
-            .iter()
-            .flatten()
-            .any(|view| view.native.take_close())
+        if !messages_but_input()
+            || self
+                .views
+                .iter()
+                .flatten()
+                .any(|view| view.close_mode == 2 && view.native.close_pending())
         {
             self.closed = true;
-        }
-        if self.closed {
+            self.movie_cancelled = true;
             return Ok(false);
-        }
-        if self
-            .views
-            .iter()
-            .flatten()
-            .any(|view| view.native.deferred_failed())
-        {
-            return Err(io::Error::other(
-                "input queue exceeded its bound while opening a movie",
-            ));
         }
         self.present_movies()?;
         Ok(true)
     }
-    pub(super) fn defer_movie_input(&mut self, active: bool) {
-        let now = Instant::now();
-        if exclude_movie_wait(&mut self.movie_wait_started, &mut self.paused, active, now) {
-            self.clock.rebase(now);
-        }
-        if active
-            && self
-                .views
-                .iter()
-                .flatten()
-                .all(|view| view.native.deferred_sequence().is_none())
-        {
-            self.deferred.keys = keyboard().unwrap_or([false; 256]);
-            self.deferred.positions = [None; 4];
-        }
-        for view in self.views.iter().flatten() {
-            view.native.defer_movie_input(active);
-        }
-    }
-    pub(super) fn closed(&self) -> bool {
-        self.closed
+    /// Closing the window ended the wait for a movie. What the script makes of
+    /// the missing movie is not an error of the game.
+    pub(super) fn movie_cancelled(&self) -> bool {
+        self.movie_cancelled
     }
 
     pub(super) fn native_text_frame(
@@ -576,33 +545,12 @@ impl Play {
             .map(|view| view.viewport(view.logical(self.graphics.size)))
             .transpose()?
             .flatten();
-        let deferred_window = self
-            .views
-            .iter()
-            .enumerate()
-            .filter_map(|(index, view)| Some((index, view.as_ref()?.native.deferred_sequence()?)))
-            .min_by_key(|entry| entry.1)
-            .map(|entry| entry.0);
         for (index, slot) in self.views.iter().enumerate() {
             let Some(view) = slot.as_ref() else {
                 self.cursors[index] = (0, 0, false);
                 continue;
             };
-            let buffered = if deferred_window == Some(index) {
-                view.native.take_deferred()
-            } else {
-                None
-            };
-            if let Some(input) = buffered {
-                self.deferred.apply(index, input);
-            }
-            let point = if deferred_window.is_some() {
-                self.deferred.positions[index]
-                    .map(Ok)
-                    .unwrap_or_else(|| view.native.mouse_position())?
-            } else {
-                view.native.mouse_position()?
-            };
+            let point = view.native.mouse_position()?;
             let logical = view.logical(self.graphics.size);
             let ((x, y), inside) = if index == 0 {
                 main_port.map_or(((0, 0), false), |viewport| viewport.point(point, logical))
@@ -627,29 +575,10 @@ impl Play {
                 y,
                 client_inside && view.native.visible() && !view.native.minimized(),
             );
-            let wheel = if deferred_window.is_some() {
-                match buffered {
-                    Some(yuris_desktop::DeferredInput::Wheel { delta, .. }) => delta,
-                    _ => 0,
-                }
-            } else {
-                view.native.take_wheel()
-            };
-            let native_move = if deferred_window.is_some() {
-                matches!(buffered, Some(yuris_desktop::DeferredInput::Move(_)))
-            } else {
-                view.native.take_move()
-            };
-            let last_key = if deferred_window.is_some() {
-                buffered.and_then(yuris_desktop::DeferredInput::pressed_key)
-            } else {
-                view.native.take_key()
-            };
-            let last_button = if deferred_window.is_some() {
-                buffered.and_then(yuris_desktop::DeferredInput::pressed_button)
-            } else {
-                view.native.take_button()
-            };
+            let wheel = view.native.take_wheel();
+            let native_move = view.native.take_move();
+            let last_key = view.native.take_key();
+            let last_button = view.native.take_button();
             let window = index as u8 + 1;
             if view.native.take_maximize() {
                 maximize_requested = Some(window);
@@ -661,29 +590,18 @@ impl Play {
                     minimize_requested = Some(1);
                 }
             }
-            if view.native.active() || buffered.is_some() {
-                let state = if deferred_window.is_some() {
-                    self.deferred.keys
-                } else {
-                    keyboard()?
-                };
+            if view.native.active() {
+                let state = keyboard()?;
                 if self.accept_keyboard {
                     keys[8..256].copy_from_slice(&state[8..]);
                     key_pressed = key_pressed.or(last_key);
                 }
                 if self.accept_mouse {
                     moved = native_move;
-                    let held = if deferred_window.is_some() {
-                        0
-                    } else {
-                        view.native.buttons()
-                    };
+                    let held = view.native.buttons();
                     for button in [1usize, 2, 4] {
-                        keys[button] = if deferred_window.is_some() {
-                            state[button]
-                        } else {
-                            (client_inside && state[button]) || (held & button as u8) != 0
-                        };
+                        keys[button] =
+                            (client_inside && state[button]) || (held & button as u8) != 0;
                     }
                     keys[5] = wheel > 0;
                     keys[6] = wheel < 0;
@@ -691,10 +609,6 @@ impl Play {
                     mouse_pressed = mouse_pressed.or(last_button.filter(|_| inside));
                 }
             }
-        }
-        if deferred_window.is_some() && self.accept_mouse {
-            keys[5..8].copy_from_slice(&self.deferred.keys[5..8]);
-            moved = self.deferred.keys[7];
         }
         // Only 481 and 555 import joyGetPosEx.
         if self.accept_pad && matches!(self.graphics.version, 481 | 555) {
@@ -1447,67 +1361,10 @@ fn milliseconds(duration: Duration) -> i64 {
     duration.as_millis().min(i64::MAX as u128) as i64
 }
 
-fn exclude_movie_wait(
-    started: &mut Option<Instant>,
-    paused: &mut Duration,
-    active: bool,
-    now: Instant,
-) -> bool {
-    if active {
-        started.get_or_insert(now);
-    } else if let Some(start) = started.take() {
-        *paused += now.saturating_duration_since(start);
-        return true;
-    }
-    false
-}
-
 #[cfg(test)]
 mod tests {
     use super::{Assets, Options, Play, Pointer, Site, View, VisualCommand};
     use yuris_core::vm::{VisualOperand, VisualResult};
-
-    #[test]
-    fn movie_opening_time_never_catches_up_the_game_clock_after_the_wait() {
-        use std::time::{Duration, Instant};
-        let origin = Instant::now();
-        let mut started = None;
-        let mut paused = Duration::ZERO;
-        let at = |ms| origin + Duration::from_millis(ms);
-        assert!(!super::exclude_movie_wait(
-            &mut started,
-            &mut paused,
-            true,
-            at(100)
-        ));
-        assert!(!super::exclude_movie_wait(
-            &mut started,
-            &mut paused,
-            true,
-            at(200)
-        ));
-        assert!(super::exclude_movie_wait(
-            &mut started,
-            &mut paused,
-            false,
-            at(2100)
-        ));
-        assert_eq!(
-            Duration::from_millis(2100).saturating_sub(paused),
-            Duration::from_millis(100)
-        );
-        assert_eq!(
-            Duration::from_millis(2200).saturating_sub(paused),
-            Duration::from_millis(200)
-        );
-        assert!(!super::exclude_movie_wait(
-            &mut started,
-            &mut paused,
-            false,
-            at(2300)
-        ));
-        assert_eq!(paused, Duration::from_millis(2000));
-    }
 
     fn run(play: &mut Play, name: &[u8], numbers: &[(&str, i64)]) -> std::io::Result<()> {
         let site = Site {
@@ -1668,6 +1525,69 @@ mod tests {
                 let round = play.next_frame().unwrap().unwrap();
                 assert_eq!(round.maximize_requested, None);
             }
+        });
+    }
+
+    #[test]
+    fn only_a_window_that_closes_the_game_ends_the_wait_for_a_movie() {
+        yuris_desktop::testing::on_hidden_desktop(move || {
+            for (mode, ends) in [(0, false), (2, true)] {
+                let mut play = play_on_hidden_desktop(555, "YU-RIS movie close");
+                run(&mut play, b"WINDOW", &[("CLOSEMODE", mode)]).unwrap();
+                let native = &play.views[0].as_ref().unwrap().native;
+                yuris_desktop::testing::post_close(native);
+                assert_eq!(play.movie_wait().unwrap(), !ends, "{mode}");
+                assert_eq!(play.movie_cancelled(), ends);
+                let round = play.next_frame().unwrap();
+                assert_eq!(round.is_none(), ends);
+                assert_eq!(round.is_some_and(|round| round.close_requested), !ends);
+            }
+            let mut play = play_on_hidden_desktop(555, "YU-RIS movie close 2");
+            for mode in [0, 3] {
+                run(&mut play, b"WINDOW", &[("NO", 1), ("CLOSEMODE", mode)]).unwrap();
+                let native = &play.views[1].as_ref().unwrap().native;
+                yuris_desktop::testing::post_close(native);
+                assert!(play.movie_wait().unwrap());
+                let round = play.next_frame().unwrap().unwrap();
+                assert_eq!(round.close_requested, mode == 0);
+                assert_eq!(play.views[1].is_none(), mode == 3);
+            }
+        });
+    }
+
+    #[test]
+    fn a_wait_for_a_movie_moves_neither_clock() {
+        yuris_desktop::testing::on_hidden_desktop(move || {
+            let mut play = play_on_hidden_desktop(555, "YU-RIS movie clock");
+            let due = play.clock.next(std::time::Instant::now());
+            let paused = play.paused;
+            for _ in 0..5 {
+                assert!(play.movie_wait().unwrap());
+            }
+            let after = play.clock.next(due);
+            assert!(after > due && after - due < std::time::Duration::from_millis(20));
+            assert_eq!(play.paused, paused);
+        });
+    }
+
+    #[test]
+    fn movie_state_gates_the_full_screen_command_and_the_window_size() {
+        yuris_desktop::testing::on_hidden_desktop(move || {
+            let mut play = play_on_hidden_desktop(500, "YU-RIS movie gates");
+            let size = |play: &Play| {
+                let native = &play.views[0].as_ref().unwrap().native;
+                (native.client_size().unwrap(), native.fullscreen())
+            };
+            let before = size(&play);
+            play.movie_window_state(1, true, false);
+            run(&mut play, b"WINDOW", &[("FULLSCREEN", 1)]).unwrap();
+            assert_eq!(size(&play), before);
+            let native = &mut play.views[0].as_mut().unwrap().native;
+            native.resize_client((77, 55)).unwrap();
+            assert_eq!(size(&play), before);
+            play.movie_window_state(1, false, false);
+            run(&mut play, b"WINDOW", &[("FULLSCREEN", 1)]).unwrap();
+            assert!(size(&play).1);
         });
     }
 

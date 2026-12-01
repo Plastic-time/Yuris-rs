@@ -88,9 +88,9 @@ fn update(handle: HWND, frame: &Frame) -> io::Result<()> {
             .movie
             .borrow_mut()
             .update((client.right, client.bottom), fit);
-        let rect = next.rect;
-        let placement = (rect, next.visible);
-        if frame.rect.replace(Some(placement)) != Some(placement) {
+        if let Some((rect, visible)) = next.placement
+            && frame.rect.replace(next.placement) != next.placement
+        {
             ok(SetWindowPos(
                 handle,
                 HWND_TOP,
@@ -99,7 +99,7 @@ fn update(handle: HWND, frame: &Frame) -> io::Result<()> {
                 rect.2.max(0),
                 rect.3.max(0),
                 SWP_NOACTIVATE
-                    | if next.visible {
+                    | if visible {
                         SWP_SHOWWINDOW
                     } else {
                         SWP_HIDEWINDOW
@@ -153,10 +153,9 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wp: WPARAM, lp: LP
                     let mut rect = RECT::default();
                     GetClientRect(hwnd, &mut rect);
                     if (rect.right, rect.bottom) != (surface.size.0 as i32, surface.size.1 as i32) {
-                        // Resize may retain the old image until the worker has a
-                        // replacement. Stopped movies retain it indefinitely.
-                        SetStretchBltMode(dc, HALFTONE);
-                        SetBrushOrgEx(dc, 0, 0, null_mut());
+                        // Until the worker has made the picture again. Smoothing
+                        // it here would hold up the window.
+                        SetStretchBltMode(dc, COLORONCOLOR);
                     }
                     let info = BITMAPINFO {
                         bmiHeader: BITMAPINFOHEADER {
@@ -346,6 +345,67 @@ mod tests {
             assert_eq!(IsWindow(child), 0);
             assert!(messages());
             drop(window);
+        });
+    }
+
+    #[test]
+    fn a_resumed_movie_stays_visible_with_its_picture() {
+        on_hidden_desktop(|| unsafe {
+            let (_window, movie, old) = fixture(RED);
+            movie.update().unwrap();
+            old.stop();
+            let next = MoviePlayback::new(MediaTime::default(), false, 2, 1.0);
+            movie.configure(next, |_, _| (20, 10, 40, 30));
+            movie.update().unwrap();
+            assert_ne!(IsWindowVisible(movie.handle), 0);
+            InvalidateRect(movie.handle, null(), 1);
+            UpdateWindow(movie.handle);
+            assert_eq!(pixel(movie.handle, 20, 15), 0xff);
+        });
+    }
+
+    #[test]
+    fn a_resize_lock_set_while_minimized_holds_the_restored_size() {
+        on_hidden_desktop(|| {
+            let window = Window::open("YU-RIS movie lock", (320, 200)).unwrap();
+            window.show(true);
+            window.minimize(true, false);
+            window.set_movie_resize_lock(true);
+            window.minimize(false, false);
+            assert!(messages());
+            assert_eq!(window.client_size().unwrap(), (320, 200));
+            window.resize_client((400, 300)).unwrap();
+            assert_eq!(window.client_size().unwrap(), (320, 200));
+            window.set_movie_resize_lock(false);
+            window.resize_client((400, 300)).unwrap();
+            assert_eq!(window.client_size().unwrap(), (400, 300));
+            window.set_movie_resize_lock(true);
+            window.resize_client((320, 200)).unwrap();
+            assert_eq!(window.client_size().unwrap(), (400, 300));
+        });
+    }
+
+    #[test]
+    fn waiting_for_a_movie_still_paints_runs_timers_and_sees_the_close_button() {
+        on_hidden_desktop(|| unsafe {
+            let (window, movie, _playback) = fixture(RED);
+            let shown = || IsWindowVisible(movie.handle) != 0;
+            for _ in 0..200 {
+                assert!(messages_but_input());
+                std::thread::sleep(std::time::Duration::from_millis(1));
+                if shown() {
+                    break;
+                }
+            }
+            assert!(shown(), "the movie's own timer did not run");
+            let paints = window.events.client_paints.get();
+            InvalidateRect(window.handle, null(), 0);
+            assert!(messages_but_input());
+            assert!(window.events.client_paints.get() > paints);
+            PostMessageW(window.handle, WM_CLOSE, 0, 0);
+            assert!(messages_but_input());
+            assert!(window.close_pending() && window.close_pending());
+            assert!(window.take_close() && !window.close_pending());
         });
     }
 }

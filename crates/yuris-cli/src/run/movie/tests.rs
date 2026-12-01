@@ -197,35 +197,6 @@ fn generated_movie() -> Vec<u8> {
 }
 
 #[test]
-fn disabled_device_duration_fallback_pumps_messages_while_the_worker_opens() {
-    let dir = Scratch::new();
-    fs::write(dir.0.join("pac/movie.mpg"), generated_movie()).unwrap();
-    let assets = Assets::new(&dir.0).unwrap();
-    let file = assets.loose_native_file(b"pac/movie.mpg").unwrap().unwrap();
-    let mut host = MovieHost::default();
-    let mut pumps = 0;
-    let reply = host
-        .event_pumped(
-            MovieEvent::Play {
-                backend: MovieBackend::DirectShow,
-                generation: 1,
-                file: Some(&file),
-                rect: MovieRect::default(),
-                volume: 256,
-                reuse: false,
-            },
-            || {
-                pumps += 1;
-                Ok(true)
-            },
-        )
-        .unwrap();
-    assert!(pumps > 0);
-    assert_eq!(reply, MovieReply::Opened { duration_ms: 40 });
-    assert!(!host.opening.load(std::sync::atomic::Ordering::Acquire));
-}
-
-#[test]
 fn loose_movies_share_sound_path_rules_and_are_reopened_without_reparsing() {
     let dir = Scratch::new();
     fs::write(dir.0.join("pac/Clip.ypf"), generated_movie()).unwrap();

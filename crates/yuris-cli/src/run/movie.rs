@@ -1,4 +1,4 @@
-//! Duration emulation for headless modes and a disabled live audio device.
+//! Duration emulation for headless modes.
 //! Desktop playback uses the separate worker and device-paced live boundary.
 use super::Assets;
 use std::fs::File;
@@ -24,44 +24,6 @@ pub(super) struct MovieHost {
 }
 
 impl MovieHost {
-    #[cfg(any(windows, test))]
-    pub(super) fn event_pumped(
-        &mut self,
-        event: MovieEvent<'_>,
-        present: impl FnMut() -> io::Result<bool>,
-    ) -> io::Result<MovieReply> {
-        let (backend, file) = match event {
-            MovieEvent::Prepare { backend, file, .. } => (backend, file),
-            MovieEvent::Play {
-                backend,
-                file: Some(file),
-                reuse: false,
-                ..
-            } => (backend, file),
-            _ => return self.event(event),
-        };
-        let slot = usize::from(backend == MovieBackend::Mci);
-        self.prepared[slot] = None;
-        let file = file.clone();
-        let path = file.path.clone();
-        match live::background(
-            &self.opening,
-            move |cancel| live::duration(path, cancel),
-            present,
-        ) {
-            Ok(Some(metadata)) => {
-                let reply = reply(&metadata)?;
-                self.prepared[slot] = Some((file, metadata));
-                Ok(reply)
-            }
-            Ok(None) => Ok(MovieReply::Failed(MovieFailure::Invalid)),
-            Err(error) => Ok(MovieReply::Failed(match error.kind() {
-                io::ErrorKind::NotFound => MovieFailure::Missing,
-                io::ErrorKind::Unsupported => MovieFailure::Unsupported,
-                _ => MovieFailure::Invalid,
-            })),
-        }
-    }
     pub(super) fn new(assets: &Assets) -> io::Result<Self> {
         let settings = if let Some(file) = assets.loose_native_file(b"yscfg.dat")? {
             let mut bytes = Vec::new();

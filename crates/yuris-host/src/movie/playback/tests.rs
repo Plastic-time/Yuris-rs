@@ -388,7 +388,7 @@ fn device_clock_drift_stays_synchronized_for_three_minutes_without_queue_growth(
 }
 
 #[test]
-fn retired_movie_clears_queues_and_the_next_movie_starts_after_the_tail() {
+fn retired_movie_clears_queues_and_the_next_movie_joins_its_last_value() {
     let bus = MovieAudioBus::default();
     let old = playback(true);
     old.queue_audio(block(0, 4000, |_| [0.4; 2]), 0).unwrap();
@@ -413,7 +413,10 @@ fn retired_movie_clears_queues_and_the_next_movie_starts_after_the_tail() {
     }
     let state = state.lock().unwrap();
     let first_new = new.0.anchor.load(Ordering::Acquire) as usize + LIMITER_DELAY as usize;
-    assert!(state.captured[first_new..].iter().all(|s| s[0] <= 0.0));
+    let old = &state.captured[..first_new];
+    assert!(old[1000..].iter().all(|s| s[0] == 0.4));
+    let joined = &state.captured[first_new + TAIL as usize..];
+    assert!(joined.iter().all(|s| s[0] == -0.2));
     for pair in state.captured[1000..].windows(2) {
         assert!((pair[1][0] - pair[0][0]).abs() < 0.01);
     }
@@ -503,10 +506,10 @@ fn device_reopen_resumes_the_consumed_source_position_without_old_pcm() {
 }
 
 #[test]
-fn resize_discards_queued_old_surfaces_before_accepting_the_new_size() {
+fn a_retired_movie_takes_and_remakes_no_pictures() {
     let p = playback(false);
     p.resize((2, 2));
-    let frame = |size, pts| PresentedMovie {
+    let frame = |size: (u32, u32), pts| PresentedMovie {
         pts_ns: pts,
         end_ns: pts + 10,
         surface: Arc::new(MovieSurface {
@@ -515,28 +518,144 @@ fn resize_discards_queued_old_surfaces_before_accepting_the_new_size() {
         }),
     };
     p.queue_video(frame((2, 2), 0));
-    let displayed = p.take_video().unwrap();
-    let first = frame((2, 2), 10);
-    let a = Arc::downgrade(&first.surface);
-    p.queue_video(first);
-    let second = frame((2, 2), 20);
-    let b = Arc::downgrade(&second.surface);
-    p.queue_video(second);
+    p.take_video().unwrap();
+    let queued = frame((2, 2), 10);
+    let released = Arc::downgrade(&queued.surface);
+    p.queue_video(queued);
+    p.stop();
+    // The stopped picture is made again for a new size, once.
     p.resize((3, 3));
-    assert!(a.upgrade().is_none() && b.upgrade().is_none());
-    assert_eq!(displayed.surface.size, (2, 2));
-    p.queue_video(frame((2, 2), 30));
-    assert_eq!(
-        p.queue_levels().0,
-        0,
-        "an in-flight old conversion was enqueued after resize"
-    );
-    p.queue_video(frame((3, 3), 40));
-    assert_eq!(p.queue_levels().0, 1);
+    assert_eq!(p.stale(), Some(0));
+    p.refresh(0, frame((3, 3), 0).surface);
+    assert_eq!(p.stale(), None);
+    assert_eq!(p.take_video().unwrap().surface.size, (3, 3));
+    p.refresh(7, frame((3, 3), 7).surface);
+    assert!(p.take_video().is_none());
     p.retire();
-    assert_eq!(p.queue_levels(), (0, 0));
+    assert!(released.upgrade().is_none());
     p.queue_video(frame((3, 3), 50));
-    assert_eq!(p.queue_levels(), (0, 0));
+    p.refresh(0, frame((3, 3), 0).surface);
+    assert!(p.take_video().is_none());
+}
+
+fn captured(write: usize, rounds: usize, mut at: impl FnMut(usize, &MovieAudioBus)) -> Vec<f32> {
+    let bus = MovieAudioBus::default();
+    let state = Arc::new(Mutex::new(DeviceState {
+        capture: true,
+        ..DeviceState::default()
+    }));
+    let mut device = MovieDevice::new(Fake(state.clone()), bus.clone());
+    for round in 0..rounds {
+        at(round, &bus);
+        device.write(&vec![[0.0; 2]; write]).unwrap();
+    }
+    let state = state.lock().unwrap();
+    state.captured.iter().map(|s| s[0]).collect()
+}
+fn steepest(samples: &[f32]) -> f32 {
+    samples
+        .windows(2)
+        .map(|p| (p[1] - p[0]).abs())
+        .fold(0.0, f32::max)
+}
+
+#[test]
+fn sound_ends_gaps_and_resumes_without_a_step() {
+    let movie = playback(true);
+    // Sound, a gap of 10 ms, sound of the other sign, the end.
+    movie.queue_audio(block(0, 2000, |_| [0.8; 2]), 0).unwrap();
+    movie
+        .queue_audio(block(2441, 2000, |_| [-0.8; 2]), 2441 * NS / 44100)
+        .unwrap();
+    movie.audio_done(false);
+    movie.play(1);
+    let pcm = captured(441, 20, |round, bus| {
+        if round == 0 {
+            bus.set(movie.clone());
+        }
+    });
+    assert_eq!(pcm[1000], 0.8);
+    assert_eq!(pcm[LIMITER_DELAY as usize + 2441 + 1000], -0.8);
+    assert_eq!(pcm.last(), Some(&0.0));
+    assert!(steepest(&pcm) < 0.01, "{}", steepest(&pcm));
+}
+
+#[test]
+fn a_join_inside_another_join_does_not_start_again_at_full_volume() {
+    let movies: Vec<_> = (0..3)
+        .map(|n| {
+            let p = playback(true);
+            let value = if n == 0 { 0.8 } else { 0.0 };
+            p.queue_audio(block(0, 4000, |_| [value; 2]), 0).unwrap();
+            p.play(n + 1);
+            p
+        })
+        .collect();
+    for write in [110, 220, 441] {
+        let pcm = captured(write, 30, |round, bus| match round {
+            0 => {
+                bus.set(movies[0].clone());
+            }
+            10 | 11 => {
+                bus.set(movies[round - 9].clone());
+            }
+            _ => {}
+        });
+        assert!(pcm.contains(&0.8));
+        assert!(steepest(&pcm) < 0.01, "{write}: {}", steepest(&pcm));
+        for movie in &movies {
+            movie.0.anchor.store(NO_ANCHOR, Ordering::Release);
+        }
+    }
+}
+
+#[test]
+fn a_device_that_stops_or_never_opens_leaves_the_movie_to_the_system_clock() {
+    let movie = playback(true);
+    for n in 0..40 {
+        movie
+            .queue_audio(block(n * 441, 441, |_| [0.1; 2]), n * 10_000_000)
+            .unwrap();
+    }
+    movie.audio_done(false);
+    movie.video_done(false);
+    movie.play(1);
+    let bus = MovieAudioBus::default();
+    bus.set(movie.clone());
+    let state = Arc::new(Mutex::new(DeviceState::default()));
+    let mut device = MovieDevice::new(Fake(state.clone()), bus);
+    let mut now = 0;
+    let mut run = |ms: i64, device: Option<&mut MovieDevice<Fake>>| {
+        let mut device = device;
+        for _ in 0..ms / 10 {
+            now += 10_000_000;
+            if let Some(device) = &mut device {
+                device.write(&[[0.0; 2]; 441]).unwrap();
+                state.lock().unwrap().played += 441;
+                device.status().unwrap();
+            }
+            movie.monotonic(now);
+        }
+    };
+    run(100, Some(&mut device));
+    let paced = movie.position_ns();
+    assert_eq!(paced, (4410 - LIMITER_DELAY as i64) * NS / 44100);
+    // Half a second without a report, and from then on the system clock.
+    run(490, None);
+    assert_eq!(movie.position_ns(), paced);
+    run(100, None);
+    let alone = movie.position_ns() - paced;
+    assert!((90_000_000..=110_000_000).contains(&alone), "{alone}");
+    // The device is back and goes on from there.
+    let held = movie.position_ns();
+    device.open().unwrap();
+    state.lock().unwrap().played = 0;
+    run(100, Some(&mut device));
+    let played = movie.position_ns() - held;
+    assert!((90_000_000..=100_000_000).contains(&played), "{played}");
+    run(1500, None);
+    assert_eq!(movie.completed(), Some(false));
+    assert_eq!(movie.queue_levels().1, 0);
 }
 
 #[test]

@@ -252,7 +252,6 @@ const WM_POPUPSYSTEMMENU: u32 = 0x313;
 
 #[derive(Default)]
 struct Events {
-    deferred: RefCell<crate::deferred::Backlog>,
     sound_active: Arc<AtomicBool>,
     sound_pause: Arc<AtomicBool>,
     caption_sound_pause: AtomicBool,
@@ -271,6 +270,7 @@ struct Events {
     cursor: Cell<HCURSOR>,
     custom_cursor: Cell<HCURSOR>,
     resize_canvas: Cell<Option<(u32, u32)>>,
+    movie_lock: Cell<bool>,
     movie_client: Cell<Option<(i32, i32)>>,
     drag_mask: RefCell<Option<Rc<DragMask>>>,
     logical_cursor: Cell<(i32, i32)>,
@@ -580,12 +580,13 @@ impl Window {
         self.events.resize_canvas.set(canvas);
     }
     pub fn set_movie_resize_lock(&self, locked: bool) {
-        if !locked {
-            self.events.movie_client.set(None);
-        } else if self.events.movie_client.get().is_none() {
-            self.events
-                .movie_client
-                .set(self.client_size().ok().filter(|&(w, h)| w > 0 && h > 0));
+        // A minimized window has no client size. Restoring it supplies one.
+        if self.events.movie_lock.replace(locked) != locked {
+            self.events.movie_client.set(
+                self.client_size()
+                    .ok()
+                    .filter(|_| locked && !self.minimized()),
+            );
         }
     }
 
@@ -747,6 +748,10 @@ impl Window {
         self.events.close.replace(false)
     }
 
+    pub fn close_pending(&self) -> bool {
+        self.events.close.get()
+    }
+
     pub fn take_wheel(&self) -> i16 {
         self.events.wheel.replace(0)
     }
@@ -757,19 +762,6 @@ impl Window {
 
     pub fn take_key(&self) -> Option<u8> {
         self.events.key_pressed.take()
-    }
-
-    pub fn defer_movie_input(&self, active: bool) {
-        self.events.deferred.borrow_mut().active(active);
-    }
-    pub fn deferred_sequence(&self) -> Option<u64> {
-        self.events.deferred.borrow().sequence()
-    }
-    pub fn take_deferred(&self) -> Option<crate::DeferredInput> {
-        self.events.deferred.borrow_mut().take()
-    }
-    pub fn deferred_failed(&self) -> bool {
-        self.events.deferred.borrow().failed()
     }
 
     pub fn take_button(&self) -> Option<u8> {
@@ -1044,10 +1036,20 @@ impl Drop for Window {
 }
 
 pub fn messages() -> bool {
+    dispatch(PM_REMOVE)
+}
+
+/// Leaves keyboard and mouse messages in the queue, in their order and with
+/// their key state.
+pub fn messages_but_input() -> bool {
+    dispatch(PM_REMOVE | PM_QS_PAINT | PM_QS_POSTMESSAGE | PM_QS_SENDMESSAGE)
+}
+
+fn dispatch(which: PEEK_MESSAGE_REMOVE_TYPE) -> bool {
     let mut msg = MSG::default();
     // The window owner drains this thread's message queue.
     unsafe {
-        while PeekMessageW(&mut msg, null_mut(), 0, 0, PM_REMOVE) != 0 {
+        while PeekMessageW(&mut msg, null_mut(), 0, 0, which) != 0 {
             if msg.message == WM_QUIT {
                 return false;
             }
@@ -1271,74 +1273,22 @@ unsafe extern "system" fn window_proc(
                     _ => {}
                 },
                 WM_MOUSEWHEEL => {
-                    let mut point = POINT {
-                        x: lparam as u16 as i16 as i32,
-                        y: (lparam >> 16) as u16 as i16 as i32,
-                    };
-                    ScreenToClient(hwnd, &mut point);
-                    let input = crate::DeferredInput::Wheel {
-                        delta: (wparam >> 16) as i16,
-                        point: (point.x, point.y),
-                    };
-                    if !events.deferred.borrow_mut().push(input) {
-                        events.wheel.set((wparam >> 16) as i16);
-                    }
+                    events.wheel.set((wparam >> 16) as i16);
                     return 0;
                 }
                 WM_MOUSEMOVE => {
-                    let input = crate::DeferredInput::Move((
-                        lparam as u16 as i16 as i32,
-                        (lparam >> 16) as u16 as i16 as i32,
-                    ));
-                    if !events.deferred.borrow_mut().push(input) {
-                        events.moved.set(true);
-                    }
+                    events.moved.set(true);
                     return 0;
                 }
                 WM_KEYDOWN => {
-                    if let Ok(key) = u8::try_from(wparam)
-                        && !events
-                            .deferred
-                            .borrow_mut()
-                            .push(crate::DeferredInput::Key { key, down: true })
-                    {
-                        events.key_pressed.set(Some(key));
-                    }
+                    events.key_pressed.set(u8::try_from(wparam).ok());
                 }
                 WM_SYSKEYDOWN
                     if wparam == usize::from(VK_F10) || wparam == usize::from(VK_MENU) =>
                 {
-                    events
-                        .deferred
-                        .borrow_mut()
-                        .push(crate::DeferredInput::Key {
-                            key: wparam as u8,
-                            down: true,
-                        });
                     return 0;
                 }
-                WM_SYSKEYDOWN => {
-                    if let Ok(key) = u8::try_from(wparam) {
-                        events
-                            .deferred
-                            .borrow_mut()
-                            .push(crate::DeferredInput::Key { key, down: true });
-                    }
-                }
-                WM_KEYUP | WM_SYSKEYUP => {
-                    if let Ok(key) = u8::try_from(wparam) {
-                        events
-                            .deferred
-                            .borrow_mut()
-                            .push(crate::DeferredInput::Key { key, down: false });
-                    }
-                }
                 WM_KILLFOCUS | WM_CANCELMODE => {
-                    events.deferred.borrow_mut().push(if msg == WM_KILLFOCUS {
-                        crate::DeferredInput::FocusLost
-                    } else {
-                        crate::DeferredInput::ButtonsReleased
-                    });
                     if events.buttons.get() != 0 && GetCapture() == hwnd {
                         ReleaseCapture();
                     }
@@ -1352,17 +1302,7 @@ unsafe extern "system" fn window_proc(
                         _ => 4,
                     };
                     events.buttons.set(events.buttons.get() | button);
-                    let input = crate::DeferredInput::Button {
-                        button,
-                        point: (
-                            lparam as u16 as i16 as i32,
-                            (lparam >> 16) as u16 as i16 as i32,
-                        ),
-                        down: true,
-                    };
-                    if !events.deferred.borrow_mut().push(input) {
-                        events.mouse_pressed.set(Some(button));
-                    }
+                    events.mouse_pressed.set(Some(button));
                     if msg == WM_LBUTTONDOWN
                         && events
                             .drag_mask
@@ -1381,17 +1321,6 @@ unsafe extern "system" fn window_proc(
                         WM_RBUTTONUP => 2,
                         _ => 4,
                     };
-                    events
-                        .deferred
-                        .borrow_mut()
-                        .push(crate::DeferredInput::Button {
-                            button,
-                            point: (
-                                lparam as u16 as i16 as i32,
-                                (lparam >> 16) as u16 as i16 as i32,
-                            ),
-                            down: false,
-                        });
                     events.buttons.set(events.buttons.get() & !button);
                     if events.buttons.get() == 0 {
                         ReleaseCapture();
@@ -1399,10 +1328,6 @@ unsafe extern "system" fn window_proc(
                 }
                 // Capturing the mouse again reports this window as the new owner.
                 WM_CAPTURECHANGED if lparam as HWND != hwnd => {
-                    events
-                        .deferred
-                        .borrow_mut()
-                        .push(crate::DeferredInput::ButtonsReleased);
                     events.buttons.set(0);
                 }
                 WM_SIZING if let Some(canvas) = events.resize_canvas.get() => {
@@ -1428,11 +1353,15 @@ unsafe extern "system" fn window_proc(
                     }
                 }
                 WM_SIZE => {
-                    if let Some((width, height)) = crate::movie::restore_client(
-                        events.movie_client.get(),
-                        (lparam as u16 as i32, (lparam >> 16) as u16 as i32),
-                        wparam == SIZE_MINIMIZED as usize,
-                    ) {
+                    let size = (lparam as u16 as i32, (lparam >> 16) as u16 as i32);
+                    let minimized = wparam == SIZE_MINIMIZED as usize;
+                    if events.movie_lock.get() && !minimized && events.movie_client.get().is_none()
+                    {
+                        events.movie_client.set(Some(size));
+                    }
+                    if let Some((width, height)) =
+                        crate::movie::restore_client(events.movie_client.get(), size, minimized)
+                    {
                         let mut rect = RECT {
                             right: width,
                             bottom: height,
@@ -1941,6 +1870,13 @@ pub mod testing {
             ok(SetThreadDesktop(desktop as *mut c_void)).unwrap();
             // Activating a window there can block in the input method.
             ImmDisableIME(0);
+        }
+    }
+
+    /// Sends what closing from the taskbar ends in.
+    pub fn post_close(window: &Window) {
+        unsafe {
+            PostMessageW(window.handle, WM_CLOSE, 0, 0);
         }
     }
 

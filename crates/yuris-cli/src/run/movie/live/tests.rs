@@ -157,12 +157,11 @@ fn a_worker_that_never_answers_cannot_hold_the_window_open() {
     let (finished, done) = mpsc::sync_channel(1);
     let answer = background(
         &opening,
-        move |cancel| {
+        move || {
             entered.send(()).unwrap();
             // Deliberately ignores cancellation and cannot answer before the test
             // window returned. It still owns its storage while it is detached.
             held.recv().unwrap();
-            assert!(cancel.load(Ordering::Acquire));
             finished.send(()).unwrap();
             Ok(9)
         },
@@ -182,7 +181,7 @@ fn reentry_rejects_the_command_before_creating_another_worker() {
     assert!(
         background(
             &opening,
-            move |_| {
+            move || {
                 let _ = called.send(());
                 Ok(())
             },
@@ -393,7 +392,8 @@ fn mci_stop_resumes_the_retained_resource_and_natural_end_replays_from_start() {
         MovieReply::Started
     );
     let resumed = movies.views()[1].as_ref().unwrap().0.clone();
-    assert!(prepared.retired());
+    // The window goes on with the same movie and keeps the picture it has.
+    assert!(!prepared.retired() && !prepared.running());
     assert_eq!(resumed.position_ns(), saved);
     assert_eq!(resumed.generation(), 5);
     let deadline = Instant::now() + Duration::from_secs(10);
@@ -426,7 +426,7 @@ fn mci_stop_resumes_the_retained_resource_and_natural_end_replays_from_start() {
     let replay = movies.views()[1].as_ref().unwrap().0.clone();
     assert_eq!(replay.position_ns(), 0);
     assert_eq!(replay.generation(), 6);
-    assert!(resumed.retired());
+    assert!(!resumed.retired() && !resumed.running());
     movies
         .event(
             MovieEvent::Release {
@@ -952,4 +952,86 @@ fn a_movie_opens_and_shows_pictures_on_a_screen_of_any_size() {
     }
     movies.retire(0);
     let _ = std::fs::remove_file(path);
+}
+
+struct Opened {
+    movies: LiveMovies,
+    playback: MoviePlayback,
+    path: std::path::PathBuf,
+}
+impl Drop for Opened {
+    fn drop(&mut self) {
+        self.movies.retire(0);
+        let _ = std::fs::remove_file(&self.path);
+    }
+}
+fn opened(name: &str, size: (u32, u32)) -> Opened {
+    let file = format!("yuris-movie-{name}-{}.mpg", std::process::id());
+    let path = std::env::temp_dir().join(file);
+    std::fs::write(&path, fixture()).unwrap();
+    let file = MovieFile {
+        name: b"movie.mpg".to_vec(),
+        path: path.clone(),
+    };
+    let mut movies = LiveMovies::new(MovieAudioBus::default());
+    let event = MovieEvent::Prepare {
+        backend: MovieBackend::DirectShow,
+        generation: 1,
+        file: &file,
+        rect: MovieRect::default(),
+        volume: 256,
+    };
+    let reply = movies.event(event, size, || Ok(true)).unwrap();
+    assert_eq!(reply, MovieReply::Done);
+    let playback = movies.views()[0].as_ref().unwrap().0.clone();
+    Opened {
+        movies,
+        playback,
+        path,
+    }
+}
+fn until(what: &str, mut done: impl FnMut() -> bool) {
+    let deadline = Instant::now() + Duration::from_secs(20);
+    while !done() {
+        assert!(Instant::now() < deadline, "{what}");
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn resizing_neither_loses_pictures_nor_decodes_ahead_of_the_clock() {
+    let movie = opened("resize", (32, 24));
+    let p = &movie.playback;
+    until("pictures", || p.queue_levels().0 == 2);
+    for n in 0..100 {
+        p.resize((32 + n, 24 + n));
+        thread::sleep(Duration::from_millis(1));
+    }
+    until("remade pictures", || p.stale().is_none());
+    assert_eq!(p.queue_levels().0, 2);
+    let start = p.position_ns();
+    let first = p.take_video().unwrap();
+    assert_eq!((first.pts_ns, first.surface.size), (start, (131, 123)));
+    // The picture in the window follows as well, also while nothing plays.
+    p.resize((50, 40));
+    until("the shown picture", || {
+        p.take_video()
+            .is_some_and(|f| (f.pts_ns, f.surface.size) == (start, (50, 40)))
+    });
+    p.stop();
+    p.resize((60, 30));
+    until("the stopped picture", || {
+        p.take_video()
+            .is_some_and(|f| (f.pts_ns, f.surface.size) == (start, (60, 30)))
+    });
+}
+
+#[test]
+fn sound_is_queued_before_a_picture_is_made() {
+    let movie = opened("sound-first", (3840, 2160));
+    let p = &movie.playback;
+    until("a picture", || p.queue_levels().0 >= 1);
+    let bytes = p.queue_levels().1;
+    // 150 of the 200 ms that are queued at most.
+    assert!(bytes >= 44100 * 8 * 150 / 1000, "{bytes}");
 }

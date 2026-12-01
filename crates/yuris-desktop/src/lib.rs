@@ -1,8 +1,6 @@
 //! CPU presentation and Win32 input for the desktop host.
 
 use std::time::{Duration, Instant};
-mod deferred;
-pub use deferred::{DeferredInput, DeferredState};
 #[cfg(any(windows, test))]
 mod movie;
 
@@ -24,7 +22,9 @@ mod windows;
 #[cfg(all(windows, any(test, feature = "testing")))]
 pub use windows::testing;
 #[cfg(windows)]
-pub use windows::{DragMask, Gamepads, MovieWindow, Window, keyboard, messages, system_time};
+pub use windows::{
+    DragMask, Gamepads, MovieWindow, Window, keyboard, messages, messages_but_input, system_time,
+};
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Viewport {
