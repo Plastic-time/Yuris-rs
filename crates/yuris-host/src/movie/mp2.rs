@@ -39,6 +39,7 @@ pub struct AudioBlock {
     pub samples: Vec<f32>,
     pub offset: u64,
     pub timing: FrameTiming,
+    pub damaged: bool,
 }
 
 struct Header {
@@ -356,6 +357,7 @@ impl<R: Read> Mp2Audio<R> {
         let mut allocation = [[0_u32; 32]; 2];
         let mut scfsi = [[0_u8; 32]; 2];
         let mut scales = [[[0.0_f64; 3]; 32]; 2];
+        let mut damaged = false;
         for band in 0..header.limit {
             let table = header.allocation(band);
             let count = table.len().ilog2() as u8;
@@ -394,13 +396,17 @@ impl<R: Read> Mp2Audio<R> {
                 if allocation[channel][band] == 0 {
                     continue;
                 }
-                let first = scale(&mut bits)?;
+                let first = scale(&mut bits, &mut damaged)?;
                 scales[channel][band] = match scfsi[channel][band] {
-                    0 => [first, scale(&mut bits)?, scale(&mut bits)?],
-                    1 => [first, first, scale(&mut bits)?],
+                    0 => [
+                        first,
+                        scale(&mut bits, &mut damaged)?,
+                        scale(&mut bits, &mut damaged)?,
+                    ],
+                    1 => [first, first, scale(&mut bits, &mut damaged)?],
                     2 => [first; 3],
                     _ => {
-                        let second = scale(&mut bits)?;
+                        let second = scale(&mut bits, &mut damaged)?;
                         [first, second, second]
                     }
                 };
@@ -419,7 +425,7 @@ impl<R: Read> Mp2Audio<R> {
                 } else {
                     1
                 } {
-                    let values = triplet(&mut bits, allocation[channel][band])?;
+                    let values = triplet(&mut bits, allocation[channel][band], &mut damaged)?;
                     for index in 0..3 {
                         subbands[channel][index][band] =
                             values[index] * scales[channel][band][granule / 4];
@@ -447,6 +453,7 @@ impl<R: Read> Mp2Audio<R> {
             samples,
             offset,
             timing,
+            damaged,
         })
     }
 }
@@ -529,15 +536,18 @@ fn crc_bit(crc: &mut u16, bit: u8) {
     }
 }
 
-fn scale(bits: &mut Bits<'_>) -> io::Result<f64> {
+fn scale(bits: &mut Bits<'_>, damaged: &mut bool) -> io::Result<f64> {
     let index = bits.read(6)?;
     if index == 63 {
-        return Err(invalid("reserved Layer II scale factor"));
+        // Table 3-B.1 leaves 63 undefined. Conceal only this subband;
+        // do not throw away the other bands or the following frames.
+        *damaged = true;
+        return Ok(0.0);
     }
     Ok(2.0 * 2.0_f64.powf(-f64::from(index) / 3.0))
 }
 
-fn triplet(bits: &mut Bits<'_>, levels: u32) -> io::Result<[f64; 3]> {
+fn triplet(bits: &mut Bits<'_>, levels: u32, damaged: &mut bool) -> io::Result<[f64; 3]> {
     if levels == 0 {
         return Ok([0.0; 3]);
     }
@@ -550,17 +560,19 @@ fn triplet(bits: &mut Bits<'_>, levels: u32) -> io::Result<[f64; 3]> {
     };
     let mut group = if grouped { bits.read(width)? } else { 0 };
     if grouped && group >= levels.pow(3) {
-        return Err(invalid("invalid grouped Layer II sample"));
+        *damaged = true;
     }
-    for sample in &mut result {
+    for (index, sample) in result.iter_mut().enumerate() {
         let code = if grouped {
-            let code = group % levels;
+            // Expand in radix levels. The final digit must not wrap for a
+            // reserved code: preserve it and flag the block as damaged.
+            let code = if index == 2 { group } else { group % levels };
             group /= levels;
             code
         } else {
             bits.read(width)?
         };
-        if code >= levels {
+        if !grouped && code >= levels {
             return Err(invalid("invalid Layer II sample code"));
         }
         *sample = (2.0 * f64::from(code) - f64::from(levels - 1)) / f64::from(levels);

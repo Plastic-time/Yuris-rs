@@ -4,6 +4,24 @@ pub(super) fn inverse_dct(block: &[i16; 64]) -> [i16; 64] {
     if block[1..].iter().all(|&c| c == 0) {
         return [((i32::from(block[0]) + 4) >> 3).clamp(-256, 255) as i16; 64];
     }
+    if block
+        .iter()
+        .enumerate()
+        .all(|(i, &c)| c == 0 || i & 27 == 0)
+    {
+        // DC and frequency 4 have products exactly +/- 1/8. Computing
+        // those rational values directly avoids a Q20 error below -n.5
+        // accumulating by one pixel in each successive reference picture.
+        return std::array::from_fn(|i| {
+            let sx = if (i % 8 + 1) & 2 == 0 { 1 } else { -1 };
+            let sy = if (i / 8 + 1) & 2 == 0 { 1 } else { -1 };
+            let sum = i32::from(block[0])
+                + sx * i32::from(block[4])
+                + sy * i32::from(block[32])
+                + sx * sy * i32::from(block[36]);
+            ((sum + 4) >> 3).clamp(-256, 255) as i16
+        });
+    }
     let mut temporary = [[0_i64; 8]; 8];
     for (row, source) in temporary.iter_mut().zip(block.as_chunks::<8>().0) {
         *row = inverse_1d(source.map(i64::from));

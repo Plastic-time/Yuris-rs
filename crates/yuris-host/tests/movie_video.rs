@@ -101,7 +101,9 @@ fn presentation_times_are_monotonic_across_the_mid_stream_33_bit_wrap() {
     for ticks in [-3600, -1800, 0] {
         let time = video.next_frame().unwrap().unwrap().timing.pts;
         assert_eq!(time, MediaTime::new(ticks, 90000).unwrap());
-        if ticks != -3600 { assert!(time > previous); }
+        if ticks != -3600 {
+            assert!(time > previous);
+        }
         previous = time;
     }
 }

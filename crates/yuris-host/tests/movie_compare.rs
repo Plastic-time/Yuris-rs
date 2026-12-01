@@ -9,7 +9,7 @@ use yuris_host::movie::{
     ElementaryStream, MediaTime, MovieDecoder, Mp2Audio, MpegVideo, PacketKind,
 };
 
-fn reference_times(path: &std::ffi::OsStr, stream: &str) -> VecDeque<MediaTime> {
+fn reference_times(path: &std::ffi::OsStr, stream: &str) -> VecDeque<Option<MediaTime>> {
     let executable = std::env::var_os("YURIS_MOVIE_FFPROBE").unwrap_or_else(|| "ffprobe".into());
     let output = Command::new(executable)
         .args(["-v", "error", "-threads", "1"])
@@ -40,18 +40,30 @@ fn reference_times(path: &std::ffi::OsStr, stream: &str) -> VecDeque<MediaTime> 
     text.lines()
         .filter(|line| line.starts_with("frame|"))
         .map(|line| {
-            let pts: i64 = line
+            let pts = line
                 .split('|')
                 .find_map(|field| field.strip_prefix("best_effort_timestamp="))
-                .unwrap()
-                .parse()
                 .unwrap();
-            MediaTime::new(pts.checked_mul(num).unwrap(), den).unwrap()
+            if pts == "N/A" {
+                None
+            } else {
+                let pts: i64 = pts.parse().unwrap();
+                Some(MediaTime::new(pts.checked_mul(num).unwrap(), den).unwrap())
+            }
         })
         .collect()
 }
 
-fn compare_time(actual: MediaTime, expected: MediaTime, maximum: &mut f64) {
+fn compare_time(
+    actual: MediaTime,
+    expected: Option<MediaTime>,
+    maximum: &mut f64,
+    missing: &mut u64,
+) {
+    let Some(expected) = expected else {
+        *missing += 1;
+        return;
+    };
     let difference = actual.checked_sub(expected).unwrap();
     let ticks = difference.ticks() as f64 * 90000.0 / f64::from(difference.rate());
     *maximum = maximum.max(ticks.abs());
@@ -103,6 +115,10 @@ fn compare_elementary_video_with_ffmpeg() {
     let mut reference = Reference(
         Command::new(executable)
             .args(["-nostdin", "-v", "error", "-threads", "1"])
+            .args([
+                "-idct",
+                &std::env::var("YURIS_MOVIE_IDCT").unwrap_or_else(|_| "auto".into()),
+            ])
             .args(reference_format(&path))
             .arg("-i")
             .arg(&path)
@@ -143,6 +159,7 @@ fn compare_elementary_video_with_ffmpeg() {
         let mut samples = 0_u64;
         let mut damaged = 0;
         let mut max_pts_ticks = 0.0;
+        let mut missing_ref_pts = 0;
         let start = std::time::Instant::now();
         while let Some(frame) = if let Some(movie) = &mut movie {
             movie.next_video()
@@ -157,6 +174,7 @@ fn compare_elementary_video_with_ffmpeg() {
                     .pop_front()
                     .expect("more video frames than reference times"),
                 &mut max_pts_ticks,
+                &mut missing_ref_pts,
             );
             damaged += u64::from(frame.damaged);
             for (plane_number, (plane, stride, width, height)) in [
@@ -216,7 +234,7 @@ fn compare_elementary_video_with_ffmpeg() {
         );
         let psnr = 10.0 * ((255.0 * 255.0 * samples as f64) / squared as f64).log10();
         eprintln!(
-            "frames={frames} damaged={damaged} max={maximum} PSNR={psnr:.6} max_pts_ticks={max_pts_ticks:.9} elapsed={:?} worst={worst:?}",
+            "frames={frames} damaged={damaged} max={maximum} PSNR={psnr:.6} max_pts_ticks={max_pts_ticks:.9} missing_ref_pts={missing_ref_pts} elapsed={:?} worst={worst:?}",
             start.elapsed()
         );
         assert!(frames > 0);
@@ -284,6 +302,8 @@ fn compare_elementary_audio_with_ffmpeg() {
         let mut squared = 0.0_f64;
         let mut worst = (0, 0.0, 0.0);
         let mut max_pts_ticks = 0.0;
+        let mut missing_ref_pts = 0;
+        let mut damaged_blocks = 0;
         while let Some(block) = if let Some(movie) = &mut movie {
             movie.next_audio()
         } else {
@@ -295,7 +315,9 @@ fn compare_elementary_audio_with_ffmpeg() {
                     .pop_front()
                     .expect("more audio blocks than reference times"),
                 &mut max_pts_ticks,
+                &mut missing_ref_pts,
             );
+            damaged_blocks += u64::from(block.damaged);
             let mut bytes = vec![0; block.samples.len() * 4];
             output.read_exact(&mut bytes)?;
             for (index, (&actual, raw)) in block
@@ -323,7 +345,7 @@ fn compare_elementary_audio_with_ffmpeg() {
         assert_eq!(output.read(&mut extra)?, 0, "reference has extra audio");
         assert!(times.is_empty(), "reference has extra audio timestamps");
         eprintln!(
-            "samples={samples} max={maximum:.9} max_pcm={max_pcm} max_pts_ticks={max_pts_ticks:.9} rms={:.9} worst={worst:?}",
+            "samples={samples} max={maximum:.9} max_pcm={max_pcm} max_pts_ticks={max_pts_ticks:.9} missing_ref_pts={missing_ref_pts} damaged_blocks={damaged_blocks} rms={:.9} worst={worst:?}",
             (squared / samples as f64).sqrt()
         );
         assert!(samples > 0);

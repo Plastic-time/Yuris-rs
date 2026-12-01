@@ -31,7 +31,9 @@ const WRAP: i64 = 1 << 33;
 fn extend(raw: u64, reference: Option<Timestamp>) -> io::Result<Timestamp> {
     let raw = raw as i64;
     let Some(Timestamp(reference)) = reference else {
-        return Ok(Timestamp(raw));
+        // Start in the signed epoch nearest zero. Encoders can place the
+        // initial SCR just before zero and the first PTS just after it.
+        return Ok(Timestamp((raw + WRAP / 2).rem_euclid(WRAP) - WRAP / 2));
     };
     let delta = (raw - reference.rem_euclid(WRAP) + WRAP / 2).rem_euclid(WRAP) - WRAP / 2;
     reference
@@ -62,6 +64,7 @@ pub struct ProgramStream<R> {
     clock: Option<Timestamp>,
     ended: bool,
     deferred: Option<io::Error>,
+    complete_record: bool,
 }
 
 impl<R: Read + Seek> ProgramStream<R> {
@@ -72,6 +75,7 @@ impl<R: Read + Seek> ProgramStream<R> {
             clock: None,
             ended: false,
             deferred: None,
+            complete_record: false,
         }
     }
 
@@ -81,6 +85,7 @@ impl<R: Read + Seek> ProgramStream<R> {
         self.clock = None;
         self.ended = false;
         self.deferred = None;
+        self.complete_record = false;
         Ok(())
     }
 
@@ -97,7 +102,7 @@ impl<R: Read + Seek> ProgramStream<R> {
             let mut value = [0];
             if self.reader.read(&mut value)? == 0 {
                 // A cut start-code prefix is not a complete stream end.
-                if seen && prefix & 0xff == 0 {
+                if seen && prefix & 0xff == 0 && !self.complete_record {
                     return Err(invalid("truncated start code"));
                 }
                 return Ok(None);
@@ -149,6 +154,7 @@ impl<R: Read + Seek> ProgramStream<R> {
                     }
                     self.scr = Some(extend(raw, self.scr.or(self.clock))?);
                     self.clock = self.scr;
+                    self.complete_record = true;
                 }
                 0xbb..=0xff => {
                     let length = (usize::from(self.byte()?) << 8) | usize::from(self.byte()?);
@@ -172,6 +178,7 @@ impl<R: Read + Seek> ProgramStream<R> {
                         }
                     }
                     let truncated = filled != length;
+                    self.complete_record |= !truncated;
                     bytes.truncate(filled);
                     if truncated {
                         self.ended = true;

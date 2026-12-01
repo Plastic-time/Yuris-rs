@@ -70,7 +70,10 @@ fn a_wrap_after_hours_of_continuous_clock_does_not_reset_the_epoch() {
     }
     let mut stream = ProgramStream::new(Cursor::new(bytes));
     for value in [0, wrap / 3, 2 * wrap / 3, wrap - 90, wrap] {
-        assert_eq!(stream.next_packet().unwrap().unwrap().pts, Some(Timestamp((value + 10) as i64)));
+        assert_eq!(
+            stream.next_packet().unwrap().unwrap().pts,
+            Some(Timestamp((value + 10) as i64))
+        );
     }
 }
 
