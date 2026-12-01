@@ -575,8 +575,8 @@ impl Reader {
             .video
             .as_ref()
             .ok_or_else(|| invalid("missing system video format"))?;
-        if let Some(target) = self.playback_target {
-            super::PlaybackStorage::new((layout.format.width, layout.format.height), target)?;
+        if self.playback {
+            super::PlaybackStorage::new((layout.format.width, layout.format.height))?;
         }
         let buffer = Locked::new(contiguous(&sample)?, Some(layout))?;
         let frame = nv12_frame(
@@ -608,7 +608,7 @@ impl Reader {
             .ok_or_else(|| invalid("missing system audio format"))?;
         let buffer = Locked::new(contiguous(&sample)?, None)?;
         let data = buffer.bytes();
-        let limit = if self.playback_target.is_some() {
+        let limit = if self.playback {
             1024 * 1024
         } else {
             4 * 1024 * 1024
@@ -650,15 +650,15 @@ impl AsfMovie {
         audio: Input,
         full: bool,
         diagnostics: &Diagnostics,
-        target: Option<(u32, u32)>,
+        playback: bool,
     ) -> io::Result<(Self, MovieMetadata)> {
         let runtime = Runtime::new()?;
         let video = stream::Source::new(video)?;
         let audio = stream::Source::new(audio)?;
         let inputs = [video.clone(), audio.clone()];
         // A track that cannot be decoded leaves the other one playable.
-        let video = Reader::start(video, VIDEO, runtime.clone(), Reader::video_frame, target);
-        let audio = Reader::start(audio, AUDIO, runtime, Reader::audio_block, target);
+        let video = Reader::start(video, VIDEO, runtime.clone(), Reader::video_frame, playback);
+        let audio = Reader::start(audio, AUDIO, runtime, Reader::audio_block, playback);
         let failure = [&video.as_ref().err(), &audio.as_ref().err()]
             .into_iter()
             .flatten()
@@ -999,7 +999,7 @@ impl Drop for Variant {
 }
 
 struct Reader {
-    playback_target: Option<(u32, u32)>,
+    playback: bool,
     reader: Com,
     _byte_stream: ByteStream,
     _input: Com,
@@ -1036,12 +1036,12 @@ impl Reader {
         stream: u32,
         runtime: Rc<Runtime>,
         unit: fn(&mut Self) -> io::Result<Option<T>>,
-        target: Option<(u32, u32)>,
+        playback: bool,
     ) -> io::Result<Option<(Self, T)>> {
         let Some(mut reader) = Self::from_source(source, stream, runtime)? else {
             return Ok(None);
         };
-        reader.playback_target = target;
+        reader.playback = playback;
         reader.configure()?;
         Ok(unit(&mut reader)?.map(|unit| (reader, unit)))
     }
@@ -1109,7 +1109,7 @@ impl Reader {
             "SetStreamSelection",
         )?;
         Ok(Some(Self {
-            playback_target: None,
+            playback: false,
             reader,
             _byte_stream: byte_stream,
             _input: input,
@@ -1291,7 +1291,7 @@ impl Reader {
         let mut reader =
             Self::from_source(self.source.clone(), self.stream, self._runtime.clone())?
                 .ok_or_else(|| invalid("ASF stream disappeared during rewind"))?;
-        reader.playback_target = self.playback_target;
+        reader.playback = self.playback;
         if self.video.is_some() || self.audio.is_some() {
             reader.configure()?;
         }

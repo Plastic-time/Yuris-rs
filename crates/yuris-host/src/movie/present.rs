@@ -2,8 +2,8 @@ use std::io;
 
 use super::{VideoFrame, bits::invalid, bt601_limited_rgb};
 
-/// Upper bound for decoder work, queued pictures, the displayed picture and
-/// PCM together. Native codec allocations are outside this owned-storage cap.
+/// Upper bound for decoder work and PCM together. Native codec allocations are
+/// outside this owned-storage cap; the four output pictures have their own.
 pub const PLAYBACK_BYTES: usize = 64 * 1024 * 1024;
 const INPUT_BYTES: usize = 2 * 8 * 1024 * 1024 + 1024 * 1024;
 // Queued PCM, one decoder block, the resampling kernel and bounded headers.
@@ -15,31 +15,24 @@ pub struct PlaybackStorage {
 }
 
 impl PlaybackStorage {
-    /// Four BGRA surfaces: two queued, one being converted and one displayed.
     /// MPEG retains two references and two lookahead/work pictures, including macroblock
     /// padding and coverage bits. The input allowance includes unit growth.
-    pub fn new(source: (u32, u32), target: (u32, u32)) -> io::Result<Self> {
+    pub fn new(source: (u32, u32)) -> io::Result<Self> {
         let calculate = || {
             let (w, h) = (
                 usize::try_from(source.0).ok()?,
                 usize::try_from(source.1).ok()?,
             );
-            if w == 0 || h == 0 || target.0 == 0 || target.1 == 0 {
+            if w == 0 || h == 0 {
                 return None;
             }
             let stride = w.checked_add(15)? / 16 * 16;
             let rows = h.checked_add(15)? / 16 * 16;
             let pixels = stride.checked_mul(rows)?;
             let picture = pixels.checked_add(pixels / 2)?.checked_add(pixels / 256)?;
-            let surfaces = usize::try_from(target.0)
-                .ok()?
-                .checked_mul(usize::try_from(target.1).ok()?)?
-                .checked_mul(16)?;
             INPUT_BYTES
                 .checked_add(AUDIO_BYTES)?
                 .checked_add(picture.checked_mul(4)?)?
-                .checked_add(surfaces)?
-                .checked_add(usize::try_from(target.0).ok()?.checked_mul(40)?)?
                 .checked_add(w.checked_mul(4)?)
         };
         let bytes = calculate()
@@ -47,6 +40,24 @@ impl PlaybackStorage {
             .ok_or_else(|| invalid("movie playback storage exceeds 64 MiB"))?;
         Ok(Self { bytes })
     }
+}
+
+/// Four surfaces exist at a time: two queued, one being converted and one
+/// displayed. A 3840x2160 window gets its own pixels, 127 MiB for all four.
+const SURFACE_PIXELS: u64 = 3840 * 2160;
+const SURFACE_SIDE: u32 = 16384;
+
+/// The size a picture is made at for this window size. The window stretches a
+/// smaller one, so a screen or a script of any size does not refuse a movie.
+pub fn surface_size((width, height): (u32, u32)) -> (u32, u32) {
+    let (width, height) = (width.clamp(1, SURFACE_SIDE), height.clamp(1, SURFACE_SIDE));
+    let pixels = u64::from(width) * u64::from(height);
+    if pixels <= SURFACE_PIXELS {
+        return (width, height);
+    }
+    let scale = (SURFACE_PIXELS as f64 / pixels as f64).sqrt();
+    let scaled = |side: u32| (f64::from(side) * scale) as u32;
+    (scaled(width), scaled(height))
 }
 
 /// Top-down BGRA, ready for a window to retain by shared ownership. Conversion
@@ -59,7 +70,10 @@ pub struct MovieSurface {
 
 impl MovieSurface {
     pub fn convert(frame: &VideoFrame, size: (u32, u32)) -> io::Result<Self> {
-        PlaybackStorage::new((frame.width, frame.height), size)?;
+        PlaybackStorage::new((frame.width, frame.height))?;
+        if size != surface_size(size) {
+            return Err(invalid("movie surface exceeds its size bound"));
+        }
         let (w, h) = (frame.width as usize, frame.height as usize);
         let (cw, ch) = (w.div_ceil(2), h.div_ceil(2));
         let valid = |bytes: &[u8], stride: usize, width: usize, height: usize| {
@@ -249,34 +263,63 @@ mod tests {
     }
 
     #[test]
-    fn movie_storage_includes_padding_all_output_slots_and_overflow() {
-        let budget = PlaybackStorage::new((1920, 1080), (1920, 1080)).unwrap();
+    fn movie_storage_includes_padding_and_overflow() {
+        let budget = PlaybackStorage::new((1920, 1080)).unwrap();
         let pixels = 1920 * 1088;
         assert_eq!(
             budget.bytes,
-            INPUT_BYTES
-                + AUDIO_BYTES
-                + 4 * (pixels * 3 / 2 + pixels / 256)
-                + 4 * 1920 * 1080 * 4
-                + 1920 * 40
-                + 1920 * 4
+            INPUT_BYTES + AUDIO_BYTES + 4 * (pixels * 3 / 2 + pixels / 256) + 1920 * 4
         );
         assert!(budget.bytes <= PLAYBACK_BYTES);
         for size in [(0, 1), (1, 0), (4095, 4095), (u32::MAX, u32::MAX)] {
-            assert!(PlaybackStorage::new(size, size).is_err());
+            assert!(PlaybackStorage::new(size).is_err());
         }
         let mut low = 1;
         let mut high = 4096;
         while high - low > 1 {
             let middle = (low + high) / 2;
-            if PlaybackStorage::new((middle, middle), (middle, middle)).is_ok() {
+            if PlaybackStorage::new((middle, middle)).is_ok() {
                 low = middle;
             } else {
                 high = middle;
             }
         }
-        assert!(PlaybackStorage::new((low, low), (low, low)).is_ok());
-        assert!(PlaybackStorage::new((low + 1, low + 1), (low + 1, low + 1)).is_err());
+        assert!(PlaybackStorage::new((low, low)).is_ok());
+        assert!(PlaybackStorage::new((low + 1, low + 1)).is_err());
+    }
+
+    #[test]
+    fn every_window_size_has_a_bounded_surface_of_the_same_shape() {
+        for size in [
+            (1, 1),
+            (800, 600),
+            (2560, 1440),
+            (3840, 2160),
+            (2160, 3840),
+            (16384, 1),
+        ] {
+            assert_eq!(surface_size(size), size);
+        }
+        assert_eq!(surface_size((0, 0)), (1, 1));
+        assert_eq!(surface_size((7680, 4320)), (3840, 2160));
+        assert_eq!(surface_size((u32::MAX, 1)), (16384, 1));
+        for size in [
+            (3841, 2160),
+            (5120, 2880),
+            (16384, 507),
+            (16384, 16384),
+            (u32::MAX, u32::MAX),
+        ] {
+            let (w, h) = surface_size(size);
+            assert!(u64::from(w) * u64::from(h) <= SURFACE_PIXELS, "{size:?}");
+            assert!(
+                u64::from(w + 1) * u64::from(h + 1) >= SURFACE_PIXELS,
+                "{size:?}"
+            );
+            assert_eq!(surface_size((w, h)), (w, h));
+        }
+        assert!(MovieSurface::convert(&frame(), (3841, 2160)).is_err());
+        assert!(MovieSurface::convert(&frame(), (0, 1)).is_err());
     }
 
     #[test]
@@ -302,9 +345,6 @@ mod tests {
         frame.cb = (0..960 * 540).map(|i| (i * 13) as u8).collect();
         frame.cr = (0..960 * 540).map(|i| (i * 7) as u8).collect();
         for size in [(1920, 1080), (1280, 720), (2560, 1440)] {
-            if PlaybackStorage::new((1920, 1080), size).is_err() {
-                continue;
-            }
             let mut retained = std::collections::VecDeque::new();
             for _ in 0..4 {
                 retained.push_back(MovieSurface::convert(&frame, size).unwrap());
@@ -341,7 +381,7 @@ mod tests {
                 frames[frames.len() * 95 / 100],
                 frames[frames.len() * 99 / 100],
                 frames[frames.len() - 1],
-                PlaybackStorage::new((1920, 1080), size).unwrap().bytes
+                PlaybackStorage::new((1920, 1080)).unwrap().bytes
             );
         }
     }

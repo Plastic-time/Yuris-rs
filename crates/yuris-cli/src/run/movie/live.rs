@@ -434,7 +434,7 @@ impl LiveMovies {
                             failed: failed.clone(),
                         })
                     };
-                    let mut movie = MovieDecoder::open_for_playback(input()?, input()?, size)?;
+                    let mut movie = MovieDecoder::open_for_playback(input()?, input()?)?;
                     let prepared = Prepared::read(&mut movie, generation, gain, size, None)?;
                     input_check(&failed)?;
                     if ready.send(Ok(prepared.playback.clone())).is_err() {

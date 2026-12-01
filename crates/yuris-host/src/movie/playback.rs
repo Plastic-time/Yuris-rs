@@ -158,6 +158,7 @@ impl MoviePlayback {
         self.stop();
     }
     pub fn resize(&self, size: (u32, u32)) {
+        let size = super::present::surface_size(size);
         let mut queues = self.0.queues.lock().unwrap_or_else(|p| p.into_inner());
         if queues.target != Some(size) {
             queues.video.clear();

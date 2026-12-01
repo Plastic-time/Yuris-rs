@@ -82,7 +82,7 @@ fn a_source_reader_error_is_followed_only_by_release() {
     })
     .unwrap();
     let mut reader = Reader {
-        playback_target: None,
+        playback: false,
         reader,
         _byte_stream: ByteStream(byte_stream),
         _input: input,
@@ -361,7 +361,7 @@ fn failed_source_creation_releases_both_readers_and_system_startup() {
             drops: drops.clone(),
         }) as Input
     };
-    assert!(AsfMovie::open(reader(), reader(), false, &Diagnostics::default(), None).is_err());
+    assert!(AsfMovie::open(reader(), reader(), false, &Diagnostics::default(), false).is_err());
     for _ in 0..100 {
         if drops.load(Ordering::SeqCst) == 2 {
             break;

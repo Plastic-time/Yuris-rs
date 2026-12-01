@@ -568,3 +568,21 @@ fn one_failed_track_does_not_turn_the_other_tracks_end_into_an_error_abort() {
         assert_eq!(p.completed(), Some(expected));
     }
 }
+
+#[test]
+fn a_window_larger_than_the_surface_bound_still_receives_pictures() {
+    let p = MoviePlayback::new(MediaTime::default(), false, 1, 1.0);
+    p.resize((7680, 4320));
+    assert_eq!(p.target_size(), (3840, 2160));
+    p.play(1);
+    p.queue_video(PresentedMovie {
+        pts_ns: 0,
+        end_ns: 1,
+        surface: Arc::new(MovieSurface {
+            size: p.target_size(),
+            bgra: Vec::new(),
+        }),
+    });
+    p.resize((7680, 4320));
+    assert!(p.take_video().is_some());
+}

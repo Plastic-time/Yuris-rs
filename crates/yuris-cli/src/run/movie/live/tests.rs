@@ -914,3 +914,42 @@ fn fixture_packets(count: u64) -> Vec<u8> {
     }
     out
 }
+
+#[test]
+fn a_movie_opens_and_shows_pictures_on_a_screen_of_any_size() {
+    let path = std::env::temp_dir().join(format!("yuris-movie-screen-{}.mpg", std::process::id()));
+    std::fs::write(&path, fixture()).unwrap();
+    let file = MovieFile {
+        name: b"movie.mpg".to_vec(),
+        path: path.clone(),
+    };
+    let mut movies = LiveMovies::new(MovieAudioBus::default());
+    for (size, shown) in [
+        ((2560, 1440), (2560, 1440)),
+        ((3840, 2160), (3840, 2160)),
+        ((7680, 4320), (3840, 2160)),
+    ] {
+        let event = MovieEvent::Play {
+            backend: MovieBackend::DirectShow,
+            generation: 1,
+            file: Some(&file),
+            rect: MovieRect::default(),
+            volume: 256,
+            reuse: false,
+        };
+        let reply = movies.event(event, size, || Ok(true)).unwrap();
+        assert_eq!(reply, MovieReply::Started, "{size:?}");
+        let playback = movies.views()[0].as_ref().unwrap().0.clone();
+        let deadline = Instant::now() + Duration::from_secs(20);
+        let frame = loop {
+            assert!(Instant::now() < deadline, "no picture at {size:?}");
+            if let Some(frame) = playback.take_video() {
+                break frame;
+            }
+            thread::sleep(Duration::from_millis(1));
+        };
+        assert_eq!(frame.surface.size, shown);
+    }
+    movies.retire(0);
+    let _ = std::fs::remove_file(path);
+}

@@ -53,17 +53,16 @@ impl MovieDecoder {
         video: V,
         audio: A,
     ) -> io::Result<Self> {
-        Self::probe(Box::new(video), Box::new(audio), false, None)
+        Self::probe(Box::new(video), Box::new(audio), false, false)
     }
 
-    /// Playback admission includes decoder work and all presentation slots.
-    /// Format changes are checked before their first output allocation too.
+    /// Playback admission bounds decoder work. Format changes are checked before
+    /// their first output allocation too.
     pub fn open_for_playback<V: MovieInput + 'static, A: MovieInput + 'static>(
         video: V,
         audio: A,
-        target: (u32, u32),
     ) -> io::Result<Self> {
-        Self::probe(Box::new(video), Box::new(audio), false, Some(target))
+        Self::probe(Box::new(video), Box::new(audio), false, true)
     }
 
     /// Text-mode preparation: discover streams and measure their end times
@@ -72,15 +71,10 @@ impl MovieDecoder {
         video: V,
         audio: A,
     ) -> io::Result<Self> {
-        Self::probe(Box::new(video), Box::new(audio), true, None)
+        Self::probe(Box::new(video), Box::new(audio), true, false)
     }
 
-    fn probe(
-        mut video: Input,
-        mut audio: Input,
-        full: bool,
-        target: Option<(u32, u32)>,
-    ) -> io::Result<Self> {
+    fn probe(mut video: Input, mut audio: Input, full: bool, playback: bool) -> io::Result<Self> {
         video.rewind()?;
         audio.rewind()?;
         let mut prefix = [0; 4];
@@ -91,7 +85,7 @@ impl MovieDecoder {
             #[cfg(windows)]
             {
                 let (backend, metadata) =
-                    super::windows::AsfMovie::open(video, audio, full, &diagnostics, target)?;
+                    super::windows::AsfMovie::open(video, audio, full, &diagnostics, playback)?;
                 return Ok(Self {
                     metadata,
                     diagnostics,
@@ -112,8 +106,8 @@ impl MovieDecoder {
             ));
         }
         let probe = scan(&mut video, full, diagnostics.clone())?;
-        if let (Some(target), Some(format)) = (target, &probe.metadata.video) {
-            super::PlaybackStorage::new((format.width, format.height), target)?;
+        if let (true, Some(format)) = (playback, &probe.metadata.video) {
+            super::PlaybackStorage::new((format.width, format.height))?;
         }
         let [video_id, audio_id] = probe.ids;
         video.rewind()?;
@@ -126,7 +120,7 @@ impl MovieDecoder {
             None => Mp2Audio::first_stream(audio),
         });
         video.diagnostics(diagnostics.clone());
-        video.playback_target = target;
+        video.playback = playback;
         audio.diagnostics(diagnostics.clone());
         video.start_at(probe.leads[0]);
         audio.start_at(probe.leads[1]);
