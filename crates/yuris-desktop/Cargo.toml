@@ -17,8 +17,10 @@ unsafe_code = "deny"
 [lints.clippy]
 all = "warn"
 
-[target.'cfg(windows)'.dependencies]
+[dependencies]
 yuris-host = { path = "../yuris-host" }
+
+[target.'cfg(windows)'.dependencies]
 windows-sys = { version = "0.61.2", features = [
     "Win32_Foundation",
     "Win32_Graphics_Gdi",
