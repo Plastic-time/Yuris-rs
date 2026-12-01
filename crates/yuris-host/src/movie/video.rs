@@ -296,6 +296,7 @@ struct Picture {
 struct PictureClock {
     base: MediaTime,
     reference_end: Option<MediaTime>,
+    reference_index: Option<i64>,
 }
 
 impl PictureClock {
@@ -305,13 +306,30 @@ impl PictureClock {
         rate: u8,
         clock: Option<PacketClock>,
     ) -> io::Result<FrameTiming> {
-        let inferred = add_frames(self.base, i64::from(picture.temporal), rate)?;
+        // temporal_reference is modulo 1024, including in a long MPEG-1
+        // GOP (H.262 D.9.13). B pictures precede the most recently decoded
+        // reference, even when that reference crossed the modulo boundary.
+        let mut temporal = i64::from(picture.temporal);
+        if let Some(reference) = self.reference_index {
+            temporal = temporal
+                .checked_add(reference.div_euclid(1024) * 1024)
+                .ok_or_else(|| invalid("temporal reference overflow"))?;
+            if picture.kind == 3 && temporal > reference {
+                temporal -= 1024;
+            } else if picture.kind != 3 && temporal < reference {
+                temporal = temporal
+                    .checked_add(1024)
+                    .ok_or_else(|| invalid("temporal reference overflow"))?;
+            }
+        }
+        let inferred = add_frames(self.base, temporal, rate)?;
         let timing = FrameTiming::new(clock, inferred);
         if clock.is_some_and(|c| c.pts.is_some()) {
-            self.base = add_frames(timing.pts, -i64::from(picture.temporal), rate)?;
+            self.base = add_frames(timing.pts, -temporal, rate)?;
         }
         if picture.kind != 3 {
             self.reference_end = Some(add_frames(timing.pts, 1, rate)?);
+            self.reference_index = Some(temporal);
         }
         Ok(timing)
     }
@@ -319,6 +337,7 @@ impl PictureClock {
         if let Some(end) = self.reference_end {
             self.base = end;
         }
+        self.reference_index = None;
     }
 }
 

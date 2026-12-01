@@ -242,6 +242,10 @@ impl<R: Read> Mp2Audio<R> {
             if !audio_header(word) {
                 if self.synced {
                     self.gap_start = Some(self.position);
+                    let clock = self
+                        .clock
+                        .and_then(|clock| clock(self.reader.get_mut(), self.position, true));
+                    self.next_time = FrameTiming::new(clock, self.next_time).pts;
                 }
                 self.synced = false;
                 self.consume(1);
@@ -302,6 +306,12 @@ impl<R: Read> Mp2Audio<R> {
                     .add_units((lost * 1152) as i64, u64::from(self.last_rate))?;
                 self.resync_error = true;
                 self.history = [[0.0; 1024]; 2];
+                self.diagnostics.record(
+                    MovieStream::Audio,
+                    start,
+                    FailureClass::Recoverable,
+                    "lost Layer II frame header",
+                );
                 return Err(invalid(
                     "lost Layer II synchronization; presentation gap retained",
                 ));
@@ -332,7 +342,7 @@ impl<R: Read> Mp2Audio<R> {
         if let Some(error) = self.source_error.take() {
             return Err(error);
         }
-        if self.synced && !self.input.is_empty() {
+        if (self.synced && !self.input.is_empty()) || self.gap_start.is_some() {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "truncated Layer II frame header",

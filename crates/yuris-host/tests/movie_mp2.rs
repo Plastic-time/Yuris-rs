@@ -38,12 +38,36 @@ fn a_lost_header_reports_once_and_keeps_the_presentation_gap() {
         damaged[0] = 0;
         let bytes = if packet_clock {
             let mut bytes = packet(&[frame.clone(), frame.clone()].concat(), 9000);
-            bytes.extend(packet(&[damaged, frame.clone(), frame.clone()].concat(), 13320));
+            bytes.extend(packet(
+                &[damaged, frame.clone(), frame.clone()].concat(),
+                13320,
+            ));
             bytes
-        } else { [frame.clone(), frame.clone(), damaged, frame.clone(), frame.clone()].concat() };
-        let mut decoder = Mp2Audio::from_program_stream(Cursor::new(if packet_clock { bytes } else { packet(&bytes, 9000) }), 0);
-        for _ in 0..2 { assert!(decoder.next_block().unwrap().is_some()); }
-        assert_eq!(decoder.next_block().unwrap_err().class, FailureClass::Recoverable);
+        } else {
+            [
+                frame.clone(),
+                frame.clone(),
+                damaged,
+                frame.clone(),
+                frame.clone(),
+            ]
+            .concat()
+        };
+        let mut decoder = Mp2Audio::from_program_stream(
+            Cursor::new(if packet_clock {
+                bytes
+            } else {
+                packet(&bytes, 9000)
+            }),
+            0,
+        );
+        for _ in 0..2 {
+            assert!(decoder.next_block().unwrap().is_some());
+        }
+        assert_eq!(
+            decoder.next_block().unwrap_err().class,
+            FailureClass::Recoverable
+        );
         let block = decoder.next_block().unwrap().unwrap();
         assert_eq!(block.offset, (3 * frame.len()) as u64);
         assert_eq!(block.timing.pts, MediaTime::new(15480, 90000).unwrap());
