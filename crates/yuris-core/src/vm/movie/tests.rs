@@ -85,8 +85,16 @@ fn fixture(version: u32, instructions: Vec<Instruction>, action: impl FnOnce(&Pr
                 name: b"END",
                 arguments: vec![],
             },
+            Command {
+                name: b"LOOPEND",
+                arguments: vec![],
+            },
+            Command {
+                name: b"WAIT",
+                arguments: vec![definition(b"FRAME", 0), definition(b"TIME", 0)],
+            },
         ],
-        trailing: &[],
+        trailing: &[0; 293],
     };
     let mut code = Vec::new();
     let mut descriptors = Vec::new();
@@ -157,14 +165,16 @@ fn fixture(version: u32, instructions: Vec<Instruction>, action: impl FnOnce(&Pr
     let scripts = HashMap::from([(1, Script::read(bytes, &commands, Some(0)).unwrap())]);
     let labels = Labels {
         buckets: [0; 256],
-        labels: vec![Label {
-            name: b"SYSTEM_START",
-            checksum: 0,
-            instruction: 0,
-            script_id: 1,
-            if_depth: 0,
-            loop_depth: 0,
-        }],
+        labels: [b"SYSTEM_START".as_slice(), b"es.MoviePlay"]
+            .map(|name| Label {
+                name,
+                checksum: 0,
+                instruction: 0,
+                script_id: 1,
+                if_depth: 0,
+                loop_depth: 0,
+            })
+            .into(),
     };
     let variables = Variables {
         variables: vec![Variable {
@@ -228,10 +238,49 @@ struct Recording {
     releases: Vec<usize>,
     external_completion: bool,
     frames: Vec<i64>,
+    diagnostics: Vec<(u32, bool)>,
+    volumes: Vec<(i32, i32)>,
+    released: Vec<MovieBackend>,
+    /// Real time in milliseconds; a live run advances it.
+    live: Option<i64>,
+    open_cost: i64,
+    live_frames: usize,
+    release_times: Vec<i64>,
+    stop_at_click: bool,
 }
 impl Host for Recording {
     fn draws(&self) -> bool {
         self.draws
+    }
+    fn real_time(&self) -> bool {
+        self.live.is_some()
+    }
+    fn stop_at_click(&self) -> bool {
+        self.stop_at_click
+    }
+    fn poll_time(&mut self) -> io::Result<Option<crate::vm::Time>> {
+        let now = self.live.as_mut().unwrap();
+        *now += 1;
+        Ok(Some(crate::vm::Time {
+            elapsed_ms: *now,
+            game_ms: *now,
+            system_ms: *now,
+        }))
+    }
+    fn next_frame(&mut self) -> io::Result<Option<crate::vm::InputFrame>> {
+        *self.live.as_mut().unwrap() += 15;
+        self.live_frames += 1;
+        Ok(self.poll_time()?.map(|time| crate::vm::InputFrame {
+            time,
+            display_size: (800, 600),
+            cursors: [(0, 0, false); 4],
+            keys: [false; crate::vm::INPUT_KEYS],
+            key_pressed: None,
+            mouse_pressed: None,
+            close_requested: false,
+            maximize_requested: None,
+            minimize_requested: None,
+        }))
     }
     fn headless_frame(&mut self, clock: i64) -> io::Result<bool> {
         self.frames.push(clock);
@@ -252,6 +301,20 @@ impl Host for Recording {
         }))
     }
     fn movie_event(&mut self, _: u32, event: MovieEvent<'_>) -> io::Result<MovieReply> {
+        match event {
+            MovieEvent::Diagnostic { code, fatal } => self.diagnostics.push((code, fatal)),
+            MovieEvent::Volume { raw, native, .. } => self.volumes.push((raw, native)),
+            MovieEvent::Release { backend, .. } => {
+                self.released.push(backend);
+                self.release_times.extend(self.live);
+            }
+            MovieEvent::Play { .. } => {
+                if let Some(now) = &mut self.live {
+                    *now += self.open_cost;
+                }
+            }
+            _ => {}
+        }
         let name = match event {
             MovieEvent::Prepare { .. } => "prepare",
             MovieEvent::Play { .. } => "play",
@@ -822,5 +885,363 @@ fn movieend_restores_the_default_volume_and_a_repeated_field_takes_its_last_valu
                 assert_eq!((state.movie.volume, state.movie.rect.x), (256, 9));
             },
         );
+    }
+}
+
+#[test]
+fn a_live_movie_lasts_its_duration_however_long_opening_takes() {
+    for open_cost in [0, 900, 2600] {
+        let mut instructions = vec![(b"MOVIE".as_slice(), vec![file(), n(b"PLAY", 1)])];
+        instructions.extend((0..100).map(|_| (b"WAIT".as_slice(), vec![n(b"FRAME", 1)])));
+        instructions.push((b"END", vec![]));
+        fixture(555, instructions, |program| {
+            let mut host = Recording {
+                live: Some(0),
+                open_cost,
+                ..Default::default()
+            };
+            program
+                .run(&mut host, super::super::Limits::default())
+                .unwrap();
+            let [opened, ended] = host.release_times[..] else {
+                panic!("{:?}", host.release_times);
+            };
+            let lasted = ended - opened - open_cost;
+            assert!((1000..1020).contains(&lasted), "{open_cost}: {lasted}");
+        });
+    }
+}
+
+#[test]
+fn a_live_completion_is_delivered_on_its_frame_during_a_longer_wait() {
+    fixture(
+        555,
+        vec![
+            (b"MOVIE", vec![file(), n(b"PLAY", 1)]),
+            (b"WAIT", vec![n(b"FRAME", 40)]),
+            (b"END", vec![]),
+        ],
+        |program| {
+            let mut host = Recording {
+                live: Some(0),
+                duration: Some(100),
+                ..Default::default()
+            };
+            program
+                .run(&mut host, super::super::Limits::default())
+                .unwrap();
+            // Opened at 17 ms, started at 18; frames are 16 ms apart.
+            assert_eq!(host.release_times, [17, 130]);
+        },
+    );
+}
+
+#[test]
+fn a_failed_open_waits_exactly_one_live_frame() {
+    for (fail, frames) in [(false, 1), (true, 2)] {
+        fixture(
+            555,
+            vec![(b"MOVIE", vec![file(), n(b"PLAY", 1)]), (b"END", vec![])],
+            |program| {
+                let mut host = Recording {
+                    live: Some(0),
+                    fail,
+                    ..Default::default()
+                };
+                program
+                    .run(&mut host, super::super::Limits::default())
+                    .unwrap();
+                assert_eq!(host.live_frames, frames);
+            },
+        );
+    }
+}
+
+#[test]
+fn the_movie_wait_is_not_a_click_stop_while_the_movie_plays() {
+    for playing in [true, false] {
+        fixture(
+            555,
+            vec![
+                (b"MOVIE", vec![file(), n(b"PLAY", i64::from(playing))]),
+                (b"WAIT", vec![n(b"FRAME", 1)]),
+                (b"LOOPEND", vec![]),
+            ],
+            |program| {
+                let mut host = Recording {
+                    stop_at_click: true,
+                    ..Default::default()
+                };
+                // Past the wait, LOOPEND without a loop ends the run.
+                let result = program.run(&mut host, super::super::Limits::default());
+                assert_eq!(
+                    matches!(result, Ok(super::super::Stop::ClickWait)),
+                    !playing
+                );
+            },
+        );
+    }
+}
+
+#[test]
+fn movieinfo_returns_the_stored_value_of_its_first_selector() {
+    let order: [&'static [u8]; 6] = [b"PLAY", b"X", b"Y", b"SX", b"SY", b"VOLUME"];
+    let values = [1, 3, 4, 50, 60, 100];
+    for version in VERSIONS {
+        let single = order.map(|name| (b"MOVIEINFO".as_slice(), vec![n(name, 0)]));
+        // All later selectors are present as well, in reverse order.
+        let several = (0..6).map(|i| {
+            (
+                b"MOVIEINFO".as_slice(),
+                order[i..].iter().rev().map(|&name| n(name, 1)).collect(),
+            )
+        });
+        fixture(version, single.into_iter().chain(several).collect(), |p| {
+            let mut s = state(p, version);
+            // The byte is the script's, not the decoder's: nothing is playing.
+            s.movie.play = true;
+            s.movie.volume = 100;
+            s.movie.rect = MovieRect {
+                x: 3,
+                y: 4,
+                width: 50,
+                height: 60,
+            };
+            let mut h = Recording::default();
+            for index in 0..12 {
+                run(p, &mut s, &mut h, index).unwrap();
+                let value = p.variable_mut(&mut s, 1, 0).unwrap().flat_value(0);
+                assert_eq!(value.int().unwrap(), values[index % 6], "{version} {index}");
+            }
+            assert!(h.calls.is_empty());
+        });
+    }
+}
+
+#[test]
+fn movieinfo_guards_its_selectors_and_method_before_changing_anything() {
+    for version in VERSIONS {
+        fixture(
+            version,
+            vec![
+                (b"MOVIEINFO", vec![n(b"PLAY", 2)]),
+                (b"MOVIEINFO", vec![n(b"X", -1)]),
+            ],
+            |p| {
+                let mut s = state(p, version);
+                let mut h = Recording::default();
+                for index in 0..2 {
+                    assert!(run(p, &mut s, &mut h, index).is_err());
+                }
+            },
+        );
+    }
+    for version in [247, 290] {
+        fixture(
+            version,
+            vec![(b"MOVIE", vec![n(b"X", 5), n(b"METHOD", 2)])],
+            |p| {
+                let mut s = state(p, version);
+                assert!(run(p, &mut s, &mut Recording::default(), 0).is_err());
+                assert_eq!((s.movie.rect.x, s.movie.method), (0, 1));
+            },
+        );
+    }
+}
+
+#[test]
+fn play_zero_clears_the_byte_and_stops_only_the_selected_backend() {
+    for version in VERSIONS {
+        fixture(
+            version,
+            vec![
+                (b"MOVIE", vec![file(), n(b"PLAY", 1)]),
+                (b"MOVIE", vec![n(b"PLAY", 0)]),
+            ],
+            |p| {
+                let mut s = state(p, version);
+                let mut h = Recording::default();
+                run(p, &mut s, &mut h, 0).unwrap();
+                assert!(s.movie.play);
+                run(p, &mut s, &mut h, 1).unwrap();
+                assert!(!s.movie.play);
+                assert_eq!(h.released, [MovieBackend::DirectShow]);
+            },
+        );
+    }
+}
+
+#[test]
+fn each_failure_reports_its_own_native_diagnostic() {
+    for version in VERSIONS {
+        let code = |method: u8, first: Vec<Field>, missing: bool| {
+            let mut h = Recording {
+                missing,
+                fail: true,
+                ..Default::default()
+            };
+            let mut found = None;
+            fixture(version, vec![(b"MOVIE", first)], |p| {
+                let mut s = state(p, version);
+                s.movie.method = method;
+                found = Some((run(p, &mut s, &mut h, 0).ok(), s.movie.volume));
+            });
+            (found.unwrap(), h.diagnostics)
+        };
+        let all = || vec![file(), n(b"VOLUME", 7), n(b"PLAY", 1)];
+        let missing = code(1, all(), true);
+        if version == 555 {
+            assert_eq!(missing, ((Some(false), 256), vec![]));
+        } else {
+            assert_eq!(missing, ((None, 256), vec![(0x1967c, true)]), "{version}");
+        }
+        let empty = code(1, vec![n(b"PLAY", 1)], false);
+        assert_eq!(empty, ((Some(true), 256), vec![(0x18c86, false)]));
+        let open = code(1, all(), false);
+        assert_eq!(open, ((Some(true), 7), vec![(0x18c90, false)]));
+        // 247 opens the MCI window with FILE; later versions with PLAY.
+        let mci = code(0, all(), false);
+        if version == 247 {
+            assert_eq!(mci, ((Some(true), 256), vec![(0x18c9a, false)]));
+        } else {
+            assert_eq!(mci, ((Some(false), 7), vec![]), "{version}");
+        }
+    }
+    // A prepared 247 MCI movie that cannot play yields without a diagnostic.
+    fixture(
+        247,
+        vec![(b"MOVIE", vec![file()]), (b"MOVIE", vec![n(b"PLAY", 1)])],
+        |p| {
+            let mut s = state(p, 247);
+            s.movie.method = 0;
+            let mut h = Recording::default();
+            run(p, &mut s, &mut h, 0).unwrap();
+            h.fail = true;
+            assert!(run(p, &mut s, &mut h, 1).unwrap());
+            assert!(h.diagnostics.is_empty());
+        },
+    );
+}
+
+#[test]
+fn a_failed_247_mci_preparation_keeps_the_play_byte() {
+    fixture(
+        247,
+        vec![
+            (b"MOVIE", vec![file(), n(b"PLAY", 1)]),
+            (b"MOVIE", vec![file()]),
+        ],
+        |p| {
+            let mut s = state(p, 247);
+            s.movie.method = 0;
+            let mut h = Recording::default();
+            run(p, &mut s, &mut h, 0).unwrap();
+            h.fail = true;
+            assert!(run(p, &mut s, &mut h, 1).unwrap());
+            assert!(s.movie.play);
+        },
+    );
+}
+
+#[test]
+fn movieend_releases_only_the_selected_backend_and_247_mci_keeps_the_ds_name() {
+    for version in VERSIONS {
+        for method in [0, 1] {
+            fixture(
+                version,
+                vec![
+                    (b"MOVIE", vec![file(), n(b"X", 5), n(b"SX", 40)]),
+                    (b"MOVIEEND", vec![]),
+                ],
+                |p| {
+                    let mut s = state(p, version);
+                    let mut h = Recording::default();
+                    run(p, &mut s, &mut h, 0).unwrap();
+                    s.movie.method = method;
+                    let rect = s.movie.rect;
+                    run(p, &mut s, &mut h, 1).unwrap();
+                    let backend = [MovieBackend::Mci, MovieBackend::DirectShow][method as usize];
+                    assert_eq!(h.released, [backend]);
+                    assert_eq!(s.movie.rect, rect);
+                    let kept = version == 247 && method == 0;
+                    assert_eq!(s.movie.filename.is_some(), kept, "{version} {method}");
+                },
+            );
+        }
+    }
+}
+
+#[test]
+fn an_abort_by_the_user_completes_and_only_directshow_releases_itself() {
+    for reason in [
+        MovieCompletionReason::Complete,
+        MovieCompletionReason::UserAbort,
+    ] {
+        for method in [0, 1] {
+            fixture(555, vec![(b"MOVIE", vec![file(), n(b"PLAY", 1)])], |p| {
+                let mut s = state(p, 555);
+                s.movie.method = method;
+                let mut h = Recording::default();
+                run(p, &mut s, &mut h, 0).unwrap();
+                h.released.clear();
+                let backend = s.movie.backend();
+                let generation = s.movie.generation;
+                s.movie
+                    .complete(
+                        &mut h,
+                        MovieCompletion {
+                            backend,
+                            generation,
+                            reason,
+                        },
+                    )
+                    .unwrap();
+                assert!(!s.movie.play);
+                let released = [vec![], vec![MovieBackend::DirectShow]];
+                assert_eq!(h.released, released[method as usize]);
+            });
+        }
+    }
+}
+
+#[test]
+fn volume_reaches_the_host_raw_and_in_the_units_of_its_backend() {
+    for (method, volume, native) in [
+        (1, 256, 0),
+        (1, 128, -1204),
+        (1, 1, -9632),
+        (1, 0, -10000),
+        (0, 256, 1000),
+        (0, 129, 503),
+        (0, 0, 0),
+    ] {
+        fixture(555, vec![(b"MOVIE", vec![n(b"VOLUME", volume)])], |p| {
+            let mut s = state(p, 555);
+            s.movie.method = method;
+            let mut h = Recording::default();
+            run(p, &mut s, &mut h, 0).unwrap();
+            assert_eq!(h.volumes, [(volume as i32, native)]);
+        });
+    }
+}
+
+#[test]
+fn a_negative_duration_is_a_host_error() {
+    for method in [0, 1] {
+        for version in [247, 555] {
+            fixture(
+                version,
+                vec![(b"MOVIE", vec![file(), n(b"PLAY", 1)])],
+                |p| {
+                    let mut s = state(p, version);
+                    s.movie.method = method;
+                    let mut h = Recording {
+                        duration: Some(-1),
+                        ..Default::default()
+                    };
+                    assert!(run(p, &mut s, &mut h, 0).is_err());
+                },
+            );
+        }
     }
 }

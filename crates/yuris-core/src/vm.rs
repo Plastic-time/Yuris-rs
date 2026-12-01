@@ -1520,7 +1520,7 @@ impl<'a> Program<'a> {
                     .map_err(at)?;
                 }
                 b"MOVIE" | b"MOVIEEND" | b"MOVIEINFO" => {
-                    if movie::execute(
+                    let yielded = movie::execute(
                         self,
                         &mut state,
                         &Operands {
@@ -1531,8 +1531,22 @@ impl<'a> Program<'a> {
                         },
                         host,
                     )
-                    .map_err(at)?
+                    .map_err(at)?;
+                    // Opening can take seconds. The media clock starts after it.
+                    if state.movie.take_started()
+                        && let Some(live) = &mut state.live
                     {
+                        let Some(time) = host.poll_time().map_err(|e| at(Fault::Host(e)))? else {
+                            return Ok(Stop::Closed);
+                        };
+                        let time = state.caption_clock.sample(time, host.caption_pause_ms());
+                        live.time = time;
+                        state
+                            .movie
+                            .delay_start(time.game_ms.saturating_sub(state.clock_ms));
+                        state.clock_ms = time.game_ms;
+                    }
+                    if yielded {
                         let wake = state.frame_wait(1);
                         let Some(next) = state.switch(pc, Some(wake), host).map_err(at)? else {
                             return Ok(state.stop());

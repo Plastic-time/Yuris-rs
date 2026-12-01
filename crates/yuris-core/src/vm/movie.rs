@@ -149,6 +149,7 @@ pub(super) struct MovieRuntime {
     filename: Option<MovieFile>,
     backends: [BackendState; 2],
     generation: u64,
+    started: bool,
 }
 impl MovieRuntime {
     pub(super) fn new(version: u32, config: MovieConfig) -> Self {
@@ -162,6 +163,7 @@ impl MovieRuntime {
             filename: None,
             backends: std::array::from_fn(|_| BackendState::default()),
             generation: 0,
+            started: false,
         }
     }
     fn backend(&self) -> MovieBackend {
@@ -348,6 +350,7 @@ impl MovieRuntime {
                         running: true,
                     };
                     self.play = true;
+                    self.started = true;
                 } else if backend == MovieBackend::Mci && self.version != 247 {
                     self.play = true;
                 } else {
@@ -418,6 +421,19 @@ impl MovieRuntime {
             }
         }
         Ok(())
+    }
+    /// Whether the last command started a movie. Reading it clears it.
+    pub(super) fn take_started(&mut self) -> bool {
+        std::mem::take(&mut self.started)
+    }
+    /// Move the end of the movie just started by the time its opening took.
+    pub(super) fn delay_start(&mut self, elapsed: i64) {
+        let generation = self.generation;
+        for slot in &mut self.backends {
+            if slot.generation == generation {
+                slot.end = slot.end.map(|end| end.saturating_add(elapsed));
+            }
+        }
     }
     pub(super) fn has_timed_playback(&self) -> bool {
         self.backends.iter().any(|b| b.running && b.end.is_some())
