@@ -97,6 +97,68 @@ fn movie_pcm_uses_exact_sample_periods_clamps_before_gain_and_shares_the_mix() {
 }
 
 #[test]
+fn partial_write_retries_never_exceed_the_current_request_or_write_empty_input() {
+    let state = Arc::new(Mutex::new(DeviceState {
+        partial: 17,
+        ..Default::default()
+    }));
+    let mut device = MovieDevice::new(Fake(state), MovieAudioBus::default());
+    device.open().unwrap();
+    assert_eq!(device.write(&[[0.1; 2]; 441]).unwrap(), 17);
+    assert_eq!(device.write(&[[0.1; 2]; 1]).unwrap(), 1);
+    assert_eq!(device.write(&[]).unwrap(), 0);
+    for length in [3, 7, 200, 2] {
+        assert!(device.write(&vec![[0.1; 2]; length]).unwrap() <= length);
+    }
+}
+
+#[test]
+fn partial_write_backpressure_then_a_smaller_window_keeps_the_shared_output_enabled() {
+    #[derive(Default)]
+    struct Progress {
+        polls: usize,
+        writes: Vec<usize>,
+        closes: usize,
+    }
+    struct Shrinking(Arc<Mutex<Progress>>);
+    impl AudioDevice for Shrinking {
+        fn open(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+        fn status(&mut self) -> io::Result<AudioDeviceStatus> {
+            let mut p = self.0.lock().unwrap();
+            p.polls += 1;
+            Ok(AudioDeviceStatus {
+                played_frames: 0,
+                writable_frames: if p.polls == 1 { 441 } else { 1 },
+            })
+        }
+        fn write(&mut self, frames: &[[f32; 2]]) -> io::Result<usize> {
+            let mut p = self.0.lock().unwrap();
+            p.writes.push(frames.len());
+            Ok(if p.writes.len() == 1 { 0 } else { frames.len() })
+        }
+        fn close(&mut self) {
+            self.0.lock().unwrap().closes += 1;
+        }
+    }
+    let progress = Arc::new(Mutex::new(Progress::default()));
+    let mut output = crate::AudioOutput::new(MovieDevice::new(
+        Shrinking(progress.clone()),
+        MovieAudioBus::default(),
+    ));
+    output.poll(0);
+    output.poll(5);
+    assert!(
+        output.enabled(),
+        "valid backpressure disconnected the shared device"
+    );
+    let p = progress.lock().unwrap();
+    assert_eq!(p.writes, [441, 1]);
+    assert_eq!(p.closes, 0);
+}
+
+#[test]
 fn silent_movie_clock_ignores_focus_and_sleep_and_stops_at_stop() {
     let playback = playback(false);
     playback.play(1);

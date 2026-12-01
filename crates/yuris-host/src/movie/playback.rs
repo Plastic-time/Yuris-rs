@@ -537,6 +537,9 @@ impl<D: AudioDevice> AudioDevice for MovieDevice<D> {
         Ok(status)
     }
     fn write(&mut self, frames: &[[f32; 2]]) -> io::Result<usize> {
+        if frames.is_empty() {
+            return Ok(0);
+        }
         if self.pending.is_empty() {
             // AudioOutput writes no more than 10 ms. A malicious device never
             // causes allocation proportional to its claimed writable count.
@@ -549,8 +552,11 @@ impl<D: AudioDevice> AudioDevice for MovieDevice<D> {
             self.pending = pcm;
             self.pending_at = 0;
         }
-        let count = self.inner.write(&self.pending[self.pending_at..])?;
-        if count > self.pending.len() - self.pending_at {
+        let requested = frames.len().min(self.pending.len() - self.pending_at);
+        let count = self
+            .inner
+            .write(&self.pending[self.pending_at..][..requested])?;
+        if count > requested {
             return Err(io::Error::other("invalid movie output write count"));
         }
         self.pending_at += count;
