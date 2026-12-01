@@ -16,6 +16,43 @@ fn packet(data: &[u8], pts: u64) -> Vec<u8> {
 }
 
 #[test]
+fn one_to_three_bytes_of_a_following_audio_header_are_terminal_damage() {
+    let frame = silence(8, 0, false);
+    for count in 1..=3 {
+        let mut bytes = frame.clone();
+        bytes.extend(&frame[..count]);
+        let mut decoder = Mp2Audio::new(Cursor::new(bytes));
+        assert!(decoder.next_block().unwrap().is_some());
+        let error = decoder.next_block().unwrap_err();
+        assert_eq!(error.class, FailureClass::Fatal);
+        assert_eq!(error.kind(), io::ErrorKind::UnexpectedEof);
+        assert!(decoder.next_block().unwrap().is_none());
+    }
+}
+
+#[test]
+fn a_lost_header_reports_once_and_keeps_the_presentation_gap() {
+    let frame = silence(8, 0, false);
+    for packet_clock in [false, true] {
+        let mut damaged = frame.clone();
+        damaged[0] = 0;
+        let bytes = if packet_clock {
+            let mut bytes = packet(&[frame.clone(), frame.clone()].concat(), 9000);
+            bytes.extend(packet(&[damaged, frame.clone(), frame.clone()].concat(), 13320));
+            bytes
+        } else { [frame.clone(), frame.clone(), damaged, frame.clone(), frame.clone()].concat() };
+        let mut decoder = Mp2Audio::from_program_stream(Cursor::new(if packet_clock { bytes } else { packet(&bytes, 9000) }), 0);
+        for _ in 0..2 { assert!(decoder.next_block().unwrap().is_some()); }
+        assert_eq!(decoder.next_block().unwrap_err().class, FailureClass::Recoverable);
+        let block = decoder.next_block().unwrap().unwrap();
+        assert_eq!(block.offset, (3 * frame.len()) as u64);
+        assert_eq!(block.timing.pts, MediaTime::new(15480, 90000).unwrap());
+        assert!(decoder.next_block().unwrap().is_some());
+        assert!(decoder.next_block().unwrap().is_none());
+    }
+}
+
+#[test]
 fn false_unsupported_headers_in_garbage_do_not_hide_valid_audio() {
     for word in [0xfff5_8400_u32, 0xffe5_8400, 0xfffd_0400] {
         let mut bytes = word.to_be_bytes().to_vec();

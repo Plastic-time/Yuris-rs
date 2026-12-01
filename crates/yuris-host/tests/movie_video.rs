@@ -36,6 +36,23 @@ fn packet(data: &[u8], pts: Option<u64>, dts: Option<u64>, scr: u64) -> Vec<u8> 
 }
 
 #[test]
+fn long_gops_unwrap_temporal_references_before_and_after_b_reordering() {
+    let mut data = Writer::default();
+    data.sequence(16, 16, 3);
+    for temporal in 0..1023 { data.picture(1, temporal, 16, 16); }
+    data.picture(2, 0, 16, 16);
+    data.picture(3, 1023, 16, 16);
+    data.picture(2, 2, 16, 16);
+    data.picture(3, 1, 16, 16);
+    let mut video = MpegVideo::new(Cursor::new(data.bytes));
+    for index in 0..1027 {
+        let frame = video.next_frame().unwrap().unwrap();
+        assert_eq!(frame.timing.pts, MediaTime::new(index, 25).unwrap(), "frame {index}");
+    }
+    assert!(video.next_frame().unwrap().is_none());
+}
+
+#[test]
 fn a_pes_timestamp_belongs_to_its_first_picture_after_display_reordering() {
     let mut data = Writer::default();
     data.sequence(16, 16, 3);
