@@ -25,9 +25,36 @@ fn reference_command(executable: impl AsRef<std::ffi::OsStr>) -> Command {
     command
 }
 fn reference_times(path: &std::ffi::OsStr, stream: &str) -> VecDeque<ReferenceUnit> {
+    let mut units = read_reference_times(path, stream, false);
+    if stream == "v:0" && !asf(path) && units.iter().any(|unit| unit.time.is_none()) {
+        let generated = read_reference_times(path, stream, true);
+        assert_eq!(units.len(), generated.len());
+        for (unit, generated) in units.iter_mut().zip(generated) {
+            if unit.time.is_some() {
+                assert_eq!(
+                    unit.time, generated.time,
+                    "generation changed an existing PTS"
+                );
+            } else {
+                unit.time = generated.time;
+            }
+        }
+    }
+    units
+}
+
+fn read_reference_times(
+    path: &std::ffi::OsStr,
+    stream: &str,
+    generate: bool,
+) -> VecDeque<ReferenceUnit> {
     let executable = std::env::var_os("YURIS_MOVIE_FFPROBE").unwrap_or_else(|| "ffprobe".into());
-    let output = reference_command(executable)
-        .args(["-v", "error", "-threads", "1"])
+    let mut command = reference_command(executable);
+    command.args(["-v", "error", "-threads", "1"]);
+    if generate {
+        command.args(["-fflags", "+genpts"]);
+    }
+    let output = command
         .args(reference_format(path))
         .arg("-i")
         .arg(path)

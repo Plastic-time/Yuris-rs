@@ -212,6 +212,8 @@ gain. IDCT tests use IEEE-1180 error bounds against an independent direct
 transform. Optional FFmpeg tests compare decoded planes, PCM and timestamps
 through the public movie boundary. FFmpeg is an external test reference, not a
 runtime dependency.
+If FFprobe omits a MPEG tail timestamp, a second reference pass generates
+missing PTS and checks that every existing timestamp stays unchanged.
 
 Media Foundation ABI follows the Microsoft SDK's `mfobjects.h`,
 `mfreadwrite.h` and `objidl.h`. Output tests cover signed/padded NV12 stride,
