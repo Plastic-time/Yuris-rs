@@ -1,5 +1,17 @@
 use super::{bits::Bits, tables, transform::inverse_dct};
 
+#[test]
+fn exact_half_ties_do_not_accumulate_a_negative_reference_bias() {
+    for position in [4, 32, 36] {
+        let mut coefficients = [0; 64];
+        coefficients[0] = -17;
+        coefficients[position] = 3;
+        // These basis products are exactly +/- 1/8. Their outputs are
+        // -1.75 and -2.5; round half upward, as for the DC-only shortcut.
+        assert_eq!(inverse_dct(&coefficients), [-2; 64]);
+    }
+}
+
 fn matrix() -> [[f64; 8]; 8] {
     std::array::from_fn(|x| {
         std::array::from_fn(|k| {
