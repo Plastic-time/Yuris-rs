@@ -157,7 +157,7 @@ impl Fixture {
     }
 }
 
-fn state<'a>(program: &Program<'a>, version: u32) -> State<'a> {
+pub(in crate::vm) fn state<'a>(program: &Program<'a>, version: u32) -> State<'a> {
     State {
         labels: HashMap::new(),
         folded_labels: HashMap::new(),

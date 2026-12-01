@@ -1,7 +1,7 @@
 use super::{Bytes, Fault, Host, Operands, Place, Program, State, Value, destination_bytes, value};
 
 #[cfg(test)]
-mod tests;
+pub(super) mod tests;
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub struct YmvInfo {

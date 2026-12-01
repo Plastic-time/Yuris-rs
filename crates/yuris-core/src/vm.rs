@@ -17,6 +17,7 @@ mod file_text;
 mod interaction;
 mod layer;
 mod math3d;
+mod movie;
 mod native;
 mod native_text;
 mod position;
