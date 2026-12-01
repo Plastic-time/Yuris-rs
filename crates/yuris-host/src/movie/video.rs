@@ -76,7 +76,7 @@ impl Sequence {
             .checked_mul(rows)
             .and_then(|n| n.checked_mul(9))
             .map(|n| n / 2);
-        if bytes.is_none_or(|n| n > MAX_CACHE - 2 * MAX_SLICE - 512 * 1024) {
+        if bytes.is_none_or(|n| n > MAX_CACHE - 2 * MAX_SLICE - 768 * 1024) {
             return Err(invalid("video work buffers exceed 64 MiB"));
         }
         let mut sequence = Self {
@@ -693,15 +693,8 @@ fn predict(
         let factor = if picture.full[direction] { 2 } else { 1 };
         let mv = state.motion[direction].map(|value| value * factor);
         for plane in 0..3 {
-            let (input, output, stride, width, height, size) = if plane == 0 {
-                (
-                    &source.y,
-                    &mut frame.y,
-                    frame.stride,
-                    frame.stride,
-                    source.y.len() / frame.stride,
-                    16,
-                )
+            let (input, output, stride, size) = if plane == 0 {
+                (&source.y, &mut frame.y, frame.stride, 16)
             } else {
                 (
                     if plane == 1 { &source.cb } else { &source.cr },
@@ -711,8 +704,6 @@ fn predict(
                         &mut frame.cr
                     },
                     frame.chroma_stride,
-                    frame.chroma_stride,
-                    source.cb.len() / frame.chroma_stride,
                     8,
                 )
             };
@@ -721,35 +712,109 @@ fn predict(
             } else {
                 mv.map(|value| value / 2)
             };
-            for y in 0..size {
-                for x in 0..size {
-                    let px = (mb_x * size + x) as i32 + (mv[0] >> 1);
-                    let py = (mb_y * size + y) as i32 + (mv[1] >> 1);
-                    let at = |x: i32, y: i32| -> u32 {
-                        u32::from(
-                            input[y.clamp(0, height as i32 - 1) as usize * stride
-                                + x.clamp(0, width as i32 - 1) as usize],
-                        )
-                    };
-                    let sample = match (mv[0] & 1, mv[1] & 1) {
-                        (0, 0) => at(px, py),
-                        (1, 0) => (at(px, py) + at(px + 1, py) + 1) >> 1,
-                        (0, 1) => (at(px, py) + at(px, py + 1) + 1) >> 1,
-                        _ => {
-                            (at(px, py) + at(px + 1, py) + at(px, py + 1) + at(px + 1, py + 1) + 2)
-                                >> 2
-                        }
-                    };
-                    let index = (mb_y * size + y) * stride + mb_x * size + x;
-                    output[index] = if count == 0 {
-                        sample as u8
-                    } else {
-                        ((u32::from(output[index]) + sample + 1) >> 1) as u8
-                    };
-                }
-            }
+            predict_plane(
+                input,
+                output,
+                stride,
+                [mb_x * size, mb_y * size, size],
+                mv,
+                count != 0,
+            );
         }
         count += 1;
     }
     Ok(())
+}
+
+fn predict_plane(
+    input: &[u8],
+    output: &mut [u8],
+    stride: usize,
+    [x, y, size]: [usize; 3],
+    mv: [i32; 2],
+    average: bool,
+) {
+    let sx = x as i32 + (mv[0] >> 1);
+    let sy = y as i32 + (mv[1] >> 1);
+    let fx = (mv[0] & 1) as usize;
+    let fy = (mv[1] & 1) as usize;
+    let height = input.len() / stride;
+    if sx >= 0 && sy >= 0 && sx as usize + size + fx <= stride && sy as usize + size + fy <= height
+    {
+        for row in 0..size {
+            let offset = (sy as usize + row) * stride + sx as usize;
+            let top = &input[offset..][..size + fx];
+            let bottom = &input[offset + fy * stride..][..size + fx];
+            let destination = &mut output[(y + row) * stride + x..][..size];
+            if fx == 0 && fy == 0 {
+                if average {
+                    for (out, &sample) in destination.iter_mut().zip(top) {
+                        *out = ((u16::from(*out) + u16::from(sample) + 1) >> 1) as u8;
+                    }
+                } else {
+                    destination.copy_from_slice(top);
+                }
+                continue;
+            }
+            let mut samples = [0; 16];
+            match (fx, fy) {
+                (1, 0) => {
+                    for (out, pair) in samples[..size].iter_mut().zip(top.windows(2)) {
+                        *out = ((u16::from(pair[0]) + u16::from(pair[1]) + 1) >> 1) as u8;
+                    }
+                }
+                (0, 1) => {
+                    for ((out, &a), &b) in samples[..size].iter_mut().zip(top).zip(bottom) {
+                        *out = ((u16::from(a) + u16::from(b) + 1) >> 1) as u8;
+                    }
+                }
+                _ => {
+                    for ((out, a), b) in samples[..size]
+                        .iter_mut()
+                        .zip(top.windows(2))
+                        .zip(bottom.windows(2))
+                    {
+                        *out = ((u16::from(a[0])
+                            + u16::from(a[1])
+                            + u16::from(b[0])
+                            + u16::from(b[1])
+                            + 2)
+                            >> 2) as u8;
+                    }
+                }
+            }
+            if average {
+                for (out, &sample) in destination.iter_mut().zip(&samples[..size]) {
+                    *out = ((u16::from(*out) + u16::from(sample) + 1) >> 1) as u8;
+                }
+            } else {
+                destination.copy_from_slice(&samples[..size]);
+            }
+        }
+        return;
+    }
+    for row in 0..size {
+        for col in 0..size {
+            let px = sx + col as i32;
+            let py = sy + row as i32;
+            let at = |x: i32, y: i32| {
+                u32::from(
+                    input[y.clamp(0, height as i32 - 1) as usize * stride
+                        + x.clamp(0, stride as i32 - 1) as usize],
+                )
+            };
+            let sample = match (fx, fy) {
+                (0, 0) => at(px, py),
+                (1, 0) => (at(px, py) + at(px + 1, py) + 1) >> 1,
+                (0, 1) => (at(px, py) + at(px, py + 1) + 1) >> 1,
+                _ => (at(px, py) + at(px + 1, py) + at(px, py + 1) + at(px + 1, py + 1) + 2) >> 2,
+            };
+            let out = &mut output[(y + row) * stride + x + col];
+            *out = if average {
+                ((u32::from(*out) + sample + 1) >> 1) as u8
+            } else {
+                sample as u8
+            };
+        }
+    }
 }

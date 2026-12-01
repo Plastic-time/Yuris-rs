@@ -84,24 +84,28 @@ impl<'a> Bits<'a> {
         first & mask == 0 && self.data[start + 1..].iter().all(|&byte| byte == 0)
     }
 
+    #[inline]
     pub fn peek(&self, count: u8) -> io::Result<u32> {
         if count > 32 || usize::from(count) > self.remaining() {
             return Err(invalid("truncated bit field"));
         }
-        let count = usize::from(count);
         if count == 0 {
             return Ok(0);
         }
         let start = self.offset / 8;
-        let end = (self.offset + count).div_ceil(8);
-        let mut word = 0_u64;
-        for &byte in &self.data[start..end] {
-            word = (word << 8) | u64::from(byte);
-        }
-        let shift = (end - start) * 8 - (self.offset % 8 + count);
-        Ok(((word >> shift) & ((1_u64 << count) - 1)) as u32)
+        let word = if let Some(bytes) = self.data.get(start..start + 8) {
+            u64::from_be_bytes(bytes.try_into().unwrap())
+        } else {
+            let tail = &self.data[start..];
+            let word = tail
+                .iter()
+                .fold(0_u64, |word, &byte| (word << 8) | u64::from(byte));
+            word << ((8 - tail.len()) * 8)
+        };
+        Ok(((word << (self.offset % 8)) >> (64 - count)) as u32)
     }
 
+    #[inline]
     pub fn read(&mut self, count: u8) -> io::Result<u32> {
         let result = self.peek(count)?;
         self.offset += usize::from(count);
@@ -126,10 +130,6 @@ impl<'a> Bits<'a> {
                 return Ok(code.value);
             }
         }
-        Err(invalid(&format!(
-            "invalid or truncated VLC at bit {} ({} entries, prefix {word:x})",
-            self.position(),
-            table.codes.len()
-        )))
+        Err(invalid("invalid or truncated VLC"))
     }
 }

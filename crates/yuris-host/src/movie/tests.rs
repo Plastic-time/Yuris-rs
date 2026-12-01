@@ -133,3 +133,26 @@ fn bounded_bit_reads_and_invalid_vlc() {
     assert!(Bits::new(&[]).vlc(&tables::AC).is_err());
     assert!(Bits::new(&[0; 3]).vlc(&tables::AC).is_err());
 }
+
+#[test]
+fn full_width_unaligned_and_short_tail_bit_reads() {
+    let data = [0xa3, 0x1d, 0x7b, 0xe9, 0x52, 0x8c, 0xf0, 0x67, 0x91];
+    for length in 1..=data.len() {
+        for offset in 0..length * 8 {
+            for count in 0..=32.min(length * 8 - offset) {
+                let mut bits = Bits::new(&data[..length]);
+                for _ in 0..offset {
+                    bits.read(1).unwrap();
+                }
+                let expected = (offset..offset + count).fold(0_u32, |value, index| {
+                    (value << 1) | u32::from((data[index / 8] >> (7 - index % 8)) & 1)
+                });
+                assert_eq!(
+                    bits.read(count as u8).unwrap(),
+                    expected,
+                    "length={length} offset={offset} count={count}"
+                );
+            }
+        }
+    }
+}
