@@ -2,6 +2,48 @@ use super::*;
 use std::{fs, path::PathBuf};
 use yuris_core::vm::MovieRect;
 
+#[test]
+fn census_movie_commands_in_opt_in_script_archives() {
+    use crate::ybn::source::{COMMANDS, Source};
+    use yuris_core::ybn::Commands;
+    let Some(paths) = std::env::var_os("YURIS_MOVIE_CENSUS") else {
+        return;
+    };
+    for (index, path) in std::env::split_paths(&paths).enumerate() {
+        let mut source = Source::open(&path).unwrap();
+        let bytes = source.required(COMMANDS).unwrap();
+        let commands = Commands::read(&bytes).unwrap();
+        let names = source.scripts();
+        let mut keys = std::collections::BTreeMap::new();
+        let mut counts = [0_u64; 6];
+        let mut instructions = 0_u64;
+        for name in &names {
+            let script = source.script(name, &names, &commands, &mut keys).unwrap();
+            for instruction in script.instructions() {
+                instructions += 1;
+                let command = commands.get(instruction.opcode).unwrap();
+                for (slot, name) in [
+                    b"MOVIE".as_slice(),
+                    b"MOVIEEND",
+                    b"MOVIEINFO",
+                    b"MOVIE2",
+                    b"MOVIE2END",
+                    b"MOVIE2INFO",
+                ]
+                .into_iter()
+                .enumerate()
+                {
+                    counts[slot] += u64::from(command.name == name);
+                }
+            }
+        }
+        println!(
+            "sample={index} scripts={} instructions={instructions} counts={counts:?}",
+            names.len()
+        );
+    }
+}
+
 struct Scratch(PathBuf);
 impl Scratch {
     fn new() -> Self {
