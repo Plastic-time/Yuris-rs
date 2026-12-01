@@ -456,6 +456,45 @@ fn file_defaults_follow_assignments_and_failure_skips_later_fields() {
 }
 
 #[test]
+fn file_without_rectangle_fields_restores_configured_defaults_before_lookup() {
+    for version in VERSIONS {
+        for method in [0, 1] {
+            for missing in [false, true] {
+                fixture(
+                    version,
+                    vec![
+                        (
+                            b"MOVIE",
+                            vec![n(b"X", 12), n(b"Y", 34), n(b"SX", 90), n(b"SY", 70)],
+                        ),
+                        (b"MOVIE", vec![file()]),
+                    ],
+                    |p| {
+                        let mut s = state(p, version);
+                        s.movie.method = method;
+                        let mut h = Recording::default();
+                        run(p, &mut s, &mut h, 0).unwrap();
+                        h.missing = missing;
+                        let result = run(p, &mut s, &mut h, 1);
+                        assert_eq!(
+                            s.movie.rect,
+                            MovieRect {
+                                x: 0,
+                                y: 0,
+                                width: 800,
+                                height: 600,
+                            },
+                            "version={version}, method={method}, missing={missing}"
+                        );
+                        assert_eq!(result.is_ok(), !missing || version == 555);
+                    },
+                );
+            }
+        }
+    }
+}
+
+#[test]
 fn failed_directshow_reopen_yields_once_without_clearing_the_previous_byte() {
     for version in VERSIONS {
         fixture(
@@ -477,6 +516,41 @@ fn failed_directshow_reopen_yields_once_without_clearing_the_previous_byte() {
                 assert!(!s.movie.play);
                 assert_eq!(s.movie.volume, 256);
                 assert!(s.movie.filename.is_none());
+            },
+        );
+    }
+}
+
+#[test]
+fn absent_or_empty_directshow_names_fail_before_releasing_the_current_graph() {
+    for version in VERSIONS {
+        fixture(
+            version,
+            vec![
+                (b"MOVIE", vec![n(b"PLAY", 1)]),
+                (b"MOVIE", vec![file(), n(b"PLAY", 1)]),
+                (b"MOVIE", vec![(b"FILE", text(b""), 3, 0), n(b"PLAY", 1)]),
+            ],
+            |p| {
+                let mut s = state(p, version);
+                let mut h = Recording::default();
+                assert!(run(p, &mut s, &mut h, 0).unwrap());
+                assert_eq!(h.calls, ["diagnostic"]);
+                assert!(!s.movie.play);
+                assert!(s.movie.backends[0].file.is_none());
+                assert!(!run(p, &mut s, &mut h, 1).unwrap());
+                assert!(s.movie.play);
+                let old_file = s.movie.backends[0].file.clone();
+                let old_generation = s.movie.backends[0].generation;
+                let old_end = s.movie.backends[0].end;
+                h.calls.clear();
+                assert!(run(p, &mut s, &mut h, 2).unwrap());
+                assert_eq!(h.calls, ["file", "diagnostic"]);
+                assert!(!s.movie.play);
+                assert!(s.movie.backends[0].running);
+                assert_eq!(s.movie.backends[0].file, old_file);
+                assert_eq!(s.movie.backends[0].generation, old_generation);
+                assert_eq!(s.movie.backends[0].end, old_end);
             },
         );
     }

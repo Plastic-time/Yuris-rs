@@ -36,6 +36,56 @@ fn packet(data: &[u8], pts: Option<u64>, dts: Option<u64>, scr: u64) -> Vec<u8> 
 }
 
 #[test]
+fn custom_matrices_reject_zero_at_every_position_and_accept_both_nonzero_limits() {
+    for selected_matrix in 0..2 {
+        for selected_entry in 0..64 {
+            for coefficient in [0, 1, 255] {
+                let mut data = Writer::default();
+                data.code(0xb3);
+                for (value, count) in [
+                    (16, 12),
+                    (16, 12),
+                    (1, 4),
+                    (3, 4),
+                    (0x3ffff, 18),
+                    (1, 1),
+                    (20, 10),
+                    (0, 1),
+                ] {
+                    data.put(value, count);
+                }
+                for matrix in 0..2 {
+                    data.put(1, 1);
+                    for entry in 0..64 {
+                        data.put(
+                            if matrix == selected_matrix && entry == selected_entry {
+                                coefficient
+                            } else {
+                                16
+                            },
+                            8,
+                        );
+                    }
+                }
+                data.picture(1, 0, 16, 16);
+                data.code(0xb7);
+                let mut video = MpegVideo::new(Cursor::new(data.bytes));
+                if coefficient == 0 {
+                    let error = video.next_frame().unwrap_err();
+                    assert_eq!(error.class, FailureClass::Recoverable);
+                    assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+                    assert_eq!(error.to_string(), "zero quantization matrix coefficient");
+                } else {
+                    let frame = video.next_frame().unwrap().unwrap();
+                    assert!(!frame.damaged);
+                    assert!(video.next_frame().unwrap().is_none());
+                }
+            }
+        }
+    }
+}
+
+#[test]
 fn a_bad_first_picture_does_not_lose_its_packet_presentation_epoch() {
     let mut data = Writer::default();
     data.sequence(16, 16, 3);
