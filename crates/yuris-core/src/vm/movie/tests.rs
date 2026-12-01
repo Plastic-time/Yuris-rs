@@ -228,6 +228,7 @@ fn run<'a>(
 }
 #[derive(Default)]
 struct Recording {
+    window_states: Vec<(u8, bool, bool)>,
     calls: Vec<&'static str>,
     missing: bool,
     fail: bool,
@@ -254,6 +255,9 @@ struct Recording {
     text_samples: Vec<(usize, bool)>,
 }
 impl Host for Recording {
+    fn movie_window_state(&mut self, method: u8, play: bool, active: bool) {
+        self.window_states.push((method, play, active));
+    }
     fn native_text_frame(&mut self, _: i64, _: bool, _: bool) -> io::Result<u8> {
         let Some(until) = self.text_until else {
             return Ok(0);
@@ -380,6 +384,109 @@ impl Host for Recording {
     fn movie_codec(&mut self, _: &[u8]) -> io::Result<u8> {
         self.codecs += 1;
         Ok(2)
+    }
+}
+
+#[test]
+fn every_version_publishes_window_state_on_new_game_file_failure_stop_end_and_completion() {
+    fn args(file: bool, numbers: Vec<(&'static [u8], i64, u8)>) -> Decoded<'static> {
+        Decoded {
+            file: file.then_some(Bytes::Borrowed(b"clip.mpg")),
+            codec: None,
+            numbers,
+            output: None,
+        }
+    }
+    for version in VERSIONS {
+        fixture(version, vec![(b"END", vec![])], |program| {
+            let mut h = Recording::default();
+            program
+                .run(&mut h, super::super::Limits::default())
+                .unwrap();
+            assert_eq!(h.window_states, [(1, false, false)]);
+        });
+        let mut h = Recording {
+            external_completion: true,
+            ..Default::default()
+        };
+        let mut movie = MovieRuntime::new(version, MovieConfig::default());
+        movie.publish_window(&mut h);
+        movie
+            .set(&args(true, vec![(b"PLAY", 1, 0)]), &mut h, 0)
+            .unwrap();
+        assert_eq!(h.window_states.last(), Some(&(1, true, false)));
+        movie.set(&args(true, vec![]), &mut h, 0).unwrap();
+        assert_eq!(h.window_states.last(), Some(&(1, false, false)));
+        movie
+            .set(&args(false, vec![(b"PLAY", 1, 0)]), &mut h, 0)
+            .unwrap();
+        movie
+            .set(&args(false, vec![(b"PLAY", 0, 0)]), &mut h, 0)
+            .unwrap();
+        assert_eq!(h.window_states.last(), Some(&(1, false, false)));
+        movie
+            .set(&args(false, vec![(b"PLAY", 1, 0)]), &mut h, 0)
+            .unwrap();
+        let generation = movie.generation;
+        movie
+            .complete(
+                &mut h,
+                MovieCompletion {
+                    backend: MovieBackend::DirectShow,
+                    generation,
+                    reason: MovieCompletionReason::Complete,
+                },
+            )
+            .unwrap();
+        assert_eq!(h.window_states.last(), Some(&(1, false, false)));
+        h.fail = true;
+        movie
+            .set(&args(false, vec![(b"PLAY", 1, 0)]), &mut h, 0)
+            .unwrap();
+        assert_eq!(h.window_states.last(), Some(&(1, false, false)));
+
+        let mut movie = MovieRuntime::new(
+            version,
+            MovieConfig {
+                method: 0,
+                ..Default::default()
+            },
+        );
+        h.fail = false;
+        let method = if version == 247 {
+            vec![(b"METHOD".as_slice(), 0, 0)]
+        } else {
+            vec![]
+        };
+        movie.set(&args(true, method), &mut h, 0).unwrap();
+        if version == 247 {
+            assert_eq!(h.window_states.last(), Some(&(0, false, true)));
+        }
+        movie
+            .set(&args(false, vec![(b"PLAY", 1, 0)]), &mut h, 0)
+            .unwrap();
+        assert_eq!(h.window_states.last(), Some(&(0, true, true)));
+        movie
+            .set(&args(false, vec![(b"PLAY", 0, 0)]), &mut h, 0)
+            .unwrap();
+        assert_eq!(h.window_states.last(), Some(&(0, false, true)));
+        movie
+            .set(&args(false, vec![(b"PLAY", 1, 0)]), &mut h, 0)
+            .unwrap();
+        let generation = movie.generation;
+        movie
+            .complete(
+                &mut h,
+                MovieCompletion {
+                    backend: MovieBackend::Mci,
+                    generation,
+                    reason: MovieCompletionReason::Complete,
+                },
+            )
+            .unwrap();
+        assert_eq!(h.window_states.last(), Some(&(0, false, true)));
+        movie.end(&mut h).unwrap();
+        assert_eq!(h.window_states.last(), Some(&(0, false, false)));
     }
 }
 

@@ -191,6 +191,8 @@ pub(super) struct Play {
     deferred: yuris_desktop::DeferredState,
     movies: [Option<MovieView>; 2],
     movie_game: (i32, i32),
+    movie_layout: u8,
+    movie_fullscreen: bool,
     pub(super) graphics: Graphics,
     pub(super) sound_window: super::sound::live::WindowState,
     views: [Option<View>; 4],
@@ -217,6 +219,7 @@ struct MovieView {
     playback: yuris_host::movie::MoviePlayback,
     rect: MovieRect,
     initial_client: (i32, i32),
+    initial_fit: bool,
 }
 
 impl Play {
@@ -240,6 +243,8 @@ impl Play {
             movies: [None, None],
             deferred: yuris_desktop::DeferredState::default(),
             movie_game: (size.0 as i32, size.1 as i32),
+            movie_layout: 1,
+            movie_fullscreen: true,
             sound_window,
             graphics: Graphics::new(size, options.substitutes)?,
             views: [Some(view), None, None, None],
@@ -270,48 +275,64 @@ impl Play {
         self.dirty = true;
     }
 
-    fn movie_placement(
+    pub(super) fn movie_settings(&mut self, settings: Option<&[u8]>) {
+        self.movie_layout = super::movie::layout::setting(settings);
+    }
+    pub(super) fn movie_window_state(&mut self, method: u8, play: bool, mci_active: bool) {
+        let (fullscreen, resize) =
+            super::movie::layout::window_gates(self.graphics.version, method, play, mci_active);
+        self.movie_fullscreen = fullscreen;
+        if let Some(view) = &self.views[0] {
+            view.native.set_movie_resize_lock(!resize);
+        }
+    }
+    fn movie_layout(
         &self,
         index: usize,
         rect: MovieRect,
-        resized: bool,
-    ) -> io::Result<MovieRect> {
+        initial: bool,
+    ) -> io::Result<super::movie::layout::Layout> {
         let view = self.views[0]
             .as_ref()
             .ok_or_else(|| io::Error::other("main WINDOW missing"))?;
-        let port = view
-            .viewport(view.logical(self.graphics.size))?
-            .unwrap_or(Viewport {
-                x: 0,
-                y: 0,
-                width: 0,
-                height: 0,
-            });
-        Ok(super::movie::layout::placement(
-            self.graphics.version,
-            if index == 0 {
+        let client = view.native.client_size()?;
+        let fit = view.native.fullscreen() || view.native.maximized();
+        Ok(super::movie::layout::Layout {
+            version: self.graphics.version,
+            backend: if index == 0 {
                 MovieBackend::DirectShow
             } else {
                 MovieBackend::Mci
             },
             rect,
-            self.movie_game,
-            MovieRect {
-                x: port.x,
-                y: port.y,
-                width: port.width,
-                height: port.height,
+            game: self.movie_game,
+            logical: view.logical(self.graphics.size),
+            setting: self.movie_layout,
+            initial_client: if initial {
+                client
+            } else {
+                self.movies[index]
+                    .as_ref()
+                    .map_or(client, |m| m.initial_client)
             },
-            resized,
-        ))
+            initial_fit: if initial {
+                fit
+            } else {
+                self.movies[index].as_ref().map_or(fit, |m| m.initial_fit)
+            },
+        })
     }
-    pub(super) fn movie_target(&self, index: usize, rect: MovieRect) -> io::Result<(u32, u32)> {
-        let resized = self.movies[index].as_ref().is_some_and(|m| {
-            self.views[0]
-                .as_ref()
-                .is_some_and(|view| view.native.client_size().ok() != Some(m.initial_client))
-        });
-        let rect = self.movie_placement(index, rect, resized)?;
+    pub(super) fn movie_target(
+        &self,
+        index: usize,
+        rect: MovieRect,
+        initial: bool,
+    ) -> io::Result<(u32, u32)> {
+        let view = self.views[0].as_ref().unwrap();
+        let rect = self.movie_layout(index, rect, initial)?.rect(
+            view.native.client_size()?,
+            view.native.fullscreen() || view.native.maximized(),
+        );
         Ok((rect.width.max(1) as u32, rect.height.max(1) as u32))
     }
     pub(super) fn movies(
@@ -322,15 +343,34 @@ impl Play {
             match movie {
                 None => self.movies[index] = None,
                 Some((playback, rect)) => {
+                    let layout = self.movie_layout(
+                        index,
+                        rect,
+                        self.movies[index]
+                            .as_ref()
+                            .is_none_or(|m| m.playback.retired()),
+                    )?;
                     if let Some(view) = &mut self.movies[index] {
+                        view.window.configure(playback.clone(), move |client, fit| {
+                            let r = layout.rect(client, fit);
+                            (r.x, r.y, r.width, r.height)
+                        });
                         view.playback = playback;
                         view.rect = rect;
+                        view.initial_client = layout.initial_client;
+                        view.initial_fit = layout.initial_fit;
                     } else if let Some(parent) = &self.views[0] {
+                        let window = MovieWindow::open(&parent.native)?;
+                        window.configure(playback.clone(), move |client, fit| {
+                            let r = layout.rect(client, fit);
+                            (r.x, r.y, r.width, r.height)
+                        });
                         self.movies[index] = Some(MovieView {
-                            window: MovieWindow::open(&parent.native)?,
+                            window,
                             playback,
                             rect,
-                            initial_client: parent.native.client_size()?,
+                            initial_client: layout.initial_client,
+                            initial_fit: layout.initial_fit,
                         });
                     }
                 }
@@ -338,27 +378,13 @@ impl Play {
         }
         self.present_movies()
     }
-    fn present_movies(&mut self) -> io::Result<()> {
-        for index in 0..2 {
-            let Some(movie) = &self.movies[index] else {
-                continue;
-            };
+    pub(super) fn present_movies(&mut self) -> io::Result<()> {
+        for movie in self.movies.iter().flatten() {
             if movie.playback.retired() {
                 movie.window.hide();
                 continue;
             }
-            let current_client = self.views[0].as_ref().unwrap().native.client_size()?;
-            let rect =
-                self.movie_placement(index, movie.rect, current_client != movie.initial_client)?;
-            if let Some(frame) = movie.playback.take_video() {
-                movie
-                    .window
-                    .present((rect.x, rect.y, rect.width, rect.height), frame.surface)?;
-            } else {
-                movie
-                    .window
-                    .place((rect.x, rect.y, rect.width, rect.height))?;
-            }
+            movie.window.update()?;
         }
         Ok(())
     }
@@ -894,6 +920,13 @@ impl Play {
         } else {
             view.secondary_size = Some(logical);
         }
+        if index == 0 && old != logical {
+            self.movies(std::array::from_fn(|index| {
+                self.movies[index]
+                    .as_ref()
+                    .map(|m| (m.playback.clone(), m.rect))
+            }))?;
+        }
         Ok(())
     }
 
@@ -1048,7 +1081,9 @@ impl Play {
             view.native
                 .flash(count as u32, int(command, b"FLASHTIME").unwrap_or(0) as u32);
         }
-        if let Some(enabled) = int(command, b"FULLSCREEN").filter(|_| index == 0) {
+        if let Some(enabled) =
+            int(command, b"FULLSCREEN").filter(|_| index == 0 && self.movie_fullscreen)
+        {
             if !(0..=1).contains(&enabled) {
                 return Err(io::Error::other("WINDOW FULLSCREEN must be 0 or 1"));
             }

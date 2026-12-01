@@ -1,10 +1,11 @@
 use super::*;
-use std::sync::Arc;
-use yuris_host::movie::MovieSurface;
+use crate::movie::{MovieFrame, MovieRect};
+use yuris_host::movie::MoviePlayback;
 
-#[derive(Default)]
 struct Frame {
-    surface: RefCell<Option<Arc<MovieSurface>>>,
+    movie: RefCell<MovieFrame>,
+    parent: HWND,
+    rect: Cell<Option<(MovieRect, bool)>>,
 }
 
 /// An opaque child above the ordinary canvas. HTTRANSPARENT keeps input on
@@ -12,11 +13,14 @@ struct Frame {
 pub struct MovieWindow {
     handle: HWND,
     frame: Box<Frame>,
-    rect: Cell<Option<(i32, i32, i32, i32)>>,
 }
 impl MovieWindow {
     pub fn open(parent: &Window) -> io::Result<Self> {
-        let frame = Box::<Frame>::default();
+        let frame = Box::new(Frame {
+            movie: RefCell::default(),
+            parent: parent.handle,
+            rect: Cell::new(None),
+        });
         unsafe {
             let instance = GetModuleHandleW(null());
             let class = WNDCLASSW {
@@ -45,57 +49,74 @@ impl MovieWindow {
             if handle.is_null() {
                 return Err(io::Error::last_os_error());
             }
-            Ok(Self {
-                handle,
-                frame,
-                rect: Cell::new(None),
-            })
-        }
-    }
-    pub fn present(
-        &self,
-        rect: (i32, i32, i32, i32),
-        surface: Arc<MovieSurface>,
-    ) -> io::Result<()> {
-        *self.frame.surface.borrow_mut() = Some(surface);
-        self.place(rect)?;
-        unsafe {
-            ok(InvalidateRect(self.handle, null(), 0))?;
-            UpdateWindow(self.handle);
-        }
-        Ok(())
-    }
-    pub fn place(&self, rect: (i32, i32, i32, i32)) -> io::Result<()> {
-        if self.rect.replace(Some(rect)) != Some(rect) {
-            unsafe {
-                ok(SetWindowPos(
-                    self.handle,
-                    HWND_TOP,
-                    rect.0,
-                    rect.1,
-                    rect.2.max(0),
-                    rect.3.max(0),
-                    SWP_NOACTIVATE
-                        | if rect.2 > 0 && rect.3 > 0 {
-                            SWP_SHOWWINDOW
-                        } else {
-                            SWP_HIDEWINDOW
-                        },
-                ))?;
+            if SetTimer(handle, 1, 10, None) == 0 {
+                let error = io::Error::last_os_error();
+                DestroyWindow(handle);
+                return Err(error);
             }
+            Ok(Self { handle, frame })
         }
-        Ok(())
+    }
+    pub fn configure(
+        &self,
+        playback: MoviePlayback,
+        layout: impl Fn((i32, i32), bool) -> MovieRect + 'static,
+    ) {
+        self.frame
+            .movie
+            .borrow_mut()
+            .configure(playback, Box::new(layout));
+    }
+    pub fn update(&self) -> io::Result<()> {
+        update(self.handle, &self.frame)
     }
     pub fn hide(&self) {
         unsafe {
             ShowWindow(self.handle, SW_HIDE);
         }
-        self.rect.set(None);
+        self.frame.rect.set(None);
+    }
+}
+fn update(handle: HWND, frame: &Frame) -> io::Result<()> {
+    unsafe {
+        let mut client = RECT::default();
+        ok(GetClientRect(frame.parent, &mut client))?;
+        let fit = IsZoomed(frame.parent) != 0
+            || GetWindowLongW(frame.parent, GWL_STYLE) as u32 & WS_POPUP != 0;
+        // Drop all RefCell borrows before a Win32 call can re-enter the window.
+        let next = frame
+            .movie
+            .borrow_mut()
+            .update((client.right, client.bottom), fit);
+        let rect = next.rect;
+        let placement = (rect, next.visible);
+        if frame.rect.replace(Some(placement)) != Some(placement) {
+            ok(SetWindowPos(
+                handle,
+                HWND_TOP,
+                rect.0,
+                rect.1,
+                rect.2.max(0),
+                rect.3.max(0),
+                SWP_NOACTIVATE
+                    | if next.visible {
+                        SWP_SHOWWINDOW
+                    } else {
+                        SWP_HIDEWINDOW
+                    },
+            ))?;
+        }
+        if next.repaint {
+            ok(InvalidateRect(handle, null(), 0))?;
+            UpdateWindow(handle);
+        }
+        Ok(())
     }
 }
 impl Drop for MovieWindow {
     fn drop(&mut self) {
         unsafe {
+            KillTimer(self.handle, 1);
             DestroyWindow(self.handle);
         }
     }
@@ -111,14 +132,24 @@ unsafe extern "system" fn procedure(hwnd: HWND, message: u32, wp: WPARAM, lp: LP
             WM_NCHITTEST => return HTTRANSPARENT as LRESULT,
             WM_MOUSEACTIVATE => return MA_NOACTIVATE as LRESULT,
             WM_ERASEBKGND => return 1,
+            WM_TIMER => {
+                let data = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Frame;
+                if let Some(data) = data.as_ref() {
+                    let _ = update(hwnd, data);
+                }
+                return 0;
+            }
             WM_PAINT => {
                 let mut paint = PAINTSTRUCT::default();
                 let dc = BeginPaint(hwnd, &mut paint);
                 let data = GetWindowLongPtrW(hwnd, GWLP_USERDATA) as *const Frame;
-                if let Some(data) = data.as_ref()
-                    && let Ok(surface) = data.surface.try_borrow()
-                    && let Some(surface) = &*surface
-                {
+                let surface = data.as_ref().and_then(|data| {
+                    data.movie
+                        .try_borrow()
+                        .ok()
+                        .and_then(|movie| movie.surface.clone())
+                });
+                if let Some(surface) = surface {
                     let mut rect = RECT::default();
                     GetClientRect(hwnd, &mut rect);
                     let info = BITMAPINFO {

@@ -3,6 +3,8 @@
 use std::time::{Duration, Instant};
 mod deferred;
 pub use deferred::{DeferredInput, DeferredState};
+#[cfg(any(windows, test))]
+mod movie;
 
 #[cfg(windows)]
 #[allow(unsafe_code)]

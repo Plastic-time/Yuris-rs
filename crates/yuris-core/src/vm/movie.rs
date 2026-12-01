@@ -150,6 +150,7 @@ pub(super) struct MovieRuntime {
     backends: [BackendState; 2],
     generation: u64,
     started: bool,
+    window_state: Option<(u8, bool, bool)>,
 }
 impl MovieRuntime {
     pub(super) fn new(version: u32, config: MovieConfig) -> Self {
@@ -164,6 +165,7 @@ impl MovieRuntime {
             backends: std::array::from_fn(|_| BackendState::default()),
             generation: 0,
             started: false,
+            window_state: None,
         }
     }
     fn backend(&self) -> MovieBackend {
@@ -171,6 +173,17 @@ impl MovieRuntime {
             MovieBackend::Mci
         } else {
             MovieBackend::DirectShow
+        }
+    }
+    pub(super) fn publish_window(&mut self, host: &mut impl Host) {
+        let state = (
+            self.method,
+            self.play,
+            self.backends[MovieBackend::Mci.index()].file.is_some(),
+        );
+        if self.window_state != Some(state) {
+            host.movie_window_state(state.0, state.1, state.2);
+            self.window_state = Some(state);
         }
     }
     fn event(&self, host: &mut impl Host, event: MovieEvent<'_>) -> Result<MovieReply, Fault> {
@@ -200,9 +213,20 @@ impl MovieRuntime {
             generation,
             ..Default::default()
         };
+        self.publish_window(host);
         Ok(())
     }
     fn set(&mut self, args: &Decoded<'_>, host: &mut impl Host, now: i64) -> Result<bool, Fault> {
+        let result = self.set_inner(args, host, now);
+        self.publish_window(host);
+        result
+    }
+    fn set_inner(
+        &mut self,
+        args: &Decoded<'_>,
+        host: &mut impl Host,
+        now: i64,
+    ) -> Result<bool, Fault> {
         for (name, field) in [
             (b"X".as_slice(), &mut self.rect.x),
             (b"Y", &mut self.rect.y),
@@ -217,6 +241,7 @@ impl MovieRuntime {
             && let Some((method, _)) = args.number(b"METHOD")
         {
             self.method = method as u8;
+            self.publish_window(host);
         }
         let backend = self.backend();
         if let Some(raw) = &args.file {
@@ -266,6 +291,7 @@ impl MovieRuntime {
                 self.filename = Some(file);
             }
             self.play = false;
+            self.publish_window(host);
         }
         if let Some((volume, _)) = args.number(b"VOLUME") {
             self.volume = volume as i32;
@@ -373,6 +399,7 @@ impl MovieRuntime {
         if self.version != 247 || backend == MovieBackend::DirectShow {
             self.filename = None;
         }
+        self.publish_window(host);
         Ok(())
     }
     fn complete(&mut self, host: &mut impl Host, completion: MovieCompletion) -> Result<(), Fault> {
@@ -397,6 +424,7 @@ impl MovieRuntime {
             slot.remaining = Some(0);
         }
         self.play = false;
+        self.publish_window(host);
         Ok(())
     }
     pub(super) fn advance(&mut self, host: &mut impl Host, now: i64) -> Result<(), Fault> {

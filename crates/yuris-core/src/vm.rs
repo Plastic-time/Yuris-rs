@@ -128,6 +128,8 @@ pub trait Host {
     fn movie_config(&mut self, _version: u32) -> MovieConfig {
         MovieConfig::default()
     }
+    /// Native window gates only. Playback remains governed by MovieEvent.
+    fn movie_window_state(&mut self, _method: u8, _play: bool, _mci_active: bool) {}
     fn movie_file(&mut self, _name: &[u8]) -> io::Result<Option<MovieFile>> {
         Ok(None)
     }
@@ -668,6 +670,7 @@ impl<'a> Program<'a> {
             scheduler: Scheduler::default(),
             callers: Vec::new(),
         };
+        state.movie.publish_window(host);
         if let Some(live) = &mut state.live {
             let Some(mut input) = host
                 .next_frame()

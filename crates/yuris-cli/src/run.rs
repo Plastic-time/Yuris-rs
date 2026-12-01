@@ -305,7 +305,17 @@ impl<O, E> TextHost<'_, O, E> {
 }
 
 impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
+    fn movie_window_state(&mut self, _method: u8, _play: bool, _mci_active: bool) {
+        #[cfg(windows)]
+        if let Some(Display::Desktop(play)) = &mut self.display {
+            play.movie_window_state(_method, _play, _mci_active);
+        }
+    }
     fn movie_config(&mut self, version: u32) -> yuris_core::vm::MovieConfig {
+        #[cfg(windows)]
+        if let Some(Display::Desktop(play)) = &mut self.display {
+            play.movie_settings(self.movie.settings.as_deref());
+        }
         yuris_core::vm::MovieConfig::from_user_settings(
             version,
             self.dimensions.0 as i32,
@@ -354,6 +364,7 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
             let size = play.movie_target(
                 usize::from(backend == yuris_core::vm::MovieBackend::Mci),
                 rect,
+                true,
             )?;
             play.defer_movie_input(true);
             let reply = live.event(event, size, || play.movie_wait());
@@ -376,9 +387,12 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
         if let Some(live) = &mut self.movie.live {
             #[cfg(windows)]
             if let Some(Display::Desktop(play)) = &mut self.display {
+                // MCI retains the actual final picture when its completion stops
+                // and clears the producer queues.
+                play.present_movies()?;
                 for (index, view) in live.views().into_iter().enumerate() {
                     if let Some((_, rect)) = view {
-                        live.target(index, play.movie_target(index, rect)?);
+                        live.target(index, play.movie_target(index, rect, false)?);
                     }
                 }
             }

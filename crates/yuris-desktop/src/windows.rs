@@ -271,6 +271,7 @@ struct Events {
     cursor: Cell<HCURSOR>,
     custom_cursor: Cell<HCURSOR>,
     resize_canvas: Cell<Option<(u32, u32)>>,
+    movie_client: Cell<Option<(i32, i32)>>,
     drag_mask: RefCell<Option<Rc<DragMask>>>,
     logical_cursor: Cell<(i32, i32)>,
     client_drag: Cell<Option<LPARAM>>,
@@ -577,6 +578,15 @@ impl Window {
 
     pub fn set_resize_canvas(&self, canvas: Option<(u32, u32)>) {
         self.events.resize_canvas.set(canvas);
+    }
+    pub fn set_movie_resize_lock(&self, locked: bool) {
+        if !locked {
+            self.events.movie_client.set(None);
+        } else if self.events.movie_client.get().is_none() {
+            self.events
+                .movie_client
+                .set(self.client_size().ok().filter(|&(w, h)| w > 0 && h > 0));
+        }
     }
 
     pub fn set_drag_mask(&self, mask: Option<Rc<DragMask>>) {
@@ -1418,6 +1428,36 @@ unsafe extern "system" fn window_proc(
                     }
                 }
                 WM_SIZE => {
+                    if let Some((width, height)) = crate::movie::restore_client(
+                        events.movie_client.get(),
+                        (lparam as u16 as i32, (lparam >> 16) as u16 as i32),
+                        wparam == SIZE_MINIMIZED as usize,
+                    ) {
+                        let mut rect = RECT {
+                            right: width,
+                            bottom: height,
+                            ..RECT::default()
+                        };
+                        let style = GetWindowLongW(hwnd, GWL_STYLE) as u32;
+                        let extended = GetWindowLongW(hwnd, GWL_EXSTYLE) as u32;
+                        if AdjustWindowRectEx(
+                            &mut rect,
+                            style,
+                            !GetMenu(hwnd).is_null() as i32,
+                            extended,
+                        ) != 0
+                        {
+                            SetWindowPos(
+                                hwnd,
+                                null_mut(),
+                                0,
+                                0,
+                                rect.right - rect.left,
+                                rect.bottom - rect.top,
+                                SWP_NOMOVE | SWP_NOZORDER | SWP_NOACTIVATE,
+                            );
+                        }
+                    }
                     InvalidateRect(hwnd, null(), 0);
                 }
                 WM_ERASEBKGND => {
