@@ -19,7 +19,7 @@ pub(super) struct MovieHost {
     prepared: [Option<(MovieFile, MovieMetadata)>; 2],
     #[cfg(any(windows, test))]
     pub(super) live: Option<live::LiveMovies>,
-    #[cfg(any(windows, test))]
+    #[cfg(windows)]
     pub(super) opening: std::sync::atomic::AtomicBool,
 }
 
