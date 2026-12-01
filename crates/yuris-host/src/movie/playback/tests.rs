@@ -9,6 +9,7 @@ struct DeviceState {
     captured: Vec<[f32; 2]>,
     capture: bool,
     partial: usize,
+    fails: bool,
 }
 struct Fake(Arc<Mutex<DeviceState>>);
 impl AudioDevice for Fake {
@@ -28,6 +29,9 @@ impl AudioDevice for Fake {
     }
     fn write(&mut self, frames: &[[f32; 2]]) -> io::Result<usize> {
         let mut state = self.0.lock().unwrap();
+        if state.fails {
+            return Err(io::Error::other("no device"));
+        }
         let count = if state.partial == 0 {
             frames.len()
         } else {
@@ -565,6 +569,30 @@ fn a_remade_picture_never_follows_a_newer_one() {
 }
 
 #[test]
+fn pictures_of_one_time_are_all_made_again() {
+    let p = playback(false);
+    let surface = |size: (u32, u32)| {
+        Arc::new(MovieSurface {
+            size,
+            bgra: vec![0; size.0 as usize * size.1 as usize * 4],
+        })
+    };
+    for _ in 0..2 {
+        p.queue_video(PresentedMovie {
+            pts_ns: 0,
+            end_ns: 10,
+            surface: surface((1, 1)),
+        });
+    }
+    p.resize((2, 2));
+    for _ in 0..2 {
+        assert_eq!(p.stale(), Some(0));
+        p.refresh(0, surface((2, 2)));
+    }
+    assert_eq!(p.stale(), None);
+}
+
+#[test]
 fn a_reopened_device_plays_nothing_mixed_for_the_old_one() {
     let state = Arc::new(Mutex::new(DeviceState {
         capture: true,
@@ -628,9 +656,9 @@ fn a_movie_is_as_loud_as_its_own_volume_from_the_first_frame() {
 }
 
 #[test]
-fn sound_is_wanted_until_it_is_a_fifth_of_a_second_ahead() {
+fn sound_is_wanted_until_it_is_half_a_second_ahead() {
     let p = playback(true);
-    for n in 0..20 {
+    for n in 0..50 {
         assert!(p.wants_audio(), "{n}");
         p.queue_audio(block(n * 441, 441, |_| [0.0; 2]), n * 10_000_000)
             .unwrap();
@@ -638,6 +666,110 @@ fn sound_is_wanted_until_it_is_a_fifth_of_a_second_ahead() {
     assert!(!p.wants_audio());
     p.seek_ns(1);
     assert!(p.wants_audio());
+}
+
+/// A movie with sound at every position and 10 ms of its worker's time.
+fn long(frames: i64) -> MoviePlayback {
+    let movie = playback(true);
+    for n in 0..frames {
+        let value = move |i: usize| [(n as usize * 441 + i) as f32 / 1e5; 2];
+        movie
+            .queue_audio(block(n * 441, 441, value), n * 10_000_000)
+            .unwrap();
+    }
+    movie
+}
+
+#[test]
+fn a_device_that_never_plays_a_frame_holds_the_movie_up_once() {
+    for fails in [false, true] {
+        let movie = long(200);
+        movie.play(1);
+        let bus = MovieAudioBus::default();
+        let state = Arc::new(Mutex::new(DeviceState::default()));
+        let mut device = MovieDevice::new(Fake(state.clone()), bus.clone());
+        for round in 0..400_i64 {
+            if round % 100 == 0 {
+                device.close();
+                device.open().unwrap();
+                bus.set(movie.clone());
+            }
+            state.lock().unwrap().fails = fails;
+            let _ = device.write(&[[0.0; 2]; 441]);
+            device.status().unwrap();
+            movie.monotonic(round * 10_000_000);
+        }
+        let position = movie.position_ns();
+        assert!(position >= 3_400_000_000, "{fails}: {position}");
+    }
+}
+
+#[test]
+fn a_movie_without_a_device_begins_at_once() {
+    let movie = long(1);
+    movie.play(1);
+    let bus = MovieAudioBus::default();
+    bus.set(movie.clone());
+    for round in 0..=10 {
+        movie.monotonic(round * 10_000_000);
+    }
+    assert_eq!(movie.position_ns(), 100_000_000);
+    // With one it waits, whether that was opened before or after.
+    let mut device = MovieDevice::new(Fake(Arc::default()), bus.clone());
+    device.open().unwrap();
+    let movie = long(1);
+    movie.play(1);
+    bus.set(movie.clone());
+    for round in 0..=10 {
+        movie.monotonic(round * 10_000_000);
+    }
+    assert_eq!(movie.position_ns(), 0);
+    device.close();
+    bus.set(movie.clone());
+    movie.monotonic(120_000_000);
+    assert_eq!(movie.position_ns(), 20_000_000);
+}
+
+#[test]
+fn a_device_that_appears_while_a_movie_plays_repeats_no_sound() {
+    let movie = long(200);
+    movie.play(1);
+    let bus = MovieAudioBus::default();
+    bus.set(movie.clone());
+    let state = Arc::new(Mutex::new(DeviceState {
+        capture: true,
+        ..DeviceState::default()
+    }));
+    let mut device = MovieDevice::new(Fake(state.clone()), bus);
+    let mut now = 0;
+    let mut tick = || {
+        now += 1_000_000;
+        movie.monotonic(now);
+    };
+    for _ in 0..500 {
+        tick();
+    }
+    assert_eq!(movie.position_ns(), 499_000_000);
+    device.open().unwrap();
+    // It is filled first, and plays some milliseconds later.
+    for _ in 0..12 {
+        device.write(&[[0.0; 2]; 441]).unwrap();
+        tick();
+    }
+    for _ in 0..50 {
+        state.lock().unwrap().played += 441;
+        device.status().unwrap();
+        device.write(&[[0.0; 2]; 441]).unwrap();
+        for _ in 0..10 {
+            tick();
+        }
+    }
+    let heard = (50 * 441 - LIMITER_DELAY as i64) * NS / 44100;
+    assert!((movie.position_ns() - 499_000_000 - heard).abs() < 2_000_000);
+    let captured = &state.lock().unwrap().captured;
+    let pcm = &captured[(LIMITER_DELAY as u32 + TAIL) as usize..];
+    let steps = pcm.windows(2).map(|p| p[1][0] - p[0][0]);
+    assert!(steps.into_iter().all(|step| (step - 1e-5).abs() < 1e-6));
 }
 
 #[test]

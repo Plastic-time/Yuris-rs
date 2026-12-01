@@ -9,7 +9,9 @@ use crate::{AudioDevice, AudioDeviceStatus, Limiter, OUTPUT_RATE};
 
 const NS: i64 = 1_000_000_000;
 const AUDIO_BYTES: usize = 1024 * 1024;
-const AUDIO_AHEAD_NS: i64 = 200_000_000;
+/// Of this the device holds an eighth of a second. The rest covers the time one
+/// picture takes to decode and convert.
+const AUDIO_AHEAD_NS: i64 = 500_000_000;
 /// A device that reports nothing for this long no longer paces the movie.
 const DEVICE_WAIT_NS: i64 = 500_000_000;
 const NO_ANCHOR: u64 = u64::MAX;
@@ -80,9 +82,12 @@ struct Shared {
     gain: AtomicU32,
     last_mono: AtomicI64,
     generation: AtomicU64,
-    /// Counts what the device thread reports, and the worker's last look at it.
+    /// Counts the device's progress, and the worker's last look at it.
     heard: AtomicU64,
     watch: Mutex<(u64, i64)>,
+    /// Whether there is a device to wait for, and whether it may still begin.
+    device: AtomicBool,
+    begins: AtomicBool,
 }
 
 /// One bounded stream. Clones share the same queues, clock and generation.
@@ -109,6 +114,8 @@ impl MoviePlayback {
             generation: AtomicU64::new(generation),
             heard: AtomicU64::new(0),
             watch: Mutex::new((0, i64::MIN)),
+            device: AtomicBool::new(true),
+            begins: AtomicBool::new(true),
         }))
     }
     pub fn generation(&self) -> u64 {
@@ -153,6 +160,10 @@ impl MoviePlayback {
         );
         self.0.anchor.store(NO_ANCHOR, Ordering::Release);
     }
+    fn heard(&self) {
+        self.0.device.store(true, Ordering::Release);
+        self.0.heard.fetch_add(1, Ordering::AcqRel);
+    }
     pub fn volume(&self, gain: f32) {
         self.0.gain.store(gain.to_bits(), Ordering::Release);
     }
@@ -182,6 +193,11 @@ impl MoviePlayback {
         self.0.retired.store(true, Ordering::Release);
         self.stop();
     }
+    /// The window goes on with this playback and still has the other's picture.
+    pub fn follow(&self, other: &MoviePlayback) {
+        let shown = other.queues().shown;
+        self.queues().shown = shown;
+    }
     /// Pictures of the old size stay until the worker has made them again.
     pub fn resize(&self, size: (u32, u32)) {
         self.queues().target = super::present::surface_size(size);
@@ -198,7 +214,10 @@ impl MoviePlayback {
     }
     pub fn refresh(&self, pts_ns: i64, surface: Arc<MovieSurface>) {
         let mut q = self.queues();
-        if let Some(queued) = q.video.iter_mut().find(|v| v.pts_ns == pts_ns) {
+        let target = q.target;
+        let mut queued = q.video.iter_mut();
+        let queued = queued.find(|v| v.pts_ns == pts_ns && v.surface.size != target);
+        if let Some(queued) = queued {
             queued.surface = surface;
         } else if q.shown.is_some_and(|(pts, _)| pts == pts_ns) && !self.retired() {
             q.refreshed = Some(PresentedMovie {
@@ -208,20 +227,21 @@ impl MoviePlayback {
             });
         }
     }
-    /// The clock of a silent movie, and of one whose device has reported nothing
-    /// for half a second. A long discontinuity counts no time: waking resumes
+    /// The clock of a silent movie, of one without a device, and of one whose
+    /// device has not moved for half a second. A long discontinuity counts no time: waking resumes
     /// where playback stopped.
     pub fn monotonic(&self, now_ns: i64) {
         if !self.running() {
             return;
         }
+        let heard = self.0.heard.load(Ordering::Acquire);
         if self.0.audio {
-            let heard = self.0.heard.load(Ordering::Acquire);
             let mut watch = self.0.watch.lock().unwrap_or_else(|p| p.into_inner());
             if watch.0 != heard || watch.1 == i64::MIN {
                 *watch = (heard, now_ns);
             }
-            if now_ns.saturating_sub(watch.1) < DEVICE_WAIT_NS {
+            let waits = self.0.device.load(Ordering::Acquire);
+            if waits && now_ns.saturating_sub(watch.1) < DEVICE_WAIT_NS {
                 self.0.last_mono.store(now_ns, Ordering::Release);
                 return;
             }
@@ -232,9 +252,15 @@ impl MoviePlayback {
             return;
         }
         if self.0.audio {
+            // The device thread begins and reports with this lock held. What it
+            // has begun is not moved.
+            let mut q = self.queues();
+            if self.0.heard.load(Ordering::Acquire) != heard {
+                return;
+            }
             self.seek_ns(self.position_ns().saturating_add(delta));
             self.anchor();
-            self.queues().drop_audio(self.position_ns());
+            q.drop_audio(self.position_ns());
         } else {
             self.0.position.fetch_add(delta, Ordering::AcqRel);
         }
@@ -338,7 +364,7 @@ impl MoviePlayback {
 }
 
 #[derive(Clone, Default)]
-pub struct MovieAudioBus(Arc<Mutex<[Option<MoviePlayback>; 2]>>);
+pub struct MovieAudioBus(Arc<Mutex<[Option<MoviePlayback>; 2]>>, Arc<AtomicBool>);
 impl MovieAudioBus {
     pub fn set(&self, playback: MoviePlayback) {
         self.set_slot(0, playback);
@@ -348,6 +374,8 @@ impl MovieAudioBus {
         let Some(slot) = slots.get_mut(index) else {
             return false;
         };
+        let device = self.1.load(Ordering::Acquire);
+        playback.0.device.store(device, Ordering::Release);
         *slot = Some(playback);
         true
     }
@@ -411,6 +439,7 @@ struct MovieVoice {
     next: Option<i64>,
     start: i64,
     level: f32,
+    begins: bool,
 }
 
 impl MovieVoice {
@@ -424,6 +453,7 @@ impl MovieVoice {
             next: None,
             start: i64::MIN,
             level: 0.0,
+            begins: false,
         }
     }
     fn update_voice(&mut self, next: Option<MoviePlayback>) {
@@ -440,6 +470,12 @@ impl MovieVoice {
             return;
         }
         self.voice = next;
+        // A device that takes its first frames gets time to play them, once.
+        if let Some(voice) = &self.voice
+            && voice.0.begins.swap(false, Ordering::AcqRel)
+        {
+            self.begins = true;
+        }
         // Whatever follows is a join, unless silence already was.
         self.start = i64::MIN;
         self.next = self.next.map(|_| i64::MAX);
@@ -449,6 +485,11 @@ impl MovieVoice {
         self.update_voice(next);
         let voice = self.voice.clone();
         let mut queues = voice.as_ref().map(MoviePlayback::queues);
+        if let Some(voice) = &voice
+            && std::mem::take(&mut self.begins)
+        {
+            voice.heard();
+        }
         for (index, out) in frames.iter_mut().enumerate() {
             let Some(voice) = &voice else {
                 let continuous = self.next.take().is_none();
@@ -510,8 +551,13 @@ impl MovieVoice {
         }
     }
     fn consumed(&mut self, played: u64) {
-        if let Some(voice) = &self.voice {
-            voice.0.heard.fetch_add(1, Ordering::AcqRel);
+        // A device that reports and does not move paces nothing.
+        if let Some(voice) = &self.voice
+            && played > self.played
+        {
+            let _queues = voice.queues();
+            voice.heard();
+            voice.0.begins.store(true, Ordering::Release);
             let anchor = voice.0.anchor.load(Ordering::Acquire);
             if anchor != NO_ANCHOR && voice.running() {
                 // A device discontinuity after sleep keeps the last media PTS.
@@ -587,6 +633,7 @@ pub fn time_ns(time: super::MediaTime) -> i64 {
 impl<D: AudioDevice> AudioDevice for MovieDevice<D> {
     fn open(&mut self) -> io::Result<()> {
         self.inner.open()?;
+        self.bus.1.store(true, Ordering::Release);
         self.submitted = 0;
         self.pending.clear();
         self.pending_at = 0;
@@ -647,6 +694,7 @@ impl<D: AudioDevice> AudioDevice for MovieDevice<D> {
         Ok(count)
     }
     fn close(&mut self) {
+        self.bus.1.store(false, Ordering::Release);
         self.inner.close();
     }
 }

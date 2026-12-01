@@ -1043,14 +1043,24 @@ fn resizing_neither_loses_pictures_nor_decodes_ahead_of_the_clock() {
     let movie = opened("resize", (32, 24));
     let p = &movie.playback;
     until("pictures", || p.queue_levels().0 == 2);
+    let first = p.stale();
     for n in 0..100 {
+        let moved = Instant::now();
         p.resize((32 + n, 24 + n));
         thread::sleep(Duration::from_millis(1));
+        // While it moves nothing is made again, unless this thread was late.
+        assert!(n == 0 || moved.elapsed() > SETTLED / 4 || p.stale().is_some());
     }
+    assert_eq!(first, None);
     until("remade pictures", || p.stale().is_none());
     assert_eq!(p.queue_levels().0, 2);
     let start = p.position_ns();
-    let first = p.take_video().unwrap();
+    let mut first = None;
+    until("the first picture", || {
+        first = p.take_video();
+        first.is_some()
+    });
+    let first = first.unwrap();
     assert_eq!((first.pts_ns, first.surface.size), (start, (131, 123)));
     // The picture in the window follows as well, also while nothing plays.
     p.resize((50, 40));
@@ -1072,6 +1082,6 @@ fn sound_is_queued_before_a_picture_is_made() {
     let p = &movie.playback;
     until("a picture", || p.queue_levels().0 >= 1);
     let bytes = p.queue_levels().1;
-    // 150 of the 200 ms that are queued at most.
-    assert!(bytes >= 44100 * 8 * 150 / 1000, "{bytes}");
+    // 450 of the 500 ms that are queued at most.
+    assert!(bytes >= 44100 * 8 * 450 / 1000, "{bytes}");
 }

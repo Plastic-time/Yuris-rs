@@ -393,13 +393,15 @@ handles stay open. The system's own memory stream shows the same.
 ## Desktop playback
 
 `play` uses `MovieReply::Started`. `run` and `render` keep duration emulation
-through `MovieReply::Opened`. Half a second after the device stops reporting, or
-if there is none, the movie follows the system clock without sound. A device that
-comes back continues from there.
+through `MovieReply::Opened`. Without a device, and half a second after one last
+played a frame, the movie follows the system clock without sound. A device that
+appears or goes on continues from there; until it plays the first frame the
+movie waits, once.
 
 Each backend owns a decoding worker. That worker opens two independent input
 handles, owns all decoder and COM state, normalizes PCM and converts pictures.
-It fills the sound queue, 200 ms, before it makes the next picture. The window
+It fills the sound queue, half a second, before it decodes a picture and again
+before it converts it. The window
 only retains a shared BGRA surface. A message timer keeps presentation
 working inside native move/resize loops. The parent clips its child windows from
 ordinary canvas repainting. See "Playback window" for the measured native rules.
@@ -436,11 +438,12 @@ not change the destination rectangle. See "Reference measurements".
 
 `PlaybackStorage` checks a static per-movie estimate before allocating a source
 size. Its 64 MiB allowance includes seven padded YUV pictures, bounded inputs, PCM
-and resampling storage. It excludes system codec allocations. The four BGRA
+and resampling storage. It excludes system codec allocations. The five BGRA
 surfaces have their own bound of 3840x2160 each; a larger window stretches them.
 Separate backends and retiring workers have separate estimates. After a resize
-the worker makes the two queued pictures and the one in the window again. Until
-then the window scales what it has without smoothing. At most two worker lifetimes
+has had no successor for 50 ms the worker makes the two queued pictures and the
+one in the window again, unless the next picture is already late. Until then the
+window scales what it has without smoothing. At most two worker lifetimes
 per backend can remain active or retiring. A third open pumps messages until one
 retires. Cancellation permits an already-running conversion to finish but does
 not start another surface allocation.

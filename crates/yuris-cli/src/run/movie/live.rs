@@ -584,6 +584,37 @@ impl Prepared {
     }
 }
 
+/// How long a window keeps its size before what it has is made again.
+const SETTLED: Duration = Duration::from_millis(50);
+
+fn fill(
+    movie: &mut MovieDecoder,
+    pcm: &mut Option<MoviePcm>,
+    playback: &MoviePlayback,
+    cancel: &AtomicBool,
+) -> bool {
+    let mut worked = false;
+    while playback.wants_audio() && !cancel.load(Ordering::Acquire) {
+        worked = true;
+        let next = pcm
+            .as_mut()
+            .map(|pcm| pcm.next_block(|| next_audio(movie)))
+            .transpose()
+            .map(Option::flatten);
+        match next {
+            Ok(Some(block)) => {
+                let pts = time_ns(block.timing.pts);
+                if playback.queue_audio(block, pts).is_err() {
+                    playback.audio_done(true);
+                }
+            }
+            Ok(None) => playback.audio_done(false),
+            Err(_) => playback.audio_done(true),
+        }
+    }
+    worked
+}
+
 /// Makes a picture again at the size its window has now.
 fn remake(playback: &MoviePlayback, stale: Option<(i64, Arc<VideoFrame>)>) -> bool {
     let Some((pts, frame)) = stale else {
@@ -621,6 +652,7 @@ fn decode(
     // The two queued pictures and the one in the window.
     let mut recent = VecDeque::with_capacity(4);
     let mut queued = origin;
+    let mut size = (prepared.playback.target_size(), origin);
     while !cancel.load(Ordering::Acquire) && !prepared.playback.retired() {
         if let Ok(request) = controls.try_recv() {
             input_failed.store(false, Ordering::Release);
@@ -637,6 +669,7 @@ fn decode(
             });
             match result {
                 Ok(next) => {
+                    next.playback.follow(&prepared.playback);
                     prepared = next;
                     let _ = request.reply.send(Ok(prepared.playback.clone()));
                 }
@@ -661,28 +694,19 @@ fn decode(
             continue;
         }
         playback.monotonic(origin.elapsed().as_nanos().min(i64::MAX as u128) as i64);
-        let mut worked = false;
         // Sound first: one picture can take longer than one block of it lasts.
-        while playback.wants_audio() && !cancel.load(Ordering::Acquire) {
-            worked = true;
-            let next = prepared
-                .pcm
-                .as_mut()
-                .map(|pcm| pcm.next_block(|| next_audio(movie)))
-                .transpose()
-                .map(Option::flatten);
-            match next {
-                Ok(Some(block)) => {
-                    let pts = time_ns(block.timing.pts);
-                    if playback.queue_audio(block, pts).is_err() {
-                        playback.audio_done(true);
-                    }
-                }
-                Ok(None) => playback.audio_done(false),
-                Err(_) => playback.audio_done(true),
-            }
+        let mut worked = fill(movie, &mut prepared.pcm, playback, cancel);
+        // A window that is being dragged needs pictures, and not the same one
+        // again and again.
+        if size.0 != playback.target_size() {
+            size = (playback.target_size(), Instant::now());
         }
-        worked |= remake(playback, stale);
+        let due = prepared.video.as_ref().map(|v| time_ns(v.timing.pts));
+        let late =
+            playback.queue_levels().0 == 0 && due.is_some_and(|due| due <= playback.position_ns());
+        if !late && size.1.elapsed() >= SETTLED {
+            worked |= remake(playback, stale);
+        }
         if playback.wants_video() {
             worked = true;
             let next = prepared
@@ -694,6 +718,7 @@ fn decode(
                 Ok(next) => (next, false),
                 Err(_) => (None, true),
             };
+            fill(movie, &mut prepared.pcm, playback, cancel);
             if let Some(frame) = prepared.video.take() {
                 let pts = time_ns(frame.timing.pts);
                 let end = next
