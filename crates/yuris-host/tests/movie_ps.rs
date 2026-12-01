@@ -475,10 +475,14 @@ fn a_pack_clock_half_a_period_away_moves_no_time_stamp() {
         times(&[(90, 100), (90 + half, 200), (90, 300), (90, 400)]),
         [Some(100), Some(200), Some(300), Some(400)]
     );
-    // Until the next pack there is no clock to compare with.
+    // Until the next pack a time stamp is compared with the last one.
     assert_eq!(
-        times(&[(90, 100), (90 + half, 2_000_000), (2_000_000, 2_000_100)]),
-        [Some(100), Some(2_000_000), Some(2_000_100)]
+        times(&[(90, 100), (90 + half, 900_000), (900_000, 900_100)]),
+        [Some(100), Some(900_000), Some(900_100)]
+    );
+    assert_eq!(
+        times(&[(90, 100), (90 + half, half), (2_000_000, 2_000_100)]),
+        [Some(100), None, Some(2_000_100)]
     );
     let bytes = [pack(90), pack(90 + half), pes(0xe0, Some(100), None, b"x")].concat();
     assert_eq!(
@@ -617,4 +621,127 @@ fn buffer_size_fields_use_both_values_of_their_scale_bit() {
         let bytes = [0, 0, 1, 0xe0, 0, 4, scale, 1, 0x0f, 7];
         assert_eq!(read(bytes.to_vec()), [Ok((None, vec![7]))]);
     }
+}
+
+/// Ten packs 40 ms apart, each with one video packet, from a given clock.
+fn part(clock: u64) -> Vec<u8> {
+    let group = |index: u64| {
+        let scr = (clock + index * 3600) % (1 << 33);
+        [pack(scr), pes(0xe0, Some(scr + 900), None, b"v")].concat()
+    };
+    (0..10).flat_map(group).collect()
+}
+
+/// The time stamps of all packets in 40 ms from the first one.
+fn places(bytes: &[u8]) -> Vec<Option<i64>> {
+    let mut stream = ProgramStream::new(Cursor::new(bytes));
+    let mut result = Vec::new();
+    loop {
+        match stream.next_packet() {
+            Ok(Some(packet)) => result.push(packet.pts.map(|time| (time.0 - 900) / 3600)),
+            Ok(None) => return result,
+            Err(error) => assert_eq!(error.kind(), io::ErrorKind::InvalidData),
+        }
+    }
+}
+
+const PACK: usize = 12;
+const END_CODE: [u8; 4] = [0, 0, 1, 0xb9];
+
+#[test]
+fn a_joined_part_continues_whatever_its_clock_is() {
+    let expected: Vec<_> = (0..10).chain(9..19).map(Some).collect();
+    for clock in [
+        0,
+        9 * 3600 - 1,
+        90_000 * 60,
+        90_000 * 36_000,
+        1 << 32,
+        (1 << 33) - 1000,
+    ] {
+        let bytes = [part(0), END_CODE.to_vec(), part(clock)].concat();
+        assert_eq!(places(&bytes), expected, "{clock}");
+    }
+    // Both parts of one movie.
+    let mut bytes = part(0);
+    let middle = bytes.len() / 2;
+    bytes.splice(middle..middle, END_CODE);
+    assert_eq!(places(&bytes), (0..10).map(Some).collect::<Vec<_>>());
+    let bytes = [part(0), END_CODE.to_vec(), part(36_000)].concat();
+    assert_eq!(places(&bytes), (0..20).map(Some).collect::<Vec<_>>());
+    // Three parts, each from zero.
+    let bytes = [part(0), END_CODE.to_vec()].concat().repeat(3);
+    let expected = (0..10).chain(9..19).chain(18..28).map(Some);
+    assert_eq!(places(&bytes), expected.collect::<Vec<_>>());
+}
+
+#[test]
+fn a_damaged_clock_beside_an_end_code_moves_nothing() {
+    let damaged = |part: &mut Vec<u8>, index: usize, scr: u64| {
+        let at = part.len() / 10 * index;
+        part.splice(at..at + PACK, pack(scr));
+    };
+    for bit in 21..33 {
+        // The last pack of a part: it ends one pack earlier.
+        for next in [0, 36_000] {
+            let mut first = part(0);
+            damaged(&mut first, 9, (9 * 3600) ^ (1 << bit));
+            let bytes = [first, END_CODE.to_vec(), part(next)].concat();
+            let places = places(&bytes);
+            assert_eq!(places[..9], (0..9).map(Some).collect::<Vec<_>>());
+            assert!(places[9].is_none_or(|place| place == 9), "{bit}");
+            let from = if next == 0 { 8 } else { 10 };
+            let expected: Vec<_> = (from..from + 10).map(Some).collect();
+            assert_eq!(places[10..], expected, "{bit}");
+        }
+        // The first pack of the next one, with two time stamps that agree.
+        let mut second = part(0);
+        damaged(&mut second, 0, 1 << bit);
+        let at = second.len() / 10;
+        second.splice(at..at, pes(0xe0, Some(950), None, b"v"));
+        let bytes = [part(0), END_CODE.to_vec(), second].concat();
+        let places = places(&bytes);
+        assert_eq!(places[10..12], [None, None], "{bit}");
+        let expected: Vec<_> = (9..18).map(Some).collect();
+        assert_eq!(places[12..], expected, "{bit}");
+    }
+}
+
+#[test]
+fn a_part_without_a_usable_clock_is_not_continued() {
+    let mut first = part(0);
+    first.truncate(first.len() / 10);
+    first.splice(..PACK, pack(1 << 31));
+    let bytes = [first, END_CODE.to_vec(), part(3600)].concat();
+    let expected: Vec<_> = [None].into_iter().chain((1..11).map(Some)).collect();
+    assert_eq!(places(&bytes), expected);
+    // An empty part between two others changes nothing.
+    let empty = [pack(1 << 30), END_CODE.to_vec()].concat();
+    let bytes = [part(0), END_CODE.to_vec(), empty, part(0)].concat();
+    let expected: Vec<_> = (0..10).chain(9..19).map(Some).collect();
+    assert_eq!(places(&bytes), expected);
+}
+
+#[test]
+fn rewinding_forgets_clocks_and_far_time_stamps() {
+    let far = [pack(0), pes(0xe0, Some(2_000_000), None, b"v")].concat();
+    let joined = [part(0), END_CODE.to_vec(), part(0), END_CODE.to_vec()].concat();
+    for bytes in [far, joined] {
+        let mut stream = ProgramStream::new(Cursor::new(bytes));
+        let mut seen = Vec::new();
+        for _ in 0..3 {
+            let pass: Vec<_> = std::iter::from_fn(|| stream.next_packet().unwrap())
+                .map(|packet| packet.pts)
+                .collect();
+            seen.push(pass);
+            stream.rewind().unwrap();
+        }
+        assert!(seen[1] == seen[0] && seen[2] == seen[0], "{seen:?}");
+    }
+}
+
+#[test]
+fn an_mpeg2_pack_after_an_end_code_is_unsupported() {
+    let bytes = [&END_CODE[..], &[0, 0, 1, 0xba, 0x44, 0, 4, 0, 4, 1]].concat();
+    assert_eq!(read(bytes), [Err(io::ErrorKind::Unsupported)]);
 }

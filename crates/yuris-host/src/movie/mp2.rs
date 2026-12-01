@@ -607,6 +607,10 @@ impl<R: Read + Seek> Mp2Audio<ElementaryStream<R>> {
         result
     }
 
+    pub(super) fn select(&mut self, stream: u8) {
+        self.reader.get_mut().select(PacketKind::Audio(stream));
+    }
+
     pub(super) fn diagnostics(&mut self, diagnostics: Diagnostics) {
         self.reader.get_mut().diagnostics(diagnostics.clone());
         self.diagnostics = diagnostics;

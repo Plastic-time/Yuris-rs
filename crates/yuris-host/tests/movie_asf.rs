@@ -138,6 +138,62 @@ mod failure_fixture {
 }
 
 #[cfg(windows)]
+mod failing {
+    use super::*;
+    use std::io::{self, Cursor, Read, Seek, SeekFrom};
+    use std::sync::{
+        Arc,
+        atomic::{AtomicU64, Ordering},
+    };
+
+    /// Cannot be read past a position.
+    struct Limited(Cursor<Vec<u8>>, Arc<AtomicU64>);
+
+    impl Read for Limited {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            if self.0.position() + out.len() as u64 > self.1.load(Ordering::Acquire) {
+                return Err(io::Error::other("injected read failure"));
+            }
+            self.0.read(out)
+        }
+    }
+
+    impl Seek for Limited {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.0.seek(to)
+        }
+    }
+
+    #[test]
+    fn a_failing_input_is_not_taken_for_damage() {
+        let Some(path) = std::env::var_os("YURIS_MOVIE_ASF") else {
+            return;
+        };
+        let bytes = std::fs::read(path).unwrap();
+        let limit = Arc::new(AtomicU64::new(u64::MAX));
+        let limited = || Limited(Cursor::new(bytes.clone()), limit.clone());
+        let whole = || Cursor::new(bytes.clone());
+        let mut movie = MovieDecoder::open_with_duration(limited(), limited()).unwrap();
+        let duration = movie.metadata().duration;
+        let first = movie.next_video().unwrap().unwrap().timing.pts;
+        limit.store(bytes.len() as u64 / 2, Ordering::Release);
+        assert!(movie.scan_duration().is_err());
+        assert_eq!(movie.metadata().duration, duration);
+        assert!(MovieDecoder::open_with_duration(limited(), whole()).is_err());
+        limit.store(u64::MAX, Ordering::Release);
+        movie.rewind().unwrap();
+        movie.scan_duration().unwrap();
+        assert_eq!(movie.metadata().duration, duration);
+        assert_eq!(movie.next_video().unwrap().unwrap().timing.pts, first);
+        for end in [100, 20_000] {
+            limit.store(end, Ordering::Release);
+            assert!(MovieDecoder::open(limited(), whole()).is_err());
+            assert!(MovieDecoder::open(whole(), limited()).is_err());
+        }
+    }
+}
+
+#[cfg(windows)]
 mod damaged {
     use super::*;
     use std::io::Cursor;

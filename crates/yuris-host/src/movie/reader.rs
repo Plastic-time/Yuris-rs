@@ -150,6 +150,14 @@ impl MovieDecoder {
                 if let Ok(probe) = &result {
                     video.start_at(probe.leads[0]);
                     audio.start_at(probe.leads[1]);
+                    // A stream that was unknown until now can have a damaged
+                    // first id as well.
+                    if let Some(id) = probe.ids[0] {
+                        video.select(id);
+                    }
+                    if let Some(id) = probe.ids[1] {
+                        audio.select(id);
+                    }
                 }
                 self.rewind()?;
                 self.metadata = result?.metadata;

@@ -53,8 +53,9 @@ impl Diagnostics {
         error: impl std::fmt::Display,
     ) {
         // A bounded probe deliberately closes its parser channels before EOF.
-        // Their incomplete tails are pending discovery, not file damage.
-        if class == FailureClass::Fatal && self.1.load(Ordering::Acquire) {
+        // Their incomplete tails are pending discovery, not file damage. What
+        // is damage is read again later.
+        if self.1.load(Ordering::Acquire) {
             return;
         }
         let message: String = error.to_string().chars().take(256).collect();

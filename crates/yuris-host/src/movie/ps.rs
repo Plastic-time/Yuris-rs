@@ -109,6 +109,11 @@ pub struct ProgramStream<R> {
     shift: i64,
     /// The last record was an end code.
     boundary: bool,
+    /// The last pack clock that the one before it or a time stamp agrees with.
+    trusted: Option<Timestamp>,
+    /// The end of the part before the last end code and the shift of that part,
+    /// until a clock of the joined part is confirmed.
+    join: Option<(Timestamp, i64)>,
     /// The last time stamp of every stream if it was far from its pack clock.
     far: [Option<Timestamp>; 48],
     ended: bool,
@@ -139,6 +144,8 @@ impl<R: Read + Seek> ProgramStream<R> {
             clock: None,
             shift: 0,
             boundary: false,
+            trusted: None,
+            join: None,
             far: [None; 48],
             ended: false,
             deferred: None,
@@ -159,6 +166,8 @@ impl<R: Read + Seek> ProgramStream<R> {
         self.clock = None;
         self.shift = 0;
         self.boundary = false;
+        self.trusted = None;
+        self.join = None;
         self.far = [None; 48];
         self.ended = false;
         self.deferred = None;
@@ -309,9 +318,20 @@ impl<R: Read + Seek> ProgramStream<R> {
                 Err(error) => return Err(error),
             };
             match code {
-                0xb9 => self.boundary = true,
+                0xb9 => {
+                    self.boundary = true;
+                    match self.trusted.take() {
+                        Some(end) => self.join = Some((end, self.shift)),
+                        // Without a usable clock there is nothing to join to.
+                        None if self.join.is_none() => (self.scr, self.clock) = (None, None),
+                        None => {}
+                    }
+                }
                 0xba => match self.pack() {
-                    Err(_) if self.boundary && !self.input_failed() => {}
+                    Err(error)
+                        if self.boundary
+                            && error.kind() != io::ErrorKind::Unsupported
+                            && !self.input_failed() => {}
                     result => result?,
                 },
                 // Only another pack continues the stream after an end code.
@@ -414,26 +434,43 @@ impl<R: Read + Seek> ProgramStream<R> {
         }
         self.mpeg1 = true;
         self.complete_record = true;
-        let last = self.scr.or(self.clock);
-        let scr = extend(raw, last)?;
-        if let Some(last) = last {
+        let last = if self.boundary {
+            None
+        } else {
+            self.scr.or(self.clock)
+        };
+        let mut scr = extend(raw, last.or(self.join.map(|(end, _)| end)))?;
+        let moved = last.is_none_or(|last| (scr.0 - last.0).abs() > FAR);
+        if moved && let Some((end, shift)) = self.join {
+            // Another part starts here, or the first clock of it was damaged.
+            // A part that does not go on continues where the one before ends.
+            scr = extend(raw, Some(end))?;
+            self.shift = if (0..=FAR).contains(&(scr.0 - end.0)) {
+                shift
+            } else {
+                shift
+                    .checked_add(end.0 - scr.0)
+                    .ok_or_else(|| invalid("timestamp overflow"))?
+            };
+        } else if let Some(last) = last {
             if (scr.0 - last.0).abs() >= LOST_CLOCK {
                 // Extending other times from it could add the whole range.
                 self.scr = None;
                 return Err(invalid("pack clock is far from the previous one"));
             }
-            if self.boundary && scr < last {
-                // The joined stream starts over; continue where this one ends.
-                self.shift = self
-                    .shift
-                    .checked_add(last.0 - scr.0)
-                    .ok_or_else(|| invalid("timestamp overflow"))?;
+            if !moved {
+                self.trust(scr);
             }
         }
         self.boundary = false;
         self.scr = Some(scr);
         self.clock = self.scr;
         Ok(())
+    }
+
+    fn trust(&mut self, scr: Timestamp) {
+        self.trusted = Some(scr);
+        self.join = None;
     }
 
     fn shifted(&self, time: Option<Timestamp>) -> Option<Timestamp> {
@@ -444,11 +481,15 @@ impl<R: Read + Seek> ProgramStream<R> {
     fn plausible(&mut self, code: u8, time: Timestamp) -> bool {
         let near = |other: Timestamp| (time.0 - other.0).abs() <= FAR;
         let far = &mut self.far[usize::from(code - 0xc0)];
-        if self.scr.is_none_or(near) {
+        if self.scr.or(self.clock).is_none_or(near) {
             *far = None;
+            if let Some(scr) = self.scr {
+                self.trust(scr);
+            }
             return true;
         }
-        far.replace(time).is_some_and(near)
+        // The clock of a joined part is wrong until something agrees with it.
+        far.replace(time).is_some_and(near) && self.join.is_none()
     }
 
     fn pes_header(

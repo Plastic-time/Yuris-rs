@@ -456,7 +456,7 @@ impl Reader {
             let sample = match self.sample() {
                 Ok(Some(sample)) => sample,
                 // Playback reaches the damage too and ends there.
-                Err(_) if end.is_some() && complete => return Ok(end),
+                Err(_) if end.is_some() && complete && !self.source.failed() => return Ok(end),
                 result => match result? {
                     Some(sample) => sample,
                     None => break,
@@ -644,6 +644,9 @@ impl AsfMovie {
         diagnostics: &Diagnostics,
     ) -> io::Result<(Self, MovieMetadata)> {
         let runtime = Runtime::new()?;
+        let video = stream::Source::new(video)?;
+        let audio = stream::Source::new(audio)?;
+        let inputs = [video.clone(), audio.clone()];
         // A track that cannot be decoded leaves the other one playable.
         let video = Reader::start(video, VIDEO, runtime.clone(), Reader::video_frame);
         let audio = Reader::start(audio, AUDIO, runtime, Reader::audio_block);
@@ -652,6 +655,11 @@ impl AsfMovie {
             .flatten()
             .next()
             .map(|error| io::Error::new(error.kind(), error.to_string()));
+        if inputs[0].failed() && !matches!(video, Ok(Some(_)))
+            || inputs[1].failed() && !matches!(audio, Ok(Some(_)))
+        {
+            return Err(failure.unwrap_or_else(|| io::Error::other("movie input failed")));
+        }
         if let Err(error) = &video {
             diagnostics.unavailable(true, &error.to_string());
         }
@@ -683,11 +691,10 @@ impl AsfMovie {
             first_video,
             first_audio,
         };
-        let duration = if full {
+        let duration = match full.then(|| movie.scan_duration(start)) {
+            Some(Err(error)) if inputs.iter().any(stream::Source::failed) => return Err(error),
             // A file that cannot be scanned to its end can still be played.
-            movie.scan_duration(start).unwrap_or(None)
-        } else {
-            None
+            result => result.and_then(Result::ok).flatten(),
         };
         Ok((
             movie,
@@ -717,7 +724,12 @@ impl AsfMovie {
                 template._runtime.clone(),
             )?
             .ok_or_else(|| invalid("ASF stream disappeared during duration scan"))?;
-            reader.probe_movie_end(self.video.is_some(), self.audio.is_some())?
+            template.source.set_failed(false);
+            let end = reader.probe_movie_end(self.video.is_some(), self.audio.is_some())?;
+            if template.source.failed() {
+                return Err(io::Error::other("movie input failed"));
+            }
+            end
         } else {
             None
         };
@@ -1010,12 +1022,11 @@ impl Reader {
     /// Opens a stream and decodes its first unit. None if the file has no such
     /// stream or nothing in it.
     fn start<T>(
-        input: Input,
+        source: stream::Source,
         stream: u32,
         runtime: Rc<Runtime>,
         unit: fn(&mut Self) -> io::Result<Option<T>>,
     ) -> io::Result<Option<(Self, T)>> {
-        let source = stream::Source::new(input)?;
         let Some(mut reader) = Self::from_source(source, stream, runtime)? else {
             return Ok(None);
         };
@@ -1137,7 +1148,8 @@ impl Reader {
             "SetCurrentMediaType",
         )?;
         if video {
-            self.single_threaded_decoder()?;
+            // A decoder without this setting still plays.
+            let _ = self.single_threaded_decoder();
         }
         Ok(())
     }

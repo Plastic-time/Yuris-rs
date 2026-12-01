@@ -647,3 +647,70 @@ fn bytes_after_an_end_code_are_no_issue() {
         assert_eq!(movie.diagnostics().total, 0, "{tail:?}");
     }
 }
+
+#[test]
+fn a_damaged_picture_is_one_issue_for_the_scan_and_for_the_decoder() {
+    let mut damaged = video();
+    damaged[17] |= 0x38; // picture type 7
+    let mut stray = video();
+    stray.extend([0, 0, 1, 0xb5, 0, 0]);
+    for (bad, count) in [(damaged, 2), (stray, 1)] {
+        let source = [
+            packet(0xe0, &video(), 0),
+            packet(0xe0, &bad, 3600),
+            packet(0xe0, &video(), 7200),
+        ]
+        .concat();
+        for mut movie in open(&source) {
+            while !matches!(movie.next_video(), Ok(None)) {}
+            assert_eq!(movie.diagnostics().total, count);
+            movie.scan_duration().unwrap();
+            assert_eq!(movie.diagnostics().total, count);
+            assert_eq!(
+                movie.diagnostics().issues[0].offset,
+                32 + if count == 2 { 12 } else { 32 }
+            );
+        }
+    }
+}
+
+#[test]
+fn a_search_that_stops_inside_a_header_reports_no_damage() {
+    let cut = video();
+    let mut source = packet(0xc0, &audio(), 0);
+    source.extend(untimed(0xe0, &video()));
+    source.extend(untimed(0xe0, &cut[..18]));
+    for _ in 0..17 {
+        source.extend([0, 0, 1, 0xbe, 0xff, 0xff]);
+        source.extend([0xff; 0xffff]);
+    }
+    source.extend(untimed(0xe0, &cut[18..]));
+    for mut movie in open(&source) {
+        assert_eq!(elapsed(&mut movie)[0].len(), 2);
+        assert_eq!(movie.diagnostics().total, 0);
+    }
+    // The same while a damaged first id ends the search.
+    let mut source = packet(0xe5, &[video(), cut[..18].to_vec()].concat(), 0);
+    for index in 1..20 {
+        source.extend(packet(0xe0, &video(), index * 3600));
+    }
+    for movie in open(&source) {
+        assert_eq!(movie.diagnostics().total, 0);
+    }
+}
+
+#[test]
+fn measuring_corrects_the_stream_of_a_track_found_late() {
+    let mut source = pack().to_vec();
+    source.extend(system(0, 1));
+    for index in 0..4 {
+        source.extend(packet(0xe0, &video(), index * 3600));
+    }
+    source.extend(packet(0xc5, &audio(), 0));
+    for index in 1..20 {
+        source.extend(packet(0xc0, &audio(), index * 2160));
+    }
+    let [mut fast, _] = open(&source);
+    fast.scan_duration().unwrap();
+    assert_eq!(elapsed(&mut fast)[1].len(), 19);
+}

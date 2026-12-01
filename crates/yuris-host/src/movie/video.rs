@@ -154,6 +154,8 @@ struct Units<R> {
     pending: Option<(u8, u64, Option<PacketClock>)>,
     clock: Option<ClockReader<R>>,
     position: u64,
+    /// Where the last unit starts, also a damaged one.
+    start: u64,
     eof: bool,
     deferred: Option<io::Error>,
     source_failed: bool,
@@ -166,6 +168,7 @@ impl<R: Read> Units<R> {
             pending: None,
             clock: None,
             position: 0,
+            start: 0,
             eof: false,
             deferred: None,
             source_failed: false,
@@ -217,6 +220,7 @@ impl<R: Read> Units<R> {
                 }
             }
         };
+        self.start = offset;
         let mut data = Vec::new();
         let mut prefix = u32::MAX;
         loop {
@@ -508,7 +512,7 @@ impl<R: Read> MpegVideo<R> {
                     self.pending_damage = true;
                 }
                 self.diagnostics
-                    .record(MovieStream::Video, before.0, class, &error);
+                    .record(MovieStream::Video, self.units.start, class, &error);
                 Err(DecodeError::new(class, error))
             }
         }
@@ -702,6 +706,7 @@ impl<R: Read + Seek> MpegVideo<R> {
     pub fn rewind(&mut self) -> io::Result<()> {
         self.units.reader.seek(SeekFrom::Start(0))?;
         self.units.position = 0;
+        self.units.start = 0;
         self.units.pending = None;
         self.units.eof = false;
         self.units.deferred = None;
@@ -732,6 +737,13 @@ impl<R: Read + Seek> MpegVideo<ElementaryStream<R>> {
         let mut result = Self::new(ElementaryStream::first(source, true));
         result.units.clock = Some(ElementaryStream::clock);
         result
+    }
+
+    pub(super) fn select(&mut self, stream: u8) {
+        self.units
+            .reader
+            .get_mut()
+            .select(PacketKind::Video(stream));
     }
 
     pub(super) fn diagnostics(&mut self, diagnostics: Diagnostics) {
@@ -770,7 +782,6 @@ impl<R: Read> MpegVideo<R> {
     ) -> io::Result<Option<StreamInfo<VideoFormat>>> {
         let mut info: Option<StreamInfo<VideoFormat>> = None;
         loop {
-            let offset = self.units.position;
             let result = self.scan_unit(&mut info);
             ready.fetch_or(info.is_some(), Ordering::Release);
             match result {
@@ -786,7 +797,7 @@ impl<R: Read> MpegVideo<R> {
                         FailureClass::Fatal
                     };
                     self.diagnostics
-                        .record(MovieStream::Video, offset, class, &error);
+                        .record(MovieStream::Video, self.units.start, class, &error);
                     if class == FailureClass::Fatal {
                         if error.kind() == io::ErrorKind::Unsupported {
                             return Err(error);

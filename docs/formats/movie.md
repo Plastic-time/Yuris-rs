@@ -118,11 +118,15 @@ third radix digit and mark damage.
 A timestamp more than ten seconds from its pack clock, or a PTS that far from its
 DTS, is ignored and its unit infers the time. A second one in the same stream
 that agrees with the first is accepted: that stream has its own clock. A pack
-clock that moves by about half of its 26.5 hour range is ignored.
+clock that moves by about half of its 26.5 hour range is ignored. Timestamps are
+then compared with the last one that was used.
 
 A program end code ends the stream unless a pack follows it. A pack clock that
-starts over there continues from the last one, so joined files play in sequence.
-Anything else after an end code is ignored.
+goes on by at most ten seconds continues the movie. Any other clock starts
+another file, which continues from the last pack clock before the end code that
+its neighbor or a timestamp agrees with. Until something agrees with the first
+clock of such a file, the next pack can replace it. Files of one pack each
+overlap. Anything else after an end code is ignored.
 
 The first video and the first audio stream are decoded. If only one packet of
 such a stream appears and eight of another one follow within the first 1 MiB,
@@ -136,7 +140,8 @@ file bytes; video/audio offsets are elementary-stream bytes. Clock ranges are
 bounded at 4096. Overflow evicts the oldest mapping, records its position and
 allows affected units to infer timestamps. Probing, decoding, measuring and
 rewinding read the same bytes; an issue counts once. The system reader reports
-only terminal ASF errors, without a position.
+only terminal ASF errors, without a position. An input that fails while an ASF
+file is opened or measured is an error, like for MPEG.
 
 Internal work buffers have a 64 MiB budget checked before allocating from
 dimensions. MPEG start-code units are limited to 8 MiB, PES payloads to 65,535
@@ -300,8 +305,11 @@ the number of audio samples and the end of playback agree, except as listed.
 - A damaged id of the first video packet leaves no picture there.
 - ASF files with a missing or a longer zeroed region play up to it and end with
   `EC_ERRORABORT`. The executables ignore that event, so PLAY stays 1. Here a
-  missing region ends playback too. The system reader loses a few of the last
-  pictures, and the measured duration differs by up to a second between runs.
+  missing region ends playback too, and earlier: the system reader reads ahead
+  and drops what it has. With 3000 bytes missing at four places of one 19 second
+  file, the video was unusable twice, ended 8 seconds early once and was complete
+  up to the damage once. Audio and video can end at different times, and the
+  measured duration differs by up to a second between runs.
   Intentional: a zeroed region is skipped and playback goes on.
 
 VMR-7 reports `GetAspectRatioMode` 0: a picture fills the movie rectangle and its
