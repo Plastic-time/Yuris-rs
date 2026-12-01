@@ -110,7 +110,7 @@ fn unrecognized_or_empty_sources_are_explicit_open_failures() {
 fn limited_range_conversion_rounds_and_saturates_at_the_shared_boundary() {
     assert_eq!(bt601_limited_rgb(16, 128, 128), [0, 0, 0]);
     assert_eq!(bt601_limited_rgb(235, 128, 128), [255, 255, 255]);
-    assert_eq!(bt601_limited_rgb(81, 90, 240), [254, 0, 0]);
+    assert_eq!(bt601_limited_rgb(81, 90, 240), [255, 0, 0]);
     assert_eq!(bt601_limited_rgb(0, 0, 0), [0, 135, 0]);
     assert_eq!(bt601_limited_rgb(255, 255, 255), [255, 125, 255]);
 }

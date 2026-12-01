@@ -9,9 +9,6 @@ use yuris_host::movie::{
     ElementaryStream, MediaTime, MovieDecoder, Mp2Audio, MpegVideo, PacketKind,
 };
 
-trait Source: Read + Seek {}
-impl<T: Read + Seek> Source for T {}
-
 fn reference_times(path: &std::ffi::OsStr, stream: &str) -> VecDeque<MediaTime> {
     let executable = std::env::var_os("YURIS_MOVIE_FFPROBE").unwrap_or_else(|| "ffprobe".into());
     let output = Command::new(executable)
