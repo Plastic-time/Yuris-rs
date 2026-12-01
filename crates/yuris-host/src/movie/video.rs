@@ -421,6 +421,7 @@ impl Picture {
 /// MPEG-1 elementary-video decoder. Construction performs no read and opens
 /// no device. The reader can be moved to a decoding worker when R is Send.
 pub struct MpegVideo<R> {
+    pub(super) playback_target: Option<(u32, u32)>,
     units: Units<R>,
     pending: Option<Unit>,
     sequence: Option<Sequence>,
@@ -441,6 +442,7 @@ pub struct MpegVideo<R> {
 impl<R: Read> MpegVideo<R> {
     pub fn new(reader: R) -> Self {
         Self {
+            playback_target: None,
             units: Units::new(reader),
             pending: None,
             sequence: None,
@@ -536,6 +538,9 @@ impl<R: Read> MpegVideo<R> {
             match unit.code {
                 0xb3 => {
                     let sequence = Sequence::parse(&unit.data)?;
+                    if let Some(target) = self.playback_target {
+                        super::PlaybackStorage::new((sequence.width, sequence.height), target)?;
+                    }
                     let changed = self.sequence.as_ref().is_some_and(|old| {
                         (old.width, old.height) != (sequence.width, sequence.height)
                     });

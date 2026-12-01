@@ -582,6 +582,9 @@ impl Reader {
             .video
             .as_ref()
             .ok_or_else(|| invalid("missing system video format"))?;
+        if let Some(target) = self.playback_target {
+            super::PlaybackStorage::new((layout.format.width, layout.format.height), target)?;
+        }
         let buffer = Locked::new(contiguous(&sample)?, Some(layout))?;
         let frame = nv12_frame(
             buffer.bytes(),
@@ -612,7 +615,12 @@ impl Reader {
             .ok_or_else(|| invalid("missing system audio format"))?;
         let buffer = Locked::new(contiguous(&sample)?, None)?;
         let data = buffer.bytes();
-        if data.len() > 4 * 1024 * 1024 || data.len() % (4 * usize::from(format.channels)) != 0 {
+        let limit = if self.playback_target.is_some() {
+            1024 * 1024
+        } else {
+            4 * 1024 * 1024
+        };
+        if data.len() > limit || data.len() % (4 * usize::from(format.channels)) != 0 {
             return Err(invalid("invalid float audio block length"));
         }
         let mut samples = zeroed(data.len() / 4)?;
@@ -648,10 +656,14 @@ impl AsfMovie {
         video: Input,
         audio: Input,
         full: bool,
+        target: Option<(u32, u32)>,
     ) -> io::Result<(Self, MovieMetadata)> {
         let runtime = Runtime::new()?;
         let mut video = Reader::open(video, VIDEO, runtime.clone())?;
         let mut audio = Reader::open(audio, AUDIO, runtime)?;
+        for reader in [&mut video, &mut audio].into_iter().flatten() {
+            reader.playback_target = target;
+        }
         let video_present = video.is_some();
         let audio_present = audio.is_some();
         let end = if full {
@@ -987,6 +999,7 @@ impl Drop for Variant {
 }
 
 struct Reader {
+    playback_target: Option<(u32, u32)>,
     reader: Com,
     _byte_stream: ByteStream,
     _input: Com,
@@ -1083,6 +1096,7 @@ impl Reader {
             "SetStreamSelection",
         )?;
         Ok(Some(Self {
+            playback_target: None,
             reader,
             _byte_stream: byte_stream,
             _input: input,
