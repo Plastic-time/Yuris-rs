@@ -298,9 +298,11 @@ the number of audio samples and the end of playback agree, except as listed.
   sequence; the second part starts 3 ms later there. An end code in place of the
   system header makes the file unreadable there. Intentional: it plays here.
 - A damaged id of the first video packet leaves no picture there.
-- ASF files with a missing or zeroed region play up to it and end with
-  `EC_ERRORABORT`. The executables ignore that event, so PLAY stays 1. Playback
-  here also reaches the damage.
+- ASF files with a missing or a longer zeroed region play up to it and end with
+  `EC_ERRORABORT`. The executables ignore that event, so PLAY stays 1. Here a
+  missing region ends playback too. The system reader loses a few of the last
+  pictures, and the measured duration differs by up to a second between runs.
+  Intentional: a zeroed region is skipped and playback goes on.
 
 VMR-7 reports `GetAspectRatioMode` 0: a picture fills the movie rectangle and its
 pixel aspect ratio has no effect, as for the 200:219 sample. On an interactive
