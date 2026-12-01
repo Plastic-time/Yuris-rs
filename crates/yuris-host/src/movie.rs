@@ -6,6 +6,7 @@ mod elementary;
 mod error;
 mod metadata;
 mod mp2;
+mod pcm;
 mod playback;
 mod present;
 mod ps;
@@ -26,6 +27,7 @@ pub use metadata::{
     bt601_limited_rgb,
 };
 pub use mp2::{AudioBlock, Mp2Audio};
+pub use pcm::MoviePcm;
 pub use playback::{MovieAudioBus, MovieDevice, MoviePlayback, PresentedMovie, time_ns};
 pub use present::{MovieSurface, PlaybackStorage};
 pub use ps::{Packet, PacketKind, ProgramStream, Timestamp};

@@ -7,7 +7,7 @@ use std::collections::{BTreeMap, VecDeque};
 use std::io::{self, Seek, SeekFrom, Write};
 use std::sync::Arc;
 
-mod kernel;
+pub(crate) mod kernel;
 use kernel::Kernel;
 
 const MAX_BUFFER_BYTES: usize = 64 * 1024 * 1024;

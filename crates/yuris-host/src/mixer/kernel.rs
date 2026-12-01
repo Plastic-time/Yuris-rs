@@ -9,13 +9,27 @@ const CUTOFF: f64 = 0.96634;
 const WIDTH: f64 = 31.042;
 const BETA: f64 = 9.998;
 
-pub(super) struct Kernel {
+pub(crate) struct Kernel {
     half: usize,
     /// One row per phase, plus the row of the next whole frame.
     table: Vec<f32>,
 }
 
 impl Kernel {
+    pub(crate) fn bounded(source: u32, output: u32, bytes: usize) -> Option<Self> {
+        if source == 0 || output == 0 {
+            return None;
+        }
+        let stretch = (f64::from(source) / f64::from(output)).max(1.0);
+        let half = ((WIDTH * stretch) as usize)
+            .checked_add(1)?
+            .checked_next_multiple_of(2)?;
+        let storage = half
+            .checked_mul(2)?
+            .checked_mul(PHASES + 1)?
+            .checked_mul(size_of::<f32>())?;
+        (storage <= bytes).then(|| Self::new(source, output))
+    }
     /// Frames of a faster source are averaged over as many more of them.
     pub(super) fn new(source: u32, output: u32) -> Self {
         let stretch = (f64::from(source) / f64::from(output)).max(1.0);
@@ -31,12 +45,12 @@ impl Kernel {
         Self { half, table }
     }
 
-    pub(super) fn half(&self) -> usize {
+    pub(crate) fn half(&self) -> usize {
         self.half
     }
 
     /// The value `fraction` of a frame after the middle of the window.
-    pub(super) fn sample(&self, window: &[[f32; 2]], fraction: f64) -> [f32; 2] {
+    pub(crate) fn sample(&self, window: &[[f32; 2]], fraction: f64) -> [f32; 2] {
         let at = fraction * PHASES as f64;
         let row = (at as usize).min(PHASES - 1);
         let blend = (at - row as f64) as f32;
