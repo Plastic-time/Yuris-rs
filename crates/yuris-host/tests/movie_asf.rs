@@ -176,9 +176,8 @@ mod damaged {
             assert!(movie.diagnostics().total <= 2);
             movie.rewind().unwrap();
             assert!(frames(&mut movie) > 10);
-            if let Some(duration) = movie.metadata().duration {
-                assert!(duration <= whole);
-            }
+            assert!(movie.metadata().duration.is_none_or(|end| end <= whole));
+            assert_eq!(movie.metadata().duration.is_some(), full);
         }
     }
 

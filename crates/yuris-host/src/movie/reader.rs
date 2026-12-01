@@ -489,8 +489,11 @@ fn scan_streams<R: Read + Seek + Send>(
             .chain(a.as_ref().map(|a| a.end))
             .max()
             .unwrap();
-        let v_lead = v.as_ref().and_then(|v| v.lead);
-        let a_lead = a.as_ref().and_then(|a| a.lead);
+        // A stream that is not known yet and has no time stamps begins here too.
+        let leads = [
+            v.as_ref().map_or(start, |v| v.lead.unwrap_or_default()),
+            a.as_ref().map_or(start, |a| a.lead.unwrap_or_default()),
+        ];
         Ok(Ok(Probe {
             metadata: MovieMetadata {
                 video: v.map(|v| v.format),
@@ -504,7 +507,7 @@ fn scan_streams<R: Read + Seek + Send>(
             },
             ids: [video_id, audio_id],
             pending,
-            leads: [v_lead.unwrap_or(start), a_lead.unwrap_or(start)],
+            leads,
         }))
     })
 }

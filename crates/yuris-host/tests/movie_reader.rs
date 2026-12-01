@@ -558,3 +558,92 @@ fn the_movie_starts_with_the_earliest_picture_in_any_order() {
         Some(MediaTime::new(12, 100).unwrap())
     );
 }
+
+/// `video()` as an I picture at a place in its group, in display order.
+fn picture(temporal: u8) -> Vec<u8> {
+    let mut bytes = video();
+    bytes[17] |= temporal << 6;
+    bytes[16] = temporal >> 2;
+    bytes
+}
+
+#[test]
+fn a_movie_without_time_stamps_begins_at_its_first_picture() {
+    let source = untimed(0xe0, &picture(2));
+    for mut movie in open(&source) {
+        let start = movie.metadata().start;
+        assert_eq!(start, MediaTime::new(2 * 3600, 90_000).unwrap());
+        assert_eq!(elapsed(&mut movie)[0], [0]);
+        movie.scan_duration().unwrap();
+        assert_eq!(
+            movie.metadata().duration,
+            Some(MediaTime::new(3600, 90_000).unwrap())
+        );
+        assert_eq!(elapsed(&mut movie)[0], [0]);
+    }
+}
+
+#[test]
+fn measuring_the_duration_also_finds_late_time_stamps() {
+    let mut source = untimed(0xe0, &video()).repeat(64);
+    source.extend(packet(0xe0, &video(), 100_000));
+    let [mut fast, _] = open(&source);
+    fast.scan_duration().unwrap();
+    let times: Vec<_> = (0..65).map(|index| index * 3600).collect();
+    assert_eq!(elapsed(&mut fast)[0], times);
+}
+
+#[test]
+fn a_picture_shown_after_the_first_time_stamp_is_the_end() {
+    // The header and the first slice code of a B picture, the first one shown.
+    let b = [0, 0, 1, 0, 0, 0x1f, 0xff, 0xf8, 0x88, 0, 0, 1, 1, 0x40];
+    let first = picture(2);
+    let mut source = untimed(0xe0, &first[..first.len() - 4]);
+    source.extend(packet(0xe0, &b, 90_000));
+    let [_, movie] = open(&source);
+    assert_eq!(movie.metadata().start, MediaTime::new(1, 1).unwrap());
+    assert_eq!(
+        movie.metadata().duration,
+        Some(MediaTime::new(3 * 3600, 90_000).unwrap())
+    );
+}
+
+#[test]
+fn a_stream_that_goes_on_late_is_not_the_damaged_one() {
+    for (filler, count) in [(0, 8), (20, 1)] {
+        let mut source = packet(0xe1, &video(), 0);
+        for index in 1..8 {
+            source.extend(packet(0xe0, &video(), index * 3600));
+        }
+        for _ in 0..filler {
+            source.extend([0, 0, 1, 0xbe, 0xff, 0xff]);
+            source.extend([0xff; 0xffff]);
+        }
+        source.extend(packet(0xe0, &video(), 8 * 3600));
+        for mut movie in open(&source) {
+            assert_eq!(elapsed(&mut movie)[0].len(), count);
+        }
+    }
+}
+
+#[test]
+fn a_damaged_first_packet_leaves_no_issue_of_its_stream() {
+    let mut source = packet(0xe1, &video()[..20], 0);
+    for index in 1..10 {
+        source.extend(packet(0xe0, &video(), index * 3600));
+    }
+    for movie in open(&source) {
+        assert!(movie.diagnostics().issues.is_empty());
+    }
+}
+
+#[test]
+fn bytes_after_an_end_code_are_no_issue() {
+    for tail in [&[0x55; 100][..], &[0; 3], &[0, 0, 1, 0xba, 0x21]] {
+        let mut source = packet(0xe0, &video(), 0);
+        source.extend([0, 0, 1, 0xb9]);
+        source.extend(tail);
+        let [_, movie] = open(&source);
+        assert_eq!(movie.diagnostics().total, 0, "{tail:?}");
+    }
+}
