@@ -26,6 +26,19 @@ pub(super) const MF_MT_VIDEO_NOMINAL_RANGE: GUID = guid(0xc21b8ee5b95640718daf32
 pub(super) const MF_MT_AUDIO_NUM_CHANNELS: GUID = guid(0x37e48bf5645e4c5b89deada9e29b696a);
 pub(super) const MF_MT_AUDIO_SAMPLES_PER_SECOND: GUID = guid(0x5faeeae702904c319e8ac534f68d9dba);
 pub(super) const MF_MT_AUDIO_BITS_PER_SAMPLE: GUID = guid(0xf2deb57f40fa4764aa33ed4f2d1ff669);
+pub(super) const IID_PROPERTY_STORE: GUID = guid(0x886d8eeb8cf244468d02cdba1dbdcf99);
+
+/// PROPERTYKEY of propsys.h.
+#[repr(C)]
+pub(super) struct PropertyKey {
+    pub format: GUID,
+    pub id: u32,
+}
+/// wmcodecdsp.h: the number of threads that the Windows Media Video decoder uses.
+pub(super) const MFPKEY_NUMTHREADSDEC: PropertyKey = PropertyKey {
+    format: guid(0x00c6281f4be64e449ed89ec5422316e4),
+    id: 6,
+};
 pub(super) const MF_PD_DURATION: GUID = guid(0x6c990d33bb8e477a85980d5d96fcd88a);
 pub(super) const MF_SOURCE_READER_DISABLE_DXVA: GUID = guid(0xaa456cfd39434a1ea77d1838c0ea2e35);
 pub(super) const MF_SOURCE_READER_DISCONNECT_MEDIASOURCE_ON_SHUTDOWN: GUID =

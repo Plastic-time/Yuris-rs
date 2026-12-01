@@ -65,6 +65,12 @@ impl<R: Read + Seek> ElementaryStream<R> {
         result
     }
 
+    /// Applies to a stream that has not been read yet.
+    pub(super) fn select(&mut self, kind: PacketKind) {
+        self.kind = kind;
+        self.select_first = false;
+    }
+
     pub(super) fn diagnostics(&mut self, diagnostics: Diagnostics) {
         self.stream.diagnostics = diagnostics.clone();
         self.diagnostics = diagnostics;

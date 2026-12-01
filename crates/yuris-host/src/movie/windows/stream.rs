@@ -5,7 +5,7 @@ use std::io::{self, SeekFrom};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::{
     Arc, Mutex,
-    atomic::{AtomicU32, Ordering},
+    atomic::{AtomicBool, AtomicU32, Ordering},
 };
 use windows_sys::Win32::System::Com::STATSTG;
 use windows_sys::core::GUID;
@@ -18,14 +18,24 @@ use crate::movie::reader::Input;
 #[derive(Clone)]
 pub(super) struct Source {
     input: Arc<Mutex<Input>>,
+    /// Whether the input failed. The system reports the same errors for that
+    /// as for a damaged file.
+    failed: Arc<AtomicBool>,
     length: u64,
 }
 impl Source {
+    pub fn set_failed(&self, failed: bool) {
+        self.failed.store(failed, Ordering::Release);
+    }
+    pub fn failed(&self) -> bool {
+        self.failed.load(Ordering::Acquire)
+    }
     pub fn new(mut input: Input) -> io::Result<Self> {
         let length = input.seek(SeekFrom::End(0))?;
         input.rewind()?;
         Ok(Self {
             input: Arc::new(Mutex::new(input)),
+            failed: Arc::default(),
             length,
         })
     }
@@ -47,8 +57,14 @@ impl std::io::Read for Cursor {
             .input
             .lock()
             .map_err(|_| io::Error::other("movie input lock poisoned"))?;
-        input.seek(SeekFrom::Start(self.position))?;
-        let count = input.read(out)?;
+        let count = input
+            .seek(SeekFrom::Start(self.position))
+            .and_then(|_| input.read(out))
+            .inspect_err(|error| {
+                if error.kind() != io::ErrorKind::Interrupted {
+                    self.source.set_failed(true);
+                }
+            })?;
         self.position = self
             .position
             .checked_add(count as u64)

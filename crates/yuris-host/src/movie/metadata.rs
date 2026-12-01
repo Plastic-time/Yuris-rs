@@ -136,6 +136,57 @@ pub(super) struct StreamInfo<T> {
     pub format: T,
     pub start: MediaTime,
     pub end: MediaTime,
+    /// Added to times inferred before the first time stamp, so that they lead
+    /// up to it. None for a stream without one.
+    pub lead: Option<MediaTime>,
+    units: usize,
+}
+
+impl<T> StreamInfo<T> {
+    pub fn new(format: T, start: MediaTime, end: MediaTime, lead: Option<MediaTime>) -> Self {
+        Self {
+            format,
+            start,
+            end,
+            lead,
+            units: 1,
+        }
+    }
+
+    /// Whether the beginning of the stream tells its times.
+    pub fn located(&self) -> bool {
+        self.lead.is_some() || self.units == 64
+    }
+
+    /// Add a unit. The first time stamp also moves the units before it.
+    pub fn unit(
+        &mut self,
+        start: MediaTime,
+        end: MediaTime,
+        lead: Option<MediaTime>,
+    ) -> io::Result<()> {
+        self.units += 1;
+        if self.lead.is_none()
+            && let Some(lead) = lead
+        {
+            self.lead = Some(lead);
+            self.start = self.start.add_units(lead.ticks(), lead.rate())?;
+            self.end = self.end.add_units(lead.ticks(), lead.rate())?;
+        }
+        self.start = self.start.min(start);
+        self.end = self.end.max(end);
+        Ok(())
+    }
+
+    /// Place a stream without time stamps.
+    pub fn place(&mut self, start: MediaTime) -> io::Result<()> {
+        let (first, last) = (self.start, self.end);
+        self.unit(
+            first.add_units(start.ticks(), start.rate())?,
+            last.add_units(start.ticks(), start.rate())?,
+            Some(start),
+        )
+    }
 }
 
 /// BT.601 limited-range Y'CbCr to full-range RGB, with nearest integer

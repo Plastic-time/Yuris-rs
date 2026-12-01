@@ -361,7 +361,7 @@ fn failed_source_creation_releases_both_readers_and_system_startup() {
             drops: drops.clone(),
         }) as Input
     };
-    assert!(AsfMovie::open(reader(), reader(), false, None).is_err());
+    assert!(AsfMovie::open(reader(), reader(), false, &Diagnostics::default(), None).is_err());
     for _ in 0..100 {
         if drops.load(Ordering::SeqCst) == 2 {
             break;
@@ -373,4 +373,56 @@ fn failed_source_creation_releases_both_readers_and_system_startup() {
         check(0xc00d5212_u32 as i32, "codec").unwrap_err().kind(),
         io::ErrorKind::Unsupported
     );
+}
+
+#[test]
+fn the_aperture_comes_from_the_first_attribute_that_applies() {
+    let runtime = Runtime::new().unwrap();
+    // SAFETY: Runtime keeps MF initialized and its DLL loaded; MFCreateMediaType writes an owned interface to valid output.
+    let media = Com::create("MFCreateMediaType", |out| unsafe {
+        (runtime.api.media_type)(out)
+    })
+    .unwrap();
+    media.set_guid(&MF_MT_SUBTYPE, &NV12).unwrap();
+    type Set = unsafe extern "system" fn(Raw, *const GUID, u64) -> Hr;
+    check(
+        // SAFETY: IMFAttributes::SetUINT64 slot 22 borrows this live test media type and key with the exact SDK signature.
+        unsafe { media.slot::<Set>(22)(media.raw(), &MF_MT_FRAME_SIZE, (64 << 32) | 64) },
+        "SetUINT64",
+    )
+    .unwrap();
+    let blob = |key: &GUID, bytes: &[u8]| {
+        type Blob = unsafe extern "system" fn(Raw, *const GUID, *const u8, u32) -> Hr;
+        check(
+            // SAFETY: IMFAttributes::SetBlob slot 26 borrows this live test media type, key and bytes for the call.
+            unsafe { media.slot::<Blob>(26)(media.raw(), key, bytes.as_ptr(), bytes.len() as u32) },
+            "SetBlob",
+        )
+        .unwrap();
+    };
+    let width = || {
+        let layout = VideoLayout::parse(&media).unwrap();
+        layout.format.aperture.map(|aperture| aperture.width)
+    };
+    let area = |width: i32| {
+        let mut bytes = [0; 16];
+        bytes[8..12].copy_from_slice(&width.to_le_bytes());
+        bytes[12..].copy_from_slice(&1_i32.to_le_bytes());
+        bytes
+    };
+    assert_eq!(width(), None);
+    blob(&MF_MT_PAN_SCAN_APERTURE, &area(1));
+    assert_eq!(width(), None);
+    blob(&MF_MT_GEOMETRIC_APERTURE, &area(2));
+    assert_eq!(width(), Some(2));
+    blob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &area(3));
+    assert_eq!(width(), Some(3));
+    media.set_u32(&MF_MT_PAN_SCAN_ENABLED, 1).unwrap();
+    assert_eq!(width(), Some(1));
+    media.set_u32(&MF_MT_PAN_SCAN_ENABLED, 0).unwrap();
+    assert_eq!(width(), Some(3));
+    blob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &area(65));
+    assert!(VideoLayout::parse(&media).is_err());
+    blob(&MF_MT_MINIMUM_DISPLAY_APERTURE, &area(3)[..12]);
+    assert!(VideoLayout::parse(&media).is_err());
 }

@@ -6,10 +6,13 @@ use std::sync::{
 };
 
 use super::{
-    AudioBlock, DecodeError, ElementaryStream, FailureClass, MovieDiagnostics, MovieMetadata,
-    Mp2Audio, MpegVideo, PacketKind, ProgramStream, VideoFrame, bits::invalid,
-    diagnostics::Diagnostics, elementary::PacketReader,
+    AudioBlock, DecodeError, ElementaryStream, FailureClass, MediaTime, MovieDiagnostics,
+    MovieMetadata, MovieStream, Mp2Audio, MpegVideo, PacketKind, ProgramStream, VideoFrame,
+    bits::invalid, diagnostics::Diagnostics, elementary::PacketReader,
 };
+
+/// The beginning of a file that is searched for its streams.
+const PROBE_BYTES: u64 = 1024 * 1024;
 
 pub trait MovieInput: Read + Seek + Send {}
 impl<T: Read + Seek + Send> MovieInput for T {}
@@ -19,6 +22,8 @@ struct Probe {
     metadata: MovieMetadata,
     ids: [Option<u8>; 2],
     pending: [bool; 2],
+    /// Where the times of each stream begin unless the file states them.
+    leads: [MediaTime; 2],
 }
 
 enum Backend {
@@ -86,7 +91,7 @@ impl MovieDecoder {
             #[cfg(windows)]
             {
                 let (backend, metadata) =
-                    super::windows::AsfMovie::open(video, audio, full, target)?;
+                    super::windows::AsfMovie::open(video, audio, full, &diagnostics, target)?;
                 return Ok(Self {
                     metadata,
                     diagnostics,
@@ -123,6 +128,8 @@ impl MovieDecoder {
         video.diagnostics(diagnostics.clone());
         video.playback_target = target;
         audio.diagnostics(diagnostics.clone());
+        video.start_at(probe.leads[0]);
+        audio.start_at(probe.leads[1]);
         Ok(Self {
             metadata: probe.metadata,
             diagnostics,
@@ -154,11 +161,23 @@ impl MovieDecoder {
                 self.metadata.duration = duration?;
                 Ok(())
             }
-            Backend::Mpeg { video, .. } => {
+            Backend::Mpeg { video, audio } => {
                 video.rewind()?;
                 let source = video.source_mut();
                 source.rewind()?;
                 let result = scan(source, true, self.diagnostics.clone());
+                if let Ok(probe) = &result {
+                    video.start_at(probe.leads[0]);
+                    audio.start_at(probe.leads[1]);
+                    // A stream that was unknown until now can have a damaged
+                    // first id as well.
+                    if let Some(id) = probe.ids[0] {
+                        video.select(id);
+                    }
+                    if let Some(id) = probe.ids[1] {
+                        audio.select(id);
+                    }
+                }
                 self.rewind()?;
                 self.metadata = result?.metadata;
                 self.pending = [false; 2];
@@ -173,7 +192,10 @@ impl MovieDecoder {
         }
         let result = match &mut self.backend {
             #[cfg(windows)]
-            Backend::Asf(movie) => movie.next_video(),
+            Backend::Asf(movie) => movie.next_video().inspect_err(|error| {
+                self.diagnostics
+                    .record(MovieStream::Video, 0, error.class, error);
+            }),
             Backend::Mpeg { video, .. } => video.next_frame(),
         };
         if self.pending[0] {
@@ -203,7 +225,10 @@ impl MovieDecoder {
         }
         let result = match &mut self.backend {
             #[cfg(windows)]
-            Backend::Asf(movie) => movie.next_audio(),
+            Backend::Asf(movie) => movie.next_audio().inspect_err(|error| {
+                self.diagnostics
+                    .record(MovieStream::Audio, 0, error.class, error);
+            }),
             Backend::Mpeg { audio, .. } => audio.next_block(),
         };
         if self.pending[1] {
@@ -242,11 +267,65 @@ impl MovieDecoder {
     }
 }
 
+/// The first video and the first audio stream. A damaged id can come first:
+/// nothing follows it while another stream goes on.
+#[derive(Default)]
+struct StreamIds {
+    chosen: [Option<u8>; 2],
+    settled: [bool; 2],
+    counts: [[u64; 32]; 2],
+}
+
+impl StreamIds {
+    /// Count a packet. Returns whether it belongs to the chosen stream, or
+    /// None when that choice was wrong.
+    fn packet(&mut self, kind: PacketKind, position: u64) -> Option<bool> {
+        let (kind, id) = match kind {
+            PacketKind::Video(id) => (0, id),
+            PacketKind::Audio(id) => (1, id),
+        };
+        let counts = &mut self.counts[kind];
+        counts[usize::from(id)] += 1;
+        let chosen = *self.chosen[kind].get_or_insert(id);
+        if !self.settled[kind]
+            && position <= PROBE_BYTES
+            && counts[usize::from(id)] == 8
+            && counts[usize::from(chosen)] == 1
+        {
+            return None;
+        }
+        Some(id == chosen)
+    }
+
+    /// One packet does not tell whether its id is damaged.
+    fn confirmed(&self) -> bool {
+        (0..2).all(|kind| self.chosen[kind].is_none_or(|id| self.counts[kind][usize::from(id)] > 1))
+    }
+}
+
 fn scan<R: Read + Seek + Send>(
-    source: R,
+    mut source: R,
     full: bool,
     diagnostics: Diagnostics,
 ) -> io::Result<Probe> {
+    let mut chosen = [None; 2];
+    loop {
+        source.rewind()?;
+        match scan_streams(&mut source, full, diagnostics.clone(), chosen)? {
+            Ok(probe) => return Ok(probe),
+            Err((kind, id)) => chosen[kind] = Some(id),
+        }
+    }
+}
+
+/// One pass. Err is the stream of one kind to repeat it with: at most once for
+/// each of the two kinds.
+fn scan_streams<R: Read + Seek + Send>(
+    source: R,
+    full: bool,
+    diagnostics: Diagnostics,
+    chosen: [Option<u8>; 2],
+) -> io::Result<Result<Probe, (usize, u8)>> {
     // Only one demuxer touches the file. Two parsers receive at most one
     // queued PES each; they share the decoding syntax, clocks and recovery.
     let video_done = AtomicBool::new(false);
@@ -268,10 +347,7 @@ fn scan<R: Read + Seek + Send>(
             if !full {
                 input.notify_packet_requests(vprogress.clone());
             }
-            let result = MpegVideo::from_packets(input, vd).scan_headers(full);
-            if result.as_ref().is_ok_and(|info| info.is_some()) {
-                vready.store(true, Ordering::Release);
-            }
+            let result = MpegVideo::from_packets(input, vd).scan_headers(full, &vready);
             vdone.store(true, Ordering::Release);
             let _ = vprogress.send(());
             result
@@ -281,10 +357,7 @@ fn scan<R: Read + Seek + Send>(
             if !full {
                 input.notify_packet_requests(aprogress.clone());
             }
-            let result = Mp2Audio::from_packets(input, ad).scan_headers(full);
-            if result.as_ref().is_ok_and(|info| info.is_some()) {
-                aready.store(true, Ordering::Release);
-            }
+            let result = Mp2Audio::from_packets(input, ad).scan_headers(full, &aready);
             adone.store(true, Ordering::Release);
             let _ = aprogress.send(());
             result
@@ -300,20 +373,28 @@ fn scan<R: Read + Seek + Send>(
         let mut stream = ProgramStream::new(source);
         stream.diagnostics = diagnostics.clone();
         if !full {
-            stream.probe_limit = Some((1024 * 1024, ready));
+            stream.probe_limit = Some((PROBE_BYTES, ready));
         }
-        let (mut video_id, mut audio_id) = (None, None);
+        let mut ids = StreamIds {
+            chosen,
+            settled: chosen.map(|id| id.is_some()),
+            ..StreamIds::default()
+        };
+        let mut restart = None;
         let result = loop {
             match stream.next_packet() {
                 Ok(Some(packet)) => {
+                    let Some(selected) = ids.packet(packet.kind, stream.position()) else {
+                        restart = Some(match packet.kind {
+                            PacketKind::Video(id) => (0, id),
+                            PacketKind::Audio(id) => (1, id),
+                        });
+                        break Ok(());
+                    };
                     let requests = match packet.kind {
-                        PacketKind::Video(id) if id == *video_id.get_or_insert(id) => {
-                            vtx.send(packet).is_ok().then_some(&vrequests)
-                        }
-                        PacketKind::Audio(id) if id == *audio_id.get_or_insert(id) => {
-                            atx.send(packet).is_ok().then_some(&arequests)
-                        }
-                        _ => None,
+                        _ if !selected => None,
+                        PacketKind::Video(_) => vtx.send(packet).is_ok().then_some(&vrequests),
+                        PacketKind::Audio(_) => atx.send(packet).is_ok().then_some(&arequests),
                     };
                     if !full && let Some(requests) = requests {
                         let _ = requests.recv();
@@ -335,6 +416,7 @@ fn scan<R: Read + Seek + Send>(
                 && (audio_done.load(Ordering::Acquire)
                     || stream.bounds.is_some_and(|(audio, _)| audio == 0))
                 && ready_seen.load(Ordering::Acquire)
+                && ids.confirmed()
             {
                 // A zero bound only ends the search. A later system header
                 // can still list the stream, so it stays pending.
@@ -342,7 +424,7 @@ fn scan<R: Read + Seek + Send>(
                 break Ok(());
             }
         };
-        diagnostics.probing_stop(stream.probe_stopped);
+        diagnostics.probing_stop(stream.probe_stopped || restart.is_some());
         drop(vtx);
         drop(atx);
         let v = video
@@ -353,6 +435,10 @@ fn scan<R: Read + Seek + Send>(
             .map_err(|_| io::Error::other("audio header worker panicked"))?;
         diagnostics.probing_stop(false);
         result?;
+        if let Some(choice) = restart {
+            return Ok(Err(choice));
+        }
+        let [video_id, audio_id] = ids.chosen;
         let pending = [
             stream.probe_stopped && !v.as_ref().is_ok_and(|info| info.is_some()),
             stream.probe_stopped
@@ -380,13 +466,13 @@ fn scan<R: Read + Seek + Send>(
             .err()
             .filter(|e| e.kind() == io::ErrorKind::Unsupported)
             .map(|e| e.to_string());
-        let v = v.ok().flatten();
-        let a = a.ok().flatten();
+        let mut v = v.ok().flatten();
+        let mut a = a.ok().flatten();
         if v.is_none() && !pending[0] {
             diagnostics.unavailable(true, "no usable video access unit");
             if video_id.is_some() {
                 diagnostics.record(
-                    super::MovieStream::Video,
+                    MovieStream::Video,
                     0,
                     FailureClass::Recoverable,
                     "no usable video access unit",
@@ -397,7 +483,7 @@ fn scan<R: Read + Seek + Send>(
             diagnostics.unavailable(false, "no usable audio access unit");
             if audio_id.is_some() {
                 diagnostics.record(
-                    super::MovieStream::Audio,
+                    MovieStream::Audio,
                     0,
                     FailureClass::Recoverable,
                     "no usable audio access unit",
@@ -409,6 +495,12 @@ fn scan<R: Read + Seek + Send>(
             && let Some(reason) = unsupported
         {
             return Err(io::Error::new(io::ErrorKind::Unsupported, reason));
+        }
+        // A stream without time stamps begins with the other one.
+        match (&mut v, &mut a) {
+            (Some(v), Some(a)) if v.lead.is_none() && a.lead.is_some() => v.place(a.start)?,
+            (Some(v), Some(a)) if a.lead.is_none() && v.lead.is_some() => a.place(v.start)?,
+            _ => {}
         }
         let start = v
             .as_ref()
@@ -424,7 +516,12 @@ fn scan<R: Read + Seek + Send>(
             .chain(a.as_ref().map(|a| a.end))
             .max()
             .unwrap();
-        Ok(Probe {
+        // A stream that is not known yet and has no time stamps begins here too.
+        let leads = [
+            v.as_ref().map_or(start, |v| v.lead.unwrap_or_default()),
+            a.as_ref().map_or(start, |a| a.lead.unwrap_or_default()),
+        ];
+        Ok(Ok(Probe {
             metadata: MovieMetadata {
                 video: v.map(|v| v.format),
                 audio: a.map(|a| a.format),
@@ -437,6 +534,7 @@ fn scan<R: Read + Seek + Send>(
             },
             ids: [video_id, audio_id],
             pending,
-        })
+            leads,
+        }))
     })
 }

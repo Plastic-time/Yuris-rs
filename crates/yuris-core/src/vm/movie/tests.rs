@@ -93,6 +93,10 @@ fn fixture(version: u32, instructions: Vec<Instruction>, action: impl FnOnce(&Pr
                 name: b"WAIT",
                 arguments: vec![definition(b"FRAME", 0), definition(b"TIME", 0)],
             },
+            Command {
+                name: b"RETURNCODE",
+                arguments: vec![],
+            },
         ],
         trailing: &[0; 293],
     };
@@ -239,6 +243,8 @@ struct Recording {
     releases: Vec<usize>,
     external_completion: bool,
     frames: Vec<i64>,
+    frame_goal: usize,
+    release_frames: Vec<usize>,
     diagnostics: Vec<(u32, bool)>,
     volumes: Vec<(i32, i32)>,
     released: Vec<MovieBackend>,
@@ -260,7 +266,7 @@ impl Host for Recording {
     }
     fn native_text_frame(&mut self, _: i64, _: bool, _: bool) -> io::Result<u8> {
         let Some(until) = self.text_until else {
-            return Ok(0);
+            return Ok(1);
         };
         self.text_samples
             .push((self.live_frames, self.released.len() >= 2));
@@ -312,7 +318,7 @@ impl Host for Recording {
     }
     fn headless_frame(&mut self, clock: i64) -> io::Result<bool> {
         self.frames.push(clock);
-        Ok(false)
+        Ok(self.frames.len() == self.frame_goal)
     }
     fn instruction(&mut self, _: Site, _: &Command<'_>) -> io::Result<()> {
         self.instructions += 1;
@@ -335,6 +341,7 @@ impl Host for Recording {
             MovieEvent::Release { backend, .. } => {
                 self.released.push(backend);
                 self.release_times.extend(self.live);
+                self.release_frames.push(self.frames.len());
             }
             MovieEvent::Play {
                 backend,
@@ -706,6 +713,36 @@ fn only_a_task_stuck_at_one_time_moves_the_headless_clock_while_a_movie_plays() 
                 frames.is_empty(),
                 "a poll is not a frame: {version} {draws}"
             );
+        }
+    }
+}
+
+#[test]
+fn a_movie_ends_on_its_frame_while_the_only_task_waits_for_text() {
+    // No instruction follows the text wait.
+    for version in [481, 500, 555] {
+        for duration in [16, 250, 251, 1000, 1001, 5000] {
+            let instructions = vec![
+                (b"MOVIE".as_slice(), vec![file(), n(b"PLAY", 1)]),
+                (b"RETURNCODE", vec![]),
+                (b"END", vec![]),
+            ];
+            let mut host = Recording {
+                draws: true,
+                duration: Some(duration),
+                frame_goal: 6,
+                ..Default::default()
+            };
+            fixture(version, instructions, |program| {
+                program
+                    .run(&mut host, super::super::Limits::default())
+                    .unwrap();
+            });
+            assert_eq!(host.frames.len(), 6, "{version} {duration}");
+            // The first frame at or after the end is the next one to appear.
+            let end = host.frames.iter().position(|&frame| frame >= duration);
+            let end = end.into_iter().collect::<Vec<_>>();
+            assert_eq!(host.release_frames[1..], end, "{version} {duration}");
         }
     }
 }

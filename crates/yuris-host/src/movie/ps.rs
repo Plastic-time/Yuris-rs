@@ -65,6 +65,11 @@ fn invalid(reason: &'static str) -> io::Error {
 /// 16 stuffing bytes, a buffer size and two timestamps.
 const PES_HEADER: usize = 16 + 2 + 10;
 const WRAP: i64 = 1 << 33;
+/// A unit is presented soon after its packet arrives. A time stamp further
+/// from its pack clock is damaged, unless the next one agrees with it.
+const FAR: i64 = 10 * 90_000;
+/// A pack clock that moved about half of its range has no known direction.
+const LOST_CLOCK: i64 = WRAP / 8 * 3;
 
 fn extend(raw: u64, reference: Option<Timestamp>) -> io::Result<Timestamp> {
     let raw = raw as i64;
@@ -100,6 +105,17 @@ pub struct ProgramStream<R> {
     reader: BufReader<Tracked<R>>,
     scr: Option<Timestamp>,
     clock: Option<Timestamp>,
+    /// Added to the times of a stream joined on after an end code.
+    shift: i64,
+    /// The last record was an end code.
+    boundary: bool,
+    /// The last pack clock that the one before it or a time stamp agrees with.
+    trusted: Option<Timestamp>,
+    /// The end of the part before the last end code and the shift of that part,
+    /// until a clock of the joined part is confirmed.
+    join: Option<(Timestamp, i64)>,
+    /// The last time stamp of every stream if it was far from its pack clock.
+    far: [Option<Timestamp>; 48],
     ended: bool,
     deferred: Option<io::Error>,
     complete_record: bool,
@@ -126,6 +142,11 @@ impl<R: Read + Seek> ProgramStream<R> {
             ),
             scr: None,
             clock: None,
+            shift: 0,
+            boundary: false,
+            trusted: None,
+            join: None,
+            far: [None; 48],
             ended: false,
             deferred: None,
             complete_record: false,
@@ -143,6 +164,11 @@ impl<R: Read + Seek> ProgramStream<R> {
         self.reader.seek(SeekFrom::Start(0))?;
         self.scr = None;
         self.clock = None;
+        self.shift = 0;
+        self.boundary = false;
+        self.trusted = None;
+        self.join = None;
+        self.far = [None; 48];
         self.ended = false;
         self.deferred = None;
         self.complete_record = false;
@@ -221,6 +247,10 @@ impl<R: Read + Seek> ProgramStream<R> {
                 result => result?,
             };
             if count == 0 {
+                if self.boundary {
+                    // Bytes after an end code need not be a stream.
+                    return Ok(None);
+                }
                 if seen && self.complete_record {
                     self.diagnostics.record(
                         MovieStream::Container,
@@ -280,32 +310,30 @@ impl<R: Read + Seek> ProgramStream<R> {
     }
 
     fn read_packet(&mut self) -> io::Result<Option<Packet>> {
-        while let Some(code) = self.code()? {
+        loop {
+            let code = match self.code() {
+                Ok(Some(code)) => code,
+                Ok(None) => break,
+                Err(_) if self.boundary && !self.input_failed() => break,
+                Err(error) => return Err(error),
+            };
             match code {
                 0xb9 => {
-                    self.ended = true;
-                    return Ok(None);
-                }
-                0xba => {
-                    let first = self.byte()?;
-                    if first & 0xc4 == 0x44 && !self.mpeg1 {
-                        return Err(io::Error::new(
-                            io::ErrorKind::Unsupported,
-                            "MPEG-2 program streams are not decoded",
-                        ));
+                    self.boundary = true;
+                    // Without a usable clock there is nothing to join to.
+                    if let Some(end) = self.trusted.take() {
+                        self.join = Some((end, self.shift));
                     }
-                    let mut header = [0; 8];
-                    header[0] = first;
-                    self.reader.read_exact(&mut header[1..])?;
-                    let raw = stamp(&header[..5], 2)?;
-                    if header[5] & 0x80 == 0 || header[7] & 1 == 0 {
-                        return Err(invalid("invalid pack rate markers"));
-                    }
-                    self.scr = Some(extend(raw, self.scr.or(self.clock))?);
-                    self.clock = self.scr;
-                    self.mpeg1 = true;
-                    self.complete_record = true;
                 }
+                0xba => match self.pack() {
+                    Err(error)
+                        if self.boundary
+                            && error.kind() != io::ErrorKind::Unsupported
+                            && !self.input_failed() => {}
+                    result => result?,
+                },
+                // Only another pack continues the stream after an end code.
+                _ if self.boundary => {}
                 0xbb => {
                     let length = self.length()?;
                     // Six fixed bytes and three for each of the stream ids.
@@ -330,7 +358,7 @@ impl<R: Read + Seek> ProgramStream<R> {
                     // The payload is only read for a valid header. A damaged
                     // length must not cost a whole packet for every start code.
                     let mut bytes = self.payload(length.min(PES_HEADER));
-                    let (header, pts, dts) = match self.pes_header(&bytes) {
+                    let (header, pts, dts) = match self.pes_header(code, &bytes) {
                         Ok(header) => header,
                         Err(error) => {
                             // A damaged length can swallow the following pack/PES.
@@ -364,9 +392,9 @@ impl<R: Read + Seek> ProgramStream<R> {
                             0xc0..=0xdf => PacketKind::Audio(code - 0xc0),
                             _ => PacketKind::Video(code - 0xe0),
                         },
-                        pts,
-                        dts,
-                        scr: self.scr,
+                        pts: self.shifted(pts),
+                        dts: self.shifted(dts),
+                        scr: self.shifted(self.scr),
                         data: bytes,
                         truncated,
                     }));
@@ -387,8 +415,84 @@ impl<R: Read + Seek> ProgramStream<R> {
         Ok(None)
     }
 
+    fn pack(&mut self) -> io::Result<()> {
+        let first = self.byte()?;
+        if first & 0xc4 == 0x44 && !self.mpeg1 {
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "MPEG-2 program streams are not decoded",
+            ));
+        }
+        let mut header = [0; 8];
+        header[0] = first;
+        self.reader.read_exact(&mut header[1..])?;
+        let raw = stamp(&header[..5], 2)?;
+        if header[5] & 0x80 == 0 || header[7] & 1 == 0 {
+            return Err(invalid("invalid pack rate markers"));
+        }
+        self.mpeg1 = true;
+        self.complete_record = true;
+        let last = if self.boundary {
+            None
+        } else {
+            self.scr.or(self.clock)
+        };
+        let mut scr = extend(raw, last)?;
+        let moved = last.is_none_or(|last| (scr.0 - last.0).abs() > FAR);
+        if moved && let Some((end, shift)) = self.join {
+            // Another part starts here, or the first clock of it was damaged.
+            // A part that does not go on continues where the one before ends.
+            scr = extend(raw, Some(end))?;
+            self.shift = if (0..=FAR).contains(&(scr.0 - end.0)) {
+                shift
+            } else {
+                shift
+                    .checked_add(end.0 - scr.0)
+                    .ok_or_else(|| invalid("timestamp overflow"))?
+            };
+        } else if let Some(last) = last {
+            if (scr.0 - last.0).abs() >= LOST_CLOCK {
+                // Extending other times from it could add the whole range.
+                self.scr = None;
+                return Err(invalid("pack clock is far from the previous one"));
+            }
+            if !moved {
+                self.trust(scr);
+            }
+        }
+        self.boundary = false;
+        self.scr = Some(scr);
+        self.clock = self.scr;
+        Ok(())
+    }
+
+    fn trust(&mut self, scr: Timestamp) {
+        self.trusted = Some(scr);
+        self.join = None;
+    }
+
+    fn shifted(&self, time: Option<Timestamp>) -> Option<Timestamp> {
+        time.map(|time| Timestamp(time.0.saturating_add(self.shift)))
+    }
+
+    /// Whether a time stamp can be used with the pack it came in.
+    fn plausible(&mut self, code: u8, time: Timestamp) -> bool {
+        let near = |other: Timestamp| (time.0 - other.0).abs() <= FAR;
+        let far = &mut self.far[usize::from(code - 0xc0)];
+        if self.scr.or(self.clock).is_none_or(near) {
+            *far = None;
+            if let Some(scr) = self.scr {
+                self.trust(scr);
+            }
+            return true;
+        }
+        // The clock of a joined part is wrong until something agrees with it.
+        far.replace(time).is_some_and(near) && self.join.is_none()
+    }
+
     fn pes_header(
         &mut self,
+        code: u8,
         bytes: &[u8],
     ) -> io::Result<(usize, Option<Timestamp>, Option<Timestamp>)> {
         let mut offset = 0;
@@ -405,7 +509,7 @@ impl<R: Read + Seek> ProgramStream<R> {
             .get(offset)
             .ok_or_else(|| invalid("truncated PES header"))?;
         let reference = self.scr.or(self.clock);
-        let (size, pts, dts) = match first >> 4 {
+        let (size, mut pts, mut dts) = match first >> 4 {
             2 => (
                 5,
                 Some(extend(stamp(&bytes[offset..], 2)?, reference)?),
@@ -422,6 +526,19 @@ impl<R: Read + Seek> ProgramStream<R> {
             _ if first == 0x0f => (1, None, None),
             _ => return Err(invalid("invalid MPEG-1 PES header")),
         };
+        let damaged = match (pts, dts) {
+            (Some(pts), Some(dts)) if (pts.0 - dts.0).abs() > FAR => true,
+            _ => dts.or(pts).is_some_and(|time| !self.plausible(code, time)),
+        };
+        if damaged {
+            self.diagnostics.record(
+                MovieStream::Container,
+                self.position(),
+                FailureClass::Recoverable,
+                "time stamp is far from its clock; infer presentation time",
+            );
+            (pts, dts) = (None, None);
+        }
         if let Some(clock) = dts.or(pts) {
             self.clock = Some(clock);
         }
