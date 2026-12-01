@@ -3,8 +3,10 @@ use std::sync::Arc;
 
 use super::bits::{Bits, invalid};
 use super::elementary::ClockReader;
+use super::metadata::{StreamInfo, frame_rate};
 use super::{
     DecodeError, ElementaryStream, FailureClass, FrameTiming, MediaTime, PacketClock, PacketKind,
+    VideoFormat,
 };
 use super::{tables, transform::inverse_dct};
 
@@ -45,6 +47,7 @@ pub struct VideoFrame {
     pub offset: u64,
     pub damaged: bool,
     pub timing: FrameTiming,
+    pub format: VideoFormat,
     covered: Vec<bool>,
 }
 
@@ -124,6 +127,7 @@ impl Sequence {
             offset,
             damaged: false,
             timing: FrameTiming::default(),
+            format: VideoFormat::mpeg(self.width, self.height, self.aspect, self.rate)?,
             covered: zeroed(stride * rows / 256)?,
         })
     }
@@ -287,6 +291,36 @@ struct Picture {
     residual: [u8; 2],
 }
 
+#[derive(Default)]
+struct PictureClock {
+    base: MediaTime,
+    reference_end: Option<MediaTime>,
+}
+
+impl PictureClock {
+    fn timing(
+        &mut self,
+        picture: &Picture,
+        rate: u8,
+        clock: Option<PacketClock>,
+    ) -> io::Result<FrameTiming> {
+        let inferred = add_frames(self.base, i64::from(picture.temporal), rate)?;
+        let timing = FrameTiming::new(clock, inferred);
+        if clock.is_some_and(|c| c.pts.is_some()) {
+            self.base = add_frames(timing.pts, -i64::from(picture.temporal), rate)?;
+        }
+        if picture.kind != 3 {
+            self.reference_end = Some(add_frames(timing.pts, 1, rate)?);
+        }
+        Ok(timing)
+    }
+    fn next_gop(&mut self) {
+        if let Some(end) = self.reference_end {
+            self.base = end;
+        }
+    }
+}
+
 impl Picture {
     fn parse(bytes: &[u8]) -> io::Result<Self> {
         let mut bits = Bits::new(bytes);
@@ -326,7 +360,7 @@ pub struct MpegVideo<R> {
     past: Option<Arc<VideoFrame>>,
     future: Option<Arc<VideoFrame>>,
     finished: bool,
-    gop_base: MediaTime,
+    timeline: PictureClock,
     terminal: Option<io::Error>,
     pending_damage: bool,
     progress: u64,
@@ -341,7 +375,7 @@ impl<R: Read> MpegVideo<R> {
             past: None,
             future: None,
             finished: false,
-            gop_base: MediaTime::default(),
+            timeline: PictureClock::default(),
             terminal: None,
             pending_damage: false,
             progress: 0,
@@ -418,9 +452,7 @@ impl<R: Read> MpegVideo<R> {
                     // Encoders repeat sequence headers at open GOP boundaries.
                     // Their leading B pictures still refer to the preceding GOP.
                     if changed {
-                        if let Some(frame) = &self.future {
-                            self.gop_base = add_frames(frame.timing.pts, 1, frame.frame_rate_code)?;
-                        }
+                        self.timeline.next_gop();
                         self.past = None;
                         if let Some(frame) = self.future.take() {
                             return Ok(Some(frame));
@@ -435,16 +467,7 @@ impl<R: Read> MpegVideo<R> {
                     let picture = Picture::parse(&unit.data)?;
                     let mut frame = sequence.frame(&picture, unit.offset)?;
                     frame.damaged = std::mem::take(&mut self.pending_damage);
-                    let inferred =
-                        add_frames(self.gop_base, i64::from(picture.temporal), sequence.rate)?;
-                    frame.timing = FrameTiming::new(unit.clock, inferred);
-                    if unit.clock.is_some_and(|clock| clock.pts.is_some()) {
-                        self.gop_base = add_frames(
-                            frame.timing.pts,
-                            -i64::from(picture.temporal),
-                            sequence.rate,
-                        )?;
-                    }
+                    frame.timing = self.timeline.timing(&picture, sequence.rate, unit.clock)?;
                     let mut slices = 0;
                     loop {
                         let unit = match self.units.next() {
@@ -512,15 +535,13 @@ impl<R: Read> MpegVideo<R> {
                 }
                 0xb7 => {
                     self.past = None;
+                    self.timeline.next_gop();
                     if let Some(frame) = self.future.take() {
-                        self.gop_base = add_frames(frame.timing.pts, 1, frame.frame_rate_code)?;
                         return Ok(Some(frame));
                     }
                 }
                 0xb8 => {
-                    if let Some(frame) = &self.future {
-                        self.gop_base = add_frames(frame.timing.pts, 1, frame.frame_rate_code)?;
-                    }
+                    self.timeline.next_gop();
                 }
                 0xb2 => {}
                 _ => {
@@ -544,7 +565,7 @@ impl<R: Read + Seek> MpegVideo<R> {
         self.past = None;
         self.future = None;
         self.finished = false;
-        self.gop_base = MediaTime::default();
+        self.timeline = PictureClock::default();
         self.terminal = None;
         self.pending_damage = false;
         self.progress = 0;
@@ -558,21 +579,63 @@ impl<R: Read + Seek> MpegVideo<ElementaryStream<R>> {
         decoder.units.clock = Some(ElementaryStream::clock);
         decoder
     }
+
+    pub(super) fn scan_headers(&mut self) -> io::Result<Option<StreamInfo<VideoFormat>>> {
+        let mut info: Option<StreamInfo<VideoFormat>> = None;
+        while let Some(unit) = self.units.next()? {
+            match unit.code {
+                0xb3 => {
+                    let next = Sequence::parse(&unit.data)?;
+                    if self
+                        .sequence
+                        .as_ref()
+                        .is_some_and(|s| (s.width, s.height) != (next.width, next.height))
+                    {
+                        self.timeline.next_gop();
+                    }
+                    self.sequence = Some(next);
+                }
+                0 => {
+                    let sequence = self
+                        .sequence
+                        .as_ref()
+                        .ok_or_else(|| invalid("picture has no sequence header"))?;
+                    let picture = Picture::parse(&unit.data)?;
+                    let timing = self.timeline.timing(&picture, sequence.rate, unit.clock)?;
+                    let end = add_frames(timing.pts, 1, sequence.rate)?;
+                    if let Some(info) = &mut info {
+                        info.start = info.start.min(timing.pts);
+                        info.end = info.end.max(end);
+                    } else {
+                        info = Some(StreamInfo {
+                            format: VideoFormat::mpeg(
+                                sequence.width,
+                                sequence.height,
+                                sequence.aspect,
+                                sequence.rate,
+                            )?,
+                            start: timing.pts,
+                            end,
+                        });
+                    }
+                }
+                0xb7 | 0xb8 => self.timeline.next_gop(),
+                0xb5 => {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "MPEG-2 video extensions are not decoded",
+                    ));
+                }
+                _ => {}
+            }
+        }
+        Ok(info)
+    }
 }
 
 pub(super) fn add_frames(time: MediaTime, frames: i64, code: u8) -> io::Result<MediaTime> {
-    let (numerator, denominator) = match code {
-        1 => (24000, 1001),
-        2 => (24, 1),
-        3 => (25, 1),
-        4 => (30000, 1001),
-        5 => (30, 1),
-        6 => (50, 1),
-        7 => (60000, 1001),
-        8 => (60, 1),
-        _ => return Err(invalid("invalid frame rate code")),
-    };
-    time.add_units(frames * denominator, numerator)
+    let (numerator, denominator) = frame_rate(code)?;
+    time.add_units(frames * i64::from(denominator), numerator)
 }
 
 struct SliceState {

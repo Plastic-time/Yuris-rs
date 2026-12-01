@@ -4,8 +4,11 @@ use std::sync::OnceLock;
 
 use super::bits::{Bits, invalid};
 use super::elementary::ClockReader;
+use super::metadata::StreamInfo;
 use super::tables::ANALYSIS_WINDOW_Q21;
-use super::{DecodeError, ElementaryStream, FailureClass, FrameTiming, MediaTime, PacketKind};
+use super::{
+    AudioFormat, DecodeError, ElementaryStream, FailureClass, FrameTiming, MediaTime, PacketKind,
+};
 
 #[cfg(test)]
 mod tests;
@@ -472,6 +475,26 @@ impl<R: Read + Seek> Mp2Audio<ElementaryStream<R>> {
         decoder.clock = Some(ElementaryStream::clock);
         decoder.retain = Some(ElementaryStream::retain_from);
         decoder
+    }
+
+    pub(super) fn scan_headers(&mut self) -> io::Result<Option<StreamInfo<AudioFormat>>> {
+        let mut info: Option<StreamInfo<AudioFormat>> = None;
+        while let Some(frame) = self.frame()? {
+            if let Some(info) = &mut info {
+                info.start = info.start.min(frame.timing.pts);
+                info.end = info.end.max(self.next_time);
+            } else {
+                info = Some(StreamInfo {
+                    format: AudioFormat {
+                        sample_rate: frame.header.rate,
+                        channels: frame.header.channels as u16,
+                    },
+                    start: frame.timing.pts,
+                    end: self.next_time,
+                });
+            }
+        }
+        Ok(info)
     }
 }
 

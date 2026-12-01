@@ -1,13 +1,68 @@
 //! Optional streaming comparison against an independently installed decoder.
+use std::collections::VecDeque;
 use std::fs::File;
 use std::io::{self, Read, Seek};
 use std::ops::{Deref, DerefMut};
 use std::process::{Child, Command, Stdio};
 
-use yuris_host::movie::{ElementaryStream, Mp2Audio, MpegVideo, PacketKind};
+use yuris_host::movie::{
+    ElementaryStream, MediaTime, MovieDecoder, Mp2Audio, MpegVideo, PacketKind,
+};
 
 trait Source: Read + Seek {}
 impl<T: Read + Seek> Source for T {}
+
+fn reference_times(path: &std::ffi::OsStr, stream: &str) -> VecDeque<MediaTime> {
+    let executable = std::env::var_os("YURIS_MOVIE_FFPROBE").unwrap_or_else(|| "ffprobe".into());
+    let output = Command::new(executable)
+        .args(["-v", "error", "-threads", "1"])
+        .args(reference_format(path))
+        .arg("-i")
+        .arg(path)
+        .args([
+            "-select_streams",
+            stream,
+            "-show_frames",
+            "-show_entries",
+            "frame=best_effort_timestamp:stream=time_base",
+            "-of",
+            "compact",
+        ])
+        .output()
+        .unwrap();
+    assert!(output.status.success());
+    let text = String::from_utf8(output.stdout).unwrap();
+    let (num, den) = text
+        .lines()
+        .find_map(|line| line.strip_prefix("stream|time_base="))
+        .unwrap()
+        .split_once('/')
+        .unwrap();
+    let num: i64 = num.parse().unwrap();
+    let den: u32 = den.split('|').next().unwrap().parse().unwrap();
+    text.lines()
+        .filter(|line| line.starts_with("frame|"))
+        .map(|line| {
+            let pts: i64 = line
+                .split('|')
+                .find_map(|field| field.strip_prefix("best_effort_timestamp="))
+                .unwrap()
+                .parse()
+                .unwrap();
+            MediaTime::new(pts.checked_mul(num).unwrap(), den).unwrap()
+        })
+        .collect()
+}
+
+fn compare_time(actual: MediaTime, expected: MediaTime, maximum: &mut f64) {
+    let difference = actual.checked_sub(expected).unwrap();
+    let ticks = difference.ticks() as f64 * 90000.0 / f64::from(difference.rate());
+    *maximum = maximum.max(ticks.abs());
+    assert!(
+        ticks.abs() <= 1.000001,
+        "presentation timestamp differs: {actual:?} != {expected:?}"
+    );
+}
 
 struct Reference(Child);
 impl Deref for Reference {
@@ -47,6 +102,7 @@ fn compare_elementary_video_with_ffmpeg() {
         return;
     };
     let executable = std::env::var_os("YURIS_MOVIE_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
+    let mut times = reference_times(&path, "v:0");
     let mut reference = Reference(
         Command::new(executable)
             .args(["-nostdin", "-v", "error", "-threads", "1"])
@@ -76,10 +132,11 @@ fn compare_elementary_video_with_ffmpeg() {
         let mut magic = [0; 4];
         source.read_exact(&mut magic)?;
         source.rewind()?;
-        let source: Box<dyn Source> = if magic == [0, 0, 1, 0xba] {
-            Box::new(ElementaryStream::new(source, PacketKind::Video(0)))
+        let is_program = magic == [0, 0, 1, 0xba];
+        let mut movie = if is_program {
+            Some(MovieDecoder::open(File::open(&path)?, File::open(&path)?)?)
         } else {
-            Box::new(source)
+            None
         };
         let mut decoder = MpegVideo::new(source);
         let mut frames = 0_u64;
@@ -88,11 +145,22 @@ fn compare_elementary_video_with_ffmpeg() {
         let mut squared = 0_u64;
         let mut samples = 0_u64;
         let mut damaged = 0;
+        let mut max_pts_ticks = 0.0;
         let start = std::time::Instant::now();
-        while let Some(frame) = decoder
-            .next_frame()
-            .map_err(|e| io::Error::new(e.kind(), format!("after {frames} frames: {e}")))?
+        while let Some(frame) = if let Some(movie) = &mut movie {
+            movie.next_video()
+        } else {
+            decoder.next_frame()
+        }
+        .map_err(|e| io::Error::new(e.kind(), format!("after {frames} frames: {e}")))?
         {
+            compare_time(
+                frame.timing.pts,
+                times
+                    .pop_front()
+                    .expect("more video frames than reference times"),
+                &mut max_pts_ticks,
+            );
             damaged += u64::from(frame.damaged);
             for (plane_number, (plane, stride, width, height)) in [
                 (
@@ -145,9 +213,13 @@ fn compare_elementary_video_with_ffmpeg() {
         }
         let mut extra = [0];
         assert_eq!(output.read(&mut extra)?, 0, "reference has extra frames");
+        assert!(
+            times.is_empty(),
+            "reference has extra presentation timestamps"
+        );
         let psnr = 10.0 * ((255.0 * 255.0 * samples as f64) / squared as f64).log10();
         eprintln!(
-            "frames={frames} damaged={damaged} max={maximum} PSNR={psnr:.6} elapsed={:?} worst={worst:?}",
+            "frames={frames} damaged={damaged} max={maximum} PSNR={psnr:.6} max_pts_ticks={max_pts_ticks:.9} elapsed={:?} worst={worst:?}",
             start.elapsed()
         );
         assert!(frames > 0);
@@ -173,6 +245,7 @@ fn compare_elementary_audio_with_ffmpeg() {
         return;
     };
     let executable = std::env::var_os("YURIS_MOVIE_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
+    let mut times = reference_times(&path, "a:0");
     let mut reference = Reference(
         Command::new(executable)
             .args([
@@ -202,18 +275,30 @@ fn compare_elementary_audio_with_ffmpeg() {
         let mut magic = [0; 4];
         file.read_exact(&mut magic)?;
         file.rewind()?;
-        let source: Box<dyn Source> = if magic == [0, 0, 1, 0xba] {
-            Box::new(ElementaryStream::new(file, PacketKind::Audio(0)))
+        let mut movie = if magic == [0, 0, 1, 0xba] {
+            Some(MovieDecoder::open(File::open(&path)?, File::open(&path)?)?)
         } else {
-            Box::new(file)
+            None
         };
-        let mut decoder = Mp2Audio::new(source);
+        let mut decoder = Mp2Audio::new(file);
         let mut samples = 0_u64;
         let mut maximum = 0.0_f64;
         let mut max_pcm = 0_i64;
         let mut squared = 0.0_f64;
         let mut worst = (0, 0.0, 0.0);
-        while let Some(block) = decoder.next_block()? {
+        let mut max_pts_ticks = 0.0;
+        while let Some(block) = if let Some(movie) = &mut movie {
+            movie.next_audio()
+        } else {
+            decoder.next_block()
+        }? {
+            compare_time(
+                block.timing.pts,
+                times
+                    .pop_front()
+                    .expect("more audio blocks than reference times"),
+                &mut max_pts_ticks,
+            );
             let mut bytes = vec![0; block.samples.len() * 4];
             output.read_exact(&mut bytes)?;
             for (index, (&actual, raw)) in block
@@ -239,8 +324,9 @@ fn compare_elementary_audio_with_ffmpeg() {
         }
         let mut extra = [0];
         assert_eq!(output.read(&mut extra)?, 0, "reference has extra audio");
+        assert!(times.is_empty(), "reference has extra audio timestamps");
         eprintln!(
-            "samples={samples} max={maximum:.9} max_pcm={max_pcm} rms={:.9} worst={worst:?}",
+            "samples={samples} max={maximum:.9} max_pcm={max_pcm} max_pts_ticks={max_pts_ticks:.9} rms={:.9} worst={worst:?}",
             (squared / samples as f64).sqrt()
         );
         assert!(samples > 0);
