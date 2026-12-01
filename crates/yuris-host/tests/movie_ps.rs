@@ -669,6 +669,16 @@ fn a_joined_part_continues_whatever_its_clock_is() {
     assert_eq!(places(&bytes), (0..10).map(Some).collect::<Vec<_>>());
     let bytes = [part(0), END_CODE.to_vec(), part(36_000)].concat();
     assert_eq!(places(&bytes), (0..20).map(Some).collect::<Vec<_>>());
+    // The second one goes on where the signed epoch or the clock starts over.
+    for next in [1 << 32, 1 << 33] {
+        let bytes = [part(next - 36_000), END_CODE.to_vec(), part(next)].concat();
+        let found: Vec<_> = places(&bytes).into_iter().flatten().collect();
+        assert_eq!(found.len(), 20);
+        assert!(
+            found.windows(2).all(|pair| pair[1] == pair[0] + 1),
+            "{next}"
+        );
+    }
     // Three parts, each from zero.
     let bytes = [part(0), END_CODE.to_vec()].concat().repeat(3);
     let expected = (0..10).chain(9..19).chain(18..28).map(Some);
