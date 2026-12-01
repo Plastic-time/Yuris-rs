@@ -54,6 +54,7 @@ struct Shared {
     queues: Mutex<Queues>,
     audio: bool,
     running: AtomicBool,
+    stopped: AtomicBool,
     retired: AtomicBool,
     position: AtomicI64,
     anchor: AtomicU64,
@@ -64,6 +65,7 @@ struct Shared {
     gain: AtomicU32,
     last_mono: AtomicI64,
     generation: AtomicU64,
+    target: AtomicU64,
 }
 
 /// One bounded stream. Clones share the same queues, clock and generation.
@@ -77,6 +79,7 @@ impl MoviePlayback {
             queues: Mutex::default(),
             audio,
             running: AtomicBool::new(false),
+            stopped: AtomicBool::new(false),
             retired: AtomicBool::new(false),
             position: AtomicI64::new(start_ns),
             base: AtomicI64::new(start_ns),
@@ -87,6 +90,7 @@ impl MoviePlayback {
             gain: AtomicU32::new(gain.to_bits()),
             last_mono: AtomicI64::new(-1),
             generation: AtomicU64::new(generation),
+            target: AtomicU64::new((1u64 << 32) | 1),
         }))
     }
     pub fn generation(&self) -> u64 {
@@ -103,6 +107,22 @@ impl MoviePlayback {
     }
     pub fn retired(&self) -> bool {
         self.0.retired.load(Ordering::Acquire)
+    }
+    pub fn stopped(&self) -> bool {
+        self.0.stopped.load(Ordering::Acquire)
+    }
+    pub fn target_size(&self) -> (u32, u32) {
+        let size = self.0.target.load(Ordering::Acquire);
+        ((size >> 32) as u32, size as u32)
+    }
+    pub fn seek_ns(&self, position: i64) {
+        let position = position.max(time_ns(self.0.origin));
+        let delta = i128::from(position) - i128::from(time_ns(self.0.origin));
+        let frames = (delta * i128::from(OUTPUT_RATE) + i128::from(NS) / 2) / i128::from(NS);
+        self.0.position.store(position, Ordering::Release);
+        self.0
+            .position_frames
+            .store(frames as u64, Ordering::Release);
     }
     pub fn volume(&self, gain: f32) {
         self.0.gain.store(gain.to_bits(), Ordering::Release);
@@ -121,25 +141,31 @@ impl MoviePlayback {
         self.0.anchor.store(NO_ANCHOR, Ordering::Release);
         self.0.last_mono.store(-1, Ordering::Release);
         self.0.generation.store(generation, Ordering::Release);
+        self.0.stopped.store(false, Ordering::Release);
         self.0.running.store(true, Ordering::Release);
     }
     pub fn stop(&self) {
         self.0.running.store(false, Ordering::Release);
+        self.0.stopped.store(true, Ordering::Release);
         self.0.anchor.store(NO_ANCHOR, Ordering::Release);
-    }
-    pub fn retire(&self) {
-        self.stop();
-        self.0.retired.store(true, Ordering::Release);
         let mut queues = self.0.queues.lock().unwrap_or_else(|p| p.into_inner());
         queues.audio.clear();
         queues.audio_bytes = 0;
         queues.video.clear();
+    }
+    pub fn retire(&self) {
+        self.0.retired.store(true, Ordering::Release);
+        self.stop();
     }
     pub fn resize(&self, size: (u32, u32)) {
         let mut queues = self.0.queues.lock().unwrap_or_else(|p| p.into_inner());
         if queues.target != Some(size) {
             queues.video.clear();
             queues.target = Some(size);
+            self.0.target.store(
+                (u64::from(size.0) << 32) | u64::from(size.1),
+                Ordering::Release,
+            );
         }
     }
     /// The monotonic clock is only an authority for a silent movie. A long
@@ -171,7 +197,10 @@ impl MoviePlayback {
         // happens while a queue lock can be held against the window's retire.
         let mut q = self.0.queues.lock().unwrap_or_else(|p| p.into_inner());
         q.video_end = Some(frame.end_ns);
-        if !self.retired() && q.target.is_none_or(|size| size == frame.surface.size) {
+        if !self.retired()
+            && !self.stopped()
+            && q.target.is_none_or(|size| size == frame.surface.size)
+        {
             if q.video.len() == 2 {
                 q.video.pop_front();
             }
@@ -203,7 +232,7 @@ impl MoviePlayback {
         let frames = block.samples.len() / usize::from(block.channels);
         q.audio_end =
             Some(pts_ns.saturating_add(frames as i64 * NS / i64::from(block.sample_rate)));
-        if !self.retired() {
+        if !self.retired() && !self.stopped() {
             q.audio_bytes += size;
             q.audio.push_back(block);
         }

@@ -101,7 +101,7 @@ fn a_stale_release_or_stop_does_not_touch_a_new_movie_session() {
         rect: MovieRect::default(),
         playback: playback.clone(),
         cancel: Arc::default(),
-        target: Arc::new(AtomicU64::new(packed((1, 1)))),
+        control: mpsc::sync_channel(1).0,
         thread: None,
         completed: false,
     });
@@ -167,6 +167,165 @@ fn movie_volume_uses_the_native_request_for_both_backends() {
     assert_eq!(native_gain(MovieBackend::DirectShow, 0), 1.0);
     assert!((native_gain(MovieBackend::DirectShow, -1204) - 0.2500345).abs() < 1e-6);
     assert_eq!(native_gain(MovieBackend::Mci, 500), 0.5);
+}
+
+#[test]
+fn reusing_a_failed_prepare_does_not_open_the_file_again() {
+    let mut movies = LiveMovies::new(MovieAudioBus::default());
+    let file = MovieFile {
+        name: b"missing.mpg".to_vec(),
+        path: std::env::temp_dir().join("yuris-missing-mci-prepare.mpg"),
+    };
+    assert_eq!(
+        movies
+            .event(
+                MovieEvent::Play {
+                    backend: MovieBackend::Mci,
+                    generation: 4,
+                    file: Some(&file),
+                    rect: MovieRect::default(),
+                    volume: 256,
+                    reuse: true,
+                },
+                (1, 1),
+                || panic!("missing prepared resource was reopened")
+            )
+            .unwrap(),
+        MovieReply::Failed(MovieFailure::Invalid)
+    );
+}
+
+#[test]
+fn mci_stop_resumes_the_retained_resource_and_natural_end_replays_from_start() {
+    use yuris_host::{AudioDevice, movie::MovieDevice};
+    let path = std::env::temp_dir().join(format!("yuris-mci-resume-{}.mpg", std::process::id()));
+    std::fs::write(&path, fixture()).unwrap();
+    let file = MovieFile {
+        name: b"mci.mpg".to_vec(),
+        path: path.clone(),
+    };
+    let rect = MovieRect {
+        x: 0,
+        y: 0,
+        width: 32,
+        height: 24,
+    };
+    let bus = MovieAudioBus::default();
+    let mut device = MovieDevice::new(
+        FakeDevice {
+            frames: 0,
+            writes: 0,
+        },
+        bus.clone(),
+    );
+    device.open().unwrap();
+    let mut movies = LiveMovies::new(bus);
+    assert_eq!(
+        movies
+            .event(
+                MovieEvent::Prepare {
+                    backend: MovieBackend::Mci,
+                    generation: 3,
+                    file: &file,
+                    rect,
+                    volume: 256,
+                },
+                (32, 24),
+                || Ok(true)
+            )
+            .unwrap(),
+        MovieReply::Done
+    );
+    let prepared = movies.views()[1].as_ref().unwrap().0.clone();
+    assert!(!prepared.running());
+    // All later PLAYs must use the two retained file handles and decoder.
+    std::fs::remove_file(path).unwrap();
+    let play = |generation| MovieEvent::Play {
+        backend: MovieBackend::Mci,
+        generation,
+        file: Some(&file),
+        rect,
+        volume: 256,
+        reuse: true,
+    };
+    assert_eq!(
+        movies.event(play(4), (32, 24), || Ok(true)).unwrap(),
+        MovieReply::Started
+    );
+    for _ in 0..25 {
+        device.write(&[[0.0; 2]; 441]).unwrap();
+        device.status().unwrap();
+        prepared.take_video();
+        thread::sleep(Duration::from_millis(1));
+    }
+    let saved = prepared.position_ns();
+    assert!(saved > 100_000_000);
+    movies
+        .event(
+            MovieEvent::Stop {
+                backend: MovieBackend::Mci,
+                generation: 4,
+            },
+            (32, 24),
+            || panic!("STOP waited"),
+        )
+        .unwrap();
+    assert_eq!(prepared.queue_levels(), (0, 0));
+    for _ in 0..4 {
+        device.write(&[[0.0; 2]; 441]).unwrap();
+        device.status().unwrap();
+    }
+    assert_eq!(prepared.position_ns(), saved);
+    assert_eq!(
+        movies.event(play(5), (32, 24), || Ok(true)).unwrap(),
+        MovieReply::Started
+    );
+    let resumed = movies.views()[1].as_ref().unwrap().0.clone();
+    assert!(prepared.retired());
+    assert_eq!(resumed.position_ns(), saved);
+    assert_eq!(resumed.generation(), 5);
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut last = None;
+    loop {
+        assert!(Instant::now() < deadline, "resumed MCI did not finish");
+        device.write(&[[0.0; 2]; 441]).unwrap();
+        device.status().unwrap();
+        if let Some(frame) = resumed.take_video() {
+            last = Some(frame.surface);
+        }
+        if let Some(completion) = movies.completed()[1] {
+            assert_eq!(completion.reason, MovieCompletionReason::Complete);
+            assert_eq!(completion.generation, 5);
+            break;
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(last.is_some());
+    assert_eq!(movies.completed(), [None, None]);
+    assert!(
+        movies.views()[1].is_some(),
+        "MCI EOF released its window resource"
+    );
+    assert!(resumed.stopped());
+    assert_eq!(
+        movies.event(play(6), (32, 24), || Ok(true)).unwrap(),
+        MovieReply::Started
+    );
+    let replay = movies.views()[1].as_ref().unwrap().0.clone();
+    assert_eq!(replay.position_ns(), 0);
+    assert_eq!(replay.generation(), 6);
+    assert!(resumed.retired());
+    movies
+        .event(
+            MovieEvent::Release {
+                backend: MovieBackend::Mci,
+                generation: 6,
+            },
+            (32, 24),
+            || panic!("END waited"),
+        )
+        .unwrap();
+    assert!(movies.views()[1].is_none());
 }
 
 struct FakeDevice {

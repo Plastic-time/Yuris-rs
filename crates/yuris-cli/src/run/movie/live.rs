@@ -1,6 +1,6 @@
 use std::fs::File;
 use std::io::{self, Read, Seek, SeekFrom};
-use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, mpsc};
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
@@ -45,9 +45,12 @@ fn receive<T>(
     mut present: impl FnMut() -> io::Result<bool>,
 ) -> io::Result<Option<T>> {
     loop {
-        if !present()? {
-            cancel.store(true, Ordering::Release);
-            return Ok(None);
+        match present() {
+            Ok(true) => {}
+            result => {
+                cancel.store(true, Ordering::Release);
+                return result.map(|_| None);
+            }
         }
         match rx.try_recv() {
             Ok(reply) => return Ok(Some(reply)),
@@ -126,9 +129,15 @@ struct Session {
     rect: MovieRect,
     playback: MoviePlayback,
     cancel: Arc<AtomicBool>,
-    target: Arc<AtomicU64>,
+    control: mpsc::SyncSender<Resume>,
     thread: Option<JoinHandle<()>>,
     completed: bool,
+}
+struct Resume {
+    generation: u64,
+    position: Option<i64>,
+    gain: f32,
+    reply: mpsc::SyncSender<io::Result<MoviePlayback>>,
 }
 impl Drop for Session {
     fn drop(&mut self) {
@@ -172,12 +181,6 @@ fn default_gain(backend: MovieBackend, raw: i32) -> f32 {
             },
         )
     }
-}
-fn packed(size: (u32, u32)) -> u64 {
-    u64::from(size.0) << 32 | u64::from(size.1)
-}
-fn unpacked(size: u64) -> (u32, u32) {
-    ((size >> 32) as u32, size as u32)
 }
 
 impl LiveMovies {
@@ -228,7 +231,6 @@ impl LiveMovies {
     pub(in crate::run) fn target(&self, index: usize, size: (u32, u32)) {
         if let Some(session) = &self.sessions[index] {
             session.playback.resize(size);
-            session.target.store(packed(size), Ordering::Release);
         }
     }
     pub(in crate::run) fn completed(&mut self) -> [Option<MovieCompletion>; 2] {
@@ -324,12 +326,45 @@ impl LiveMovies {
                 if reuse
                     && let Some(session) = &mut self.sessions[slot(backend)]
                     && session.file == *file
-                    && !session.completed
                 {
                     session.rect = rect;
+                    if session.playback.stopped() {
+                        let (reply, rx) = mpsc::sync_channel(1);
+                        let position = (!session.completed).then(|| session.playback.position_ns());
+                        let gain = if self.gains[slot(backend)].0 == volume {
+                            self.gains[slot(backend)].1
+                        } else {
+                            default_gain(backend, volume)
+                        };
+                        if session
+                            .control
+                            .try_send(Resume {
+                                generation,
+                                position,
+                                gain,
+                                reply,
+                            })
+                            .is_err()
+                        {
+                            return Ok(MovieReply::Failed(MovieFailure::Invalid));
+                        }
+                        match wait(&rx, &self.opening, &session.cancel, &mut present)? {
+                            Some(Ok(playback)) => {
+                                session.playback.retire();
+                                session.playback = playback;
+                            }
+                            Some(Err(_)) | None => {
+                                return Ok(MovieReply::Failed(MovieFailure::Invalid));
+                            }
+                        }
+                        session.completed = false;
+                    }
                     session.playback.play(generation);
                     self.bus.set_slot(slot(backend), session.playback.clone());
                     return Ok(MovieReply::Started);
+                }
+                if reuse {
+                    return Ok(MovieReply::Failed(MovieFailure::Invalid));
                 }
                 self.open(
                     backend,
@@ -368,10 +403,10 @@ impl LiveMovies {
             default_gain(backend, volume)
         };
         let cancel = Arc::new(AtomicBool::new(false));
-        let target = Arc::new(AtomicU64::new(packed(size)));
         let (ready, rx) = mpsc::sync_channel(1);
+        let (control, controls) = mpsc::sync_channel(1);
         let path = file.path.clone();
-        let (cancel_worker, target_worker) = (cancel.clone(), target.clone());
+        let cancel_worker = cancel.clone();
         let thread = thread::Builder::new()
             .name("yuris-movie".into())
             .spawn(move || {
@@ -383,54 +418,11 @@ impl LiveMovies {
                         })
                     };
                     let mut movie = MovieDecoder::open_for_playback(input()?, input()?, size)?;
-                    // Pending means unknown, not absent. Discover both tracks on
-                    // this worker before selecting the device or monotonic clock.
-                    let video_result = next_video(&mut movie);
-                    let video_failed = video_result.is_err();
-                    let video = video_result.ok().flatten();
-                    let audio_result = next_audio(&mut movie)
-                        .and_then(|first| first.map(MoviePcm::new).transpose());
-                    let audio_failed = audio_result.is_err();
-                    let mut pcm = audio_result.ok().flatten();
-                    let audio_result = pcm
-                        .as_mut()
-                        .map(|pcm| pcm.next_block(|| next_audio(&mut movie)))
-                        .transpose();
-                    let audio_failed = audio_failed || audio_result.is_err();
-                    let audio = audio_result.ok().flatten().flatten();
-                    if video.is_none() && audio.is_none() {
-                        return Err(io::Error::other("movie contains no decodable output"));
-                    }
-                    let playback = MoviePlayback::new(
-                        movie.metadata().start,
-                        audio.is_some(),
-                        generation,
-                        gain,
-                    );
-                    let has_video = video.is_some();
-                    let has_audio = audio.is_some();
-                    playback.resize(size);
-                    if let Some(audio) = audio {
-                        let pts = time_ns(audio.timing.pts);
-                        playback.queue_audio(audio, pts)?;
-                    }
-                    if !has_audio {
-                        playback.audio_done(audio_failed);
-                    }
-                    if !has_video {
-                        playback.video_done(video_failed);
-                    }
-                    if ready.send(Ok(playback.clone())).is_err() {
+                    let prepared = Prepared::read(&mut movie, generation, gain, size, None)?;
+                    if ready.send(Ok(prepared.playback.clone())).is_err() {
                         return Ok(());
                     }
-                    decode(
-                        &mut movie,
-                        &mut pcm,
-                        &playback,
-                        &cancel_worker,
-                        &target_worker,
-                        video,
-                    );
+                    decode(&mut movie, prepared, &cancel_worker, &controls);
                     Ok(())
                 })();
                 if let Err(error) = result {
@@ -449,7 +441,7 @@ impl LiveMovies {
                     rect,
                     playback,
                     cancel,
-                    target,
+                    control,
                     thread: Some(thread),
                     completed: false,
                 });
@@ -495,6 +487,104 @@ fn next_audio(movie: &mut MovieDecoder) -> io::Result<Option<yuris_host::movie::
         }
     }
 }
+struct Prepared {
+    playback: MoviePlayback,
+    pcm: Option<MoviePcm>,
+    video: Option<Arc<VideoFrame>>,
+    lookahead: Option<Arc<VideoFrame>>,
+    period: Option<i64>,
+}
+impl Prepared {
+    fn read(
+        movie: &mut MovieDecoder,
+        generation: u64,
+        gain: f32,
+        size: (u32, u32),
+        position: Option<i64>,
+    ) -> io::Result<Self> {
+        // Pending means unknown, not absent. Each track is independently usable.
+        let video_result = next_video(movie);
+        let mut video_failed = video_result.is_err();
+        let mut video = video_result.ok().flatten();
+        let mut lookahead = None;
+        let mut period = None;
+        while let (Some(position), Some(frame)) = (position, &video) {
+            if time_ns(frame.timing.pts) > position {
+                break;
+            }
+            match next_video(movie) {
+                Ok(Some(next)) if time_ns(next.timing.pts) <= position => {
+                    period =
+                        Some(time_ns(next.timing.pts).saturating_sub(time_ns(frame.timing.pts)));
+                    video = Some(next);
+                }
+                Ok(next) => {
+                    lookahead = next;
+                    break;
+                }
+                Err(_) => {
+                    video_failed = true;
+                    video = None;
+                    break;
+                }
+            }
+        }
+        let pcm_result = next_audio(movie).and_then(|first| first.map(MoviePcm::new).transpose());
+        let mut audio_failed = pcm_result.is_err();
+        let mut pcm = pcm_result.ok().flatten();
+        let mut audio = None;
+        if let Some(pcm) = &mut pcm {
+            loop {
+                match pcm.next_block(|| next_audio(movie)) {
+                    Ok(Some(block)) => {
+                        let end = block.timing.pts.add_units(
+                            (block.samples.len() / usize::from(block.channels)) as i64,
+                            u64::from(block.sample_rate),
+                        )?;
+                        if position.is_some_and(|position| time_ns(end) <= position) {
+                            continue;
+                        }
+                        audio = Some(block);
+                        break;
+                    }
+                    Ok(None) => break,
+                    Err(_) => {
+                        audio_failed = true;
+                        break;
+                    }
+                }
+            }
+        }
+        if video.is_none() && audio.is_none() {
+            return Err(io::Error::other(
+                "movie contains no usable output at its position",
+            ));
+        }
+        let playback =
+            MoviePlayback::new(movie.metadata().start, audio.is_some(), generation, gain);
+        playback.resize(size);
+        if let Some(position) = position {
+            playback.seek_ns(position);
+        }
+        if let Some(audio) = audio {
+            let pts = time_ns(audio.timing.pts);
+            playback.queue_audio(audio, pts)?;
+        } else {
+            playback.audio_done(audio_failed);
+        }
+        if video.is_none() {
+            playback.video_done(video_failed);
+        }
+        Ok(Self {
+            playback,
+            pcm,
+            video,
+            lookahead,
+            period,
+        })
+    }
+}
+
 fn period(frame: &VideoFrame, previous: Option<i64>) -> i64 {
     frame
         .format
@@ -505,20 +595,45 @@ fn period(frame: &VideoFrame, previous: Option<i64>) -> i64 {
 }
 fn decode(
     movie: &mut MovieDecoder,
-    pcm: &mut Option<MoviePcm>,
-    playback: &MoviePlayback,
+    mut prepared: Prepared,
     cancel: &AtomicBool,
-    target: &AtomicU64,
-    mut video: Option<Arc<VideoFrame>>,
+    controls: &mpsc::Receiver<Resume>,
 ) {
     let origin = Instant::now();
-    let mut previous_period = None;
-    while !cancel.load(Ordering::Acquire) && !playback.retired() {
+    while !cancel.load(Ordering::Acquire) && !prepared.playback.retired() {
+        if let Ok(request) = controls.try_recv() {
+            let size = prepared.playback.target_size();
+            let result = movie.rewind().and_then(|()| {
+                Prepared::read(
+                    movie,
+                    request.generation,
+                    request.gain,
+                    size,
+                    request.position,
+                )
+            });
+            match result {
+                Ok(next) => {
+                    prepared.playback.retire();
+                    prepared = next;
+                    let _ = request.reply.send(Ok(prepared.playback.clone()));
+                }
+                Err(error) => {
+                    let _ = request.reply.send(Err(error));
+                }
+            }
+        }
+        let playback = &prepared.playback;
+        if playback.stopped() {
+            thread::sleep(Duration::from_millis(1));
+            continue;
+        }
         playback.monotonic(origin.elapsed().as_nanos().min(i64::MAX as u128) as i64);
         let mut worked = false;
         if playback.wants_audio() {
             worked = true;
-            let next = pcm
+            let next = prepared
+                .pcm
                 .as_mut()
                 .map(|pcm| pcm.next_block(|| next_audio(movie)))
                 .transpose()
@@ -536,24 +651,32 @@ fn decode(
         }
         if playback.wants_video() {
             worked = true;
-            let next = next_video(movie);
+            let next = prepared
+                .lookahead
+                .take()
+                .map(|frame| Ok(Some(frame)))
+                .unwrap_or_else(|| next_video(movie));
             let (next, failed) = match next {
                 Ok(next) => (next, false),
                 Err(_) => (None, true),
             };
-            if let Some(frame) = video.take() {
+            if let Some(frame) = prepared.video.take() {
                 let pts = time_ns(frame.timing.pts);
                 let end = next
                     .as_ref()
                     .map(|n| time_ns(n.timing.pts))
-                    .unwrap_or_else(|| pts.saturating_add(period(&frame, previous_period)));
-                previous_period = Some(end.saturating_sub(pts));
+                    .unwrap_or_else(|| pts.saturating_add(period(&frame, prepared.period)));
+                prepared.period = Some(end.saturating_sub(pts));
                 // Late pictures still passed through the reference decoder.
                 if end > playback.position_ns() || next.is_none() {
                     if cancel.load(Ordering::Acquire) || playback.retired() {
                         break;
                     }
-                    match MovieSurface::convert(&frame, unpacked(target.load(Ordering::Acquire))) {
+                    if playback.stopped() {
+                        prepared.video = next;
+                        continue;
+                    }
+                    match MovieSurface::convert(&frame, playback.target_size()) {
                         Ok(surface) => playback.queue_video(PresentedMovie {
                             pts_ns: pts,
                             end_ns: end,
@@ -561,14 +684,14 @@ fn decode(
                         }),
                         Err(_) => {
                             playback.video_done(true);
-                            video = None;
+                            prepared.video = None;
                             continue;
                         }
                     }
                 }
             }
-            video = next;
-            if video.is_none() {
+            prepared.video = next;
+            if prepared.video.is_none() {
                 playback.video_done(failed);
             }
         }

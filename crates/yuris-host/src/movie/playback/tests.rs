@@ -113,6 +113,34 @@ fn silent_movie_clock_ignores_focus_and_sleep_and_stops_at_stop() {
 }
 
 #[test]
+fn stop_clears_both_queues_and_rejects_in_flight_output() {
+    let playback = playback(true);
+    let picture = || PresentedMovie {
+        pts_ns: 0,
+        end_ns: 40_000_000,
+        surface: Arc::new(MovieSurface {
+            size: (1, 1),
+            bgra: vec![0; 4],
+        }),
+    };
+    playback.queue_video(picture());
+    playback
+        .queue_audio(block(0, 441, |_| [0.2; 2]), 0)
+        .unwrap();
+    assert_eq!(playback.queue_levels(), (1, 3528));
+    playback.play(1);
+    playback.stop();
+    assert_eq!(playback.queue_levels(), (0, 0));
+    playback.queue_video(picture());
+    playback
+        .queue_audio(block(441, 441, |_| [0.2; 2]), 10_000_000)
+        .unwrap();
+    assert_eq!(playback.queue_levels(), (0, 0));
+    assert!(playback.take_video().is_none());
+    assert_eq!(playback.completed(), None);
+}
+
+#[test]
 fn a_silent_movie_keeps_its_monotonic_clock_when_the_shared_device_runs() {
     let p = playback(false);
     p.play(1);
