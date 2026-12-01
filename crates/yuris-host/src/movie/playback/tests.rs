@@ -281,6 +281,31 @@ fn repeated_play_on_a_running_movie_does_not_repeat_or_freeze_consumed_audio() {
 }
 
 #[test]
+fn a_regressed_device_counter_does_not_rewind_the_consumed_movie_position() {
+    let p = playback(true);
+    p.queue_audio(block(0, 8000, |_| [0.2; 2]), 0).unwrap();
+    p.play(1);
+    let bus = MovieAudioBus::default();
+    bus.set(p.clone());
+    let state = Arc::new(Mutex::new(DeviceState::default()));
+    let mut device = MovieDevice::new(Fake(state.clone()), bus);
+    device.open().unwrap();
+    for _ in 0..4 {
+        device.write(&[[0.0; 2]; 441]).unwrap();
+    }
+    state.lock().unwrap().played = 1102;
+    device.status().unwrap();
+    let consumed = p.position_ns();
+    assert_eq!(consumed, 20_000_000);
+    state.lock().unwrap().played = 10;
+    assert!(device.status().is_err());
+    assert_eq!(p.position_ns(), consumed);
+    device.close();
+    device.open().unwrap();
+    assert_eq!(p.position_ns(), consumed);
+}
+
+#[test]
 fn device_clock_drift_stays_synchronized_for_three_minutes_without_queue_growth() {
     use crate::AudioOutput;
     for ppm in [-5000i64, 5000] {

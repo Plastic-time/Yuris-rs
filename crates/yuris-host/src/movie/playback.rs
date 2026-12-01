@@ -530,6 +530,15 @@ impl<D: AudioDevice> AudioDevice for MovieDevice<D> {
     }
     fn status(&mut self) -> io::Result<AudioDeviceStatus> {
         let status = self.inner.status()?;
+        // AudioOutput will reconnect a reset device. Reject its counter before
+        // changing the movie position that reconnect must preserve.
+        if self
+            .voices
+            .iter()
+            .any(|voice| status.played_frames < voice.played)
+        {
+            return Err(io::Error::other("movie device counter moved backwards"));
+        }
         for voice in &mut self.voices {
             voice.consumed(status.played_frames);
         }
