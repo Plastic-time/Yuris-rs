@@ -413,7 +413,7 @@ pub enum SoundSamplePosition {
     Unavailable,
 }
 
-fn integer(value: &Value<'_>) -> Result<i64, Fault> {
+pub(super) fn integer(value: &Value<'_>) -> Result<i64, Fault> {
     match value {
         Value::Float(number)
             if !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(number) =>
@@ -425,7 +425,7 @@ fn integer(value: &Value<'_>) -> Result<i64, Fault> {
 }
 
 /// Command argument flags select different native tables in each layout.
-fn numeric_range(version: u32, flag: u8, value: i64) -> Result<(), Fault> {
+pub(super) fn numeric_range(version: u32, flag: u8, value: i64) -> Result<(), Fault> {
     let (volume, spatial) = match version {
         247 => (9, 11),
         290 | 500 => (11, 13),

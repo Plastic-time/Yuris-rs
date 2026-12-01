@@ -195,6 +195,10 @@ impl<'a> Interaction<'a> {
         self.button_waits.contains(&Some(pc))
     }
 
+    pub(super) fn requests_movie_button(&self, pc: Pc) -> bool {
+        self.button_waits[3] == Some(pc)
+    }
+
     pub(super) fn visit(&mut self, destination: Pc) {
         if self.title_reset == Some(destination) {
             self.title_ready = false;

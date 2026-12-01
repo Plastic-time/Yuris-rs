@@ -37,6 +37,10 @@ pub use layer::{
     CgActPlan, LayerChange, LayerOperation, VisualCommand, VisualOperand, cgact_field,
     cgact_operations,
 };
+pub use movie::{
+    MovieBackend, MovieCompletion, MovieCompletionReason, MovieConfig, MovieEvent, MovieFailure,
+    MovieFile, MovieRect, MovieReply,
+};
 use native::Operands;
 pub use native_text::{NativeTextActions, NativeTextState};
 use realtime::{CaptionClock, Live};
@@ -117,6 +121,23 @@ pub enum VisualResult {
 
 pub trait Host {
     fn word(&mut self, site: Site, text: &[u8]) -> io::Result<()>;
+
+    fn movie_config(&mut self, _version: u32) -> MovieConfig {
+        MovieConfig::default()
+    }
+    fn movie_file(&mut self, _name: &[u8]) -> io::Result<Option<MovieFile>> {
+        Ok(None)
+    }
+    fn movie_event(&mut self, _version: u32, _event: MovieEvent<'_>) -> io::Result<MovieReply> {
+        Ok(MovieReply::Failed(MovieFailure::Unsupported))
+    }
+    fn movie_codec(&mut self, _name: &[u8]) -> io::Result<u8> {
+        Ok(0)
+    }
+    /// A completion belongs to the backend generation that produced it.
+    fn movie_completed(&mut self) -> io::Result<[Option<MovieCompletion>; 2]> {
+        Ok([None; 2])
+    }
 
     /// Raw native text, including inline display controls.
     fn text_stream(&mut self, _site: Site, _text: &[u8]) -> io::Result<()> {
@@ -461,6 +482,7 @@ struct State<'a> {
     texture_backend: bool,
     text_files: file_text::TextFiles,
     sound: sound::Sound,
+    movie: movie::MovieRuntime,
     word_buffer: text::WordBuffer,
     native_text: NativeTextState,
     text_input_frame: Option<u64>,
@@ -608,6 +630,7 @@ impl<'a> Program<'a> {
             texture_backend: version != 500 && host.uses_texture_backend(),
             text_files: file_text::TextFiles::default(),
             sound: sound::Sound::new(version, host.sound_enabled()).map_err(entry)?,
+            movie: movie::MovieRuntime::new(version, host.movie_config(version)),
             word_buffer: text::WordBuffer::default(),
             native_text: NativeTextState::for_version(version)
                 .ok_or_else(|| entry(Fault::Invalid("native text layout")))?,
@@ -756,8 +779,14 @@ impl<'a> Program<'a> {
             }
             if idle.is_multiple_of(1024) {
                 sound::work(&mut state);
+                // Busy headless movie polls still represent elapsed game
+                // time. All script timers and media observe the same clock.
+                if state.live.is_none() && state.movie.has_timed_playback() {
+                    state.clock_ms = state.clock_ms.saturating_add(1);
+                }
             }
             sound::advance(&mut state, host).map_err(at)?;
+            state.movie.advance(host, state.clock_ms).map_err(at)?;
             host.instruction(site, command)
                 .map_err(|error| at(Fault::Host(error)))?;
             let args = script.arguments(instruction);
@@ -1172,8 +1201,10 @@ impl<'a> Program<'a> {
                             continue;
                         }
                     }
-                    let request_button =
-                        presentation_wait.is_none() && interaction.requests_button(wait);
+                    let request_button = presentation_wait.is_none()
+                        && interaction.requests_button(wait)
+                        && !(interaction.requests_movie_button(wait)
+                            && state.movie.has_timed_playback());
                     if request_button && host.stop_at_click() {
                         return Ok(Stop::ClickWait);
                     }
@@ -1473,6 +1504,27 @@ impl<'a> Program<'a> {
                         host,
                     )
                     .map_err(at)?;
+                }
+                b"MOVIE" | b"MOVIEEND" | b"MOVIEINFO" => {
+                    if movie::execute(
+                        self,
+                        &mut state,
+                        &Operands {
+                            script,
+                            id: pc.script,
+                            command,
+                            args,
+                        },
+                        host,
+                    )
+                    .map_err(at)?
+                    {
+                        let wake = state.frame_wait(1);
+                        let Some(next) = state.switch(pc, Some(wake), host).map_err(at)? else {
+                            return Ok(state.stop());
+                        };
+                        pc = next;
+                    }
                 }
                 b"DEBUGLIST" => {}
                 b"ERROR" => {
@@ -2465,6 +2517,7 @@ impl<'a> State<'a> {
                 self.clock_ms = visit;
                 // A text stop follows without another instruction.
                 sound::advance(self, host)?;
+                self.movie.advance(host, self.clock_ms)?;
                 continue;
             }
             let ready = self.live.as_ref().map(|_| self.now());
@@ -2487,6 +2540,7 @@ impl<'a> State<'a> {
             self.clock_ms = input.time.game_ms;
             live.advance(input);
             sound::advance(self, host)?;
+            self.movie.advance(host, self.clock_ms)?;
         };
         if self.live.is_none() {
             self.clock_ms = self.clock_ms.max(next.wake.millis);

@@ -474,51 +474,92 @@ fn info_selectors_use_presence_and_fixed_priority_and_no_selector_leaves_storage
 #[test]
 fn durations_and_generation_checks_keep_old_completions_out_of_replays() {
     for version in VERSIONS {
-        fixture(version,vec![(b"MOVIE",vec![file(),n(b"PLAY",1)])],|p|{
-            let mut s=state(p,version);let mut h=Recording::default();run(p,&mut s,&mut h,0).unwrap();
-            let generation=s.movie.backends[0].generation;
-            s.movie.advance(&mut h,999).unwrap();assert!(s.movie.play);
-            run(p,&mut s,&mut h,0).unwrap();
-            assert!(s.movie.backends[0].generation>generation);
-            s.movie.complete(&mut h,MovieCompletion{backend:MovieBackend::DirectShow,generation,reason:MovieCompletionReason::Complete}).unwrap();
-            assert!(s.movie.play);
-            s.movie.advance(&mut h,1000).unwrap();assert!(!s.movie.play);assert!(s.movie.backends[0].file.is_none());
-        });
+        fixture(
+            version,
+            vec![(b"MOVIE", vec![file(), n(b"PLAY", 1)])],
+            |p| {
+                let mut s = state(p, version);
+                let mut h = Recording::default();
+                run(p, &mut s, &mut h, 0).unwrap();
+                let generation = s.movie.backends[0].generation;
+                s.movie.advance(&mut h, 999).unwrap();
+                assert!(s.movie.play);
+                run(p, &mut s, &mut h, 0).unwrap();
+                assert!(s.movie.backends[0].generation > generation);
+                s.movie
+                    .complete(
+                        &mut h,
+                        MovieCompletion {
+                            backend: MovieBackend::DirectShow,
+                            generation,
+                            reason: MovieCompletionReason::Complete,
+                        },
+                    )
+                    .unwrap();
+                assert!(s.movie.play);
+                s.movie.advance(&mut h, 1000).unwrap();
+                assert!(!s.movie.play);
+                assert!(s.movie.backends[0].file.is_none());
+            },
+        );
     }
 }
 
 #[test]
 fn error_abort_does_not_turn_into_a_synthetic_success_at_the_deadline() {
-    fixture(555,vec![(b"MOVIE",vec![file(),n(b"PLAY",1)])],|p|{
-        let mut s=state(p,555);let mut h=Recording::default();run(p,&mut s,&mut h,0).unwrap();
-        let generation=s.movie.backends[0].generation;
-        s.movie.complete(&mut h,MovieCompletion{backend:MovieBackend::DirectShow,generation,reason:MovieCompletionReason::ErrorAbort}).unwrap();
-        s.movie.advance(&mut h,2000).unwrap();assert!(s.movie.play);assert!(s.movie.backends[0].file.is_some());
+    fixture(555, vec![(b"MOVIE", vec![file(), n(b"PLAY", 1)])], |p| {
+        let mut s = state(p, 555);
+        let mut h = Recording::default();
+        run(p, &mut s, &mut h, 0).unwrap();
+        let generation = s.movie.backends[0].generation;
+        s.movie
+            .complete(
+                &mut h,
+                MovieCompletion {
+                    backend: MovieBackend::DirectShow,
+                    generation,
+                    reason: MovieCompletionReason::ErrorAbort,
+                },
+            )
+            .unwrap();
+        s.movie.advance(&mut h, 2000).unwrap();
+        assert!(s.movie.play);
+        assert!(s.movie.backends[0].file.is_some());
     });
 }
 
 #[test]
 fn configuration_uses_the_zero_filled_short_read_and_247_ignores_it() {
     for version in VERSIONS {
-        assert_eq!(MovieConfig::from_user_settings(version,800,600,None).method,1);
-        for bytes in [vec![],vec![0],vec![0,0,0,0],vec![1],vec![2]] {
-            let method=MovieConfig::from_user_settings(version,800,600,Some(&bytes)).method;
-            assert_eq!(method,if version==247||bytes.first().is_some_and(|&b|b!=0){1}else{0});
+        assert_eq!(
+            MovieConfig::from_user_settings(version, 800, 600, None).method,
+            1
+        );
+        for bytes in [vec![], vec![0], vec![0, 0, 0, 0], vec![1], vec![2]] {
+            let method = MovieConfig::from_user_settings(version, 800, 600, Some(&bytes)).method;
+            assert_eq!(
+                method,
+                if version == 247 || bytes.first().is_some_and(|&b| b != 0) {
+                    1
+                } else {
+                    0
+                }
+            );
         }
     }
 }
 
 #[test]
 fn coordinate_arithmetic_keeps_low_words_and_does_not_guard_the_result() {
-    assert_eq!(assign(i32::MAX,1,1),i32::MIN);
-    assert_eq!(assign(1,2,2),-1);
-    assert_eq!(assign(-17,3,4),-5);
-    assert_eq!(assign(7,0,4),7);
-    assert_eq!(assign(9,1,99),9);
-    assert_eq!(assign(-1,i64::MAX,3),1);
-    assert_eq!(backend_volume(MovieBackend::DirectShow,0),-10000);
-    assert_eq!(backend_volume(MovieBackend::DirectShow,128),-1204);
-    assert_eq!(backend_volume(MovieBackend::DirectShow,256),0);
-    assert_eq!(backend_volume(MovieBackend::Mci,1),3);
-    assert_eq!(backend_volume(MovieBackend::Mci,256),1000);
+    assert_eq!(assign(i32::MAX, 1, 1), i32::MIN);
+    assert_eq!(assign(1, 2, 2), -1);
+    assert_eq!(assign(-17, 3, 4), -5);
+    assert_eq!(assign(7, 0, 4), 7);
+    assert_eq!(assign(9, 1, 99), 9);
+    assert_eq!(assign(-1, i64::MAX, 3), 1);
+    assert_eq!(backend_volume(MovieBackend::DirectShow, 0), -10000);
+    assert_eq!(backend_volume(MovieBackend::DirectShow, 128), -1204);
+    assert_eq!(backend_volume(MovieBackend::DirectShow, 256), 0);
+    assert_eq!(backend_volume(MovieBackend::Mci, 1), 3);
+    assert_eq!(backend_volume(MovieBackend::Mci, 256), 1000);
 }

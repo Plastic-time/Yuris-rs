@@ -1755,6 +1755,7 @@ fn modern_missing_or_empty_ids_and_literal_results_are_explicit_safe_faults() {
 
 fn state_for_sound<'a>(program: &Program<'a>, version: u32) -> State<'a> {
     State {
+        movie: crate::vm::movie::MovieRuntime::new(version, Default::default()),
         labels: HashMap::new(),
         folded_labels: HashMap::new(),
         declarations: crate::vm::storage::Declarations::new(program.variables, None).unwrap(),

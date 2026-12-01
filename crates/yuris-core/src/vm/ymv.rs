@@ -150,7 +150,7 @@ pub(super) fn execute<'a>(
     }
 }
 
-fn write_number<'a>(
+pub(super) fn write_number<'a>(
     program: &Program<'a>,
     state: &mut State<'a>,
     script: u32,
