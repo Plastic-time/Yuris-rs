@@ -66,7 +66,7 @@ fn metadata_has_both_formats_and_preserves_different_stream_starts() {
     let format = metadata.video.as_ref().unwrap();
     assert_eq!((format.width, format.height), (16, 16));
     assert_eq!(format.sample_aspect_ratio.numerator(), 1);
-    assert_eq!(format.frame_rate.numerator(), 25);
+    assert_eq!(format.frame_rate.unwrap().numerator(), 25);
     assert_eq!(metadata.audio.as_ref().unwrap().sample_rate, 48000);
     assert_eq!(metadata.start, MediaTime::new(1, 10).unwrap());
     assert_eq!(metadata.duration, Some(MediaTime::new(148, 1000).unwrap()));

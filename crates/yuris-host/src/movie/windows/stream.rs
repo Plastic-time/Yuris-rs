@@ -208,8 +208,11 @@ unsafe extern "system" fn read(
             return E_FAIL;
         };
         // IStream::Read's caller owns a writable region of count bytes.
-        // SAFETY: IStream::Read grants exclusive writable count bytes; null, zero length and isize bounds were checked above.
-        let output = unsafe { std::slice::from_raw_parts_mut(output.cast::<u8>(), count as usize) };
+        // SAFETY: IStream::Read grants exclusive writable count bytes; null, zero length and isize bounds were checked above. The caller need not initialize them, so they are zeroed before a slice refers to them.
+        let output = unsafe {
+            output.cast::<u8>().write_bytes(0, count as usize);
+            std::slice::from_raw_parts_mut(output.cast::<u8>(), count as usize)
+        };
         let mut total = 0;
         while total < output.len() {
             match source.read(&mut output[total..]) {

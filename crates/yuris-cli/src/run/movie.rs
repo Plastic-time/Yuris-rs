@@ -4,7 +4,7 @@ use super::Assets;
 use std::fs::File;
 use std::io::{self, Read};
 use yuris_core::vm::{MovieBackend, MovieEvent, MovieFailure, MovieFile, MovieReply};
-use yuris_host::movie::{DecodeError, FailureClass, MediaTime, MovieDecoder, MovieMetadata};
+use yuris_host::movie::{FailureClass, MediaTime, MovieDecoder, MovieMetadata};
 
 #[cfg(test)]
 mod tests;
@@ -107,25 +107,28 @@ fn reply(metadata: &MovieMetadata) -> io::Result<MovieReply> {
 }
 
 fn measure(movie: &mut MovieDecoder) -> io::Result<Option<MediaTime>> {
-    fn error(error: DecodeError) -> io::Result<()> {
-        if error.class == FailureClass::Recoverable {
-            Ok(())
-        } else {
-            Err(error.into())
-        }
-    }
-    let mut end = None;
+    // A terminal error ends the measurement: what decoded so far is the movie.
+    let mut end: Option<MediaTime> = None;
+    let mut previous: Option<MediaTime> = None;
     loop {
         match movie.next_video() {
             Ok(Some(frame)) => {
-                let next = frame.timing.pts.add_units(
-                    i64::from(frame.format.frame_rate.denominator()),
-                    u64::from(frame.format.frame_rate.numerator()),
-                )?;
-                end = Some(end.map_or(next, |old: MediaTime| old.max(next)));
+                let pts = frame.timing.pts;
+                let next = match (frame.format.frame_rate, previous) {
+                    (Some(rate), _) => {
+                        pts.add_units(i64::from(rate.denominator()), u64::from(rate.numerator()))?
+                    }
+                    (None, Some(previous)) => {
+                        let period = pts.checked_sub(previous)?;
+                        pts.add_units(period.ticks(), period.rate())?
+                    }
+                    (None, None) => pts,
+                };
+                previous = Some(pts);
+                end = Some(end.map_or(next, |old| old.max(next)));
             }
-            Ok(None) => break,
-            Err(e) => error(e)?,
+            Err(error) if error.class == FailureClass::Recoverable => {}
+            Ok(None) | Err(_) => break,
         }
     }
     loop {
@@ -137,8 +140,8 @@ fn measure(movie: &mut MovieDecoder) -> io::Result<Option<MediaTime>> {
                 )?;
                 end = Some(end.map_or(next, |old| old.max(next)));
             }
-            Ok(None) => break,
-            Err(e) => error(e)?,
+            Err(error) if error.class == FailureClass::Recoverable => {}
+            Ok(None) | Err(_) => break,
         }
     }
     end.map(|end| end.checked_sub(movie.metadata().start))

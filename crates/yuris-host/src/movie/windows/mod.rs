@@ -106,17 +106,26 @@ impl VideoLayout {
         let (width, height) = ((size >> 32) as u32, size as u32);
         let rate = media
             .u64(&MF_MT_FRAME_RATE)?
-            .ok_or_else(|| invalid("missing video frame rate"))?;
+            .and_then(|rate| Ratio::new((rate >> 32) as u32, rate as u32).ok());
         let aspect = media
             .u64(&MF_MT_PIXEL_ASPECT_RATIO)?
+            .filter(|&aspect| aspect >> 32 != 0 && aspect as u32 != 0)
             .unwrap_or((1_u64 << 32) | 1);
-        let matrix = match media.u32(&MF_MT_YUV_MATRIX)?.unwrap_or(2) {
+        let matrix = match media
+            .u32(&MF_MT_YUV_MATRIX)?
+            .filter(|&v| v != 0)
+            .unwrap_or(2)
+        {
             1 => ColorMatrix::Bt709,
             2 => ColorMatrix::Bt601,
             3 => ColorMatrix::Smpte240,
             value => ColorMatrix::Other(value),
         };
-        let range = match media.u32(&MF_MT_VIDEO_NOMINAL_RANGE)?.unwrap_or(2) {
+        let range = match media
+            .u32(&MF_MT_VIDEO_NOMINAL_RANGE)?
+            .filter(|&v| v != 0)
+            .unwrap_or(2)
+        {
             1 => ColorRange::Full,
             2 => ColorRange::Limited,
             value => ColorRange::Other(value),
@@ -157,7 +166,7 @@ impl VideoLayout {
             width,
             height,
             sample_aspect_ratio: Ratio::new((aspect >> 32) as u32, aspect as u32)?,
-            frame_rate: Ratio::new((rate >> 32) as u32, rate as u32)?,
+            frame_rate: rate,
             frame_rate_code: None,
             matrix,
             range,
@@ -581,10 +590,15 @@ impl Reader {
             buffer.pitch,
             timing,
         )?;
-        self.next_time = timing.pts.add_units(
-            i64::from(frame.format.frame_rate.denominator()),
-            u64::from(frame.format.frame_rate.numerator()),
-        )?;
+        let duration = match frame.format.frame_rate {
+            Some(rate) => Some(MediaTime::new(
+                i64::from(rate.denominator()),
+                u64::from(rate.numerator()),
+            )?),
+            None => sample_duration(&sample)?,
+        }
+        .unwrap_or_default();
+        self.next_time = timing.pts.add_units(duration.ticks(), duration.rate())?;
         Ok(Some(Arc::new(frame)))
     }
     fn audio_block(&mut self) -> io::Result<Option<AudioBlock>> {
@@ -644,8 +658,8 @@ impl AsfMovie {
             video
                 .as_mut()
                 .or(audio.as_mut())
-                .map(|r| r.probe_movie_end(video_present, audio_present))
-                .transpose()?
+                // A file that cannot be scanned to its end can still be played.
+                .and_then(|r| r.probe_movie_end(video_present, audio_present).ok())
                 .flatten()
         } else {
             None
@@ -770,10 +784,11 @@ impl Com {
     fn create(operation: &'static str, call: impl FnOnce(*mut Raw) -> Hr) -> io::Result<Self> {
         let mut pointer = ptr::null_mut();
         let hr = call(&mut pointer);
-        // SAFETY: A non-null SDK out interface carries one owned reference, including on error, which this guard releases.
-        let reference = NonNull::new(pointer).map(|_| unsafe { Self::owned(pointer) });
         check(hr, operation)?;
-        reference.ok_or_else(|| invalid("system returned a null COM object"))
+        NonNull::new(pointer)
+            // SAFETY: A successful SDK call stores one owned reference in its non-null interface output. Nothing is owned after a failure.
+            .map(|_| unsafe { Self::owned(pointer) })
+            .ok_or_else(|| invalid("system returned a null COM object"))
     }
     fn query(&self, iid: &GUID) -> io::Result<Self> {
         type Call = unsafe extern "system" fn(Raw, *const GUID, *mut Raw) -> Hr;
@@ -1181,15 +1196,9 @@ impl Reader {
                 if !self.eos_streams.contains(&actual) {
                     self.eos_streams.push(actual);
                 }
+                // The finished stream stays selected. Deselecting it races the
+                // system's read-ahead and sometimes fails the other stream.
                 self.ended = self.eos_streams.len() >= usize::from(self.expected_eos);
-                if !self.ended {
-                    type Select = unsafe extern "system" fn(Raw, u32, i32) -> Hr;
-                    // SAFETY: This live reader reported EOS for this actual stream; slot 4 deselects it before reading the remaining stream.
-                    check(
-                        unsafe { self.reader.slot::<Select>(4)(self.reader.raw(), actual, 0) },
-                        "deselect completed duration stream",
-                    )?;
-                }
             }
             if flags & 0x30 != 0 && (self.video.is_some() || self.audio.is_some()) {
                 self.refresh()?;

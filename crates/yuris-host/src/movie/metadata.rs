@@ -62,7 +62,8 @@ pub struct VideoFormat {
     pub height: u32,
     /// Displayed sample width divided by height (SAR).
     pub sample_aspect_ratio: Ratio,
-    pub frame_rate: Ratio,
+    /// ASF files need not store one.
+    pub frame_rate: Option<Ratio>,
     pub frame_rate_code: Option<u8>,
     pub matrix: ColorMatrix,
     pub range: ColorRange,
@@ -89,7 +90,7 @@ impl VideoFormat {
             width,
             height,
             sample_aspect_ratio: Ratio::new(10000, denominator)?,
-            frame_rate: Ratio::new(num, den)?,
+            frame_rate: Some(Ratio::new(num, den)?),
             frame_rate_code: Some(rate),
             matrix: ColorMatrix::Bt601,
             range: ColorRange::Limited,

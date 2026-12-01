@@ -36,8 +36,8 @@ fn decode_every_system_sample_and_rewind_without_a_device() {
                     .timing
                     .pts
                     .add_units(
-                        i64::from(frame.format.frame_rate.denominator()),
-                        u64::from(frame.format.frame_rate.numerator()),
+                        i64::from(frame.format.frame_rate.unwrap().denominator()),
+                        u64::from(frame.format.frame_rate.unwrap().numerator()),
                     )
                     .unwrap(),
             );

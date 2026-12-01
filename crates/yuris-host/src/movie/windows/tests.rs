@@ -115,7 +115,7 @@ fn layout(width: u32, height: u32, stride: i32) -> VideoLayout {
             width,
             height,
             sample_aspect_ratio: Ratio::new(1, 1).unwrap(),
-            frame_rate: Ratio::new(30, 1).unwrap(),
+            frame_rate: Ratio::new(30, 1).ok(),
             frame_rate_code: None,
             matrix: ColorMatrix::Bt601,
             range: ColorRange::Limited,
@@ -239,8 +239,20 @@ fn media_type_refresh_preserves_format_and_color_changes() {
     let first = VideoLayout::parse(&media).unwrap();
     assert_eq!(first.format.matrix, ColorMatrix::Bt709);
     assert_eq!(first.format.range, ColorRange::Full);
-    assert_eq!(first.format.frame_rate, Ratio::new(30000, 1001).unwrap());
+    assert_eq!(first.format.frame_rate, Ratio::new(30000, 1001).ok());
     assert_eq!(first.format.sample_aspect_ratio, Ratio::new(4, 3).unwrap());
+    set(&MF_MT_FRAME_RATE, 0, 0);
+    set(&MF_MT_PIXEL_ASPECT_RATIO, 0, 0);
+    media.set_u32(&MF_MT_YUV_MATRIX, 0).unwrap();
+    media.set_u32(&MF_MT_VIDEO_NOMINAL_RANGE, 0).unwrap();
+    let unknown = VideoLayout::parse(&media).unwrap();
+    assert_eq!(unknown.format.frame_rate, None);
+    assert_eq!(
+        unknown.format.sample_aspect_ratio,
+        Ratio::new(1, 1).unwrap()
+    );
+    assert_eq!(unknown.format.matrix, ColorMatrix::Bt601);
+    assert_eq!(unknown.format.range, ColorRange::Limited);
     set(&MF_MT_FRAME_SIZE, 32, 48);
     set(&MF_MT_FRAME_RATE, 25, 1);
     media.set_u32(&MF_MT_YUV_MATRIX, 77).unwrap();
@@ -312,6 +324,26 @@ fn stream_fills_short_reads_seeks_and_releases_every_reference() {
     );
     assert_eq!(read, 2);
     assert_eq!(&output[..2], &[2, 3]);
+    for (offset, origin, expected) in [
+        (-2, 1, Some(1)),
+        (1, 1, Some(2)),
+        (0, 0, Some(0)),
+        (-1, 0, None),
+    ] {
+        let mut position = 999;
+        // SAFETY: IStream::Seek slot 5 receives a live test stream, an SDK origin and writable position output storage.
+        let hr = unsafe { stream.slot::<SeekCall>(5)(stream.raw(), offset, origin, &mut position) };
+        assert_eq!((hr >= 0).then_some(position), expected);
+    }
+    type StatCall =
+        unsafe extern "system" fn(Raw, *mut windows_sys::Win32::System::Com::STATSTG, u32) -> Hr;
+    let mut stat = windows_sys::Win32::System::Com::STATSTG::default();
+    // SAFETY: IStream::Stat slot 12 receives a live test stream and writable STATSTG output storage.
+    assert_eq!(
+        unsafe { stream.slot::<StatCall>(12)(stream.raw(), &mut stat, 1) },
+        0
+    );
+    assert_eq!((stat.r#type, stat.cbSize), (2, 3));
     assert!(stream.query(&guid(1)).is_err());
     drop(stream);
     assert_eq!(drops.load(Ordering::SeqCst), 0);
