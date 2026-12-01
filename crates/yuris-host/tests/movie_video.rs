@@ -528,3 +528,154 @@ fn invalid_sizes_rates_and_all_small_prefixes_return_safely() {
         }
     }
 }
+
+fn times(video: &mut MpegVideo<Cursor<Vec<u8>>>) -> Vec<(u16, i64, bool)> {
+    let mut output = Vec::new();
+    loop {
+        match video.next_frame() {
+            Ok(Some(frame)) => output.push((
+                frame.temporal_reference,
+                frame.timing.pts.milliseconds().unwrap(),
+                frame.damaged,
+            )),
+            Ok(None) => return output,
+            Err(error) => assert_eq!(error.class, FailureClass::Recoverable),
+        }
+    }
+}
+
+#[test]
+fn a_missing_reference_keeps_the_order_and_the_timeline() {
+    let pictures = [
+        (1, 0),
+        (2, 3),
+        (3, 1),
+        (3, 2),
+        (2, 6),
+        (3, 4),
+        (3, 5),
+        (2, 9),
+        (3, 7),
+        (3, 8),
+    ];
+    for damaged in [false, true] {
+        let mut data = Writer::default();
+        data.sequence(16, 16, 3);
+        for (kind, temporal) in pictures {
+            if temporal == 6 {
+                if !damaged {
+                    continue;
+                }
+                let start = data.bytes.len();
+                data.picture(kind, temporal, 16, 16);
+                data.bytes[start + 5] &= 0xc7; // forbidden coding type
+            } else {
+                data.picture(kind, temporal, 16, 16);
+            }
+        }
+        data.code(0xb7);
+        let mut video = MpegVideo::new(Cursor::new(data.bytes.clone()));
+        let expected: Vec<_> = [0_u16, 1, 2, 3, 4, 5, 7, 8, 9]
+            .into_iter()
+            .map(|n| (n, i64::from(n) * 40, damaged && n >= 4))
+            .collect();
+        assert_eq!(times(&mut video), expected);
+        let source = packet(&data.bytes, Some(9000), None, 8000);
+        let movie = yuris_host::movie::MovieDecoder::open_with_duration(
+            Cursor::new(source.clone()),
+            Cursor::new(source),
+        )
+        .unwrap();
+        assert_eq!(movie.metadata().start, MediaTime::new(1, 10).unwrap());
+        assert_eq!(movie.metadata().duration, MediaTime::new(2, 5).ok());
+    }
+}
+
+#[test]
+fn one_wrong_temporal_reference_does_not_move_the_movie() {
+    for wrong in [1, 2, 600, 1023] {
+        let mut data = Writer::default();
+        for _ in 0..3 {
+            data.sequence(16, 16, 3);
+            data.code(0xb8);
+            data.put(0, 27);
+            for temporal in 0..12 {
+                let kind = if temporal == 0 { 1 } else { 2 };
+                data.picture(kind, temporal, 16, 16);
+            }
+        }
+        // The fourth picture of the first group.
+        let start = data
+            .bytes
+            .windows(4)
+            .enumerate()
+            .filter(|(_, code)| *code == [0, 0, 1, 0])
+            .nth(3)
+            .unwrap()
+            .0;
+        data.bytes[start + 4] = (wrong >> 2) as u8;
+        data.bytes[start + 5] = data.bytes[start + 5] & 0x3f | ((wrong & 3) << 6) as u8;
+        let frames = times(&mut MpegVideo::new(Cursor::new(data.bytes)));
+        assert_eq!(frames.len(), 36);
+        assert!(frames.windows(2).all(|pair| pair[0].1 <= pair[1].1));
+        // At most the three pictures before it are counted twice.
+        let end = frames.last().unwrap().1;
+        assert!((1400..=1520).contains(&end), "{wrong} {end}");
+    }
+}
+
+#[test]
+fn an_extension_code_after_the_first_picture_is_damage() {
+    let mut data = Writer::default();
+    data.sequence(16, 16, 3);
+    for (kind, temporal) in [(1, 0), (2, 1), (2, 2)] {
+        data.picture(kind, temporal, 16, 16);
+    }
+    let slice = data
+        .bytes
+        .windows(4)
+        .enumerate()
+        .filter(|(_, code)| *code == [0, 0, 1, 1])
+        .nth(1)
+        .unwrap()
+        .0;
+    data.bytes[slice + 3] = 0xb5;
+    let frames = times(&mut MpegVideo::new(Cursor::new(data.bytes)));
+    assert_eq!(frames, [(0, 0, false), (1, 40, true), (2, 80, true)]);
+
+    let mut data = Writer::default();
+    data.sequence(16, 16, 3);
+    data.code(0);
+    data.put(0, 10);
+    data.put(1, 3);
+    data.put(0xffff, 16);
+    data.put(0, 1);
+    data.code(0xb5);
+    data.put(0x8f, 8);
+    assert_eq!(
+        MpegVideo::new(Cursor::new(data.bytes))
+            .next_frame()
+            .unwrap_err()
+            .kind(),
+        std::io::ErrorKind::Unsupported
+    );
+}
+
+#[test]
+fn repeated_slices_stop_being_decoded() {
+    let mut data = Writer::default();
+    data.sequence(16, 16, 3);
+    data.picture(1, 0, 16, 16);
+    let slice = data
+        .bytes
+        .windows(4)
+        .position(|code| code == [0, 0, 1, 1])
+        .unwrap();
+    let bytes = data.bytes[slice..].to_vec();
+    for (copies, damaged) in [(1, false), (4, false), (5, true), (100, true)] {
+        let mut stream = data.bytes[..slice].to_vec();
+        stream.extend(bytes.repeat(copies));
+        let frames = times(&mut MpegVideo::new(Cursor::new(stream)));
+        assert_eq!(frames, [(0, 0, damaged)], "{copies}");
+    }
+}

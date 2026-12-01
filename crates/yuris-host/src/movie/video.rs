@@ -292,6 +292,10 @@ struct Picture {
     residual: [u8; 2],
 }
 
+/// References further apart than this are damage: temporal references count
+/// every picture, and even a long run of B pictures stays well below it.
+const REFERENCE_GAP: i64 = 64;
+
 #[derive(Default)]
 struct PictureClock {
     base: MediaTime,
@@ -304,22 +308,38 @@ impl PictureClock {
         let picture = Picture::parse(&unit.data);
         // A corrupt coding type still consumes this PES's first-AU timestamp.
         // Preserve that epoch when its temporal reference remains readable.
-        if picture.is_err()
-            && unit.data.len() >= 2
-            && let Some(pts) = unit.clock.and_then(|c| c.pts)
-        {
+        if picture.is_err() && unit.data.len() >= 2 {
             let raw = (i64::from(unit.data[0]) << 2) | i64::from(unit.data[1] >> 6);
-            let temporal = if let Some(reference) = self.reference_index {
-                reference
-                    .checked_add((raw - reference.rem_euclid(1024) + 512).rem_euclid(1024) - 512)
-                    .ok_or_else(|| invalid("temporal reference overflow"))?
-            } else {
-                raw
-            };
-            self.base = add_frames(MediaTime::new(pts.0, 90000)?, -temporal, rate)?;
+            let temporal = self.nearest(raw)?;
+            if let Some(pts) = unit.clock.and_then(|c| c.pts) {
+                self.base = add_frames(MediaTime::new(pts.0, 90000)?, -temporal, rate)?;
+            }
+            // Only a lost reference is later than the previous one.
+            let reference = self.reference_index.unwrap_or(-1);
+            if (1..=REFERENCE_GAP).contains(&(temporal - reference)) {
+                self.reference(temporal, add_frames(self.base, temporal, rate)?, rate)?;
+            }
         }
         picture
     }
+
+    /// The value congruent to a ten-bit temporal reference that lies nearest
+    /// to the last reference picture.
+    fn nearest(&self, raw: i64) -> io::Result<i64> {
+        let Some(reference) = self.reference_index else {
+            return Ok(raw);
+        };
+        reference
+            .checked_add((raw - reference.rem_euclid(1024) + 512).rem_euclid(1024) - 512)
+            .ok_or_else(|| invalid("temporal reference overflow"))
+    }
+
+    fn reference(&mut self, temporal: i64, pts: MediaTime, rate: u8) -> io::Result<()> {
+        self.reference_end = Some(add_frames(pts, 1, rate)?);
+        self.reference_index = Some(temporal);
+        Ok(())
+    }
+
     fn timing(
         &mut self,
         picture: &Picture,
@@ -329,18 +349,26 @@ impl PictureClock {
         // temporal_reference is modulo 1024, including in a long MPEG-1
         // GOP (H.262 D.9.13). B pictures precede the most recently decoded
         // reference, even when that reference crossed the modulo boundary.
-        let mut temporal = i64::from(picture.temporal);
+        // With a lost reference they can follow the one that remains.
+        let raw = i64::from(picture.temporal);
+        let mut temporal = self.nearest(raw)?;
         if let Some(reference) = self.reference_index {
-            temporal = temporal
-                .checked_add(reference.div_euclid(1024) * 1024)
-                .ok_or_else(|| invalid("temporal reference overflow"))?;
-            if picture.kind == 3 && temporal > reference {
-                temporal -= 1024;
-            } else if picture.kind != 3 && temporal < reference {
-                temporal = temporal
-                    .checked_add(1024)
+            let gap = temporal - reference;
+            if picture.kind == 3 {
+                if gap.abs() > REFERENCE_GAP {
+                    temporal = reference - 1;
+                }
+            } else if gap <= 0 && raw <= REFERENCE_GAP {
+                // The header of the next group was lost.
+                self.next_gop();
+                temporal = raw;
+            } else if !(1..=REFERENCE_GAP).contains(&gap) {
+                temporal = reference
+                    .checked_add(1)
                     .ok_or_else(|| invalid("temporal reference overflow"))?;
             }
+        } else if self.reference_end.is_some() && raw > REFERENCE_GAP {
+            temporal = 0;
         }
         let inferred = add_frames(self.base, temporal, rate)?;
         let timing = FrameTiming::new(clock, inferred);
@@ -348,8 +376,7 @@ impl PictureClock {
             self.base = add_frames(timing.pts, -temporal, rate)?;
         }
         if picture.kind != 3 {
-            self.reference_end = Some(add_frames(timing.pts, 1, rate)?);
-            self.reference_index = Some(temporal);
+            self.reference(temporal, timing.pts, rate)?;
         }
         Ok(timing)
     }
@@ -399,6 +426,10 @@ pub struct MpegVideo<R> {
     sequence: Option<Sequence>,
     past: Option<Arc<VideoFrame>>,
     future: Option<Arc<VideoFrame>>,
+    /// Whether `future` was returned ahead of B pictures that follow it.
+    shown: bool,
+    ready: Option<Arc<VideoFrame>>,
+    mpeg1: bool,
     finished: bool,
     timeline: PictureClock,
     terminal: Option<io::Error>,
@@ -415,6 +446,9 @@ impl<R: Read> MpegVideo<R> {
             sequence: None,
             past: None,
             future: None,
+            shown: false,
+            ready: None,
+            mpeg1: false,
             finished: false,
             timeline: PictureClock::default(),
             terminal: None,
@@ -429,7 +463,7 @@ impl<R: Read> MpegVideo<R> {
             return Ok(None);
         }
         if let Some(error) = self.terminal.take() {
-            if let Some(frame) = self.future.take() {
+            if let Some(frame) = self.flush() {
                 self.past = None;
                 self.terminal = Some(error);
                 return Ok(Some(frame));
@@ -451,7 +485,7 @@ impl<R: Read> MpegVideo<R> {
                     FailureClass::Fatal
                 };
                 if class == FailureClass::Fatal {
-                    if let Some(frame) = self.future.take() {
+                    if let Some(frame) = self.flush() {
                         self.past = None;
                         self.terminal = Some(error);
                         return Ok(Some(frame));
@@ -467,14 +501,27 @@ impl<R: Read> MpegVideo<R> {
         }
     }
 
+    /// The held reference picture, unless it was already returned.
+    fn flush(&mut self) -> Option<Arc<VideoFrame>> {
+        let frame = self.future.take();
+        if std::mem::take(&mut self.shown) {
+            None
+        } else {
+            frame
+        }
+    }
+
     fn read_frame(&mut self) -> io::Result<Option<Arc<VideoFrame>>> {
         if self.finished {
             return Ok(None);
         }
         loop {
+            if let Some(frame) = self.ready.take() {
+                return Ok(Some(frame));
+            }
             if self.terminal.is_some() {
                 self.past = None;
-                return Ok(self.future.take());
+                return Ok(self.flush());
             }
             let unit = match self.pending.take() {
                 Some(unit) => Some(unit),
@@ -483,7 +530,7 @@ impl<R: Read> MpegVideo<R> {
             let Some(unit) = unit else {
                 self.finished = true;
                 self.past = None;
-                return Ok(self.future.take());
+                return Ok(self.flush());
             };
             self.progress += 1;
             match unit.code {
@@ -498,7 +545,7 @@ impl<R: Read> MpegVideo<R> {
                     if changed {
                         self.timeline.next_gop();
                         self.past = None;
-                        if let Some(frame) = self.future.take() {
+                        if let Some(frame) = self.flush() {
                             return Ok(Some(frame));
                         }
                     }
@@ -510,9 +557,12 @@ impl<R: Read> MpegVideo<R> {
                         .ok_or_else(|| invalid("picture has no sequence header"))?;
                     let picture = self.timeline.picture(&unit, sequence.rate)?;
                     let mut frame = sequence.frame(&picture, unit.offset)?;
-                    frame.damaged = std::mem::take(&mut self.pending_damage);
+                    frame.damaged = self.pending_damage;
+                    // B pictures use a lost reference until the next one.
+                    self.pending_damage &= picture.kind == 3;
                     frame.timing = self.timeline.timing(&picture, sequence.rate, unit.clock)?;
                     let mut slices = 0;
+                    let mut work = 0;
                     loop {
                         let unit = match self.units.next() {
                             Ok(Some(unit)) => unit,
@@ -538,6 +588,7 @@ impl<R: Read> MpegVideo<R> {
                                     &picture,
                                     &unit,
                                     &mut frame,
+                                    &mut work,
                                     self.past.as_deref(),
                                     self.future.as_deref(),
                                 );
@@ -552,11 +603,20 @@ impl<R: Read> MpegVideo<R> {
                                 }
                             }
                             0xb2 => {}
-                            0xb5 => {
+                            0xb5 if slices == 0 && !self.mpeg1 => {
                                 return Err(io::Error::new(
                                     io::ErrorKind::Unsupported,
                                     "MPEG-2 video extensions are not decoded",
                                 ));
+                            }
+                            0xb5 => {
+                                frame.damaged = true;
+                                self.diagnostics.record(
+                                    MovieStream::Video,
+                                    unit.offset,
+                                    FailureClass::Recoverable,
+                                    "unexpected video start code",
+                                );
                             }
                             _ => {
                                 self.pending = Some(unit);
@@ -564,6 +624,7 @@ impl<R: Read> MpegVideo<R> {
                             }
                         }
                     }
+                    self.mpeg1 |= slices != 0;
                     if slices == 0 {
                         frame.damaged = true;
                         self.diagnostics.record(
@@ -580,19 +641,29 @@ impl<R: Read> MpegVideo<R> {
                     };
                     conceal(&mut frame, reference);
                     let frame = Arc::new(frame);
+                    if picture.kind == 3
+                        && !self.shown
+                        && let Some(future) = &self.future
+                        && future.timing.pts < frame.timing.pts
+                    {
+                        // The reference after this picture was lost.
+                        self.shown = true;
+                        self.ready = Some(frame);
+                        return Ok(Some(future.clone()));
+                    }
                     if picture.kind == 3 || picture.kind == 4 {
                         return Ok(Some(frame));
                     }
                     let output = self.future.replace(frame);
                     self.past = output.clone();
-                    if output.is_some() {
+                    if !std::mem::take(&mut self.shown) && output.is_some() {
                         return Ok(output);
                     }
                 }
                 0xb7 => {
                     self.past = None;
                     self.timeline.next_gop();
-                    if let Some(frame) = self.future.take() {
+                    if let Some(frame) = self.flush() {
                         return Ok(Some(frame));
                     }
                 }
@@ -626,6 +697,9 @@ impl<R: Read + Seek> MpegVideo<R> {
         self.sequence = None;
         self.past = None;
         self.future = None;
+        self.shown = false;
+        self.ready = None;
+        self.mpeg1 = false;
         self.finished = false;
         self.timeline = PictureClock::default();
         self.terminal = None;
@@ -739,12 +813,13 @@ impl<R: Read> MpegVideo<R> {
                     }
                 }
                 0xb7 | 0xb8 => self.timeline.next_gop(),
-                0xb5 => {
+                0xb5 if info.is_none() && self.sequence.is_some() => {
                     return Err(io::Error::new(
                         io::ErrorKind::Unsupported,
                         "MPEG-2 video extensions are not decoded",
                     ));
                 }
+                0xb5 => return Err(invalid("unexpected video start code")),
                 _ => {}
             }
         } else {
@@ -771,6 +846,7 @@ fn decode_slice(
     picture: &Picture,
     unit: &Unit,
     frame: &mut VideoFrame,
+    work: &mut usize,
     past: Option<&VideoFrame>,
     future: Option<&VideoFrame>,
 ) -> io::Result<()> {
@@ -820,6 +896,12 @@ fn decode_slice(
             .checked_add(increment - 1)
             .filter(|&n| n < total)
             .ok_or_else(|| invalid("macroblock address exceeds picture"))?;
+        // Slices do not overlap in a valid picture. A damaged one can run into
+        // the next, which then decodes again; more than that is not a picture.
+        *work += if first { 1 } else { target - address + 1 };
+        if *work > 4 * total {
+            return Err(invalid("overlapping slices"));
+        }
         if !first {
             for skipped in address..target {
                 if picture.kind == 1 || picture.kind == 4 {

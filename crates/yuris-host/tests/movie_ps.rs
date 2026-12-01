@@ -232,3 +232,130 @@ fn rewinding_after_a_whole_clock_period_restores_the_first_epoch() {
     stream.rewind().unwrap();
     assert_eq!(read(&mut stream), first);
 }
+
+struct Interrupted {
+    inner: Cursor<Vec<u8>>,
+    calls: usize,
+    every: usize,
+}
+
+impl Read for Interrupted {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        self.calls += 1;
+        if self.calls.is_multiple_of(self.every) {
+            return Err(io::ErrorKind::Interrupted.into());
+        }
+        // One byte at a time reaches every place that reads.
+        let count = out.len().min(1);
+        self.inner.read(&mut out[..count])
+    }
+}
+
+impl Seek for Interrupted {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(to)
+    }
+}
+
+#[test]
+fn interrupted_reads_are_retried_everywhere() {
+    for every in 2..8 {
+        let mut bytes = pack(90);
+        bytes.extend(pes(0xe0, Some(123), None, b"first"));
+        bytes.extend(pack(180));
+        bytes.extend(pes(0xe0, Some(223), None, b"second"));
+        let mut stream = ProgramStream::new(Interrupted {
+            inner: Cursor::new(bytes),
+            calls: 0,
+            every,
+        });
+        for expected in [&b"first"[..], b"second"] {
+            assert_eq!(stream.next_packet().unwrap().unwrap().data, expected);
+        }
+        assert!(stream.next_packet().unwrap().is_none());
+    }
+}
+
+struct Counted {
+    inner: Cursor<Vec<u8>>,
+    read: std::sync::Arc<std::sync::atomic::AtomicUsize>,
+}
+
+impl Read for Counted {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let count = self.inner.read(out)?;
+        self.read
+            .fetch_add(count, std::sync::atomic::Ordering::Relaxed);
+        Ok(count)
+    }
+}
+
+impl Seek for Counted {
+    fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+        self.inner.seek(to)
+    }
+}
+
+#[test]
+fn bad_packet_headers_do_not_read_their_whole_declared_length() {
+    let mut bytes = pack(90);
+    for _ in 0..32768 {
+        bytes.extend([0, 0, 1, 0xe0, 0xff, 0xff]);
+    }
+    bytes.extend(pack(180));
+    bytes.extend(pes(0xe0, Some(223), None, b"found"));
+    let size = bytes.len();
+    let read = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let mut stream = ProgramStream::new(Counted {
+        inner: Cursor::new(bytes),
+        read: read.clone(),
+    });
+    loop {
+        match stream.next_packet() {
+            Ok(Some(packet)) => {
+                assert_eq!(packet.data, b"found");
+                break;
+            }
+            Ok(None) => panic!("the last packet was skipped"),
+            Err(error) => assert_eq!(error.kind(), io::ErrorKind::InvalidData),
+        }
+    }
+    let read = read.load(std::sync::atomic::Ordering::Relaxed);
+    assert!(read <= 2 * size, "{read} of {size}");
+}
+
+#[test]
+fn one_wrong_bit_in_a_later_pack_is_not_mpeg2() {
+    let mut bytes = pack(90);
+    bytes.extend(pes(0xe0, Some(123), None, b"first"));
+    let mut bad = pack(180);
+    bad[4] ^= 0x40;
+    bytes.extend(bad);
+    bytes.extend(pes(0xe0, Some(223), None, b"second"));
+    let mut stream = ProgramStream::new(Cursor::new(bytes));
+    assert_eq!(stream.next_packet().unwrap().unwrap().data, b"first");
+    assert_eq!(
+        stream.next_packet().unwrap_err().kind(),
+        io::ErrorKind::InvalidData
+    );
+    assert_eq!(stream.next_packet().unwrap().unwrap().data, b"second");
+    assert!(stream.next_packet().unwrap().is_none());
+}
+
+#[test]
+fn a_bad_system_header_length_only_loses_the_header() {
+    for length in [5_u16, 7, 225, 0x800c, 0xffff] {
+        let mut bytes = pack(90);
+        bytes.extend([0, 0, 1, 0xbb]);
+        bytes.extend(length.to_be_bytes());
+        bytes.extend([0x80, 0, 1, 4, 0x21, 0xff]);
+        bytes.extend(pes(0xe0, Some(123), None, b"kept"));
+        let mut stream = ProgramStream::new(Cursor::new(bytes));
+        assert_eq!(
+            stream.next_packet().unwrap_err().kind(),
+            io::ErrorKind::InvalidData
+        );
+        assert_eq!(stream.next_packet().unwrap().unwrap().data, b"kept");
+        assert!(stream.next_packet().unwrap().is_none());
+    }
+}

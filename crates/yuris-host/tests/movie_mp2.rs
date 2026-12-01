@@ -401,3 +401,110 @@ fn free_format_and_low_sample_rates_are_explicitly_unsupported() {
         );
     }
 }
+
+/// The presentation times in units of 90 kHz, with None for an error.
+fn timeline(bytes: &[u8]) -> Vec<Option<i64>> {
+    let mut decoder = Mp2Audio::from_program_stream(Cursor::new(packet(bytes, 0)), 0);
+    let mut output = Vec::new();
+    loop {
+        match decoder.next_block() {
+            Ok(Some(block)) => {
+                let pts = block.timing.pts;
+                output.push(Some(pts.ticks() * 90000 / pts.rate() as i64));
+            }
+            Ok(None) => return output,
+            Err(error) => {
+                assert_eq!(error.class, FailureClass::Recoverable);
+                output.push(None);
+            }
+        }
+    }
+}
+
+#[test]
+fn every_damaged_header_leaves_one_reported_gap() {
+    let frame = silence(8, 0, false); // 24 ms, 2160 ticks
+    for (byte, mask) in [
+        (0, 0xff), // synchronization
+        (1, 0x08), // MPEG-2
+        (1, 0x10), // reserved version
+        (1, 0x06), // reserved layer
+        (2, 0x80), // another bitrate
+        (2, 0xf0), // reserved bitrate
+        (2, 0x04), // another sampling rate
+        (2, 0x08), // reserved sampling rate
+    ] {
+        for index in [2, 5] {
+            let mut bytes = frame.repeat(7);
+            bytes[index * frame.len() + byte] ^= mask;
+            let mut expected: Vec<_> = (0..7).map(|n| Some(n * 2160)).collect();
+            expected[index] = None;
+            assert_eq!(timeline(&bytes), expected, "{byte} {mask:x} {index}");
+        }
+    }
+    let mut bytes = frame.repeat(7);
+    bytes[2 * frame.len() + 2] &= 0x0f; // free format
+    assert_eq!(timeline(&bytes)[2], None);
+    // Two lost frames are one gap of two frames.
+    let mut bytes = frame.repeat(7);
+    bytes[2 * frame.len()] = 0;
+    bytes[3 * frame.len()] = 0;
+    let expected = [0, 1, -1, 4, 5, 6].map(|n| (n >= 0).then_some(n * 2160));
+    assert_eq!(timeline(&bytes), expected);
+    // A lost header right after a frame that failed to decode.
+    let mut bytes = silence(8, 0, true).repeat(7);
+    bytes[2 * frame.len() + 4] ^= 1;
+    bytes[3 * frame.len()] = 0;
+    let expected = [0, 1, -1, -1, 4, 5, 6].map(|n| (n >= 0).then_some(n * 2160));
+    assert_eq!(timeline(&bytes), expected);
+    // A few lost bytes still cost a whole frame.
+    let mut bytes = frame.repeat(2);
+    bytes.extend([0; 10]);
+    bytes.extend(frame.repeat(2));
+    let expected = [0, 1, -1, 3, 4].map(|n| (n >= 0).then_some(n * 2160));
+    assert_eq!(timeline(&bytes), expected);
+}
+
+#[test]
+fn bytes_that_only_look_like_an_id3_tag_are_skipped() {
+    let frame = silence(8, 0, false);
+    for data in [
+        &b"ID3"[..],
+        b"ID3\x05\0\0\0\0\0\0",
+        b"ID3\x04\0\0\x7f\x7f\x7f\x7f",
+        b"ID3\x04\0\0\x80\0\0\0",
+        b"ID3\x04\0\0\0\0\0\x04",
+    ] {
+        let expected: Vec<_> = (0..4).map(|n| Some(n * 2160)).collect();
+        assert_eq!(timeline(&[data, &frame.repeat(4)].concat()), expected);
+        let bytes = [frame.repeat(2), data.to_vec(), frame.repeat(2)].concat();
+        let expected = [0, 1, -1, 3, 4].map(|n| (n >= 0).then_some(n * 2160));
+        assert_eq!(timeline(&bytes), expected, "{data:x?}");
+    }
+    // A real tag takes no time, at the start, between frames and at the end.
+    let tag = b"ID3\x04\0\0\0\0\0\x04ABCD".to_vec();
+    let expected: Vec<_> = (0..4).map(|n| Some(n * 2160)).collect();
+    let bytes = [
+        tag.clone(),
+        frame.repeat(2),
+        tag.clone(),
+        frame.repeat(2),
+        tag,
+    ]
+    .concat();
+    assert_eq!(timeline(&bytes), expected);
+}
+
+#[test]
+fn padded_frames_are_one_byte_longer() {
+    let plain = silence_at(8, 0, false, 0);
+    let mut padded = plain.clone();
+    padded[2] |= 2;
+    padded.push(0);
+    let bytes = [plain.clone(), padded, plain].concat();
+    let mut decoder = Mp2Audio::new(Cursor::new(bytes));
+    for offset in [0, 417, 835] {
+        assert_eq!(decoder.next_block().unwrap().unwrap().offset, offset);
+    }
+    assert!(decoder.next_block().unwrap().is_none());
+}

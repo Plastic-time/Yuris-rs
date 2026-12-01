@@ -149,7 +149,9 @@ pub struct Mp2Audio<R> {
     channels: usize,
     diagnostics: Diagnostics,
     scan_only: bool,
-    gap_start: Option<u64>,
+    /// The byte after the last frame. A frame found later leaves a gap.
+    expected: Option<u64>,
+    last_word: u32,
     last_size: usize,
     last_rate: u32,
     resync_error: bool,
@@ -172,7 +174,8 @@ impl<R: Read> Mp2Audio<R> {
             channels: 0,
             diagnostics: Diagnostics::default(),
             scan_only: false,
-            gap_start: None,
+            expected: None,
+            last_word: 0,
             last_size: 0,
             last_rate: 0,
             resync_error: false,
@@ -209,46 +212,61 @@ impl<R: Read> Mp2Audio<R> {
         u32::from_be_bytes(std::array::from_fn(|i| self.input[offset + i]))
     }
 
+    /// Skip a byte that begins no usable frame.
+    fn skip(&mut self) {
+        if self.expected == Some(self.position) {
+            // It can still carry the time of the packet it starts.
+            let clock = self
+                .clock
+                .and_then(|clock| clock(self.reader.get_mut(), self.position, true));
+            self.next_time = FrameTiming::new(clock, self.next_time).pts;
+        }
+        self.synced = false;
+        self.consume(1);
+    }
+
+    /// The size of an ID3v2 tag at the current position. Anything else that
+    /// spells ID3 is data: a tag is followed by a frame or the end.
+    fn id3(&mut self) -> Option<usize> {
+        if !(0..3).all(|i| self.input[i] == b"ID3"[i])
+            || !self.fill(10)
+            || !(2..=4).contains(&self.input[3])
+            || (6..10).any(|i| self.input[i] & 128 != 0)
+        {
+            return None;
+        }
+        let mut size = 10 + (6..10).fold(0, |n, i| (n << 7) | usize::from(self.input[i]));
+        if self.input[3] == 4 && self.input[5] & 16 != 0 {
+            size += 10;
+        }
+        // Larger tags are searched for the next frame like any other bytes.
+        if size > 4092 {
+            return None;
+        }
+        let follows = if self.fill(size + 4) {
+            audio_header(self.word(size))
+        } else {
+            self.input.len() == size
+        };
+        follows.then_some(size)
+    }
+
     fn frame(&mut self) -> io::Result<Option<Frame>> {
         let mut unsupported = None;
         let mut truncated = false;
         while self.fill(4) {
-            if self.input[0] == b'I' && self.input[1] == b'D' && self.input[2] == b'3' {
-                if !self.fill(10) {
-                    return Err(invalid("truncated ID3 header"));
+            if let Some(size) = self.id3() {
+                // A tag between frames takes no presentation time.
+                if self.expected == Some(self.position) {
+                    self.expected = Some(self.position + size as u64);
                 }
-                if !(2..=4).contains(&self.input[3]) || (6..10).any(|i| self.input[i] & 128 != 0) {
-                    return Err(invalid("invalid ID3 header"));
-                }
-                let mut size = (6..10).fold(0_u64, |n, i| (n << 7) | u64::from(self.input[i]))
-                    + if self.input[3] == 4 && self.input[5] & 16 != 0 {
-                        10
-                    } else {
-                        0
-                    };
-                self.consume(10);
-                while size != 0 {
-                    let count = size.min(1024) as usize;
-                    if !self.fill(count) {
-                        return Err(invalid("truncated ID3 tag"));
-                    }
-                    self.consume(count);
-                    size -= count as u64;
-                }
+                self.consume(size);
                 self.synced = false;
                 continue;
             }
             let word = self.word(0);
             if !audio_header(word) {
-                if self.synced {
-                    self.gap_start = Some(self.position);
-                    let clock = self
-                        .clock
-                        .and_then(|clock| clock(self.reader.get_mut(), self.position, true));
-                    self.next_time = FrameTiming::new(clock, self.next_time).pts;
-                }
-                self.synced = false;
-                self.consume(1);
+                self.skip();
                 continue;
             }
             if (word >> 19) & 3 != 3 || (word >> 12) & 15 == 0 {
@@ -275,15 +293,23 @@ impl<R: Read> Mp2Audio<R> {
                 if confirmed {
                     return Err(io::Error::new(io::ErrorKind::Unsupported, message));
                 }
-                self.consume(1);
-                self.synced = false;
+                self.skip();
                 continue;
             }
             let header = Header::parse(word)?;
             let complete = self.fill(header.bytes + 4);
             let valid_next = complete && audio_header(self.word(header.bytes));
-            if !self.synced && !valid_next && !self.eof {
-                self.consume(1);
+            let ends_stream = self.eof && self.input.len() == header.bytes;
+            // One damaged header bit can change its kind or its length.
+            let unlike = word & 0x000d_0c00 != self.last_word & 0x000d_0c00
+                || header.bytes.abs_diff(self.last_size) > 1;
+            let doubtful = if self.synced {
+                unlike && !ends_stream
+            } else {
+                !self.eof
+            };
+            if !valid_next && doubtful {
+                self.skip();
                 continue;
             }
             if self.input.len() < header.bytes {
@@ -293,11 +319,12 @@ impl<R: Read> Mp2Audio<R> {
                     }));
                 }
                 truncated = true;
-                self.consume(1);
+                self.skip();
                 continue;
             }
             let offset = self.position;
-            if let Some(start) = self.gap_start.take() {
+            if let Some(start) = self.expected.filter(|&end| end < offset) {
+                self.expected = Some(offset);
                 let lost = (offset - start)
                     .div_ceil(self.last_size.max(1) as u64)
                     .max(1);
@@ -330,6 +357,8 @@ impl<R: Read> Mp2Audio<R> {
                 .collect();
             self.consume(header.bytes);
             self.synced = true;
+            self.expected = Some(self.position);
+            self.last_word = word;
             self.last_size = header.bytes;
             self.last_rate = header.rate;
             return Ok(Some(Frame {
@@ -342,7 +371,8 @@ impl<R: Read> Mp2Audio<R> {
         if let Some(error) = self.source_error.take() {
             return Err(error);
         }
-        if (self.synced && !self.input.is_empty()) || self.gap_start.is_some() {
+        let end = self.position + self.input.len() as u64;
+        if self.expected.is_some_and(|expected| expected < end) {
             return Err(io::Error::new(
                 io::ErrorKind::UnexpectedEof,
                 "truncated Layer II frame header",
@@ -537,7 +567,8 @@ impl<R: Read + Seek> Mp2Audio<R> {
         self.next_time = MediaTime::default();
         self.history = [[0.0; 1024]; 2];
         self.channels = 0;
-        self.gap_start = None;
+        self.expected = None;
+        self.last_word = 0;
         self.last_size = 0;
         self.last_rate = 0;
         self.resync_error = false;

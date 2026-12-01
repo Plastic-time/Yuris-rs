@@ -193,3 +193,137 @@ fn a_track_found_after_opening_can_move_the_start_earlier() {
     assert!(movie.next_audio().unwrap().is_some());
     assert_eq!(movie.metadata().start, MediaTime::new(1, 10).unwrap());
 }
+
+fn pack() -> [u8; 12] {
+    [0, 0, 1, 0xba, 0x21, 0, 1, 0, 1, 0x80, 0, 1]
+}
+
+fn system(audio: u8, video: u8) -> Vec<u8> {
+    let mut bytes = vec![
+        0,
+        0,
+        1,
+        0xbb,
+        0,
+        9,
+        0x80,
+        0,
+        1,
+        audio << 2,
+        0x20 | video,
+        0xff,
+    ];
+    bytes.extend(if audio != 0 {
+        [0xc0, 0xc0, 32]
+    } else {
+        [0xe0, 0xe0, 46]
+    });
+    bytes
+}
+
+#[test]
+fn streams_listed_in_separate_system_headers_are_all_found() {
+    // Video CD files start with one sector for each stream.
+    let part = |id: u8| match id {
+        0xc0 => [system(1, 0), packet(id, &audio().repeat(2), 0)].concat(),
+        _ => [system(0, 1), packet(id, &video(), 0)].concat(),
+    };
+    for order in [[0xc0, 0xe0], [0xe0, 0xc0]] {
+        let mut bytes = Vec::new();
+        for id in order {
+            bytes.extend(pack());
+            bytes.extend(part(id));
+        }
+        bytes.extend([0, 0, 1, 0xb9]);
+        for full in [false, true] {
+            let source = || Cursor::new(bytes.clone());
+            let mut movie = if full {
+                MovieDecoder::open_with_duration(source(), source())
+            } else {
+                MovieDecoder::open(source(), source())
+            }
+            .unwrap();
+            assert!(movie.next_video().unwrap().is_some(), "{order:x?} {full}");
+            for _ in 0..2 {
+                assert!(movie.next_audio().unwrap().is_some(), "{order:x?} {full}");
+            }
+            assert!(movie.metadata().video.is_some() && movie.metadata().audio.is_some());
+        }
+    }
+}
+
+#[test]
+fn damage_after_the_first_picture_does_not_fail_opening() {
+    let mut whole = pack().to_vec();
+    whole.extend(system(1, 1));
+    whole.extend(packet(0xe0, &video(), 0));
+    whole.extend(packet(0xc0, &audio().repeat(2), 0));
+    let mut bad_pack = pack();
+    bad_pack[4] ^= 0x40;
+    for tail in [
+        vec![0, 0, 1, 0xbb, 0, 5, 1],
+        vec![0, 0, 1, 0xbb, 0, 12, 0x80],
+        bad_pack.to_vec(),
+        packet(0xe0, &[0, 0, 1, 0xb5, 0x14], 3600),
+    ] {
+        let bytes = [whole.clone(), tail].concat();
+        let mut movie =
+            MovieDecoder::open_with_duration(Cursor::new(bytes.clone()), Cursor::new(bytes))
+                .unwrap();
+        assert!(movie.metadata().duration.is_some());
+        assert!(movie.next_video().unwrap().is_some());
+        assert!(movie.next_audio().unwrap().is_some());
+    }
+}
+
+#[test]
+fn a_stray_extension_before_any_sequence_is_not_mpeg2() {
+    let data = [vec![0, 0, 1, 0xb5, 0x14, 0, 0, 0], video()].concat();
+    let bytes = packet(0xe0, &data, 0);
+    let mut movie =
+        MovieDecoder::open_with_duration(Cursor::new(bytes.clone()), Cursor::new(bytes)).unwrap();
+    assert!(movie.next_video().unwrap().is_some());
+    // After the sequence header it is the sequence extension of MPEG-2.
+    let mut data = video();
+    data.splice(12..12, [0, 0, 1, 0xb5, 0x14, 0, 0, 0]);
+    let bytes = packet(0xe0, &data, 0);
+    let error = MovieDecoder::open_with_duration(Cursor::new(bytes.clone()), Cursor::new(bytes))
+        .err()
+        .unwrap();
+    assert_eq!(error.kind(), std::io::ErrorKind::Unsupported);
+}
+
+#[test]
+fn every_pixel_aspect_and_frame_rate_code_has_its_standard_value() {
+    // ISO/IEC 11172-2, 2.4.3.2: sample height divided by width, times 10000.
+    let aspects = [
+        10000, 6735, 7031, 7615, 8055, 8437, 8935, 9157, 9815, 10255, 10695, 10950, 11575, 12015,
+    ];
+    let rates = [
+        (24000, 1001),
+        (24, 1),
+        (25, 1),
+        (30000, 1001),
+        (30, 1),
+        (50, 1),
+        (60000, 1001),
+        (60, 1),
+    ];
+    for (a, aspect) in aspects.into_iter().enumerate() {
+        for (r, (numerator, denominator)) in rates.into_iter().enumerate() {
+            let mut data = video();
+            data[7] = ((a as u8 + 1) << 4) | (r as u8 + 1);
+            let bytes = packet(0xe0, &data, 0);
+            let movie = MovieDecoder::open(Cursor::new(bytes.clone()), Cursor::new(bytes)).unwrap();
+            let format = movie.metadata().video.clone().unwrap();
+            assert_eq!(
+                format.sample_aspect_ratio,
+                yuris_host::movie::Ratio::new(10000, aspect).unwrap()
+            );
+            assert_eq!(
+                format.frame_rate,
+                yuris_host::movie::Ratio::new(numerator, denominator).ok()
+            );
+        }
+    }
+}

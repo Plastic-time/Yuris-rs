@@ -276,6 +276,7 @@ fn scan<R: Read + Seek + Send>(
             let _ = vrequests.recv();
             let _ = arequests.recv();
         }
+        let ready_seen = ready.clone();
         let mut stream = ProgramStream::new(source);
         stream.diagnostics = diagnostics.clone();
         if !full {
@@ -313,7 +314,11 @@ fn scan<R: Read + Seek + Send>(
                     || stream.bounds.is_some_and(|(_, video)| video == 0))
                 && (audio_done.load(Ordering::Acquire)
                     || stream.bounds.is_some_and(|(audio, _)| audio == 0))
+                && ready_seen.load(Ordering::Acquire)
             {
+                // A zero bound only ends the search. A later system header
+                // can still list the stream, so it stays pending.
+                stream.probe_stopped = true;
                 break Ok(());
             }
         };
@@ -329,12 +334,9 @@ fn scan<R: Read + Seek + Send>(
         diagnostics.probing_stop(false);
         result?;
         let pending = [
-            stream.probe_stopped
-                && !v.as_ref().is_ok_and(|info| info.is_some())
-                && !stream.bounds.is_some_and(|(_, n)| n == 0),
+            stream.probe_stopped && !v.as_ref().is_ok_and(|info| info.is_some()),
             stream.probe_stopped
                 && !a.as_ref().is_ok_and(|info| info.is_some())
-                && !stream.bounds.is_some_and(|(n, _)| n == 0)
                 && !a
                     .as_ref()
                     .err()
