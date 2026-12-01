@@ -45,19 +45,33 @@ fn timestamps_preserve_decode_order_and_the_33_bit_wrap() {
     let mut stream = ProgramStream::new(Cursor::new(bytes));
     let first = stream.next_packet().unwrap().unwrap();
     assert_eq!(first.kind, PacketKind::Video(0));
-    assert_eq!(first.pts, Some(Timestamp((wrap - 30) as i64)));
-    assert_eq!(first.dts, Some(Timestamp((wrap - 60) as i64)));
-    assert_eq!(first.scr, Some(Timestamp((wrap - 90) as i64)));
+    assert_eq!(first.pts, Some(Timestamp(-30)));
+    assert_eq!(first.dts, Some(Timestamp(-60)));
+    assert_eq!(first.scr, Some(Timestamp(-90)));
     assert_eq!(first.data, b"first");
     let audio = stream.next_packet().unwrap().unwrap();
     assert_eq!(audio.kind, PacketKind::Audio(0));
-    assert_eq!(audio.pts, Some(Timestamp((wrap + 10) as i64)));
+    assert_eq!(audio.pts, Some(Timestamp(10)));
     let second = stream.next_packet().unwrap().unwrap();
-    assert_eq!(second.pts, Some(Timestamp((wrap + 30) as i64)));
-    assert_eq!(second.dts, Some(Timestamp(wrap as i64)));
+    assert_eq!(second.pts, Some(Timestamp(30)));
+    assert_eq!(second.dts, Some(Timestamp(0)));
     assert!(stream.next_packet().unwrap().is_none());
     stream.rewind().unwrap();
     assert_eq!(stream.next_packet().unwrap().unwrap(), first);
+}
+
+#[test]
+fn a_wrap_after_hours_of_continuous_clock_does_not_reset_the_epoch() {
+    let wrap = 1_u64 << 33;
+    let mut bytes = Vec::new();
+    for value in [0, wrap / 3, 2 * wrap / 3, wrap - 90, wrap] {
+        bytes.extend(pack(value % wrap));
+        bytes.extend(pes(0xc0, Some((value + 10) % wrap), None, b"audio"));
+    }
+    let mut stream = ProgramStream::new(Cursor::new(bytes));
+    for value in [0, wrap / 3, 2 * wrap / 3, wrap - 90, wrap] {
+        assert_eq!(stream.next_packet().unwrap().unwrap().pts, Some(Timestamp((value + 10) as i64)));
+    }
 }
 
 struct Chunks(Cursor<Vec<u8>>);
