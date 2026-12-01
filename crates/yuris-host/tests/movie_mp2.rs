@@ -75,6 +75,37 @@ fn crc_damage_consumes_one_frame_then_resynchronizes() {
     assert!(decoder.next_block().unwrap().is_none());
 }
 
+#[test]
+fn corrupted_audio_and_every_small_prefix_finish_after_bounded_calls() {
+    let mut input = silence(8, 0, true);
+    input.extend(silence(8, 0, true));
+    let check = |data: &[u8]| {
+        let mut decoder = Mp2Audio::new(Cursor::new(data));
+        for _ in 0..8 {
+            match decoder.next_block() {
+                Ok(None) => return,
+                Err(error) if error.class == FailureClass::Fatal => {
+                    assert!(decoder.next_block().unwrap().is_none());
+                    return;
+                }
+                _ => {},
+            }
+        }
+        panic!("audio decoder did not finish");
+    };
+    for length in 0..input.len() { check(&input[..length]); }
+    let mut seed = 0x3129_ea79_u32;
+    for _ in 0..2048 {
+        let mut bytes = input.clone();
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        let position = seed as usize % bytes.len();
+        bytes[position] ^= (seed >> 16) as u8;
+        check(&bytes);
+    }
+}
+
 fn silence(index: u32, mode: u32, crc: bool) -> Vec<u8> {
     silence_at(index, mode, crc, 1)
 }
