@@ -147,6 +147,16 @@ fn fast_open_defers_an_unknown_late_track_without_reading_the_whole_file() {
     let first = positions(&original, 0xe0)[0];
     let length = u16::from_be_bytes([original[first + 4], original[first + 5]]) as usize;
     let mut bytes = original[first..first + 6 + length].to_vec();
+    // Parsing a long user-data unit must finish before the demuxer decides
+    // whether to keep searching for another track beyond its probe budget.
+    let picture = positions(&bytes, 0)[0];
+    bytes.splice(
+        picture..picture,
+        [0, 0, 1, 0xb2]
+            .into_iter()
+            .chain(std::iter::repeat_n(0x55, 60_000)),
+    );
+    bytes[4..6].copy_from_slice(&u16::try_from(length + 60_004).unwrap().to_be_bytes());
     for _ in 0..64 {
         bytes.extend([0, 0, 1, 0xbe, 0xff, 0xff]);
         bytes.extend([0x55; 65535]);
