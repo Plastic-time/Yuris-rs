@@ -132,9 +132,9 @@ filenames or installation paths:
 | Confirmed: method | Supplied low byte selects DS or MCI | Settings choose; operand ignored | Settings choose | Settings choose | Settings choose |
 | Confirmed: missing FILE | Fatal diagnostic `0x1967c` | Same | Same | Same | Silent return; skip VOLUME and PLAY |
 | Confirmed: MCI preparation | FILE closes/opens MCIWnd; DS filename unchanged | PLAY opens | PLAY opens MPEGVideo | Same | Same |
-| Confirmed: MCI open failure | Yield without setting PLAY | Set PLAY=1 | Set PLAY=1 | Set PLAY=1 | Set PLAY=1 |
+| Confirmed: MCI open failure in PLAY | Window without media accepts PLAY; set PLAY=1 | Set PLAY=1 | Set PLAY=1 | Set PLAY=1 | Set PLAY=1 |
 | Confirmed: END | Release selected backend; clear filename only for DS | Always clear filename | Same | Same | Same |
-| Confirmed: settings | Ignore file; default method 1 | First DWORD 0/1 selects method | Same | Same | Same |
+| Confirmed: settings (`yscfg.dat`) | Ignore file; default method 1 | First DWORD 0/1 selects method | Same | Same | Same |
 | Inferred: host emulation | Game-clock duration completion, common decoder | Same | Same | Same | Same |
 | Open: OS display, input forwarding and focus/sleep effects | Runtime observation needed | Same | Same | Same | Same |
 
@@ -162,15 +162,31 @@ releases/reopens it; an empty DS filename fails before release. A failed reopen
 can leave the old PLAY byte equal to 1. PLAY=0 stops the selected backend and
 retains its resource. END releases only that backend, clears PLAY and restores
 volume 256; coordinates persist.
-247 MCI retains its playback position across STOP and repeated PLAY. Duration
-emulation resumes the remaining time. Other versions reopen on PLAY.
+The settings file name is prefixed with a buffer whose content was not traced
+(290 `0x571440`, 555 `0x660c20`). Reading it from the game root is inferred.
+
+247 MCI keeps one MCIWnd window: PLAY=1 sends `0x806` without reopening or
+seeking, and PLAY=0 sends `0x808` (`0x4258bc`, `0x430938`). What the window
+does was measured with a separate program on Windows 11, not in the game.
+STOP keeps the position and the next PLAY resumes there. PLAY after the end
+starts over. A window is returned even for a missing or unreadable file; the
+system shows an error dialog and `0x806` still returns 0. No stop notification
+follows opening. Duration emulation does the same without the dialog. A script
+that waits for PLAY to clear then waits forever. Other versions reopen on PLAY.
+Whether a natural end always posts the stop notification is **Open**.
 
 DS empty-name/open diagnostics are `0x18c86`/`0x18c90`, state 0. The handler
-yields this task for one round; it does not stop the whole game. The distinct
-247 MCI preparation diagnostic is `0x18c9a`, also state 0. The inspected MOVIE
-chains do not consume the ERROR command's MOVIE switches. Representative
-failure sites are 247 `0x4256e6`, 290 `0x432d59`, 481 `0x44ca90`,
-500 `0x43b47a` and 555 `0x449e34`.
+yields this task for one round; it does not stop the whole game. Those sites
+are near 247 `0x4259a5`, 290 `0x432d37` and 555 `0x44a1f1`. The inspected MOVIE
+chains do not consume the ERROR command's MOVIE switches. 247 also has an MCI
+preparation diagnostic, `0x18c9a`, for a window that could not be created; no
+file was found to cause it, and this implementation does not emit it.
+
+A FILE that does not open takes another branch: 247 `0x4256e6`, 290 `0x432d59`,
+481 `0x44c75e`, 500 `0x43b1ca` and 555 `0x449e34`. The first four report the
+fatal `0x1967c`; 555 returns silently. Any open error counts, including a file
+locked by another program. Trailing spaces and dots in a name are kept, so a
+name that plain Win32 paths would trim is missing here; sounds share this rule.
 
 Raw volume is stored and queried. DS receives 0 -> -10000; otherwise
 `clamp(trunc(4000 * log10(v / 256)), -10000, 0)` hundredths of a dB.
@@ -179,9 +195,9 @@ in PLAY, X, Y, SX, SY, VOLUME, CODEC order, even when the selector value is 0.
 Without a selector it leaves storage untouched. LET uses the shared numeric
 setter, including its default destination and bounds/type behavior.
 
-481/555 CODEC reads five bytes: missing file -> 0; MPEG-1 pack -> 1;
-MPEG-2 pack -> 2; other opened content -> 255. Short reads are zero-filled
-by this implementation. The original used an uninitialized short-read tail.
+CODEC decides from the first five bytes; 481 reads nine (`0x44cfcf`), 555 five
+(`0x44a3bb`). Missing file -> 0; MPEG-1 pack -> 1; MPEG-2 pack -> 2; other
+opened content -> 255. Short reads are zero-filled by this implementation. The original used an uninitialized short-read tail.
 **Open:** native CODEC prepends a separate buffer (481 `0x683680`,
 555 `0x660d40`); its upstream initialization and IAT contracts remain unknown.
 The CLI uses its mounted game-root path service. This policy does not establish
@@ -192,8 +208,16 @@ leaves the byte/resource intact. Completion events carry backend and generation
 to reject stale EOF from an earlier playback. `MovieReply::Opened` explicitly
 selects duration emulation, used in all current CLI modes. Future playback can
 return `Started` and complete through `Host::movie_completed`; game-clock jumps
-then cannot manufacture a media EOF. The `es.MoviePlay` wait shortcut respects
-running playback instead of immediately synthesizing a skip click.
+then cannot manufacture a media EOF. The emulated end counts from the moment
+opening finishes, as the native media clock does. The `es.MoviePlay` wait
+shortcut respects running playback instead of immediately synthesizing a skip
+click. Later scripts name that loop differently and have no shortcut.
+
+A script that polls PLAY without a WAIT would never see a headless clock move.
+After 65,536 instructions at one time, `run` and `render` add 16 ms for every
+further 1024. These steps are not frames. `render` on 290 keeps its older rule of one
+millisecond per 1024 instructions instead. The instruction limit ends such a
+loop after about 15 minutes of movie time. Every movie loop in the samples waits.
 
 555 also declares MOVIE2/END/INFO (`0x44a6d8`, `0x44ad64`, `0x44ad88`).
 A census of twelve script archives found zero uses of all three. They retain
