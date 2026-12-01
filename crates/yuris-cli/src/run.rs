@@ -199,10 +199,16 @@ fn execute(
             play.sound_window.clone(),
             muted,
         )?;
+        if host.sound.enabled() {
+            host.movie.live = Some(movie::live::LiveMovies::new(
+                play.sound_window.movies.clone(),
+            ));
+        }
     }
     let result = program.run(&mut host, limits);
     #[cfg(windows)]
     {
+        host.movie.live = None;
         let stopped = host.sound.stop_live();
         if result.is_ok() {
             stopped?;
@@ -304,6 +310,19 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
     fn movie_file(&mut self, name: &[u8]) -> io::Result<Option<yuris_core::vm::MovieFile>> {
         // The native preflight only asks whether the file opens. A locked or
         // unreadable file is a missing one.
+        #[cfg(windows)]
+        if let Some(Display::Desktop(play)) = &mut self.display {
+            let root = self.assets.root().to_path_buf();
+            let name = name.to_vec();
+            play.defer_movie_input(true);
+            let result = movie::live::background(
+                &self.movie.opening,
+                move |_| Ok(Assets::new(&root)?.loose_native_file(&name).unwrap_or(None)),
+                || play.movie_wait(),
+            );
+            play.defer_movie_input(false);
+            return result.map(Option::flatten);
+        }
         Ok(self.assets.loose_native_file(name).unwrap_or(None))
     }
     fn movie_event(
@@ -314,9 +333,67 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
         if let yuris_core::vm::MovieEvent::Diagnostic { code, fatal } = event {
             writeln!(self.stderr, "movie diagnostic {code:#x} (fatal={fatal})")?;
         }
+        #[cfg(windows)]
+        if let (Some(live), Some(Display::Desktop(play))) =
+            (&mut self.movie.live, &mut self.display)
+        {
+            let (backend, rect) = match event {
+                yuris_core::vm::MovieEvent::Play { backend, rect, .. }
+                | yuris_core::vm::MovieEvent::Prepare { backend, rect, .. } => (backend, rect),
+                _ => (
+                    yuris_core::vm::MovieBackend::DirectShow,
+                    yuris_core::vm::MovieRect::default(),
+                ),
+            };
+            let size = play.movie_target(
+                usize::from(backend == yuris_core::vm::MovieBackend::Mci),
+                rect,
+            )?;
+            play.defer_movie_input(true);
+            let reply = live.event(event, size, || play.movie_wait());
+            play.defer_movie_input(false);
+            let reply = reply?;
+            play.movies(live.views())?;
+            return Ok(reply);
+        }
+        #[cfg(windows)]
+        if let Some(Display::Desktop(play)) = &mut self.display {
+            play.defer_movie_input(true);
+            let reply = self.movie.event_pumped(event, || play.movie_wait());
+            play.defer_movie_input(false);
+            return reply;
+        }
         self.movie.event(event)
     }
+    fn movie_completed(&mut self) -> io::Result<[Option<yuris_core::vm::MovieCompletion>; 2]> {
+        #[cfg(any(windows, test))]
+        if let Some(live) = &mut self.movie.live {
+            #[cfg(windows)]
+            if let Some(Display::Desktop(play)) = &mut self.display {
+                for (index, view) in live.views().into_iter().enumerate() {
+                    if let Some((_, rect)) = view {
+                        live.target(index, play.movie_target(index, rect)?);
+                    }
+                }
+            }
+            return Ok(live.completed());
+        }
+        Ok([None, None])
+    }
     fn movie_codec(&mut self, name: &[u8]) -> io::Result<u8> {
+        #[cfg(windows)]
+        if let Some(Display::Desktop(play)) = &mut self.display {
+            let root = self.assets.root().to_path_buf();
+            let name = name.to_vec();
+            play.defer_movie_input(true);
+            let result = movie::live::background(
+                &self.movie.opening,
+                move |_| movie::codec(&Assets::new(&root)?, &name),
+                || play.movie_wait(),
+            );
+            play.defer_movie_input(false);
+            return result.map(|result| result.unwrap_or(0));
+        }
         movie::codec(&self.assets, name)
     }
     fn random_seed(&mut self) -> u32 {

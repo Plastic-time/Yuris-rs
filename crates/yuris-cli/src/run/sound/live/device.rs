@@ -8,7 +8,8 @@ use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, TrySendError, sync
 use std::thread::{self, JoinHandle};
 use std::time::{Duration, Instant};
 
-use yuris_host::{AudioDevice, AudioOutput, Limiter};
+use yuris_host::movie::{MovieAudioBus, MovieDevice};
+use yuris_host::{AudioDevice, AudioOutput};
 
 /// Where the mixer leaves its output.
 pub(super) trait Sink {
@@ -44,6 +45,7 @@ type Block = Vec<[f32; 2]>;
 type Factory<D> = Box<dyn FnOnce() -> D + Send>;
 
 pub(super) struct DeviceThread<D> {
+    movies: MovieAudioBus,
     factory: Option<Factory<D>>,
     blocks: Option<SyncSender<Block>>,
     thread: Option<JoinHandle<()>>,
@@ -52,8 +54,16 @@ pub(super) struct DeviceThread<D> {
 
 impl<D: AudioDevice + 'static> DeviceThread<D> {
     /// Nothing is opened before the first `poll`.
+    #[cfg(test)]
     pub(super) fn new(factory: impl FnOnce() -> D + Send + 'static) -> Self {
+        Self::with_movies(factory, MovieAudioBus::default())
+    }
+    pub(super) fn with_movies(
+        factory: impl FnOnce() -> D + Send + 'static,
+        movies: MovieAudioBus,
+    ) -> Self {
         Self {
+            movies,
             factory: Some(Box::new(factory)),
             blocks: None,
             thread: None,
@@ -65,13 +75,19 @@ impl<D: AudioDevice + 'static> DeviceThread<D> {
         let (blocks, input) = sync_channel(BLOCKS);
         let (ready, first) = sync_channel(1);
         let enabled = self.enabled.clone();
+        let movies = self.movies.clone();
         self.thread = Some(
             thread::Builder::new()
                 .name("yuris-audio".into())
                 .spawn(move || {
-                    run(factory(), &input, &enabled, || {
-                        let _ = ready.try_send(());
-                    });
+                    run(
+                        MovieDevice::new(factory(), movies),
+                        &input,
+                        &enabled,
+                        || {
+                            let _ = ready.try_send(());
+                        },
+                    );
                 })?,
         );
         self.blocks = Some(blocks);
@@ -86,14 +102,12 @@ fn run<D: AudioDevice>(device: D, input: &Receiver<Block>, enabled: &AtomicBool,
     let origin = Instant::now();
     let clock = || origin.elapsed().as_millis() as i64;
     let mut output = AudioOutput::new(device);
-    let mut limiter = Limiter::default();
     loop {
         let was_open = output.enabled();
         output.poll_at(clock);
         if output.enabled() && !was_open {
             // Whatever was mixed while the driver was opening is late.
             while input.try_recv().is_ok() {}
-            limiter = Limiter::default();
         }
         enabled.store(output.enabled(), Ordering::Relaxed);
         ready();
@@ -101,8 +115,7 @@ fn run<D: AudioDevice>(device: D, input: &Receiver<Block>, enabled: &AtomicBool,
             Ok(block) => {
                 let blocks =
                     std::iter::once(block).chain(std::iter::from_fn(|| input.try_recv().ok()));
-                for mut block in blocks {
-                    limiter.apply(&mut block);
+                for block in blocks {
                     output.push(&block);
                 }
             }

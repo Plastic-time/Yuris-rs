@@ -26,6 +26,8 @@ use windows_sys::core::BOOL;
 use windows_sys::w;
 
 use super::Viewport;
+mod movie;
+pub use movie::MovieWindow;
 
 #[cfg(test)]
 use tests::tracked_fill_rect as FillRect;
@@ -250,6 +252,7 @@ const WM_POPUPSYSTEMMENU: u32 = 0x313;
 
 #[derive(Default)]
 struct Events {
+    deferred: RefCell<crate::deferred::Backlog>,
     sound_active: Arc<AtomicBool>,
     sound_pause: Arc<AtomicBool>,
     caption_sound_pause: AtomicBool,
@@ -744,6 +747,16 @@ impl Window {
 
     pub fn take_key(&self) -> Option<u8> {
         self.events.key_pressed.take()
+    }
+
+    pub fn defer_movie_input(&self, active: bool) {
+        self.events.deferred.borrow_mut().active(active);
+    }
+    pub fn deferred_sequence(&self) -> Option<u64> {
+        self.events.deferred.borrow().sequence()
+    }
+    pub fn take_deferred(&self) -> Option<crate::DeferredInput> {
+        self.events.deferred.borrow_mut().take()
     }
 
     pub fn take_button(&self) -> Option<u8> {
@@ -1253,7 +1266,14 @@ unsafe extern "system" fn window_proc(
                     return 0;
                 }
                 WM_KEYDOWN => {
-                    events.key_pressed.set(u8::try_from(wparam).ok());
+                    if let Ok(key) = u8::try_from(wparam)
+                        && !events
+                            .deferred
+                            .borrow_mut()
+                            .push(crate::DeferredInput::Key(key))
+                    {
+                        events.key_pressed.set(Some(key));
+                    }
                 }
                 WM_SYSKEYDOWN
                     if wparam == usize::from(VK_F10) || wparam == usize::from(VK_MENU) =>
@@ -1274,7 +1294,16 @@ unsafe extern "system" fn window_proc(
                         _ => 4,
                     };
                     events.buttons.set(events.buttons.get() | button);
-                    events.mouse_pressed.set(Some(button));
+                    let input = crate::DeferredInput::Button {
+                        button,
+                        point: (
+                            lparam as u16 as i16 as i32,
+                            (lparam >> 16) as u16 as i16 as i32,
+                        ),
+                    };
+                    if !events.deferred.borrow_mut().push(input) {
+                        events.mouse_pressed.set(Some(button));
+                    }
                     if msg == WM_LBUTTONDOWN
                         && events
                             .drag_mask

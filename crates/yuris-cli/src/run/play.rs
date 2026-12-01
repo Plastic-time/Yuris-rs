@@ -6,9 +6,12 @@ use std::rc::Rc;
 use std::time::{Duration, Instant};
 
 use encoding_rs::SHIFT_JIS;
-use yuris_core::vm::{INPUT_KEYS, InputFrame, Limits, Site, Time, VisualCommand, VisualResult};
+use yuris_core::vm::{
+    INPUT_KEYS, InputFrame, Limits, MovieBackend, MovieRect, Site, Time, VisualCommand,
+    VisualResult,
+};
 use yuris_desktop::{
-    DragMask, FrameClock, Gamepads, Viewport, Window, keyboard, messages, system_time,
+    DragMask, FrameClock, Gamepads, MovieWindow, Viewport, Window, keyboard, messages, system_time,
 };
 use yuris_host::dimensions;
 
@@ -185,6 +188,8 @@ impl Pointer {
 }
 
 pub(super) struct Play {
+    movies: [Option<MovieView>; 2],
+    movie_game: (i32, i32),
     pub(super) graphics: Graphics,
     pub(super) sound_window: super::sound::live::WindowState,
     views: [Option<View>; 4],
@@ -206,6 +211,13 @@ pub(super) struct Play {
     pointer: Pointer,
 }
 
+struct MovieView {
+    window: MovieWindow,
+    playback: yuris_host::movie::MoviePlayback,
+    rect: MovieRect,
+    initial_client: (i32, i32),
+}
+
 impl Play {
     pub(super) fn new(
         options: Options,
@@ -224,6 +236,8 @@ impl Play {
         sound_window.forced = view.native.sound_pause();
         let start = Instant::now();
         Ok(Self {
+            movies: [None, None],
+            movie_game: (size.0 as i32, size.1 as i32),
             sound_window,
             graphics: Graphics::new(size, options.substitutes)?,
             views: [Some(view), None, None, None],
@@ -252,6 +266,124 @@ impl Play {
 
     pub(super) fn invalidate(&mut self) {
         self.dirty = true;
+    }
+
+    fn movie_placement(
+        &self,
+        index: usize,
+        rect: MovieRect,
+        resized: bool,
+    ) -> io::Result<MovieRect> {
+        let view = self.views[0]
+            .as_ref()
+            .ok_or_else(|| io::Error::other("main WINDOW missing"))?;
+        let port = view
+            .viewport(view.logical(self.graphics.size))?
+            .unwrap_or(Viewport {
+                x: 0,
+                y: 0,
+                width: 0,
+                height: 0,
+            });
+        Ok(super::movie::layout::placement(
+            self.graphics.version,
+            if index == 0 {
+                MovieBackend::DirectShow
+            } else {
+                MovieBackend::Mci
+            },
+            rect,
+            self.movie_game,
+            MovieRect {
+                x: port.x,
+                y: port.y,
+                width: port.width,
+                height: port.height,
+            },
+            resized,
+        ))
+    }
+    pub(super) fn movie_target(&self, index: usize, rect: MovieRect) -> io::Result<(u32, u32)> {
+        let resized = self.movies[index].as_ref().is_some_and(|m| {
+            self.views[0]
+                .as_ref()
+                .is_some_and(|view| view.native.client_size().ok() != Some(m.initial_client))
+        });
+        let rect = self.movie_placement(index, rect, resized)?;
+        Ok((rect.width.max(1) as u32, rect.height.max(1) as u32))
+    }
+    pub(super) fn movies(
+        &mut self,
+        movies: [Option<(yuris_host::movie::MoviePlayback, MovieRect)>; 2],
+    ) -> io::Result<()> {
+        for (index, movie) in movies.into_iter().enumerate() {
+            match movie {
+                None => self.movies[index] = None,
+                Some((playback, rect)) => {
+                    if let Some(view) = &mut self.movies[index] {
+                        view.playback = playback;
+                        view.rect = rect;
+                    } else if let Some(parent) = &self.views[0] {
+                        self.movies[index] = Some(MovieView {
+                            window: MovieWindow::open(&parent.native)?,
+                            playback,
+                            rect,
+                            initial_client: parent.native.client_size()?,
+                        });
+                    }
+                }
+            }
+        }
+        self.present_movies()
+    }
+    fn present_movies(&mut self) -> io::Result<()> {
+        for index in 0..2 {
+            let Some(movie) = &self.movies[index] else {
+                continue;
+            };
+            if movie.playback.retired() {
+                movie.window.hide();
+                continue;
+            }
+            let current_client = self.views[0].as_ref().unwrap().native.client_size()?;
+            let rect =
+                self.movie_placement(index, movie.rect, current_client != movie.initial_client)?;
+            if let Some(frame) = movie.playback.take_video() {
+                movie
+                    .window
+                    .present((rect.x, rect.y, rect.width, rect.height), frame.surface)?;
+            } else {
+                movie
+                    .window
+                    .place((rect.x, rect.y, rect.width, rect.height))?;
+            }
+        }
+        Ok(())
+    }
+    /// Opening blocks script dispatch, not the window's message queue. This
+    /// deliberately omits poll(), input consumption, game time and EOF delivery.
+    pub(super) fn movie_wait(&mut self) -> io::Result<bool> {
+        if !messages() {
+            self.closed = true;
+        }
+        if self
+            .views
+            .iter()
+            .flatten()
+            .any(|view| view.native.take_close())
+        {
+            self.closed = true;
+        }
+        if self.closed {
+            return Ok(false);
+        }
+        self.present_movies()?;
+        Ok(true)
+    }
+    pub(super) fn defer_movie_input(&self, active: bool) {
+        for view in self.views.iter().flatten() {
+            view.native.defer_movie_input(active);
+        }
     }
 
     pub(super) fn native_text_frame(
@@ -314,6 +446,7 @@ impl Play {
         if !messages() {
             self.closed = true;
         }
+        self.present_movies()?;
         for (index, slot) in self.views.iter_mut().enumerate() {
             let Some(view) = slot.as_ref() else { continue };
             if !view.native.take_close() {
@@ -386,12 +519,27 @@ impl Play {
             .map(|view| view.viewport(view.logical(self.graphics.size)))
             .transpose()?
             .flatten();
+        let deferred_window = self
+            .views
+            .iter()
+            .enumerate()
+            .filter_map(|(index, view)| Some((index, view.as_ref()?.native.deferred_sequence()?)))
+            .min_by_key(|entry| entry.1)
+            .map(|entry| entry.0);
         for (index, slot) in self.views.iter().enumerate() {
             let Some(view) = slot.as_ref() else {
                 self.cursors[index] = (0, 0, false);
                 continue;
             };
-            let point = view.native.mouse_position()?;
+            let buffered = if deferred_window == Some(index) {
+                view.native.take_deferred()
+            } else {
+                None
+            };
+            let point = match buffered {
+                Some(yuris_desktop::DeferredInput::Button { point, .. }) => point,
+                _ => view.native.mouse_position()?,
+            };
             let logical = view.logical(self.graphics.size);
             let ((x, y), inside) = if index == 0 {
                 main_port.map_or(((0, 0), false), |viewport| viewport.point(point, logical))
@@ -418,8 +566,22 @@ impl Play {
             );
             let wheel = view.native.take_wheel();
             let native_move = view.native.take_move();
-            let last_key = view.native.take_key();
-            let last_button = view.native.take_button();
+            let last_key = if deferred_window.is_some() {
+                match buffered {
+                    Some(yuris_desktop::DeferredInput::Key(key)) => Some(key),
+                    _ => None,
+                }
+            } else {
+                view.native.take_key()
+            };
+            let last_button = if deferred_window.is_some() {
+                match buffered {
+                    Some(yuris_desktop::DeferredInput::Button { button, .. }) => Some(button),
+                    _ => None,
+                }
+            } else {
+                view.native.take_button()
+            };
             let window = index as u8 + 1;
             if view.native.take_maximize() {
                 maximize_requested = Some(window);
@@ -431,11 +593,16 @@ impl Play {
                     minimize_requested = Some(1);
                 }
             }
-            if view.native.active() {
+            if view.native.active() || buffered.is_some() {
                 let state = keyboard()?;
                 if self.accept_keyboard {
                     keys[8..256].copy_from_slice(&state[8..]);
                     key_pressed = last_key;
+                    if buffered.is_some()
+                        && let Some(key) = last_key
+                    {
+                        keys[usize::from(key)] = true;
+                    }
                 }
                 if self.accept_mouse {
                     moved = native_move;
@@ -448,6 +615,11 @@ impl Play {
                     keys[6] = wheel < 0;
                     keys[7] = native_move;
                     mouse_pressed = last_button.filter(|_| inside);
+                    if buffered.is_some()
+                        && let Some(button) = mouse_pressed
+                    {
+                        keys[usize::from(button)] = true;
+                    }
                 }
             }
         }

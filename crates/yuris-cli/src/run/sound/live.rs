@@ -18,6 +18,7 @@ use device::{DeviceThread, Sink};
 
 #[derive(Clone)]
 pub(in crate::run) struct WindowState {
+    pub movies: yuris_host::movie::MovieAudioBus,
     pub active: Arc<AtomicBool>,
     pub background: Arc<AtomicBool>,
     pub forced: Arc<AtomicBool>,
@@ -29,6 +30,7 @@ pub(in crate::run) struct WindowState {
 impl WindowState {
     pub(in crate::run) fn new(active: Arc<AtomicBool>) -> Self {
         Self {
+            movies: yuris_host::movie::MovieAudioBus::default(),
             active,
             background: Arc::new(AtomicBool::new(true)),
             forced: Arc::new(AtomicBool::new(false)),
@@ -233,7 +235,7 @@ impl LiveSound {
                 let (enabled, fault, stopped) = state;
                 let result = std::panic::catch_unwind(AssertUnwindSafe(|| -> Result<(), Fault> {
                     configure();
-                    let output = DeviceThread::new(factory);
+                    let output = DeviceThread::with_movies(factory, window.movies.clone());
                     let mut engine = Engine::new(version, config.as_deref(), &game, output)?;
                     engine.tick(0, &window, || false)?;
                     enabled.store(engine.initialized, Ordering::Relaxed);

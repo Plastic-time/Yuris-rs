@@ -1,11 +1,15 @@
-//! Duration-only movie host. All display modes use this boundary; no frame
-//! is submitted to a renderer and no movie PCM is submitted to an output.
+//! Duration emulation for headless modes and a disabled live audio device.
+//! Desktop playback uses the separate worker and device-paced live boundary.
 use super::Assets;
 use std::fs::File;
 use std::io::{self, Read};
 use yuris_core::vm::{MovieBackend, MovieEvent, MovieFailure, MovieFile, MovieReply};
 use yuris_host::movie::{FailureClass, MediaTime, MovieDecoder, MovieMetadata};
 
+#[cfg(any(windows, test))]
+pub(super) mod layout;
+#[cfg(any(windows, test))]
+pub(super) mod live;
 #[cfg(test)]
 mod tests;
 
@@ -13,9 +17,51 @@ mod tests;
 pub(super) struct MovieHost {
     pub(super) settings: Option<Vec<u8>>,
     prepared: [Option<(MovieFile, MovieMetadata)>; 2],
+    #[cfg(any(windows, test))]
+    pub(super) live: Option<live::LiveMovies>,
+    #[cfg(any(windows, test))]
+    pub(super) opening: std::sync::atomic::AtomicBool,
 }
 
 impl MovieHost {
+    #[cfg(any(windows, test))]
+    pub(super) fn event_pumped(
+        &mut self,
+        event: MovieEvent<'_>,
+        present: impl FnMut() -> io::Result<bool>,
+    ) -> io::Result<MovieReply> {
+        let (backend, file) = match event {
+            MovieEvent::Prepare { backend, file, .. } => (backend, file),
+            MovieEvent::Play {
+                backend,
+                file: Some(file),
+                reuse: false,
+                ..
+            } => (backend, file),
+            _ => return self.event(event),
+        };
+        let slot = usize::from(backend == MovieBackend::Mci);
+        self.prepared[slot] = None;
+        let file = file.clone();
+        let path = file.path.clone();
+        match live::background(
+            &self.opening,
+            move |cancel| live::duration(path, cancel),
+            present,
+        ) {
+            Ok(Some(metadata)) => {
+                let reply = reply(&metadata)?;
+                self.prepared[slot] = Some((file, metadata));
+                Ok(reply)
+            }
+            Ok(None) => Ok(MovieReply::Failed(MovieFailure::Invalid)),
+            Err(error) => Ok(MovieReply::Failed(match error.kind() {
+                io::ErrorKind::NotFound => MovieFailure::Missing,
+                io::ErrorKind::Unsupported => MovieFailure::Unsupported,
+                _ => MovieFailure::Invalid,
+            })),
+        }
+    }
     pub(super) fn new(assets: &Assets) -> io::Result<Self> {
         let settings = if let Some(file) = assets.loose_native_file(b"yscfg.dat")? {
             let mut bytes = Vec::new();

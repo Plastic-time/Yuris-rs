@@ -1,0 +1,212 @@
+use super::*;
+
+#[test]
+fn an_unanswered_open_only_presents_and_close_cancels_at_once() {
+    let (_tx, rx) = mpsc::channel::<()>();
+    let opening = AtomicBool::new(false);
+    let cancel = AtomicBool::new(false);
+    let mut pumps = 0;
+    let clock = 1234;
+    let tasks = 0;
+    let completions = 0;
+    let mut input = std::collections::VecDeque::new();
+    let result = wait(&rx, &opening, &cancel, || {
+        pumps += 1;
+        input.push_back(pumps);
+        assert_eq!((clock, tasks, completions), (1234, 0, 0));
+        assert!(wait(&rx, &opening, &cancel, || panic!("re-entry dispatched")).is_err());
+        Ok(pumps < 4)
+    })
+    .unwrap();
+    assert_eq!(result, None);
+    assert_eq!(pumps, 4);
+    assert!(cancel.load(Ordering::Acquire));
+    assert!(!opening.load(Ordering::Acquire));
+    assert_eq!(input.into_iter().collect::<Vec<_>>(), [1, 2, 3, 4]);
+}
+
+#[test]
+fn opening_failure_and_present_failure_release_the_reentry_guard() {
+    let (tx, rx) = mpsc::channel();
+    let opening = AtomicBool::new(false);
+    let cancel = AtomicBool::new(false);
+    tx.send(7).unwrap();
+    assert_eq!(wait(&rx, &opening, &cancel, || Ok(true)).unwrap(), Some(7));
+    assert!(!opening.load(Ordering::Acquire));
+    assert!(wait(&rx, &opening, &cancel, || Err(io::Error::other("closed"))).is_err());
+    assert!(!opening.load(Ordering::Acquire));
+}
+
+#[test]
+fn movie_volume_uses_the_native_request_for_both_backends() {
+    assert_eq!(native_gain(MovieBackend::DirectShow, -10000), 0.0);
+    assert_eq!(native_gain(MovieBackend::DirectShow, 0), 1.0);
+    assert!((native_gain(MovieBackend::DirectShow, -1204) - 0.2500345).abs() < 1e-6);
+    assert_eq!(native_gain(MovieBackend::Mci, 500), 0.5);
+}
+
+struct FakeDevice {
+    frames: u64,
+    writes: u64,
+}
+impl yuris_host::AudioDevice for FakeDevice {
+    fn open(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+    fn status(&mut self) -> io::Result<yuris_host::AudioDeviceStatus> {
+        Ok(yuris_host::AudioDeviceStatus {
+            played_frames: self.frames,
+            writable_frames: 441,
+        })
+    }
+    fn write(&mut self, frames: &[[f32; 2]]) -> io::Result<usize> {
+        assert!(
+            frames
+                .iter()
+                .flatten()
+                .all(|s| s.is_finite() && s.abs() <= 1.0)
+        );
+        self.frames += frames.len() as u64;
+        self.writes += 1;
+        Ok(frames.len())
+    }
+    fn close(&mut self) {}
+}
+
+#[test]
+fn an_mpeg_movie_opens_decodes_presents_and_completes_through_the_live_host() {
+    use yuris_host::{
+        AudioDevice,
+        movie::{MovieAudioBus, MovieDevice},
+    };
+    let path = std::env::temp_dir().join(format!("yuris-live-movie-{}.mpg", std::process::id()));
+    let bytes = std::env::var_os("YURIS_LIVE_MOVIE")
+        .map(|path| std::fs::read(path).unwrap())
+        .unwrap_or_else(fixture);
+    std::fs::write(&path, &bytes).unwrap();
+    struct Remove(std::path::PathBuf);
+    impl Drop for Remove {
+        fn drop(&mut self) {
+            let _ = std::fs::remove_file(&self.0);
+        }
+    }
+    let _remove = Remove(path.clone());
+    let mut reference = MovieDecoder::open(
+        std::io::Cursor::new(bytes.clone()),
+        std::io::Cursor::new(bytes),
+    )
+    .unwrap();
+    let mut expected = std::collections::BTreeMap::new();
+    while let Some(frame) = reference.next_video().unwrap() {
+        expected.insert(
+            time_ns(frame.timing.pts),
+            MovieSurface::convert(&frame, (32, 24)).unwrap().bgra,
+        );
+    }
+    let bus = MovieAudioBus::default();
+    let mut movies = LiveMovies::new(bus.clone());
+    let mut device = MovieDevice::new(
+        FakeDevice {
+            frames: 0,
+            writes: 0,
+        },
+        bus,
+    );
+    device.open().unwrap();
+    let file = MovieFile {
+        name: b"movie.mpg".to_vec(),
+        path,
+    };
+    let started = movies
+        .event(
+            MovieEvent::Play {
+                backend: MovieBackend::DirectShow,
+                generation: 17,
+                file: Some(&file),
+                rect: MovieRect {
+                    x: 0,
+                    y: 0,
+                    width: 32,
+                    height: 24,
+                },
+                volume: 256,
+                reuse: false,
+            },
+            (32, 24),
+            || Ok(true),
+        )
+        .unwrap();
+    assert_eq!(started, MovieReply::Started);
+    let playback = movies.views()[0].as_ref().unwrap().0.clone();
+    let deadline = Instant::now() + Duration::from_secs(10);
+    let mut shown = 0;
+    let completion = loop {
+        assert!(Instant::now() < deadline, "movie did not complete");
+        device.write(&[[0.0; 2]; 441]).unwrap();
+        device.status().unwrap();
+        if let Some(frame) = playback.take_video() {
+            assert_eq!(frame.surface.bgra, expected[&frame.pts_ns]);
+            shown += 1;
+        }
+        if let Some(completed) = movies.completed()[0] {
+            break completed;
+        }
+        thread::sleep(Duration::from_millis(1));
+    };
+    assert!(shown > 10, "only {shown} pictures shown");
+    assert_eq!(
+        completion,
+        MovieCompletion {
+            backend: MovieBackend::DirectShow,
+            generation: 17,
+            reason: MovieCompletionReason::Complete
+        }
+    );
+    assert_eq!(movies.completed(), [None, None]);
+    eprintln!(
+        "live MPEG decoded_pictures={} presented_pictures={shown} completion_generation=17",
+        expected.len()
+    );
+}
+
+fn fixture() -> Vec<u8> {
+    fn packet(id: u8, data: &[u8], pts: u64) -> Vec<u8> {
+        let mut out = vec![0, 0, 1, id];
+        out.extend(((data.len() + 5) as u16).to_be_bytes());
+        out.extend([
+            0x21 | ((pts >> 29) as u8 & 14),
+            (pts >> 22) as u8,
+            ((pts >> 14) as u8 & 254) | 1,
+            (pts >> 7) as u8,
+            ((pts as u8 & 127) << 1) | 1,
+        ]);
+        out.extend(data);
+        out
+    }
+    // A 16x16 D picture. Four luma and two chroma blocks have zero DC delta.
+    let mut video = vec![0, 0, 1, 0xb3, 1, 0, 0x10, 0x13, 0xff, 0xff, 0xe0, 0xa0];
+    video.extend([0, 0, 1, 0, 0, 0x27, 0xff, 0xf8]);
+    let mut bits = vec![0, 1, 0, 0, 0, 0, 1, 1];
+    for _ in 0..4 {
+        bits.extend([1, 0, 0]);
+    }
+    for _ in 0..2 {
+        bits.extend([0, 0]);
+    }
+    bits.push(1);
+    video.extend([0, 0, 1, 1]);
+    for part in bits.chunks(8) {
+        video.push(part.iter().fold(0, |n, &bit| n * 2 + bit) << (8 - part.len()));
+    }
+    video.extend([0, 0, 1, 0xb7]);
+    let mut audio = vec![0; 384];
+    audio[..4].copy_from_slice(&0xfffd_8400_u32.to_be_bytes());
+    let mut out = Vec::new();
+    for i in 0..100u64 {
+        if i < 60 {
+            out.extend(packet(0xe0, &video, i * 3600));
+        }
+        out.extend(packet(0xc0, &audio, i * 2160));
+    }
+    out
+}
