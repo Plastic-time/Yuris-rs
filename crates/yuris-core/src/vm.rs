@@ -766,9 +766,13 @@ impl<'a> Program<'a> {
                     let time = state.caption_clock.sample(time, host.caption_pause_ms());
                     live.time = time;
                     state.clock_ms = time.game_ms;
-                } else if draws && version == 290 && idle.is_multiple_of(1024) {
+                } else if ((draws && version == 290) || state.movie.has_timed_playback())
+                    && idle.is_multiple_of(1024)
+                {
                     state.clock_ms = state.clock_ms.saturating_add(1);
-                    presented_at = state.clock_ms;
+                    if draws && version == 290 {
+                        presented_at = state.clock_ms;
+                    }
                 }
             }
             // A read sets this while its instruction is evaluated.
@@ -779,11 +783,6 @@ impl<'a> Program<'a> {
             }
             if idle.is_multiple_of(1024) {
                 sound::work(&mut state);
-                // Busy headless movie polls still represent elapsed game
-                // time. All script timers and media observe the same clock.
-                if state.live.is_none() && state.movie.has_timed_playback() {
-                    state.clock_ms = state.clock_ms.saturating_add(1);
-                }
             }
             sound::advance(&mut state, host).map_err(at)?;
             state.movie.advance(host, state.clock_ms).map_err(at)?;

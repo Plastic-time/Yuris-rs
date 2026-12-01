@@ -1,8 +1,8 @@
 use super::*;
 use crate::vm::{Site, ymv};
 use crate::ybn::{
-    Command, CommandArgument, Commands, Label, Labels, Script, Variable, VariableInitial, VariableScope,
-    Variables,
+    Command, CommandArgument, Commands, Label, Labels, Script, Variable, VariableInitial,
+    VariableScope, Variables,
 };
 use std::{collections::HashMap, io, path::PathBuf};
 
@@ -81,7 +81,10 @@ fn fixture(version: u32, instructions: Vec<Instruction>, action: impl FnOnce(&Pr
                 name: b"MOVIEINFO",
                 arguments: info,
             },
-            Command { name: b"END", arguments: vec![] },
+            Command {
+                name: b"END",
+                arguments: vec![],
+            },
         ],
         trailing: &[],
     };
@@ -154,7 +157,14 @@ fn fixture(version: u32, instructions: Vec<Instruction>, action: impl FnOnce(&Pr
     let scripts = HashMap::from([(1, Script::read(bytes, &commands, Some(0)).unwrap())]);
     let labels = Labels {
         buckets: [0; 256],
-        labels: vec![Label { name: b"SYSTEM_START", checksum: 0, instruction: 0, script_id: 1, if_depth: 0, loop_depth: 0 }],
+        labels: vec![Label {
+            name: b"SYSTEM_START",
+            checksum: 0,
+            instruction: 0,
+            script_id: 1,
+            if_depth: 0,
+            loop_depth: 0,
+        }],
     };
     let variables = Variables {
         variables: vec![Variable {
@@ -218,8 +228,13 @@ struct Recording {
     releases: Vec<usize>,
 }
 impl Host for Recording {
-    fn draws(&self) -> bool { self.draws }
-    fn instruction(&mut self, _: Site, _: &Command<'_>) -> io::Result<()> { self.instructions += 1; Ok(()) }
+    fn draws(&self) -> bool {
+        self.draws
+    }
+    fn instruction(&mut self, _: Site, _: &Command<'_>) -> io::Result<()> {
+        self.instructions += 1;
+        Ok(())
+    }
     fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
@@ -241,13 +256,17 @@ impl Host for Recording {
             MovieEvent::Diagnostic { fatal: false, .. } => "diagnostic",
         };
         self.calls.push(name);
-        if matches!(event, MovieEvent::Release { .. }) { self.releases.push(self.instructions); }
+        if matches!(event, MovieEvent::Release { .. }) {
+            self.releases.push(self.instructions);
+        }
         Ok(
             if matches!(event, MovieEvent::Prepare { .. } | MovieEvent::Play { .. }) {
                 if self.fail {
                     MovieReply::Failed(MovieFailure::Unsupported)
                 } else {
-                    MovieReply::Opened { duration_ms: self.duration.unwrap_or(1000) }
+                    MovieReply::Opened {
+                        duration_ms: self.duration.unwrap_or(1000),
+                    }
                 }
             } else {
                 MovieReply::Done
@@ -268,8 +287,17 @@ fn busy_movie_polling_advances_the_clock_only_once_per_instruction_boundary() {
             instructions.extend((0..3000).map(|_| (b"MOVIEINFO".as_slice(), vec![])));
             instructions.push((b"END", vec![]));
             fixture(version, instructions, |program| {
-                let mut host = Recording { draws, duration: Some(2), ..Default::default() };
-                assert_eq!(program.run(&mut host, super::super::Limits::default()).unwrap(), super::super::Stop::End);
+                let mut host = Recording {
+                    draws,
+                    duration: Some(2),
+                    ..Default::default()
+                };
+                assert_eq!(
+                    program
+                        .run(&mut host, super::super::Limits::default())
+                        .unwrap(),
+                    super::super::Stop::End
+                );
                 assert_eq!(host.releases, [1, 2047], "{version} {draws}");
             });
         }
