@@ -538,6 +538,151 @@ fn a_retired_movie_takes_and_remakes_no_pictures() {
     assert!(p.take_video().is_none());
 }
 
+#[test]
+fn a_remade_picture_never_follows_a_newer_one() {
+    let p = playback(false);
+    p.resize((1, 1));
+    let surface = || {
+        Arc::new(MovieSurface {
+            size: (1, 1),
+            bgra: vec![0; 4],
+        })
+    };
+    let queue = |pts_ns| {
+        p.queue_video(PresentedMovie {
+            pts_ns,
+            end_ns: pts_ns + 10,
+            surface: surface(),
+        });
+    };
+    queue(0);
+    assert_eq!(p.take_video().unwrap().pts_ns, 0);
+    p.refresh(0, surface());
+    queue(10);
+    p.seek_ns(10);
+    assert_eq!(p.take_video().unwrap().pts_ns, 10);
+    assert!(p.take_video().is_none());
+}
+
+#[test]
+fn a_reopened_device_plays_nothing_mixed_for_the_old_one() {
+    let state = Arc::new(Mutex::new(DeviceState {
+        capture: true,
+        partial: 100,
+        ..DeviceState::default()
+    }));
+    let mut device = MovieDevice::new(Fake(state.clone()), MovieAudioBus::default());
+    assert_eq!(device.write(&[[0.5; 2]; 441]).unwrap(), 100);
+    device.open().unwrap();
+    state.lock().unwrap().captured.clear();
+    for _ in 0..10 {
+        device.write(&[[0.0; 2]; 100]).unwrap();
+    }
+    assert!(
+        state
+            .lock()
+            .unwrap()
+            .captured
+            .iter()
+            .all(|s| *s == [0.0; 2])
+    );
+}
+
+#[test]
+fn a_movie_that_begins_where_the_last_one_ended_still_joins_it() {
+    // The second one's first frame is the frame after the first one's block.
+    let movies = [(0, 0.8), (1323, -0.8)].map(|(at, value)| {
+        let p = playback(true);
+        p.queue_audio(block(at, 1323, |_| [value; 2]), at * NS / 44100)
+            .unwrap();
+        p.seek_ns(at * NS / 44100);
+        p.play(1);
+        p
+    });
+    let pcm = captured(441, 5, |round, bus| match round {
+        0 | 3 => bus.set(movies[round / 3].clone()),
+        _ => {}
+    });
+    assert!(pcm.contains(&0.8) && pcm.contains(&-0.8));
+    assert!(steepest(&pcm) < 0.01, "{}", steepest(&pcm));
+}
+
+#[test]
+fn a_movie_is_as_loud_as_its_own_volume_from_the_first_frame() {
+    let movies = [(0.0, 1.0), (0.8, 0.0), (0.8, 0.0)].map(|(value, gain)| {
+        let p = MoviePlayback::new(MediaTime::default(), true, 1, gain);
+        p.queue_audio(block(0, 8000, |_| [value; 2]), 0).unwrap();
+        p.play(1);
+        p
+    });
+    let pcm = captured(441, 15, |round, bus| match round {
+        0 | 4 => bus.set(movies[round / 4].clone()),
+        // A change of volume is no step either.
+        8 => movies[1].volume(1.0),
+        _ => {}
+    });
+    let changed = LIMITER_DELAY as usize + 8 * 441;
+    assert!(pcm[..changed].iter().all(|s| *s == 0.0));
+    assert_eq!(pcm.last(), Some(&0.8));
+    assert!(steepest(&pcm) < 0.01, "{}", steepest(&pcm));
+}
+
+#[test]
+fn sound_is_wanted_until_it_is_a_fifth_of_a_second_ahead() {
+    let p = playback(true);
+    for n in 0..20 {
+        assert!(p.wants_audio(), "{n}");
+        p.queue_audio(block(n * 441, 441, |_| [0.0; 2]), n * 10_000_000)
+            .unwrap();
+    }
+    assert!(!p.wants_audio());
+    p.seek_ns(1);
+    assert!(p.wants_audio());
+}
+
+#[test]
+fn a_device_that_jumps_after_sleep_does_not_move_the_movie() {
+    let movie = playback(true);
+    movie.queue_audio(block(0, 8000, |_| [0.1; 2]), 0).unwrap();
+    movie.play(1);
+    let bus = MovieAudioBus::default();
+    bus.set(movie.clone());
+    let state = Arc::new(Mutex::new(DeviceState::default()));
+    let mut device = MovieDevice::new(Fake(state.clone()), bus);
+    let mut report = |submitted: u64, played: u64| {
+        device.write(&[[0.0; 2]; 441]).unwrap();
+        let mut state = state.lock().unwrap();
+        state.submitted = submitted;
+        state.played = played;
+        drop(state);
+        device.status().unwrap();
+    };
+    report(441, 441);
+    report(882, 882);
+    let before = movie.position_ns();
+    assert_eq!(before, (882 - LIMITER_DELAY as i64) * NS / 44100);
+    report(882 + 100_000, 882 + 100_000);
+    assert_eq!(movie.position_ns(), before);
+    report(882 + 100_441, 882 + 100_441);
+    let after = movie.position_ns() - before;
+    assert!((0..=10_000_000).contains(&after), "{after}");
+}
+
+#[test]
+fn a_stopped_movie_goes_silent_without_a_step() {
+    let movie = playback(true);
+    movie.queue_audio(block(0, 8000, |_| [0.8; 2]), 0).unwrap();
+    movie.play(1);
+    let pcm = captured(441, 10, |round, bus| match round {
+        0 => bus.set(movie.clone()),
+        4 => movie.stop(),
+        _ => {}
+    });
+    assert!(pcm.contains(&0.8));
+    assert_eq!(pcm.last(), Some(&0.0));
+    assert!(steepest(&pcm) < 0.01, "{}", steepest(&pcm));
+}
+
 fn captured(write: usize, rounds: usize, mut at: impl FnMut(usize, &MovieAudioBus)) -> Vec<f32> {
     let bus = MovieAudioBus::default();
     let state = Arc::new(Mutex::new(DeviceState {
@@ -653,6 +798,14 @@ fn a_device_that_stops_or_never_opens_leaves_the_movie_to_the_system_clock() {
     run(100, Some(&mut device));
     let played = movie.position_ns() - held;
     assert!((90_000_000..=100_000_000).contains(&played), "{played}");
+    // It stalls again, and goes on without being opened again.
+    run(600, None);
+    let held = movie.position_ns();
+    run(10, Some(&mut device));
+    assert!(movie.position_ns() >= held);
+    run(100, Some(&mut device));
+    let played = movie.position_ns() - held;
+    assert!((90_000_000..=110_000_000).contains(&played), "{played}");
     run(1500, None);
     assert_eq!(movie.completed(), Some(false));
     assert_eq!(movie.queue_levels().1, 0);

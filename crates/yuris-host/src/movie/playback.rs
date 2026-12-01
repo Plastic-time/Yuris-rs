@@ -398,11 +398,6 @@ impl<D> MovieDevice<D> {
             voice.mix(frames, next, self.submitted);
         }
         self.limiter.apply(frames);
-        for frame in frames {
-            for value in frame {
-                *value = value.clamp(-1.0, 1.0);
-            }
-        }
     }
 }
 struct MovieVoice {
@@ -597,11 +592,9 @@ impl<D: AudioDevice> AudioDevice for MovieDevice<D> {
         self.pending_at = 0;
         self.limiter = Limiter::default();
         for track in &mut self.voices {
-            let voice = std::mem::replace(track, MovieVoice::new()).voice;
-            if let Some(voice) = &voice {
+            if let Some(voice) = std::mem::replace(track, MovieVoice::new()).voice {
                 voice.anchor();
             }
-            track.voice = voice;
         }
         Ok(())
     }

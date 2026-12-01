@@ -271,6 +271,14 @@ mod tests {
             window.present((1, 1), &[1, 2, 3, 255]).unwrap();
             assert_eq!(pixel(movie.handle, 20, 15), 0xff);
             assert_eq!(pixel(window.handle, 40, 5), 0x030201);
+            InvalidateRect(window.handle, null(), 0);
+            assert_eq!(GetUpdateRect(movie.handle, null_mut(), 0), 0);
+            // A movie placed later is in front of it.
+            let other = MovieWindow::open(&window).unwrap();
+            let playback = playing(BLUE, (40, 30));
+            other.configure(playback.clone(), |_, _| (20, 10, 40, 30));
+            other.update().unwrap();
+            assert_eq!(GetTopWindow(window.handle), other.handle);
         });
     }
 

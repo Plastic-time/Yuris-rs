@@ -82,7 +82,7 @@ fn a_source_io_failure_never_becomes_success_when_the_other_track_is_usable() {
             std::io::Cursor::new(data),
         )
         .unwrap();
-        let prepared = Prepared::read(&mut movie, 1, 1.0, (32, 24), None).unwrap();
+        let prepared = Prepared::read(&mut movie, 1, 1.0, (32, 24), None, &worker_failed).unwrap();
         prepared.playback.seek_ns(1_000_000_000);
         prepared.playback.play(1);
         ready.send(prepared.playback.clone()).unwrap();
@@ -281,6 +281,31 @@ fn movie_volume_uses_the_native_request_for_both_backends() {
 }
 
 #[test]
+fn a_movie_whose_file_cannot_be_read_is_not_prepared() {
+    for failed in [false, true] {
+        let data = fixture_packets(4);
+        let mut movie = MovieDecoder::open(
+            std::io::Cursor::new(data.clone()),
+            std::io::Cursor::new(data),
+        )
+        .unwrap();
+        let failed = AtomicBool::new(failed);
+        let prepared = Prepared::read(&mut movie, 1, 1.0, (32, 24), None, &failed);
+        assert_eq!(prepared.is_err(), failed.into_inner());
+    }
+}
+
+#[test]
+fn only_late_pictures_are_not_converted_and_never_the_last_or_all_of_them() {
+    let moment = Duration::from_millis(1);
+    assert!(wanted(-1, false, moment));
+    assert!(!wanted(0, false, moment) && !wanted(40, false, moment));
+    assert!(wanted(40, true, moment));
+    assert!(!wanted(40, false, Duration::from_millis(249)));
+    assert!(wanted(40, false, Duration::from_millis(250)));
+}
+
+#[test]
 fn reusing_a_failed_prepare_does_not_open_the_file_again() {
     let mut movies = LiveMovies::new(MovieAudioBus::default());
     let file = MovieFile {
@@ -387,6 +412,9 @@ fn mci_stop_resumes_the_retained_resource_and_natural_end_replays_from_start() {
         device.status().unwrap();
     }
     assert_eq!(prepared.position_ns(), saved);
+    // A worker that went on decoding would be at the end by now.
+    thread::sleep(Duration::from_millis(100));
+    assert!(prepared.wants_video());
     assert_eq!(
         movies.event(play(5), (32, 24), || Ok(true)).unwrap(),
         MovieReply::Started
@@ -885,7 +913,7 @@ fn fixture() -> Vec<u8> {
     fixture_packets(100)
 }
 
-fn fixture_packets(count: u64) -> Vec<u8> {
+pub(in crate::run) fn fixture_packets(count: u64) -> Vec<u8> {
     fn packet(id: u8, data: &[u8], pts: u64) -> Vec<u8> {
         let mut out = vec![0, 0, 1, id];
         out.extend(((data.len() + 5) as u16).to_be_bytes());

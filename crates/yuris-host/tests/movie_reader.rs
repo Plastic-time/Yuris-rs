@@ -1,5 +1,7 @@
 use std::io::Cursor;
-use yuris_host::movie::{MediaTime, MovieDecoder, TimestampOrigin, bt601_limited_rgb};
+use yuris_host::movie::{
+    MediaTime, MovieDecoder, PlaybackStorage, TimestampOrigin, bt601_limited_rgb,
+};
 
 fn packet(id: u8, data: &[u8], pts: u64) -> Vec<u8> {
     let mut bytes = vec![0, 0, 1, id];
@@ -52,6 +54,39 @@ fn video() -> Vec<u8> {
     }
     bytes.extend([0, 0, 1, 0xb7]);
     bytes
+}
+
+#[test]
+fn a_new_size_in_the_middle_is_bounded_for_playback() {
+    let mut large = video();
+    // The smallest square that needs more than playback may hold.
+    let size = (1..)
+        .map(|n| n * 16)
+        .find(|&n| PlaybackStorage::new((n, n)).is_err());
+    let size = size.unwrap();
+    large[4..7].copy_from_slice(&(size << 12 | size).to_be_bytes()[1..]);
+    let source = [packet(0xe0, &video(), 0), packet(0xe0, &large, 3600)].concat();
+    let input = || Cursor::new(source.clone());
+    let sizes = |mut movie: MovieDecoder| {
+        let mut sizes = Vec::new();
+        loop {
+            match movie.next_video() {
+                Ok(Some(frame)) => sizes.push(frame.width),
+                Ok(None) => break,
+                Err(_) => {
+                    sizes.push(0);
+                    break;
+                }
+            }
+        }
+        sizes
+    };
+    assert_eq!(
+        sizes(MovieDecoder::open(input(), input()).unwrap()),
+        [16, size]
+    );
+    let bounded = MovieDecoder::open_for_playback(input(), input()).unwrap();
+    assert_eq!(sizes(bounded).last(), Some(&0));
 }
 
 #[test]

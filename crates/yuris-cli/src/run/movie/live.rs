@@ -413,8 +413,8 @@ impl LiveMovies {
                         })
                     };
                     let mut movie = MovieDecoder::open_for_playback(input()?, input()?)?;
-                    let prepared = Prepared::read(&mut movie, generation, gain, size, None)?;
-                    input_check(&failed)?;
+                    let prepared =
+                        Prepared::read(&mut movie, generation, gain, size, None, &failed)?;
                     if ready.send(Ok(prepared.playback.clone())).is_err() {
                         return Ok(());
                     }
@@ -497,6 +497,7 @@ impl Prepared {
         gain: f32,
         size: (u32, u32),
         position: Option<i64>,
+        input_failed: &AtomicBool,
     ) -> io::Result<Self> {
         // Pending means unknown, not absent. Each track is independently usable.
         let video_result = next_video(movie);
@@ -551,6 +552,8 @@ impl Prepared {
                 }
             }
         }
+        // A file that cannot be read has not ended, and neither track is usable.
+        input_check(input_failed)?;
         if video.is_none() && audio.is_none() {
             return Err(io::Error::other(
                 "movie contains no usable output at its position",
@@ -601,6 +604,12 @@ fn period(frame: &VideoFrame, previous: Option<i64>) -> i64 {
         .or(previous)
         .unwrap_or(0)
 }
+/// Late pictures still passed through the reference decoder, but need no
+/// conversion. The last one stays in the window, and a machine that is always
+/// late sees four a second.
+fn wanted(late: i64, last: bool, since: Duration) -> bool {
+    late < 0 || last || since >= Duration::from_millis(250)
+}
 fn decode(
     movie: &mut MovieDecoder,
     mut prepared: Prepared,
@@ -616,24 +625,18 @@ fn decode(
         if let Ok(request) = controls.try_recv() {
             input_failed.store(false, Ordering::Release);
             let size = prepared.playback.target_size();
-            let result = movie
-                .rewind()
-                .and_then(|()| {
-                    Prepared::read(
-                        movie,
-                        request.generation,
-                        request.gain,
-                        size,
-                        request.position,
-                    )
-                })
-                .and_then(|prepared| {
-                    input_check(input_failed)?;
-                    Ok(prepared)
-                });
+            let result = movie.rewind().and_then(|()| {
+                Prepared::read(
+                    movie,
+                    request.generation,
+                    request.gain,
+                    size,
+                    request.position,
+                    input_failed,
+                )
+            });
             match result {
                 Ok(next) => {
-                    recent.clear();
                     prepared = next;
                     let _ = request.reply.send(Ok(prepared.playback.clone()));
                 }
@@ -698,19 +701,8 @@ fn decode(
                     .map(|n| time_ns(n.timing.pts))
                     .unwrap_or_else(|| pts.saturating_add(period(&frame, prepared.period)));
                 prepared.period = Some(end.saturating_sub(pts));
-                // Late pictures still passed through the reference decoder. A
-                // machine that is always late sees four of them a second.
-                if end > playback.position_ns()
-                    || next.is_none()
-                    || queued.elapsed() >= Duration::from_millis(250)
-                {
-                    if cancel.load(Ordering::Acquire) || playback.retired() {
-                        break;
-                    }
-                    if playback.stopped() {
-                        prepared.video = next;
-                        continue;
-                    }
+                let late = playback.position_ns().saturating_sub(end);
+                if wanted(late, next.is_none(), queued.elapsed()) {
                     match MovieSurface::convert(&frame, playback.target_size()) {
                         Ok(surface) => {
                             playback.queue_video(PresentedMovie {
@@ -744,4 +736,4 @@ fn decode(
 }
 
 #[cfg(test)]
-mod tests;
+pub(in crate::run) mod tests;

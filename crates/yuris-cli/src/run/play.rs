@@ -1556,6 +1556,78 @@ mod tests {
     }
 
     #[test]
+    fn every_round_and_every_wait_shows_the_picture_that_is_due() {
+        use yuris_host::movie::{MediaTime, MoviePlayback, MovieSurface, PresentedMovie};
+        yuris_desktop::testing::on_hidden_desktop(move || {
+            let mut play = play_on_hidden_desktop(555, "YU-RIS movie rounds");
+            let playback = MoviePlayback::new(MediaTime::default(), false, 1, 1.0);
+            playback.resize((4, 4));
+            playback.play(1);
+            let rect = super::MovieRect::default();
+            play.movies([Some((playback.clone(), rect)), None]).unwrap();
+            for wait in [false, true] {
+                playback.queue_video(PresentedMovie {
+                    pts_ns: 0,
+                    end_ns: 1,
+                    surface: std::sync::Arc::new(MovieSurface {
+                        size: (4, 4),
+                        bgra: vec![0; 64],
+                    }),
+                });
+                if wait {
+                    play.movie_wait().unwrap();
+                } else {
+                    play.pump().unwrap();
+                }
+                assert_eq!(playback.queue_levels().0, 0, "{wait}");
+            }
+        });
+    }
+
+    #[test]
+    fn the_last_picture_is_in_the_window_when_a_movie_has_ended() {
+        use crate::run::{Display, movie::live};
+        use std::time::{Duration, Instant};
+        use yuris_core::vm::{Host, MovieBackend, MovieEvent, MovieFile, MovieReply};
+        yuris_desktop::testing::on_hidden_desktop(move || {
+            let path = std::env::temp_dir();
+            let path = path.join(format!("yuris-movie-end-{}.mpg", std::process::id()));
+            std::fs::write(&path, live::tests::fixture_packets(10)).unwrap();
+            let fixture = super::ymv_tests::Fixture::new();
+            let mut host = fixture.host(555);
+            let Some(Display::Desktop(play)) = &host.display else {
+                panic!("no desktop host")
+            };
+            let bus = play.sound_window.movies.clone();
+            host.movie.live = Some(live::LiveMovies::new(bus));
+            let file = MovieFile {
+                name: b"end.mpg".to_vec(),
+                path: path.clone(),
+            };
+            let play = MovieEvent::Play {
+                backend: MovieBackend::DirectShow,
+                generation: 1,
+                file: Some(&file),
+                rect: super::MovieRect::default(),
+                volume: 256,
+                reuse: false,
+            };
+            assert_eq!(host.movie_event(555, play).unwrap(), MovieReply::Started);
+            let views = host.movie.live.as_ref().unwrap().views();
+            let playback = views[0].as_ref().unwrap().0.clone();
+            let deadline = Instant::now() + Duration::from_secs(20);
+            while host.movie_completed().unwrap()[0].is_none() {
+                assert!(Instant::now() < deadline);
+                std::thread::sleep(Duration::from_millis(1));
+            }
+            // It was made for another size than this one.
+            playback.resize((7, 7));
+            assert_eq!(playback.stale(), Some(360_000_000));
+            std::fs::remove_file(path).unwrap();
+        });
+    }
+
+    #[test]
     fn a_wait_for_a_movie_moves_neither_clock() {
         yuris_desktop::testing::on_hidden_desktop(move || {
             let mut play = play_on_hidden_desktop(555, "YU-RIS movie clock");

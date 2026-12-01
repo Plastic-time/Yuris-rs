@@ -8,10 +8,10 @@ use yuris_core::vm::{Host, VisualOperand, YmvOperation, YmvTarget};
 
 use crate::run::ymv_support as support;
 
-struct Fixture(PathBuf);
+pub(in crate::run) struct Fixture(PathBuf);
 
 impl Fixture {
-    fn new() -> Self {
+    pub(in crate::run) fn new() -> Self {
         static NEXT: AtomicUsize = AtomicUsize::new(0);
         let root = loop {
             let path = std::env::temp_dir().join(format!(
@@ -47,7 +47,7 @@ impl Fixture {
         Self(root)
     }
 
-    fn host(&self, version: u32) -> TextHost<'_, Vec<u8>, Vec<u8>> {
+    pub(in crate::run) fn host(&self, version: u32) -> TextHost<'_, Vec<u8>, Vec<u8>> {
         let play = Play::new(Options::default(), (17, 11), b"YMV frame regression", true).unwrap();
         let mut host = TextHost {
             stdout: Vec::new(),
