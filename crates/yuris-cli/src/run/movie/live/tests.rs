@@ -1,6 +1,46 @@
 use super::*;
 
 #[test]
+fn a_decoder_io_error_can_leave_the_other_track_usable_with_no_distinct_error_kind() {
+    struct Faulting {
+        data: std::io::Cursor<Vec<u8>>,
+        fail: Arc<AtomicBool>,
+    }
+    impl Read for Faulting {
+        fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+            if self.fail.load(Ordering::Acquire) {
+                Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "test input read failure",
+                ))
+            } else {
+                self.data.read(out)
+            }
+        }
+    }
+    impl Seek for Faulting {
+        fn seek(&mut self, to: SeekFrom) -> io::Result<u64> {
+            self.data.seek(to)
+        }
+    }
+    let data = fixture_packets(4);
+    let fail = Arc::new(AtomicBool::new(false));
+    let mut movie = MovieDecoder::open(
+        Faulting {
+            data: std::io::Cursor::new(data.clone()),
+            fail: fail.clone(),
+        },
+        std::io::Cursor::new(data),
+    )
+    .unwrap();
+    fail.store(true, Ordering::Release);
+    let error = movie.next_video().unwrap_err();
+    assert_eq!(error.class, FailureClass::Fatal);
+    assert_eq!(error.kind(), io::ErrorKind::InvalidData);
+    assert!(next_audio(&mut movie).unwrap().is_some());
+}
+
+#[test]
 fn source_io_failures_are_distinct_from_cancellation_and_cannot_open_successfully() {
     let path = std::env::temp_dir().join(format!("yuris-input-failure-{}.mpg", std::process::id()));
     let failed = Arc::new(AtomicBool::new(false));
@@ -518,6 +558,149 @@ fn a_movie_opens_decodes_presents_and_completes_through_the_live_host() {
     assert_eq!(movies.completed(), [None, None]);
     eprintln!(
         "live movie decoded_pictures={} presented_pictures={shown} completion_generation=17",
+        expected.len()
+    );
+}
+
+#[test]
+fn both_retained_movie_backends_decode_and_present_independently() {
+    use yuris_host::{AudioDevice, movie::MovieDevice};
+    let path = std::env::temp_dir().join(format!("yuris-dual-movie-{}.mpg", std::process::id()));
+    if let Some(input) = std::env::var_os("YURIS_LIVE_DUAL_MOVIE") {
+        std::fs::copy(input, &path).unwrap();
+    } else {
+        std::fs::write(&path, fixture()).unwrap();
+    }
+    let mut reference =
+        MovieDecoder::open(File::open(&path).unwrap(), File::open(&path).unwrap()).unwrap();
+    let mut expected = std::collections::BTreeMap::new();
+    while let Some(frame) = next_video(&mut reference).unwrap() {
+        expected.insert(
+            time_ns(frame.timing.pts),
+            MovieSurface::convert(&frame, (32, 24)).unwrap().bgra,
+        );
+    }
+    let file = MovieFile {
+        name: b"dual.mpg".to_vec(),
+        path: path.clone(),
+    };
+    let bus = MovieAudioBus::default();
+    let mut device = MovieDevice::new(
+        FakeDevice {
+            frames: 0,
+            writes: 0,
+        },
+        bus.clone(),
+    );
+    device.open().unwrap();
+    let mut movies = LiveMovies::new(bus);
+    let rect = MovieRect {
+        x: 0,
+        y: 0,
+        width: 32,
+        height: 24,
+    };
+    assert_eq!(
+        movies
+            .event(
+                MovieEvent::Play {
+                    backend: MovieBackend::DirectShow,
+                    generation: 11,
+                    file: Some(&file),
+                    rect,
+                    volume: 256,
+                    reuse: false
+                },
+                (32, 24),
+                || Ok(true)
+            )
+            .unwrap(),
+        MovieReply::Started
+    );
+    let a = movies.views()[0].as_ref().unwrap().0.clone();
+    for _ in 0..15 {
+        device.write(&[[0.0; 2]; 441]).unwrap();
+        device.status().unwrap();
+        a.take_video();
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert_eq!(
+        movies
+            .event(
+                MovieEvent::Prepare {
+                    backend: MovieBackend::Mci,
+                    generation: 12,
+                    file: &file,
+                    rect,
+                    volume: 256
+                },
+                (32, 24),
+                || Ok(true)
+            )
+            .unwrap(),
+        MovieReply::Done
+    );
+    assert_eq!(
+        movies
+            .event(
+                MovieEvent::Play {
+                    backend: MovieBackend::Mci,
+                    generation: 13,
+                    file: Some(&file),
+                    rect,
+                    volume: 256,
+                    reuse: true
+                },
+                (32, 24),
+                || Ok(true)
+            )
+            .unwrap(),
+        MovieReply::Started
+    );
+    let b = movies.views()[1].as_ref().unwrap().0.clone();
+    assert!(a.position_ns() > b.position_ns());
+    let deadline = Instant::now() + Duration::from_secs(20 + expected.len() as u64 / 30);
+    let mut done = [false; 2];
+    let mut shown = [0; 2];
+    while !done.iter().all(|&done| done) {
+        assert!(Instant::now() < deadline, "dual movies did not complete");
+        device.write(&[[0.0; 2]; 441]).unwrap();
+        device.status().unwrap();
+        for (i, p) in [&a, &b].into_iter().enumerate() {
+            if let Some(frame) = p.take_video() {
+                assert_eq!(frame.surface.bgra, expected[&frame.pts_ns]);
+                shown[i] += 1;
+            }
+        }
+        for (i, completion) in movies.completed().into_iter().enumerate() {
+            if let Some(completion) = completion {
+                assert!(!done[i], "duplicate completion");
+                assert_eq!(completion.generation, [11, 13][i]);
+                assert_eq!(completion.reason, MovieCompletionReason::Complete);
+                done[i] = true;
+                if i == 0 {
+                    movies
+                        .event(
+                            MovieEvent::Release {
+                                backend: MovieBackend::DirectShow,
+                                generation: 11,
+                            },
+                            (32, 24),
+                            || panic!("DS release waited"),
+                        )
+                        .unwrap();
+                    assert!(!b.retired());
+                }
+            }
+        }
+        thread::sleep(Duration::from_millis(1));
+    }
+    assert!(shown.iter().all(|&n| n > 10));
+    assert!(movies.views()[0].is_none() && movies.views()[1].is_some());
+    assert_eq!(movies.completed(), [None, None]);
+    std::fs::remove_file(path).unwrap();
+    eprintln!(
+        "dual live movie reference_pictures={} presented={shown:?} generations=[11,13]",
         expected.len()
     );
 }

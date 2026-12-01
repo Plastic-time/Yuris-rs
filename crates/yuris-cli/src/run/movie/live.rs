@@ -126,17 +126,21 @@ impl Input {
 impl Read for Input {
     fn read(&mut self, data: &mut [u8]) -> io::Result<usize> {
         self.check()?;
-        self.file
-            .read(data)
-            .inspect_err(|_| self.failed.store(true, Ordering::Release))
+        self.file.read(data).inspect_err(|error| {
+            if error.kind() != io::ErrorKind::Interrupted {
+                self.failed.store(true, Ordering::Release);
+            }
+        })
     }
 }
 impl Seek for Input {
     fn seek(&mut self, position: SeekFrom) -> io::Result<u64> {
         self.check()?;
-        self.file
-            .seek(position)
-            .inspect_err(|_| self.failed.store(true, Ordering::Release))
+        self.file.seek(position).inspect_err(|error| {
+            if error.kind() != io::ErrorKind::Interrupted {
+                self.failed.store(true, Ordering::Release);
+            }
+        })
     }
 }
 
