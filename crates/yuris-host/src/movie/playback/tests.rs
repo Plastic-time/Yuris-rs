@@ -131,6 +131,7 @@ fn stop_clears_both_queues_and_rejects_in_flight_output() {
     playback.play(1);
     playback.stop();
     assert_eq!(playback.queue_levels(), (0, 0));
+    assert!(playback.0.queues.lock().unwrap().audio.is_empty());
     playback.queue_video(picture());
     playback
         .queue_audio(block(441, 441, |_| [0.2; 2]), 10_000_000)
@@ -138,6 +139,30 @@ fn stop_clears_both_queues_and_rejects_in_flight_output() {
     assert_eq!(playback.queue_levels(), (0, 0));
     assert!(playback.take_video().is_none());
     assert_eq!(playback.completed(), None);
+}
+
+#[test]
+fn a_late_present_uses_the_latest_due_picture_and_keeps_future_pictures_queued() {
+    let p = playback(false);
+    let picture = |at| PresentedMovie {
+        pts_ns: at,
+        end_ns: at + 40_000_000,
+        surface: Arc::new(MovieSurface {
+            size: (1, 1),
+            bgra: vec![0; 4],
+        }),
+    };
+    p.play(1);
+    p.monotonic(0);
+    p.queue_video(picture(40_000_000));
+    p.queue_video(picture(80_000_000));
+    p.monotonic(95_000_000);
+    assert_eq!(p.take_video().unwrap().pts_ns, 80_000_000);
+    p.queue_video(picture(120_000_000));
+    assert!(p.take_video().is_none());
+    assert_eq!(p.queue_levels().0, 1);
+    p.monotonic(120_000_000);
+    assert_eq!(p.take_video().unwrap().pts_ns, 120_000_000);
 }
 
 #[test]

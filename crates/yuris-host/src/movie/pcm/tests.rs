@@ -23,6 +23,28 @@ fn decode(mut input: impl Iterator<Item = AudioBlock>) -> Vec<AudioBlock> {
 }
 
 #[test]
+fn raw_movie_peaks_are_clipped_before_sinc_and_only_the_first_two_channels_are_used() {
+    for rate in [32000, 44100, 48000] {
+        let source = packet(
+            rate,
+            3,
+            (0..1000).flat_map(|_| [-1.4, 1.4, 0.7]).collect(),
+            MediaTime::default(),
+        );
+        let out: Vec<_> = decode(std::iter::once(source))
+            .into_iter()
+            .flat_map(|b| b.samples)
+            .collect();
+        for frame in out.as_chunks::<2>().0.iter().skip(100).take(500) {
+            assert!(
+                (frame[0] + 1.0).abs() < 0.0001 && (frame[1] - 1.0).abs() < 0.0001,
+                "rate={rate}: {frame:?}"
+            );
+        }
+    }
+}
+
+#[test]
 fn movie_resampling_matches_the_existing_mixer_at_all_layer_two_sample_rates() {
     for rate in [32000, 44100, 48000] {
         let frames = rate as usize / 10;

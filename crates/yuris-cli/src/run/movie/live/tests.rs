@@ -452,7 +452,175 @@ fn an_mpeg_movie_opens_decodes_presents_and_completes_through_the_live_host() {
     );
 }
 
+#[test]
+#[ignore = "opt-in release benchmark with a read-only movie and fake output"]
+fn measure_live_movie_pipeline_with_fake_output() {
+    use yuris_host::{AudioDevice, movie::MovieDevice};
+    let path = std::env::var_os("YURIS_LIVE_BENCH").expect("set YURIS_LIVE_BENCH");
+    let file = MovieFile {
+        name: b"benchmark.mpg".to_vec(),
+        path: path.into(),
+    };
+    let size = std::env::var("YURIS_LIVE_BENCH_SIZE").unwrap_or_else(|_| "1920x1080".into());
+    let (width, height) = size.split_once('x').unwrap();
+    let size = (
+        width.parse::<u32>().unwrap(),
+        height.parse::<u32>().unwrap(),
+    );
+    let bus = MovieAudioBus::default();
+    let mut movies = LiveMovies::new(bus.clone());
+    let mut device = MovieDevice::new(
+        FakeDevice {
+            frames: 0,
+            writes: 0,
+        },
+        bus,
+    );
+    device.open().unwrap();
+    assert_eq!(
+        movies
+            .event(
+                MovieEvent::Play {
+                    backend: MovieBackend::DirectShow,
+                    generation: 1,
+                    file: Some(&file),
+                    rect: MovieRect {
+                        x: 0,
+                        y: 0,
+                        width: size.0 as i32,
+                        height: size.1 as i32
+                    },
+                    volume: 256,
+                    reuse: false
+                },
+                size,
+                || Ok(true)
+            )
+            .unwrap(),
+        MovieReply::Started
+    );
+    let p = movies.views()[0].as_ref().unwrap().0.clone();
+    let start = Instant::now();
+    let mut shown = 0;
+    let mut max_queue = (0, 0);
+    let mut polls = Vec::new();
+    let mut displayed = None;
+    for step in 1..10_000 {
+        let before = Instant::now();
+        device.write(&[[0.0; 2]; 441]).unwrap();
+        device.status().unwrap();
+        if let Some(frame) = p.take_video() {
+            assert_eq!(frame.surface.size, size);
+            displayed = Some(frame.surface);
+            shown += 1;
+        }
+        let levels = p.queue_levels();
+        max_queue = (max_queue.0.max(levels.0), max_queue.1.max(levels.1));
+        let completed = movies.completed()[0];
+        polls.push(before.elapsed().as_nanos());
+        if let Some(completed) = completed {
+            assert_eq!(completed.reason, MovieCompletionReason::Complete);
+            assert!(displayed.is_some());
+            polls.sort_unstable();
+            eprintln!(
+                "live pipeline target={}x{} presented={shown} wall_ms={} media_ns={} max_video_queue={} max_pcm_bytes={} fake_ui_p99_ns={} fake_ui_max_ns={}",
+                size.0,
+                size.1,
+                start.elapsed().as_millis(),
+                p.position_ns(),
+                max_queue.0,
+                max_queue.1,
+                polls[polls.len() * 99 / 100],
+                polls[polls.len() - 1]
+            );
+            return;
+        }
+        let due = start + Duration::from_millis(step * 10);
+        if let Some(delay) = due.checked_duration_since(Instant::now()) {
+            thread::sleep(delay);
+        }
+    }
+    panic!("movie pipeline did not terminate");
+}
+
+#[test]
+fn an_unusable_track_does_not_prevent_the_other_track_from_playing() {
+    use yuris_host::{AudioDevice, movie::MovieDevice};
+    for bad_video in [false, true] {
+        let mut bytes = fixture_packets(4);
+        let needle = if bad_video {
+            [0, 0, 1, 0xb3]
+        } else {
+            0xfffd_8400u32.to_be_bytes()
+        };
+        for at in 0..bytes.len() - 3 {
+            if bytes[at..at + 4] == needle {
+                bytes[at..at + 4].fill(0);
+            }
+        }
+        let path = std::env::temp_dir().join(format!(
+            "yuris-one-movie-track-{}-{bad_video}.mpg",
+            std::process::id()
+        ));
+        std::fs::write(&path, bytes).unwrap();
+        let file = MovieFile {
+            name: b"one-track.mpg".to_vec(),
+            path: path.clone(),
+        };
+        let bus = MovieAudioBus::default();
+        let mut movies = LiveMovies::new(bus.clone());
+        let mut device = MovieDevice::new(
+            FakeDevice {
+                frames: 0,
+                writes: 0,
+            },
+            bus,
+        );
+        device.open().unwrap();
+        assert_eq!(
+            movies
+                .event(
+                    MovieEvent::Play {
+                        backend: MovieBackend::DirectShow,
+                        generation: 1,
+                        file: Some(&file),
+                        rect: MovieRect::default(),
+                        volume: 256,
+                        reuse: false
+                    },
+                    (32, 24),
+                    || Ok(true)
+                )
+                .unwrap(),
+            MovieReply::Started
+        );
+        std::fs::remove_file(path).unwrap();
+        let p = movies.views()[0].as_ref().unwrap().0.clone();
+        assert_eq!(p.has_audio(), bad_video);
+        let deadline = Instant::now() + Duration::from_secs(3);
+        let mut shown = 0;
+        loop {
+            assert!(Instant::now() < deadline);
+            device.write(&[[0.0; 2]; 441]).unwrap();
+            device.status().unwrap();
+            if p.take_video().is_some() {
+                shown += 1;
+            }
+            if let Some(done) = movies.completed()[0] {
+                assert_eq!(done.reason, MovieCompletionReason::Complete);
+                break;
+            }
+            thread::sleep(Duration::from_millis(1));
+        }
+        assert_eq!(shown > 0, !bad_video);
+    }
+}
+
 fn fixture() -> Vec<u8> {
+    fixture_packets(100)
+}
+
+fn fixture_packets(count: u64) -> Vec<u8> {
     fn packet(id: u8, data: &[u8], pts: u64) -> Vec<u8> {
         let mut out = vec![0, 0, 1, id];
         out.extend(((data.len() + 5) as u16).to_be_bytes());
@@ -485,7 +653,7 @@ fn fixture() -> Vec<u8> {
     let mut audio = vec![0; 384];
     audio[..4].copy_from_slice(&0xfffd_8400_u32.to_be_bytes());
     let mut out = Vec::new();
-    for i in 0..100u64 {
+    for i in 0..count {
         if i < 60 {
             out.extend(packet(0xe0, &video, i * 3600));
         }
