@@ -2,6 +2,10 @@ use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::sync::Arc;
 
 use super::bits::{Bits, invalid};
+use super::elementary::ClockReader;
+use super::{
+    DecodeError, ElementaryStream, FailureClass, FrameTiming, MediaTime, PacketClock, PacketKind,
+};
 use super::{tables, transform::inverse_dct};
 
 #[cfg(test)]
@@ -40,6 +44,7 @@ pub struct VideoFrame {
     /// Byte position of the picture start code in the elementary stream.
     pub offset: u64,
     pub damaged: bool,
+    pub timing: FrameTiming,
     covered: Vec<bool>,
 }
 
@@ -118,6 +123,7 @@ impl Sequence {
             picture_type: picture.kind,
             offset,
             damaged: false,
+            timing: FrameTiming::default(),
             covered: zeroed(stride * rows / 256)?,
         })
     }
@@ -134,13 +140,17 @@ struct Unit {
     code: u8,
     offset: u64,
     data: Vec<u8>,
+    clock: Option<PacketClock>,
 }
 
 struct Units<R> {
     reader: BufReader<R>,
-    pending: Option<(u8, u64)>,
+    pending: Option<(u8, u64, Option<PacketClock>)>,
+    clock: Option<ClockReader<R>>,
     position: u64,
     eof: bool,
+    deferred: Option<io::Error>,
+    source_failed: bool,
 }
 
 impl<R: Read> Units<R> {
@@ -148,28 +158,42 @@ impl<R: Read> Units<R> {
         Self {
             reader: BufReader::with_capacity(16 * 1024, reader),
             pending: None,
+            clock: None,
             position: 0,
             eof: false,
+            deferred: None,
+            source_failed: false,
         }
     }
 
     fn byte(&mut self) -> io::Result<Option<u8>> {
         let mut byte = [0];
-        if self.reader.read(&mut byte)? == 0 {
-            return Ok(None);
+        loop {
+            match self.reader.read(&mut byte) {
+                Ok(0) => return Ok(None),
+                Ok(_) => break,
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    self.source_failed = true;
+                    return Err(error);
+                }
+            }
         }
         self.position += 1;
         Ok(Some(byte[0]))
     }
 
     fn next(&mut self) -> io::Result<Option<Unit>> {
+        if let Some(error) = self.deferred.take() {
+            return Err(error);
+        }
         if self.eof {
             return Ok(None);
         }
-        let (code, offset) = match self.pending.take() {
+        let (code, offset, clock) = match self.pending.take() {
             Some(value) => value,
             None => {
-                let mut prefix = 0_u32;
+                let mut prefix = u32::MAX;
                 loop {
                     let Some(byte) = self.byte()? else {
                         self.eof = true;
@@ -180,14 +204,28 @@ impl<R: Read> Units<R> {
                         let code = self
                             .byte()?
                             .ok_or_else(|| invalid("truncated start code"))?;
-                        break (code, self.position - 4);
+                        let offset = self.position - 4;
+                        let clock = self.packet_clock(code, offset);
+                        break (code, offset, clock);
                     }
                 }
             }
         };
         let mut data = Vec::new();
         let mut prefix = u32::MAX;
-        while let Some(byte) = self.byte()? {
+        loop {
+            let byte = match self.byte() {
+                Ok(Some(byte)) => byte,
+                Ok(None) => {
+                    self.eof = true;
+                    break;
+                }
+                Err(error) => {
+                    self.eof = true;
+                    self.deferred = Some(error);
+                    break;
+                }
+            };
             prefix = (prefix << 8) | u32::from(byte);
             // Reserve before growth, with a power-of-two capacity bounded
             // separately from length. The three prefix bytes count as input.
@@ -197,15 +235,48 @@ impl<R: Read> Units<R> {
             data.push(byte);
             if prefix & 0xffffff == 1 {
                 data.truncate(data.len() - 3);
-                let next = self
-                    .byte()?
-                    .ok_or_else(|| invalid("truncated start code"))?;
-                self.pending = Some((next, self.position - 4));
-                return Ok(Some(Unit { code, offset, data }));
+                let next = match self.byte() {
+                    Ok(Some(code)) => code,
+                    Ok(None) => {
+                        self.eof = true;
+                        self.deferred = Some(io::Error::new(
+                            io::ErrorKind::UnexpectedEof,
+                            "truncated start code",
+                        ));
+                        break;
+                    }
+                    Err(error) => {
+                        self.eof = true;
+                        self.deferred = Some(error);
+                        break;
+                    }
+                };
+                let next_offset = self.position - 4;
+                let next_clock = self.packet_clock(next, next_offset);
+                self.pending = Some((next, next_offset, next_clock));
+                return Ok(Some(Unit {
+                    code,
+                    offset,
+                    data,
+                    clock,
+                }));
             }
         }
         self.eof = true;
-        Ok(Some(Unit { code, offset, data }))
+        Ok(Some(Unit {
+            code,
+            offset,
+            data,
+            clock,
+        }))
+    }
+
+    fn packet_clock(&mut self, code: u8, offset: u64) -> Option<PacketClock> {
+        if code != 0 {
+            return None;
+        }
+        self.clock
+            .and_then(|clock| clock(self.reader.get_mut(), offset, true))
     }
 }
 
@@ -255,6 +326,10 @@ pub struct MpegVideo<R> {
     past: Option<Arc<VideoFrame>>,
     future: Option<Arc<VideoFrame>>,
     finished: bool,
+    gop_base: MediaTime,
+    terminal: Option<io::Error>,
+    pending_damage: bool,
+    progress: u64,
 }
 
 impl<R: Read> MpegVideo<R> {
@@ -266,14 +341,63 @@ impl<R: Read> MpegVideo<R> {
             past: None,
             future: None,
             finished: false,
+            gop_base: MediaTime::default(),
+            terminal: None,
+            pending_damage: false,
+            progress: 0,
         }
     }
 
-    pub fn next_frame(&mut self) -> io::Result<Option<Arc<VideoFrame>>> {
+    pub fn next_frame(&mut self) -> Result<Option<Arc<VideoFrame>>, DecodeError> {
+        if self.finished {
+            return Ok(None);
+        }
+        if let Some(error) = self.terminal.take() {
+            if let Some(frame) = self.future.take() {
+                self.past = None;
+                self.terminal = Some(error);
+                return Ok(Some(frame));
+            }
+            self.finished = true;
+            return Err(DecodeError::new(FailureClass::Fatal, error));
+        }
+        let before = (self.units.position, self.progress);
+        match self.read_frame() {
+            Ok(frame) => Ok(frame),
+            Err(error) => {
+                let consumed = self.units.position > before.0 || self.progress > before.1;
+                let class = if error.kind() == io::ErrorKind::InvalidData
+                    && consumed
+                    && !self.units.source_failed
+                {
+                    FailureClass::Recoverable
+                } else {
+                    FailureClass::Fatal
+                };
+                if class == FailureClass::Fatal {
+                    if let Some(frame) = self.future.take() {
+                        self.past = None;
+                        self.terminal = Some(error);
+                        return Ok(Some(frame));
+                    }
+                    self.finished = true;
+                } else {
+                    self.pending_damage = true;
+                }
+                Err(DecodeError::new(class, error))
+            }
+        }
+    }
+
+    fn read_frame(&mut self) -> io::Result<Option<Arc<VideoFrame>>> {
         if self.finished {
             return Ok(None);
         }
         loop {
+            if self.terminal.is_some() {
+                self.past = None;
+                return Ok(self.future.take());
+            }
             let unit = match self.pending.take() {
                 Some(unit) => Some(unit),
                 None => self.units.next()?,
@@ -283,6 +407,7 @@ impl<R: Read> MpegVideo<R> {
                 self.past = None;
                 return Ok(self.future.take());
             };
+            self.progress += 1;
             match unit.code {
                 0xb3 => {
                     let sequence = Sequence::parse(&unit.data)?;
@@ -293,6 +418,9 @@ impl<R: Read> MpegVideo<R> {
                     // Encoders repeat sequence headers at open GOP boundaries.
                     // Their leading B pictures still refer to the preceding GOP.
                     if changed {
+                        if let Some(frame) = &self.future {
+                            self.gop_base = add_frames(frame.timing.pts, 1, frame.frame_rate_code)?;
+                        }
                         self.past = None;
                         if let Some(frame) = self.future.take() {
                             return Ok(Some(frame));
@@ -306,10 +434,35 @@ impl<R: Read> MpegVideo<R> {
                         .ok_or_else(|| invalid("picture has no sequence header"))?;
                     let picture = Picture::parse(&unit.data)?;
                     let mut frame = sequence.frame(&picture, unit.offset)?;
+                    frame.damaged = std::mem::take(&mut self.pending_damage);
+                    let inferred =
+                        add_frames(self.gop_base, i64::from(picture.temporal), sequence.rate)?;
+                    frame.timing = FrameTiming::new(unit.clock, inferred);
+                    if unit.clock.is_some_and(|clock| clock.pts.is_some()) {
+                        self.gop_base = add_frames(
+                            frame.timing.pts,
+                            -i64::from(picture.temporal),
+                            sequence.rate,
+                        )?;
+                    }
                     let mut slices = 0;
-                    let mut valid = 0;
-                    let mut first_error = None;
-                    while let Some(unit) = self.units.next()? {
+                    loop {
+                        let unit = match self.units.next() {
+                            Ok(Some(unit)) => unit,
+                            Ok(None) => break,
+                            Err(error)
+                                if error.kind() == io::ErrorKind::InvalidData
+                                    && !self.units.source_failed =>
+                            {
+                                frame.damaged = true;
+                                continue;
+                            }
+                            Err(error) => {
+                                self.terminal = Some(error);
+                                break;
+                            }
+                        };
+                        self.progress += 1;
                         match unit.code {
                             1..=0xaf => {
                                 slices += 1;
@@ -321,14 +474,8 @@ impl<R: Read> MpegVideo<R> {
                                     self.past.as_deref(),
                                     self.future.as_deref(),
                                 );
-                                match result {
-                                    Ok(()) => valid += 1,
-                                    Err(error) => {
-                                        frame.damaged = true;
-                                        first_error.get_or_insert_with(|| {
-                                            invalid(&format!("slice {}: {error}", unit.code))
-                                        });
-                                    }
+                                if result.is_err() {
+                                    frame.damaged = true;
                                 }
                             }
                             0xb2 => {}
@@ -344,14 +491,15 @@ impl<R: Read> MpegVideo<R> {
                             }
                         }
                     }
-                    if slices == 0 || valid == 0 {
-                        return Err(
-                            first_error.unwrap_or_else(|| invalid("picture has no complete slice"))
-                        );
+                    if slices == 0 {
+                        frame.damaged = true;
                     }
-                    if frame.covered.iter().any(|&covered| !covered) {
-                        return Err(invalid("picture has missing macroblocks"));
-                    }
+                    let reference = if picture.kind == 3 {
+                        self.past.as_deref().or(self.future.as_deref())
+                    } else {
+                        self.future.as_deref()
+                    };
+                    conceal(&mut frame, reference);
                     let frame = Arc::new(frame);
                     if picture.kind == 3 || picture.kind == 4 {
                         return Ok(Some(frame));
@@ -365,11 +513,19 @@ impl<R: Read> MpegVideo<R> {
                 0xb7 => {
                     self.past = None;
                     if let Some(frame) = self.future.take() {
+                        self.gop_base = add_frames(frame.timing.pts, 1, frame.frame_rate_code)?;
                         return Ok(Some(frame));
                     }
                 }
-                0xb2 | 0xb8 => {}
-                _ => return Err(invalid("unexpected video start code")),
+                0xb8 => {
+                    if let Some(frame) = &self.future {
+                        self.gop_base = add_frames(frame.timing.pts, 1, frame.frame_rate_code)?;
+                    }
+                }
+                0xb2 => {}
+                _ => {
+                    self.pending_damage = true;
+                }
             }
         }
     }
@@ -381,13 +537,42 @@ impl<R: Read + Seek> MpegVideo<R> {
         self.units.position = 0;
         self.units.pending = None;
         self.units.eof = false;
+        self.units.deferred = None;
+        self.units.source_failed = false;
         self.pending = None;
         self.sequence = None;
         self.past = None;
         self.future = None;
         self.finished = false;
+        self.gop_base = MediaTime::default();
+        self.terminal = None;
+        self.pending_damage = false;
+        self.progress = 0;
         Ok(())
     }
+}
+
+impl<R: Read + Seek> MpegVideo<ElementaryStream<R>> {
+    pub fn from_program_stream(source: R, stream: u8) -> Self {
+        let mut decoder = Self::new(ElementaryStream::new(source, PacketKind::Video(stream)));
+        decoder.units.clock = Some(ElementaryStream::clock);
+        decoder
+    }
+}
+
+pub(super) fn add_frames(time: MediaTime, frames: i64, code: u8) -> io::Result<MediaTime> {
+    let (numerator, denominator) = match code {
+        1 => (24000, 1001),
+        2 => (24, 1),
+        3 => (25, 1),
+        4 => (30000, 1001),
+        5 => (30, 1),
+        6 => (50, 1),
+        7 => (60000, 1001),
+        8 => (60, 1),
+        _ => return Err(invalid("invalid frame rate code")),
+    };
+    time.add_units(frames * denominator, numerator)
 }
 
 struct SliceState {
@@ -467,6 +652,7 @@ fn decode_slice(
         }
         address = target;
         first = false;
+        frame.covered[address] = false;
         let flags = match picture.kind {
             1 => bits.vlc(&tables::INTRA)? as u8,
             2 => bits.vlc(&tables::PREDICTED)? as u8,
@@ -690,6 +876,7 @@ fn predict(
         if (source.width, source.height) != (frame.width, frame.height) {
             return Err(invalid("reference dimensions changed"));
         }
+        frame.damaged |= source.damaged;
         let factor = if picture.full[direction] { 2 } else { 1 };
         let mv = state.motion[direction].map(|value| value * factor);
         for plane in 0..3 {
@@ -724,6 +911,51 @@ fn predict(
         count += 1;
     }
     Ok(())
+}
+
+fn conceal(frame: &mut VideoFrame, reference: Option<&VideoFrame>) {
+    let reference =
+        reference.filter(|source| (source.width, source.height) == (frame.width, frame.height));
+    let columns = frame.stride / 16;
+    for address in 0..frame.covered.len() {
+        if frame.covered[address] {
+            continue;
+        }
+        frame.damaged = true;
+        for plane in 0..3 {
+            let (output, input, stride, size) = match plane {
+                0 => (
+                    &mut frame.y,
+                    reference.map(|f| f.y.as_slice()),
+                    frame.stride,
+                    16,
+                ),
+                1 => (
+                    &mut frame.cb,
+                    reference.map(|f| f.cb.as_slice()),
+                    frame.chroma_stride,
+                    8,
+                ),
+                _ => (
+                    &mut frame.cr,
+                    reference.map(|f| f.cr.as_slice()),
+                    frame.chroma_stride,
+                    8,
+                ),
+            };
+            let x = (address % columns) * size;
+            let y = (address / columns) * size;
+            for row in 0..size {
+                let offset = (y + row) * stride + x;
+                let destination = &mut output[offset..][..size];
+                if let Some(input) = input {
+                    destination.copy_from_slice(&input[offset..][..size]);
+                } else {
+                    destination.fill(128);
+                }
+            }
+        }
+    }
 }
 
 fn predict_plane(

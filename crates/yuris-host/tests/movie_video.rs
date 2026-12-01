@@ -9,22 +9,27 @@ struct Writer {
 }
 
 fn timestamp(prefix: u8, value: u64) -> [u8; 5] {
-    [(prefix<<4) | (((value>>30) as u8 & 7)<<1) | 1, (value>>22) as u8,
-     (((value>>15) as u8 & 127)<<1)|1, (value>>7) as u8, (((value as u8)&127)<<1)|1]
+    [
+        (prefix << 4) | (((value >> 30) as u8 & 7) << 1) | 1,
+        (value >> 22) as u8,
+        (((value >> 15) as u8 & 127) << 1) | 1,
+        (value >> 7) as u8,
+        (((value as u8) & 127) << 1) | 1,
+    ]
 }
 
 fn packet(data: &[u8], pts: Option<u64>, dts: Option<u64>, scr: u64) -> Vec<u8> {
-    let mut bytes = vec![0,0,1,0xba];
-    bytes.extend(timestamp(2,scr));
-    bytes.extend([0x80,0,1]);
-    let mut header = match (pts,dts) {
-        (Some(pts),Some(dts)) => [timestamp(3,pts),timestamp(1,dts)].concat(),
-        (Some(pts),None) => timestamp(2,pts).to_vec(),
-        (None,None) => vec![15],
+    let mut bytes = vec![0, 0, 1, 0xba];
+    bytes.extend(timestamp(2, scr));
+    bytes.extend([0x80, 0, 1]);
+    let mut header = match (pts, dts) {
+        (Some(pts), Some(dts)) => [timestamp(3, pts), timestamp(1, dts)].concat(),
+        (Some(pts), None) => timestamp(2, pts).to_vec(),
+        (None, None) => vec![15],
         _ => unreachable!(),
     };
     header.extend(data);
-    bytes.extend([0,0,1,0xe0]);
+    bytes.extend([0, 0, 1, 0xe0]);
     bytes.extend((header.len() as u16).to_be_bytes());
     bytes.extend(header);
     bytes
@@ -33,18 +38,30 @@ fn packet(data: &[u8], pts: Option<u64>, dts: Option<u64>, scr: u64) -> Vec<u8> 
 #[test]
 fn a_pes_timestamp_belongs_to_its_first_picture_after_display_reordering() {
     let mut data = Writer::default();
-    data.sequence(16,16,3);
-    for (kind,temporal) in [(1,0),(2,3),(3,1),(3,2)] { data.picture(kind,temporal,16,16); }
-    let stream = packet(&data.bytes,Some(9000),Some(5000),4000);
-    let mut video = MpegVideo::from_program_stream(Cursor::new(stream),0);
-    for (i,temporal) in [0,1,2,3].into_iter().enumerate() {
+    data.sequence(16, 16, 3);
+    for (kind, temporal) in [(1, 0), (2, 3), (3, 1), (3, 2)] {
+        data.picture(kind, temporal, 16, 16);
+    }
+    let stream = packet(&data.bytes, Some(9000), Some(5000), 4000);
+    let mut video = MpegVideo::from_program_stream(Cursor::new(stream), 0);
+    for (i, temporal) in [0, 1, 2, 3].into_iter().enumerate() {
         let frame = video.next_frame().unwrap().unwrap();
-        assert_eq!(frame.temporal_reference,temporal);
-        assert_eq!(frame.timing.pts,MediaTime::new(9000+i as i64*3600,90000).unwrap());
-        assert_eq!(frame.timing.origin,if i==0 {TimestampOrigin::File} else {TimestampOrigin::Inferred});
-        if i==0 {
-            assert_eq!(frame.timing.dts,Some(MediaTime::new(5000,90000).unwrap()));
-            assert_eq!(frame.timing.scr,Some(MediaTime::new(4000,90000).unwrap()));
+        assert_eq!(frame.temporal_reference, temporal);
+        assert_eq!(
+            frame.timing.pts,
+            MediaTime::new(9000 + i as i64 * 3600, 90000).unwrap()
+        );
+        assert_eq!(
+            frame.timing.origin,
+            if i == 0 {
+                TimestampOrigin::File
+            } else {
+                TimestampOrigin::Inferred
+            }
+        );
+        if i == 0 {
+            assert_eq!(frame.timing.dts, Some(MediaTime::new(5000, 90000).unwrap()));
+            assert_eq!(frame.timing.scr, Some(MediaTime::new(4000, 90000).unwrap()));
         }
     }
     assert!(video.next_frame().unwrap().is_none());
@@ -53,39 +70,39 @@ fn a_pes_timestamp_belongs_to_its_first_picture_after_display_reordering() {
 #[test]
 fn a_picture_prefix_crossing_pes_keeps_the_first_byte_packet_clock() {
     let mut data = Writer::default();
-    data.sequence(16,16,3);
-    data.picture(1,0,16,16);
-    data.picture(2,1,16,16);
-    let split=13; // sequence header plus the first byte of picture_start_code
-    let mut stream=packet(&data.bytes[..split],Some(9000),None,8000);
-    stream.extend(packet(&data.bytes[split..],Some(14000),None,12000));
-    let mut video=MpegVideo::from_program_stream(Cursor::new(stream),0);
-    for ticks in [9000,14000] {
-        let frame=video.next_frame().unwrap().unwrap();
-        assert_eq!(frame.timing.pts,MediaTime::new(ticks,90000).unwrap());
-        assert_eq!(frame.timing.origin,TimestampOrigin::File);
+    data.sequence(16, 16, 3);
+    data.picture(1, 0, 16, 16);
+    data.picture(2, 1, 16, 16);
+    let split = 13; // sequence header plus the first byte of picture_start_code
+    let mut stream = packet(&data.bytes[..split], Some(9000), None, 8000);
+    stream.extend(packet(&data.bytes[split..], Some(14000), None, 12000));
+    let mut video = MpegVideo::from_program_stream(Cursor::new(stream), 0);
+    for ticks in [9000, 14000] {
+        let frame = video.next_frame().unwrap().unwrap();
+        assert_eq!(frame.timing.pts, MediaTime::new(ticks, 90000).unwrap());
+        assert_eq!(frame.timing.origin, TimestampOrigin::File);
     }
 }
 
 #[test]
 fn presentation_times_are_monotonic_across_the_mid_stream_33_bit_wrap() {
-    let wrap=1_u64<<33;
-    let mut data=Writer::default();
-    data.sequence(16,16,6);
-    data.picture(1,0,16,16);
-    let mut stream=packet(&data.bytes,Some(wrap-3600),None,wrap-4000);
-    for (kind,temporal,pts,scr) in [(2,2,0,0),(3,1,wrap-1800,1800)] {
-        let mut data=Writer::default();
-        data.picture(kind,temporal,16,16);
-        stream.extend(packet(&data.bytes,Some(pts),None,scr));
+    let wrap = 1_u64 << 33;
+    let mut data = Writer::default();
+    data.sequence(16, 16, 6);
+    data.picture(1, 0, 16, 16);
+    let mut stream = packet(&data.bytes, Some(wrap - 3600), None, wrap - 4000);
+    for (kind, temporal, pts, scr) in [(2, 2, 0, 0), (3, 1, wrap - 1800, 1800)] {
+        let mut data = Writer::default();
+        data.picture(kind, temporal, 16, 16);
+        stream.extend(packet(&data.bytes, Some(pts), None, scr));
     }
-    let mut video=MpegVideo::from_program_stream(Cursor::new(stream),0);
-    let mut previous=MediaTime::default();
-    for ticks in [wrap-3600,wrap-1800,wrap] {
-        let time=video.next_frame().unwrap().unwrap().timing.pts;
-        assert_eq!(time,MediaTime::new(ticks as i64,90000).unwrap());
-        assert!(time>previous);
-        previous=time;
+    let mut video = MpegVideo::from_program_stream(Cursor::new(stream), 0);
+    let mut previous = MediaTime::default();
+    for ticks in [wrap - 3600, wrap - 1800, wrap] {
+        let time = video.next_frame().unwrap().unwrap().timing.pts;
+        assert_eq!(time, MediaTime::new(ticks as i64, 90000).unwrap());
+        assert!(time > previous);
+        previous = time;
     }
 }
 
@@ -303,10 +320,12 @@ fn deterministic_damaged_video_is_bounded_and_never_panics() {
 
 #[test]
 fn leading_one_does_not_stand_in_for_a_three_byte_start_code_prefix() {
-    for bytes in [vec![1,0],vec![0,1,0],vec![1,0,0,1]] {
-        let mut video=MpegVideo::new(Cursor::new(bytes));
+    for bytes in [vec![1, 0], vec![0, 1, 0], vec![1, 0, 0, 1]] {
+        let mut video = MpegVideo::new(Cursor::new(bytes));
         for _ in 0..4 {
-            if !matches!(video.next_frame(),Ok(Some(_))) { break; }
+            if !matches!(video.next_frame(), Ok(Some(_))) {
+                break;
+            }
         }
     }
 }
@@ -314,22 +333,33 @@ fn leading_one_does_not_stand_in_for_a_three_byte_start_code_prefix() {
 #[test]
 fn corrupt_i_p_and_last_pictures_are_concealed_and_enter_reference_order() {
     for broken in 0..3 {
-        let mut data=Writer::default();
-        data.sequence(16,16,3);
-        for (i,kind) in [1,2,2].into_iter().enumerate() {
-            let start=data.bytes.len();
-            data.picture(kind,i as u32,16,16);
-            if i==broken {
-                let slice=data.bytes[start..].windows(4).position(|b| b==[0,0,1,1]).unwrap()+start;
-                data.bytes[slice+4]&=7; // invalid zero quantizer
+        let mut data = Writer::default();
+        data.sequence(16, 16, 3);
+        for (i, kind) in [1, 2, 2].into_iter().enumerate() {
+            let start = data.bytes.len();
+            data.picture(kind, i as u32, 16, 16);
+            if i == broken {
+                let slice = data.bytes[start..]
+                    .windows(4)
+                    .position(|b| b == [0, 0, 1, 1])
+                    .unwrap()
+                    + start;
+                data.bytes[slice + 4] &= 7; // invalid zero quantizer
             }
         }
-        let mut decoder=MpegVideo::new(Cursor::new(data.bytes));
+        let mut decoder = MpegVideo::new(Cursor::new(data.bytes));
         for i in 0..3 {
-            let frame=decoder.next_frame().unwrap().unwrap();
-            assert_eq!(frame.temporal_reference,i);
-            assert_eq!(frame.damaged,usize::from(i)>=broken);
-            assert!(frame.y.iter().chain(&frame.cb).chain(&frame.cr).all(|&v| v==128));
+            let frame = decoder.next_frame().unwrap().unwrap();
+            assert_eq!(frame.temporal_reference, i);
+            assert_eq!(frame.damaged, usize::from(i) >= broken);
+            assert!(
+                frame
+                    .y
+                    .iter()
+                    .chain(&frame.cb)
+                    .chain(&frame.cr)
+                    .all(|&v| v == 128)
+            );
         }
         assert!(decoder.next_frame().unwrap().is_none());
     }
@@ -337,31 +367,33 @@ fn corrupt_i_p_and_last_pictures_are_concealed_and_enter_reference_order() {
 
 #[test]
 fn a_truncated_container_hands_out_its_last_reference_before_the_error() {
-    let mut data=Writer::default();
-    data.sequence(16,16,3);
-    data.picture(1,0,16,16);
-    data.picture(2,1,16,16);
-    let mut stream=packet(&data.bytes,Some(9000),None,8000);
+    let mut data = Writer::default();
+    data.sequence(16, 16, 3);
+    data.picture(1, 0, 16, 16);
+    data.picture(2, 1, 16, 16);
+    let mut stream = packet(&data.bytes, Some(9000), None, 8000);
     stream[16..18].copy_from_slice(&u16::MAX.to_be_bytes());
-    let mut decoder=MpegVideo::from_program_stream(Cursor::new(stream),0);
-    for i in 0..2 { assert_eq!(decoder.next_frame().unwrap().unwrap().temporal_reference,i); }
-    assert_eq!(decoder.next_frame().unwrap_err().class,FailureClass::Fatal);
+    let mut decoder = MpegVideo::from_program_stream(Cursor::new(stream), 0);
+    for i in 0..2 {
+        assert_eq!(decoder.next_frame().unwrap().unwrap().temporal_reference, i);
+    }
+    assert_eq!(decoder.next_frame().unwrap_err().class, FailureClass::Fatal);
     assert!(decoder.next_frame().unwrap().is_none());
 }
 
 #[test]
 fn stray_slice_and_unknown_start_codes_resynchronize_once() {
-    let mut data=Writer::default();
-    data.sequence(16,16,3);
+    let mut data = Writer::default();
+    data.sequence(16, 16, 3);
     data.code(1);
-    data.put(0,8);
+    data.put(0, 8);
     data.code(0xb4);
-    data.put(0,8);
-    data.picture(1,0,16,16);
-    let mut decoder=MpegVideo::new(Cursor::new(data.bytes));
-    let frame=decoder.next_frame().unwrap().unwrap();
+    data.put(0, 8);
+    data.picture(1, 0, 16, 16);
+    let mut decoder = MpegVideo::new(Cursor::new(data.bytes));
+    let frame = decoder.next_frame().unwrap().unwrap();
     assert!(frame.damaged);
-    assert_eq!(frame.temporal_reference,0);
+    assert_eq!(frame.temporal_reference, 0);
     assert!(decoder.next_frame().unwrap().is_none());
 }
 

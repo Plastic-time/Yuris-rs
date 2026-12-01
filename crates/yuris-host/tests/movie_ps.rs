@@ -102,7 +102,7 @@ fn chunk_boundaries_stuffing_system_headers_and_private_packets() {
 fn bad_lengths_and_timestamp_markers_are_errors() {
     let mut valid = pack(90);
     valid.extend(pes(0xe0, Some(123), None, b"payload"));
-    for length in [0, 1, 4] {
+    for length in [0_u16, 1, 4] {
         let mut bytes = valid.clone();
         bytes[16..18].copy_from_slice(&length.to_be_bytes());
         assert!(
@@ -121,9 +121,14 @@ fn bad_lengths_and_timestamp_markers_are_errors() {
     for length in 1..valid.len() {
         // Every nonempty prefix ends inside a pack or PES. A complete pack
         // alone is allowed to have no elementary streams.
-        let result = ProgramStream::new(Cursor::new(&valid[..length])).next_packet();
+        let mut stream = ProgramStream::new(Cursor::new(&valid[..length]));
+        let result = stream.next_packet();
         if length == 12 {
             assert!(result.unwrap().is_none());
+        } else if let Ok(Some(packet)) = result {
+            assert!(packet.truncated);
+            assert!(stream.next_packet().is_err());
+            assert!(stream.next_packet().unwrap().is_none());
         } else {
             assert!(result.is_err(), "prefix {length}");
         }
@@ -132,14 +137,17 @@ fn bad_lengths_and_timestamp_markers_are_errors() {
 
 #[test]
 fn a_truncated_pes_yields_its_available_payload_before_one_terminal_error() {
-    let mut bytes=pack(90);
-    bytes.extend(pes(0xe0,Some(123),None,b"available"));
+    let mut bytes = pack(90);
+    bytes.extend(pes(0xe0, Some(123), None, b"available"));
     bytes[16..18].copy_from_slice(&u16::MAX.to_be_bytes());
-    let mut stream=ProgramStream::new(Cursor::new(bytes));
-    let packet=stream.next_packet().unwrap().unwrap();
-    assert_eq!(packet.data,b"available");
+    let mut stream = ProgramStream::new(Cursor::new(bytes));
+    let packet = stream.next_packet().unwrap().unwrap();
+    assert_eq!(packet.data, b"available");
     assert!(packet.truncated);
-    assert_eq!(stream.next_packet().unwrap_err().kind(),io::ErrorKind::UnexpectedEof);
+    assert_eq!(
+        stream.next_packet().unwrap_err().kind(),
+        io::ErrorKind::UnexpectedEof
+    );
     assert!(stream.next_packet().unwrap().is_none());
 }
 

@@ -1,6 +1,16 @@
+use std::collections::VecDeque;
 use std::io::{self, Read, Seek, SeekFrom};
 
-use super::{PacketKind, ProgramStream};
+use super::{PacketClock, PacketKind, ProgramStream};
+
+struct ClockRange {
+    start: u64,
+    end: u64,
+    clock: PacketClock,
+    used: bool,
+}
+
+pub(super) type ClockReader<R> = fn(&mut R, u64, bool) -> Option<PacketClock>;
 
 /// An independently traversed elementary stream. Other stream packets are
 /// discarded, so a caller cannot accumulate the rest of a movie in memory.
@@ -9,6 +19,11 @@ pub struct ElementaryStream<R> {
     kind: PacketKind,
     packet: Vec<u8>,
     position: usize,
+    delivered: u64,
+    produced: u64,
+    clocks: VecDeque<ClockRange>,
+    automatic_retention: bool,
+    keep_from: u64,
 }
 
 impl<R: Read + Seek> ElementaryStream<R> {
@@ -18,6 +33,49 @@ impl<R: Read + Seek> ElementaryStream<R> {
             kind,
             packet: Vec::new(),
             position: 0,
+            delivered: 0,
+            produced: 0,
+            clocks: VecDeque::new(),
+            automatic_retention: true,
+            keep_from: 0,
+        }
+    }
+
+    pub(super) fn clock(&mut self, offset: u64, consume: bool) -> Option<PacketClock> {
+        let range = self
+            .clocks
+            .iter_mut()
+            .find(|range| range.start <= offset && offset < range.end)?;
+        let clock = if range.used {
+            PacketClock {
+                pts: None,
+                dts: None,
+                scr: range.clock.scr,
+            }
+        } else {
+            range.clock
+        };
+        range.used |= consume;
+        Some(clock)
+    }
+
+    pub(super) fn manual_retention(&mut self) {
+        self.automatic_retention = false;
+    }
+
+    pub(super) fn retain_from(&mut self, offset: u64) {
+        self.keep_from = offset;
+        self.trim();
+    }
+
+    fn trim(&mut self) {
+        let from = if self.automatic_retention {
+            self.delivered.saturating_sub(3)
+        } else {
+            self.keep_from
+        };
+        while self.clocks.front().is_some_and(|range| range.end <= from) {
+            self.clocks.pop_front();
         }
     }
 }
@@ -27,6 +85,7 @@ impl<R: Read + Seek> Read for ElementaryStream<R> {
         if output.is_empty() {
             return Ok(0);
         }
+        self.trim();
         while self.position == self.packet.len() {
             let Some(packet) = self.stream.next_packet()? else {
                 return Ok(0);
@@ -34,12 +93,38 @@ impl<R: Read + Seek> Read for ElementaryStream<R> {
             if packet.kind != self.kind {
                 continue;
             }
+            if !packet.data.is_empty() {
+                if self.clocks.len() == 4096 {
+                    return Err(io::Error::new(
+                        io::ErrorKind::InvalidData,
+                        "too many unconsumed packet clocks",
+                    ));
+                }
+                let end = self
+                    .produced
+                    .checked_add(packet.data.len() as u64)
+                    .ok_or_else(|| {
+                        io::Error::new(
+                            io::ErrorKind::InvalidData,
+                            "elementary byte offset overflow",
+                        )
+                    })?;
+                self.clocks.try_reserve(1).map_err(io::Error::other)?;
+                self.clocks.push_back(ClockRange {
+                    start: self.produced,
+                    end,
+                    clock: PacketClock::from(&packet),
+                    used: false,
+                });
+                self.produced = end;
+            }
             self.packet = packet.data;
             self.position = 0;
         }
         let count = output.len().min(self.packet.len() - self.position);
         output[..count].copy_from_slice(&self.packet[self.position..self.position + count]);
         self.position += count;
+        self.delivered += count as u64;
         Ok(count)
     }
 }
@@ -55,6 +140,42 @@ impl<R: Read + Seek> Seek for ElementaryStream<R> {
         self.stream.rewind()?;
         self.packet.clear();
         self.position = 0;
+        self.delivered = 0;
+        self.produced = 0;
+        self.clocks.clear();
+        self.keep_from = 0;
         Ok(0)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::io::Cursor;
+
+    #[test]
+    fn packet_clock_retention_is_bounded_by_the_consumer_window() {
+        let mut bytes = Vec::new();
+        for _ in 0..12_000 {
+            bytes.extend([0, 0, 1, 0xc0, 0, 2, 15, 42]);
+        }
+        for manual in [false, true] {
+            let mut stream = ElementaryStream::new(Cursor::new(&bytes), PacketKind::Audio(0));
+            if manual {
+                stream.manual_retention();
+            }
+            for offset in 0..12_000_u64 {
+                if manual {
+                    stream.retain_from(offset.saturating_sub(2048));
+                }
+                let mut byte = [0];
+                stream.read_exact(&mut byte).unwrap();
+                assert_eq!(byte, [42]);
+                assert!(stream.clocks.len() <= if manual { 2049 } else { 4 });
+                assert!(stream.clock(offset, true).is_some());
+            }
+            stream.rewind().unwrap();
+            assert!(stream.clocks.is_empty());
+        }
     }
 }

@@ -1,8 +1,11 @@
+use std::collections::VecDeque;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::sync::OnceLock;
 
 use super::bits::{Bits, invalid};
+use super::elementary::ClockReader;
 use super::tables::ANALYSIS_WINDOW_Q21;
+use super::{DecodeError, ElementaryStream, FailureClass, FrameTiming, MediaTime, PacketKind};
 
 #[cfg(test)]
 mod tests;
@@ -32,6 +35,7 @@ pub struct AudioBlock {
     pub channels: u16,
     pub samples: Vec<f32>,
     pub offset: u64,
+    pub timing: FrameTiming,
 }
 
 struct Header {
@@ -43,6 +47,13 @@ struct Header {
     high: bool,
     bytes: usize,
     crc: bool,
+}
+
+struct Frame {
+    header: Header,
+    offset: u64,
+    timing: FrameTiming,
+    data: Vec<u8>,
 }
 
 impl Header {
@@ -120,7 +131,15 @@ impl Header {
 /// bounded independently of duration. It never opens a sound output device.
 pub struct Mp2Audio<R> {
     reader: BufReader<R>,
+    input: VecDeque<u8>,
     position: u64,
+    eof: bool,
+    source_error: Option<io::Error>,
+    finished: bool,
+    synced: bool,
+    clock: Option<ClockReader<R>>,
+    retain: Option<fn(&mut R, u64)>,
+    next_time: MediaTime,
     history: [[f64; 1024]; 2],
     channels: usize,
 }
@@ -129,71 +148,202 @@ impl<R: Read> Mp2Audio<R> {
     pub fn new(reader: R) -> Self {
         Self {
             reader: BufReader::with_capacity(16 * 1024, reader),
+            input: VecDeque::with_capacity(4096),
             position: 0,
+            eof: false,
+            source_error: None,
+            finished: false,
+            synced: false,
+            clock: None,
+            retain: None,
+            next_time: MediaTime::default(),
             history: [[0.0; 1024]; 2],
             channels: 0,
         }
     }
 
-    fn byte(&mut self) -> io::Result<Option<u8>> {
-        let mut byte = [0];
-        if self.reader.read(&mut byte)? == 0 {
-            return Ok(None);
+    fn fill(&mut self, count: usize) -> bool {
+        debug_assert!(count <= 4096);
+        while self.input.len() < count && !self.eof {
+            if let Some(retain) = self.retain {
+                retain(self.reader.get_mut(), self.position);
+            }
+            let mut bytes = [0; 1024];
+            let count = bytes.len().min(count - self.input.len());
+            match self.reader.read(&mut bytes[..count]) {
+                Ok(0) => self.eof = true,
+                Ok(count) => self.input.extend(&bytes[..count]),
+                Err(error) if error.kind() == io::ErrorKind::Interrupted => continue,
+                Err(error) => {
+                    self.source_error = Some(error);
+                    self.eof = true;
+                }
+            }
         }
-        self.position += 1;
-        Ok(Some(byte[0]))
+        self.input.len() >= count
     }
 
-    fn header(&mut self) -> io::Result<Option<(Header, u64)>> {
-        let mut word = 0_u32;
-        let mut count = 0_usize;
-        while let Some(byte) = self.byte()? {
-            word = (word << 8) | u32::from(byte);
-            count += 1;
-            if count >= 3 && word & 0xffffff == 0x494433 {
-                let mut header = [0; 7];
-                self.reader.read_exact(&mut header)?;
-                self.position += 7;
-                if !(2..=4).contains(&header[0]) || header[3..].iter().any(|&b| b & 128 != 0) {
+    fn consume(&mut self, count: usize) {
+        self.input.drain(..count);
+        self.position += count as u64;
+    }
+
+    fn word(&self, offset: usize) -> u32 {
+        u32::from_be_bytes(std::array::from_fn(|i| self.input[offset + i]))
+    }
+
+    fn frame(&mut self) -> io::Result<Option<Frame>> {
+        let mut unsupported = None;
+        let mut truncated = false;
+        while self.fill(4) {
+            if self.input[0] == b'I' && self.input[1] == b'D' && self.input[2] == b'3' {
+                if !self.fill(10) {
+                    return Err(invalid("truncated ID3 header"));
+                }
+                if !(2..=4).contains(&self.input[3]) || (6..10).any(|i| self.input[i] & 128 != 0) {
                     return Err(invalid("invalid ID3 header"));
                 }
-                let size = header[3..]
-                    .iter()
-                    .fold(0_u64, |n, &b| (n << 7) | u64::from(b))
-                    + if header[0] == 4 && header[2] & 16 != 0 {
+                let mut size = (6..10).fold(0_u64, |n, i| (n << 7) | u64::from(self.input[i]))
+                    + if self.input[3] == 4 && self.input[5] & 16 != 0 {
                         10
                     } else {
                         0
                     };
-                let copied = io::copy(&mut self.reader.by_ref().take(size), &mut io::sink())?;
-                self.position += copied;
-                if copied != size {
-                    return Err(invalid("truncated ID3 tag"));
+                self.consume(10);
+                while size != 0 {
+                    let count = size.min(1024) as usize;
+                    if !self.fill(count) {
+                        return Err(invalid("truncated ID3 tag"));
+                    }
+                    self.consume(count);
+                    size -= count as u64;
                 }
-                count = 0;
-                word = 0;
+                self.synced = false;
+                continue;
             }
-            if count >= 4
-                && word & 0xffe0_0000 == 0xffe0_0000
-                && (word >> 17) & 3 == 2
-                && (word >> 19) & 3 != 1
-                && (word >> 12) & 15 != 15
-                && (word >> 10) & 3 != 3
-            {
-                return Header::parse(word).map(|header| Some((header, self.position - 4)));
+            let word = self.word(0);
+            if !audio_header(word) {
+                self.synced = false;
+                self.consume(1);
+                continue;
             }
+            if (word >> 19) & 3 != 3 || (word >> 12) & 15 == 0 {
+                let message = if (word >> 19) & 3 != 3 {
+                    "low-sampling-rate MPEG Layer II is not decoded"
+                } else {
+                    "free-format Layer II is not decoded"
+                };
+                unsupported = Some(message);
+                let confirmed = if (word >> 12) & 15 == 0 {
+                    // Free-format has no declared size. Confirm a second matching
+                    // header within the largest MPEG-1 Layer II frame domain.
+                    self.fill(2052);
+                    (4..self.input.len().saturating_sub(3)).any(|i| {
+                        let next = self.word(i);
+                        audio_header(next) && (next >> 12) & 15 == 0 && same_audio_kind(word, next)
+                    })
+                } else {
+                    let bytes = lsf_frame_bytes(word);
+                    self.fill(bytes + 4)
+                        && audio_header(self.word(bytes))
+                        && same_audio_kind(word, self.word(bytes))
+                };
+                if confirmed {
+                    return Err(io::Error::new(io::ErrorKind::Unsupported, message));
+                }
+                self.consume(1);
+                self.synced = false;
+                continue;
+            }
+            let header = Header::parse(word)?;
+            let complete = self.fill(header.bytes + 4);
+            let valid_next = complete && audio_header(self.word(header.bytes));
+            if !self.synced && !valid_next && !self.eof {
+                self.consume(1);
+                continue;
+            }
+            if self.input.len() < header.bytes {
+                if self.synced {
+                    return Err(self.source_error.take().unwrap_or_else(|| {
+                        io::Error::new(io::ErrorKind::UnexpectedEof, "truncated Layer II frame")
+                    }));
+                }
+                truncated = true;
+                self.consume(1);
+                continue;
+            }
+            let offset = self.position;
+            let clock = self
+                .clock
+                .and_then(|clock| clock(self.reader.get_mut(), offset, true));
+            let timing = FrameTiming::new(clock, self.next_time);
+            self.next_time = timing.pts.add_units(1152, header.rate)?;
+            let bytes = self
+                .input
+                .iter()
+                .skip(4)
+                .take(header.bytes - 4)
+                .copied()
+                .collect();
+            self.consume(header.bytes);
+            self.synced = true;
+            return Ok(Some(Frame {
+                header,
+                offset,
+                timing,
+                data: bytes,
+            }));
+        }
+        if let Some(error) = self.source_error.take() {
+            return Err(error);
+        }
+        if truncated {
+            return Err(io::Error::new(
+                io::ErrorKind::UnexpectedEof,
+                "truncated Layer II frame",
+            ));
+        }
+        if let Some(message) = unsupported {
+            return Err(io::Error::new(io::ErrorKind::Unsupported, message));
         }
         Ok(None)
     }
 
-    pub fn next_block(&mut self) -> io::Result<Option<AudioBlock>> {
-        let Some((header, offset)) = self.header()? else {
+    /// A recoverable error consumes a complete frame. A fatal error is returned
+    /// once, after buffered complete frames; subsequent calls return None.
+    pub fn next_block(&mut self) -> Result<Option<AudioBlock>, DecodeError> {
+        if self.finished {
             return Ok(None);
+        }
+        let frame = match self.frame() {
+            Ok(Some(frame)) => frame,
+            Ok(None) => {
+                self.finished = true;
+                return Ok(None);
+            }
+            Err(error) => {
+                self.finished = true;
+                return Err(DecodeError::new(FailureClass::Fatal, error));
+            }
         };
-        let mut bytes = vec![0; header.bytes - 4];
-        self.reader.read_exact(&mut bytes)?;
-        self.position += bytes.len() as u64;
-        let mut bits = Bits::new(&bytes);
+        match self.decode(&frame.header, frame.offset, frame.timing, &frame.data) {
+            Ok(block) => Ok(Some(block)),
+            Err(error) => {
+                self.synced = false;
+                self.history = [[0.0; 1024]; 2];
+                Err(DecodeError::new(FailureClass::Recoverable, error))
+            }
+        }
+    }
+
+    fn decode(
+        &mut self,
+        header: &Header,
+        offset: u64,
+        timing: FrameTiming,
+        bytes: &[u8],
+    ) -> io::Result<AudioBlock> {
+        let mut bits = Bits::new(bytes);
         let expected_crc = if header.crc {
             Some(bits.read(16)? as u16)
         } else {
@@ -288,12 +438,13 @@ impl<R: Read> Mp2Audio<R> {
                 }
             }
         }
-        Ok(Some(AudioBlock {
+        Ok(AudioBlock {
             sample_rate: header.rate,
             channels: header.channels as u16,
             samples,
             offset,
-        }))
+            timing,
+        })
     }
 }
 
@@ -301,10 +452,50 @@ impl<R: Read + Seek> Mp2Audio<R> {
     pub fn rewind(&mut self) -> io::Result<()> {
         self.reader.seek(SeekFrom::Start(0))?;
         self.position = 0;
+        self.input.clear();
+        self.eof = false;
+        self.source_error = None;
+        self.finished = false;
+        self.synced = false;
+        self.next_time = MediaTime::default();
         self.history = [[0.0; 1024]; 2];
         self.channels = 0;
         Ok(())
     }
+}
+
+impl<R: Read + Seek> Mp2Audio<ElementaryStream<R>> {
+    pub fn from_program_stream(source: R, stream: u8) -> Self {
+        let mut input = ElementaryStream::new(source, PacketKind::Audio(stream));
+        input.manual_retention();
+        let mut decoder = Self::new(input);
+        decoder.clock = Some(ElementaryStream::clock);
+        decoder.retain = Some(ElementaryStream::retain_from);
+        decoder
+    }
+}
+
+fn audio_header(word: u32) -> bool {
+    word & 0xffe0_0000 == 0xffe0_0000
+        && (word >> 17) & 3 == 2
+        && (word >> 19) & 3 != 1
+        && (word >> 12) & 15 != 15
+        && (word >> 10) & 3 != 3
+}
+
+fn same_audio_kind(left: u32, right: u32) -> bool {
+    (left ^ right) & 0xfffe_0c00 == 0
+}
+
+fn lsf_frame_bytes(word: u32) -> usize {
+    // ETSI EN 300 401 V1.4.1, Table 15 (LSF bit-rate indices). These sizes
+    // are used only to confirm an unsupported stream, never to decode it.
+    let bitrate = [
+        0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160, 0,
+    ][((word >> 12) & 15) as usize];
+    let rate = [44100, 48000, 32000][((word >> 10) & 3) as usize]
+        >> if (word >> 19) & 3 == 2 { 1 } else { 2 };
+    (144000 * bitrate / rate + ((word >> 9) & 1)) as usize
 }
 
 fn crc_bit(crc: &mut u16, bit: u8) {

@@ -58,8 +58,8 @@ pub(super) struct Bits<'a> {
     offset: usize,
 }
 
-pub(super) fn invalid(reason: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("MPEG {reason}"))
+pub(super) fn invalid(reason: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
 }
 
 impl<'a> Bits<'a> {

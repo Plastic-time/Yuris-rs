@@ -19,10 +19,11 @@ pub struct Packet {
     pub dts: Option<Timestamp>,
     pub scr: Option<Timestamp>,
     pub data: Vec<u8>,
+    pub truncated: bool,
 }
 
-fn invalid(reason: &str) -> io::Error {
-    io::Error::new(io::ErrorKind::InvalidData, format!("MPEG PS {reason}"))
+fn invalid(reason: &'static str) -> io::Error {
+    io::Error::new(io::ErrorKind::InvalidData, reason)
 }
 
 const WRAP: i64 = 1 << 33;
@@ -60,6 +61,7 @@ pub struct ProgramStream<R> {
     scr: Option<Timestamp>,
     clock: Option<Timestamp>,
     ended: bool,
+    deferred: Option<io::Error>,
 }
 
 impl<R: Read + Seek> ProgramStream<R> {
@@ -69,6 +71,7 @@ impl<R: Read + Seek> ProgramStream<R> {
             scr: None,
             clock: None,
             ended: false,
+            deferred: None,
         }
     }
 
@@ -77,6 +80,7 @@ impl<R: Read + Seek> ProgramStream<R> {
         self.scr = None;
         self.clock = None;
         self.ended = false;
+        self.deferred = None;
         Ok(())
     }
 
@@ -87,7 +91,7 @@ impl<R: Read + Seek> ProgramStream<R> {
     }
 
     fn code(&mut self) -> io::Result<Option<u8>> {
-        let mut prefix = 0_u32;
+        let mut prefix = u32::MAX;
         let mut seen = false;
         loop {
             let mut value = [0];
@@ -107,9 +111,21 @@ impl<R: Read + Seek> ProgramStream<R> {
     }
 
     pub fn next_packet(&mut self) -> io::Result<Option<Packet>> {
+        if let Some(error) = self.deferred.take() {
+            self.ended = true;
+            return Err(error);
+        }
         if self.ended {
             return Ok(None);
         }
+        let result = self.read_packet();
+        if result.is_err() {
+            self.ended = true;
+        }
+        result
+    }
+
+    fn read_packet(&mut self) -> io::Result<Option<Packet>> {
         while let Some(code) = self.code()? {
             match code {
                 0xb9 => {
@@ -137,7 +153,29 @@ impl<R: Read + Seek> ProgramStream<R> {
                 0xbb..=0xff => {
                     let length = (usize::from(self.byte()?) << 8) | usize::from(self.byte()?);
                     let mut bytes = vec![0; length];
-                    self.reader.read_exact(&mut bytes)?;
+                    let mut filled = 0;
+                    while filled < length {
+                        match self.reader.read(&mut bytes[filled..]) {
+                            Ok(0) => {
+                                self.deferred = Some(io::Error::new(
+                                    io::ErrorKind::UnexpectedEof,
+                                    "truncated PES payload",
+                                ));
+                                break;
+                            }
+                            Ok(count) => filled += count,
+                            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+                            Err(error) => {
+                                self.deferred = Some(error);
+                                break;
+                            }
+                        }
+                    }
+                    let truncated = filled != length;
+                    bytes.truncate(filled);
+                    if truncated {
+                        self.ended = true;
+                    }
                     let kind = match code {
                         0xc0..=0xdf => PacketKind::Audio(code - 0xc0),
                         0xe0..=0xef => PacketKind::Video(code - 0xe0),
@@ -145,11 +183,22 @@ impl<R: Read + Seek> ProgramStream<R> {
                             if length < 6 || (length - 6) % 3 != 0 {
                                 return Err(invalid("invalid system header length"));
                             }
+                            if let Some(error) = self.deferred.take() {
+                                return Err(error);
+                            }
                             continue;
                         }
-                        _ => continue,
+                        _ => {
+                            if let Some(error) = self.deferred.take() {
+                                return Err(error);
+                            }
+                            continue;
+                        }
                     };
-                    let (header, pts, dts) = self.pes_header(&bytes)?;
+                    let (header, pts, dts) = match self.pes_header(&bytes) {
+                        Ok(header) => header,
+                        Err(error) => return Err(self.deferred.take().unwrap_or(error)),
+                    };
                     bytes.drain(..header);
                     return Ok(Some(Packet {
                         kind,
@@ -157,6 +206,7 @@ impl<R: Read + Seek> ProgramStream<R> {
                         dts,
                         scr: self.scr,
                         data: bytes,
+                        truncated,
                     }));
                 }
                 _ => return Err(invalid("elementary start code outside a PES packet")),
