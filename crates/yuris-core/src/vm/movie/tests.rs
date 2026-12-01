@@ -283,6 +283,49 @@ impl Host for Recording {
 }
 
 #[test]
+fn only_247_mci_resumes_the_remaining_position_after_stop_or_repeated_play() {
+    for version in [247, 290] {
+        fixture(version, vec![
+            (b"MOVIE", vec![file(), n(b"PLAY", 1)]),
+            (b"MOVIE", vec![n(b"PLAY", 0)]),
+            (b"MOVIE", vec![n(b"PLAY", 1)]),
+            (b"MOVIE", vec![n(b"PLAY", 1)]),
+        ], |program| {
+            let mut state = state(program, version); state.movie.method = 0;
+            let mut host = Recording::default();
+            run(program, &mut state, &mut host, 0).unwrap();
+            state.clock_ms = 400;
+            run(program, &mut state, &mut host, 1).unwrap();
+            state.clock_ms = 5000;
+            run(program, &mut state, &mut host, 2).unwrap();
+            state.clock_ms = 5500;
+            run(program, &mut state, &mut host, 3).unwrap();
+            let end = if version == 247 { 5600 } else { 6500 };
+            state.movie.advance(&mut host, end-1).unwrap();
+            assert!(state.movie.play);
+            state.movie.advance(&mut host, end).unwrap();
+            assert!(!state.movie.play, "version {version}");
+        });
+    }
+}
+
+#[test]
+fn a_failed_open_yields_one_round_and_then_resumes_the_next_instruction() {
+    for version in VERSIONS {
+        fixture(version, vec![
+            (b"MOVIE", vec![file(), n(b"PLAY", 1)]),
+            (b"MOVIE", vec![n(b"X", 7)]), (b"END", vec![]),
+        ], |program| {
+            let mut host = Recording { fail: true, ..Default::default() };
+            assert_eq!(program.run(&mut host, super::super::Limits::default()).unwrap(), super::super::Stop::End);
+            assert_eq!(host.instructions, 3, "version {version}");
+            assert_eq!(host.calls.iter().filter(|&&call| call == "play").count(), 1);
+            assert!(host.calls.contains(&"diagnostic"));
+        });
+    }
+}
+
+#[test]
 fn a_host_clock_owns_completion_until_the_matching_eof_arrives() {
     fixture(
         555,
