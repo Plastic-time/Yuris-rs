@@ -104,7 +104,11 @@ fn metadata_and_end_are_defined_for_single_stream_movies() {
 
 #[test]
 fn unrecognized_or_empty_sources_are_explicit_open_failures() {
-    for bytes in [vec![], vec![0; 1024], vec![0, 0, 1, 0xba, 0x44]] {
+    let mut bad_asf = vec![0; 32];
+    bad_asf[..16].copy_from_slice(&[
+        0x30, 0x26, 0xb2, 0x75, 0x8e, 0x66, 0xcf, 0x11, 0xa6, 0xd9, 0, 0xaa, 0, 0x62, 0xce, 0x6c,
+    ]);
+    for bytes in [vec![], vec![0; 1024], vec![0, 0, 1, 0xba, 0x44], bad_asf] {
         assert!(MovieDecoder::open(Cursor::new(bytes.clone()), Cursor::new(bytes)).is_err());
     }
 }

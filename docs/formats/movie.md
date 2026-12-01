@@ -222,3 +222,5 @@ additional platform fixtures; media-type tests alone do not establish those
 runtime cases.
 ASF decoding uses the installed Microsoft system codecs. Their pixels can
 differ from FFmpeg; DirectShow with the Microsoft decoders is the reference.
+Use `YURIS_MOVIE_MEASURE_ONLY` only to collect ASF comparison statistics;
+a successful measurement does not establish a match with DirectShow.

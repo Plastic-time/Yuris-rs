@@ -13,9 +13,20 @@ struct ReferenceUnit {
     time: Option<MediaTime>,
     samples: u64,
 }
+fn reference_command(executable: impl AsRef<std::ffi::OsStr>) -> Command {
+    let command = Command::new(executable);
+    #[cfg(windows)]
+    let command = {
+        use std::os::windows::process::CommandExt;
+        let mut command = command;
+        command.creation_flags(0x0800_0000);
+        command
+    };
+    command
+}
 fn reference_times(path: &std::ffi::OsStr, stream: &str) -> VecDeque<ReferenceUnit> {
     let executable = std::env::var_os("YURIS_MOVIE_FFPROBE").unwrap_or_else(|| "ffprobe".into());
-    let output = Command::new(executable)
+    let output = reference_command(executable)
         .args(["-v", "error", "-threads", "1"])
         .args(reference_format(path))
         .arg("-i")
@@ -130,7 +141,7 @@ fn compare_elementary_video_with_ffmpeg() {
     let executable = std::env::var_os("YURIS_MOVIE_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
     let mut times = reference_times(&path, "v:0");
     let mut reference = Reference(
-        Command::new(executable)
+        reference_command(executable)
             .args(["-nostdin", "-v", "error", "-threads", "1"])
             .args([
                 "-idct",
@@ -292,7 +303,7 @@ fn compare_elementary_audio_with_ffmpeg() {
     let executable = std::env::var_os("YURIS_MOVIE_FFMPEG").unwrap_or_else(|| "ffmpeg".into());
     let mut times = reference_times(&path, "a:0");
     let mut reference = Reference(
-        Command::new(executable)
+        reference_command(executable)
             .args(["-nostdin", "-v", "error", "-threads", "1"])
             .args(if asf(&path) {
                 Vec::new()
