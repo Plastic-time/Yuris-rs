@@ -35,7 +35,10 @@ impl Vlc {
                 let end = start + (1 << (10 - code.len));
                 let mut index = start;
                 while index < end {
-                    fast[index] = Fast { value: code.value, len: code.len };
+                    fast[index] = Fast {
+                        value: code.value,
+                        len: code.len,
+                    };
                     index += 1;
                 }
             }
@@ -72,6 +75,15 @@ impl<'a> Bits<'a> {
         self.data.len() * 8 - self.offset
     }
 
+    pub fn zero_tail(&self) -> bool {
+        let start = self.offset / 8;
+        let Some(&first) = self.data.get(start) else {
+            return true;
+        };
+        let mask = ((1_u16 << (8 - self.offset % 8)) - 1) as u8;
+        first & mask == 0 && self.data[start + 1..].iter().all(|&byte| byte == 0)
+    }
+
     pub fn peek(&self, count: u8) -> io::Result<u32> {
         if count > 32 || usize::from(count) > self.remaining() {
             return Err(invalid("truncated bit field"));
@@ -106,11 +118,18 @@ impl<'a> Bits<'a> {
         }
         let word = self.peek(available)?;
         for code in table.codes {
-            if code.len > 10 && code.len <= available && word >> (available - code.len) == u32::from(code.bits) {
+            if code.len > 10
+                && code.len <= available
+                && word >> (available - code.len) == u32::from(code.bits)
+            {
                 self.offset += usize::from(code.len);
                 return Ok(code.value);
             }
         }
-        Err(invalid("invalid or truncated VLC"))
+        Err(invalid(&format!(
+            "invalid or truncated VLC at bit {} ({} entries, prefix {word:x})",
+            self.position(),
+            table.codes.len()
+        )))
     }
 }

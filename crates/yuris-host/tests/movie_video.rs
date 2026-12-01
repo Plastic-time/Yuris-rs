@@ -101,7 +101,14 @@ fn i_p_b_display_order_odd_dimensions_and_rewind() {
         assert_eq!((frame.width, frame.height), (17, 19));
         assert_eq!(frame.frame_rate_code, 3);
         assert!(!frame.damaged);
-        assert!(frame.y.iter().chain(&frame.cb).chain(&frame.cr).all(|&p| p == 128));
+        assert!(
+            frame
+                .y
+                .iter()
+                .chain(&frame.cb)
+                .chain(&frame.cr)
+                .all(|&p| p == 128)
+        );
     }
     assert!(video.next_frame().unwrap().is_none());
     video.rewind().unwrap();
@@ -133,17 +140,101 @@ fn sequence_changes_flush_the_last_picture_and_update_geometry() {
     let mut video = MpegVideo::new(Cursor::new(data.bytes));
     assert_eq!(video.next_frame().unwrap().unwrap().width, 16);
     let frame = video.next_frame().unwrap().unwrap();
-    assert_eq!((frame.width, frame.height, frame.frame_rate_code), (32, 48, 8));
+    assert_eq!(
+        (frame.width, frame.height, frame.frame_rate_code),
+        (32, 48, 8)
+    );
     assert!(video.next_frame().unwrap().is_none());
 }
 
 #[test]
+fn repeated_sequence_headers_keep_open_gop_references() {
+    let mut data = Writer::default();
+    data.sequence(16, 16, 3);
+    data.picture(1, 0, 16, 16);
+    data.picture(2, 3, 16, 16);
+    data.sequence(16, 16, 3);
+    data.picture(1, 6, 16, 16);
+    data.picture(3, 4, 16, 16);
+    data.picture(3, 5, 16, 16);
+    let mut video = MpegVideo::new(Cursor::new(data.bytes));
+    for temporal in [0, 3, 4, 5, 6] {
+        let frame = video.next_frame().unwrap().unwrap();
+        assert_eq!(frame.temporal_reference, temporal);
+        assert!(!frame.damaged);
+    }
+    assert!(video.next_frame().unwrap().is_none());
+}
+
+#[test]
+fn zero_byte_padding_before_start_codes_is_not_a_bad_macroblock() {
+    let mut data = Writer::default();
+    data.sequence(16, 16, 3);
+    for (kind, temporal) in [(1, 0), (2, 1)] {
+        data.picture(kind, temporal, 16, 16);
+        data.bits = data.bits.div_ceil(8) * 8;
+        data.bytes.extend([0; 16]);
+        data.bits += 128;
+    }
+    data.code(0xb7);
+    let mut video = MpegVideo::new(Cursor::new(data.bytes));
+    for temporal in 0..2 {
+        let frame = video.next_frame().unwrap().unwrap();
+        assert_eq!(frame.temporal_reference, temporal);
+        assert!(!frame.damaged);
+    }
+    assert!(video.next_frame().unwrap().is_none());
+}
+
+#[test]
+fn video_budget_is_checked_on_both_sides_of_the_padded_boundary() {
+    for (height, valid) in [(2688, true), (2689, false)] {
+        let mut data = Writer::default();
+        data.sequence(4095, height, 3);
+        let result = MpegVideo::new(Cursor::new(data.bytes)).next_frame();
+        assert_eq!(result.is_ok(), valid);
+    }
+}
+
+#[test]
+fn deterministic_damaged_video_is_bounded_and_never_panics() {
+    let mut data = Writer::default();
+    data.sequence(17, 19, 3);
+    data.picture(1, 0, 17, 19);
+    data.picture(2, 1, 17, 19);
+    let mut seed = 0xae39_17c5_u32;
+    for _ in 0..2048 {
+        let mut bytes = data.bytes.clone();
+        seed ^= seed << 13;
+        seed ^= seed >> 17;
+        seed ^= seed << 5;
+        let position = seed as usize % bytes.len();
+        bytes[position] ^= (seed >> 16) as u8;
+        let mut video = MpegVideo::new(Cursor::new(bytes));
+        for count in 0..=4 {
+            match video.next_frame() {
+                Ok(Some(_)) => assert!(count < 4),
+                Ok(None) | Err(_) => break,
+            }
+        }
+    }
+}
+
+#[test]
 fn invalid_sizes_rates_and_all_small_prefixes_return_safely() {
-    for (width, height, rate) in [(0, 16, 3), (16, 0, 3), (4095, 4095, 3), (16, 16, 0), (16, 16, 9)] {
+    for (width, height, rate) in [
+        (0, 16, 3),
+        (16, 0, 3),
+        (4095, 4095, 3),
+        (16, 16, 0),
+        (16, 16, 9),
+    ] {
         let mut data = Writer::default();
         data.sequence(width, height, rate);
         data.picture(1, 0, 16, 16);
-        let error = MpegVideo::new(Cursor::new(data.bytes)).next_frame().unwrap_err();
+        let error = MpegVideo::new(Cursor::new(data.bytes))
+            .next_frame()
+            .unwrap_err();
         assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
     }
     let mut data = Writer::default();

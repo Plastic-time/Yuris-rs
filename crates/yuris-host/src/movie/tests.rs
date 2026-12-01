@@ -70,7 +70,11 @@ fn idct_zero_dc_and_coefficient_limits() {
         assert_eq!(inverse_dct(&block), [expected; 64]);
     }
     for value in [i16::MIN, -2048, 2047, i16::MAX] {
-        assert!(inverse_dct(&[value; 64]).iter().all(|x| (-256..=255).contains(x)));
+        assert!(
+            inverse_dct(&[value; 64])
+                .iter()
+                .all(|x| (-256..=255).contains(x))
+        );
     }
 }
 
@@ -91,7 +95,10 @@ fn all_vlc_assignments_are_prefix_free_and_reachable() {
         for (i, code) in codes.codes().iter().enumerate() {
             for other in &codes.codes()[i + 1..] {
                 let common = code.len.min(other.len);
-                assert_ne!(code.bits >> (code.len - common), other.bits >> (other.len - common));
+                assert_ne!(
+                    code.bits >> (code.len - common),
+                    other.bits >> (other.len - common)
+                );
             }
             let bytes = (u32::from(code.bits) << (32 - code.len)).to_be_bytes();
             let mut reader = Bits::new(&bytes);
@@ -99,10 +106,18 @@ fn all_vlc_assignments_are_prefix_free_and_reachable() {
             assert_eq!(reader.position(), usize::from(code.len));
         }
     }
-    let mut patterns: Vec<_> = tables::PATTERN.codes().iter().map(|code| code.value).collect();
+    let mut patterns: Vec<_> = tables::PATTERN
+        .codes()
+        .iter()
+        .map(|code| code.value)
+        .collect();
     patterns.sort_unstable();
     assert_eq!(patterns, (0..64).collect::<Vec<_>>());
-    let mut motion: Vec<_> = tables::MOTION.codes().iter().map(|code| code.value).collect();
+    let mut motion: Vec<_> = tables::MOTION
+        .codes()
+        .iter()
+        .map(|code| code.value)
+        .collect();
     motion.sort_unstable();
     assert_eq!(motion, (-16..=16).collect::<Vec<_>>());
 }

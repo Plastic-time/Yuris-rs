@@ -11,14 +11,21 @@ pub(super) fn inverse_dct(block: &[i16; 64]) -> [i16; 64] {
         std::array::from_fn(|x| {
             std::array::from_fn(|k| {
                 let scale = if k == 0 { 0.5_f64.sqrt() } else { 1.0 };
-                (scale * ((2 * x + 1) as f64 * k as f64 * std::f64::consts::PI / 16.0).cos() * 524_288.0).round() as i64
+                (scale
+                    * ((2 * x + 1) as f64 * k as f64 * std::f64::consts::PI / 16.0).cos()
+                    * 524_288.0)
+                    .round() as i64
             })
         })
     });
     let mut temporary = [[0_i64; 8]; 8];
     for (row, source) in temporary.iter_mut().zip(block.as_chunks::<8>().0) {
         for (out, weights) in row.iter_mut().zip(matrix) {
-            *out = source.iter().zip(weights).map(|(&a, &b)| i64::from(a) * b).sum();
+            *out = source
+                .iter()
+                .zip(weights)
+                .map(|(&a, &b)| i64::from(a) * b)
+                .sum();
         }
     }
     let mut output = [0; 64];

@@ -1,0 +1,755 @@
+use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::sync::Arc;
+
+use super::bits::{Bits, invalid};
+use super::{tables, transform::inverse_dct};
+
+#[cfg(test)]
+mod tests;
+
+const MAX_SLICE: usize = 8 * 1024 * 1024;
+const MAX_CACHE: usize = 64 * 1024 * 1024;
+
+const ZIGZAG: [usize; 64] = [
+    0, 1, 8, 16, 9, 2, 3, 10, 17, 24, 32, 25, 18, 11, 4, 5, 12, 19, 26, 33, 40, 48, 41, 34, 27, 20,
+    13, 6, 7, 14, 21, 28, 35, 42, 49, 56, 57, 50, 43, 36, 29, 22, 15, 23, 30, 37, 44, 51, 58, 59,
+    52, 45, 38, 31, 39, 46, 53, 60, 61, 54, 47, 55, 62, 63,
+];
+// ITU-T H.262, Table 7-3 (the MPEG-1 default intra matrix).
+const INTRA_MATRIX: [u8; 64] = [
+    8, 16, 19, 22, 26, 27, 29, 34, 16, 16, 22, 24, 27, 29, 34, 37, 19, 22, 26, 27, 29, 34, 34, 38,
+    22, 22, 26, 27, 29, 34, 37, 40, 22, 26, 27, 29, 32, 35, 40, 48, 26, 27, 29, 32, 35, 40, 48, 58,
+    26, 27, 29, 34, 38, 46, 56, 69, 27, 29, 35, 38, 46, 56, 69, 83,
+];
+
+/// A decoded 4:2:0 picture. Rows include macroblock padding; only width by
+/// height pixels (ceil(width/2) by ceil(height/2) for chroma) are displayed.
+#[derive(Debug)]
+pub struct VideoFrame {
+    pub width: u32,
+    pub height: u32,
+    pub stride: usize,
+    pub chroma_stride: usize,
+    pub y: Vec<u8>,
+    pub cb: Vec<u8>,
+    pub cr: Vec<u8>,
+    pub aspect_ratio_code: u8,
+    pub frame_rate_code: u8,
+    pub temporal_reference: u16,
+    pub picture_type: u8,
+    /// Byte position of the picture start code in the elementary stream.
+    pub offset: u64,
+    pub damaged: bool,
+    covered: Vec<bool>,
+}
+
+#[derive(Clone)]
+struct Sequence {
+    width: u32,
+    height: u32,
+    aspect: u8,
+    rate: u8,
+    intra: [u8; 64],
+    non_intra: [u8; 64],
+}
+
+impl Sequence {
+    fn parse(bytes: &[u8]) -> io::Result<Self> {
+        let mut bits = Bits::new(bytes);
+        let width = bits.read(12)?;
+        let height = bits.read(12)?;
+        let aspect = bits.read(4)? as u8;
+        let rate = bits.read(4)? as u8;
+        bits.read(18)?;
+        if bits.read(1)? != 1 {
+            return Err(invalid("sequence marker is missing"));
+        }
+        bits.read(11)?;
+        if width == 0 || height == 0 || !(1..=8).contains(&rate) || !(1..=14).contains(&aspect) {
+            return Err(invalid("invalid sequence size, aspect or frame rate"));
+        }
+        let stride = (width as usize).div_ceil(16) * 16;
+        let rows = (height as usize).div_ceil(16) * 16;
+        // Three reference/work pictures, the bounded input slice and its
+        // allocation growth all fit before allocating a decoded plane.
+        let bytes = stride
+            .checked_mul(rows)
+            .and_then(|n| n.checked_mul(9))
+            .map(|n| n / 2);
+        if bytes.is_none_or(|n| n > MAX_CACHE - 2 * MAX_SLICE - 512 * 1024) {
+            return Err(invalid("video work buffers exceed 64 MiB"));
+        }
+        let mut sequence = Self {
+            width,
+            height,
+            aspect,
+            rate,
+            intra: INTRA_MATRIX,
+            non_intra: [16; 64],
+        };
+        for matrix in [&mut sequence.intra, &mut sequence.non_intra] {
+            if bits.read(1)? != 0 {
+                for &index in &ZIGZAG {
+                    let value = bits.read(8)? as u8;
+                    if value == 0 {
+                        return Err(invalid("zero quantization matrix coefficient"));
+                    }
+                    matrix[index] = value;
+                }
+            }
+        }
+        Ok(sequence)
+    }
+
+    fn frame(&self, picture: &Picture, offset: u64) -> io::Result<VideoFrame> {
+        let stride = (self.width as usize).div_ceil(16) * 16;
+        let rows = (self.height as usize).div_ceil(16) * 16;
+        Ok(VideoFrame {
+            width: self.width,
+            height: self.height,
+            stride,
+            chroma_stride: stride / 2,
+            y: zeroed(stride * rows)?,
+            cb: zeroed(stride * rows / 4)?,
+            cr: zeroed(stride * rows / 4)?,
+            aspect_ratio_code: self.aspect,
+            frame_rate_code: self.rate,
+            temporal_reference: picture.temporal,
+            picture_type: picture.kind,
+            offset,
+            damaged: false,
+            covered: zeroed(stride * rows / 256)?,
+        })
+    }
+}
+
+fn zeroed<T: Default + Clone>(count: usize) -> io::Result<Vec<T>> {
+    let mut data = Vec::new();
+    data.try_reserve_exact(count).map_err(io::Error::other)?;
+    data.resize(count, T::default());
+    Ok(data)
+}
+
+struct Unit {
+    code: u8,
+    offset: u64,
+    data: Vec<u8>,
+}
+
+struct Units<R> {
+    reader: BufReader<R>,
+    pending: Option<(u8, u64)>,
+    position: u64,
+    eof: bool,
+}
+
+impl<R: Read> Units<R> {
+    fn new(reader: R) -> Self {
+        Self {
+            reader: BufReader::with_capacity(16 * 1024, reader),
+            pending: None,
+            position: 0,
+            eof: false,
+        }
+    }
+
+    fn byte(&mut self) -> io::Result<Option<u8>> {
+        let mut byte = [0];
+        if self.reader.read(&mut byte)? == 0 {
+            return Ok(None);
+        }
+        self.position += 1;
+        Ok(Some(byte[0]))
+    }
+
+    fn next(&mut self) -> io::Result<Option<Unit>> {
+        if self.eof {
+            return Ok(None);
+        }
+        let (code, offset) = match self.pending.take() {
+            Some(value) => value,
+            None => {
+                let mut prefix = 0_u32;
+                loop {
+                    let Some(byte) = self.byte()? else {
+                        self.eof = true;
+                        return Ok(None);
+                    };
+                    prefix = (prefix << 8) | u32::from(byte);
+                    if prefix & 0xffffff == 1 {
+                        let code = self
+                            .byte()?
+                            .ok_or_else(|| invalid("truncated start code"))?;
+                        break (code, self.position - 4);
+                    }
+                }
+            }
+        };
+        let mut data = Vec::new();
+        let mut prefix = u32::MAX;
+        while let Some(byte) = self.byte()? {
+            prefix = (prefix << 8) | u32::from(byte);
+            // Reserve before growth, with a power-of-two capacity bounded
+            // separately from length. The three prefix bytes count as input.
+            if data.len() == MAX_SLICE {
+                return Err(invalid("video start-code unit exceeds 8 MiB"));
+            }
+            data.push(byte);
+            if prefix & 0xffffff == 1 {
+                data.truncate(data.len() - 3);
+                let next = self
+                    .byte()?
+                    .ok_or_else(|| invalid("truncated start code"))?;
+                self.pending = Some((next, self.position - 4));
+                return Ok(Some(Unit { code, offset, data }));
+            }
+        }
+        self.eof = true;
+        Ok(Some(Unit { code, offset, data }))
+    }
+}
+
+struct Picture {
+    temporal: u16,
+    kind: u8,
+    full: [bool; 2],
+    residual: [u8; 2],
+}
+
+impl Picture {
+    fn parse(bytes: &[u8]) -> io::Result<Self> {
+        let mut bits = Bits::new(bytes);
+        let temporal = bits.read(10)? as u16;
+        let kind = bits.read(3)? as u8;
+        bits.read(16)?;
+        if !(1..=4).contains(&kind) {
+            return Err(invalid("invalid picture coding type"));
+        }
+        let mut result = Self {
+            temporal,
+            kind,
+            full: [false; 2],
+            residual: [0; 2],
+        };
+        for direction in 0..if kind == 3 { 2 } else { usize::from(kind == 2) } {
+            result.full[direction] = bits.read(1)? != 0;
+            let code = bits.read(3)?;
+            if code == 0 {
+                return Err(invalid("zero motion f_code"));
+            }
+            result.residual[direction] = code as u8 - 1;
+        }
+        while bits.read(1)? != 0 {
+            bits.read(8)?;
+        }
+        Ok(result)
+    }
+}
+
+/// MPEG-1 elementary-video decoder. Construction performs no read and opens
+/// no device. The reader can be moved to a decoding worker when R is Send.
+pub struct MpegVideo<R> {
+    units: Units<R>,
+    pending: Option<Unit>,
+    sequence: Option<Sequence>,
+    past: Option<Arc<VideoFrame>>,
+    future: Option<Arc<VideoFrame>>,
+    finished: bool,
+}
+
+impl<R: Read> MpegVideo<R> {
+    pub fn new(reader: R) -> Self {
+        Self {
+            units: Units::new(reader),
+            pending: None,
+            sequence: None,
+            past: None,
+            future: None,
+            finished: false,
+        }
+    }
+
+    pub fn next_frame(&mut self) -> io::Result<Option<Arc<VideoFrame>>> {
+        if self.finished {
+            return Ok(None);
+        }
+        loop {
+            let unit = match self.pending.take() {
+                Some(unit) => Some(unit),
+                None => self.units.next()?,
+            };
+            let Some(unit) = unit else {
+                self.finished = true;
+                self.past = None;
+                return Ok(self.future.take());
+            };
+            match unit.code {
+                0xb3 => {
+                    let sequence = Sequence::parse(&unit.data)?;
+                    let changed = self.sequence.as_ref().is_some_and(|old| {
+                        (old.width, old.height) != (sequence.width, sequence.height)
+                    });
+                    self.sequence = Some(sequence);
+                    // Encoders repeat sequence headers at open GOP boundaries.
+                    // Their leading B pictures still refer to the preceding GOP.
+                    if changed {
+                        self.past = None;
+                        if let Some(frame) = self.future.take() {
+                            return Ok(Some(frame));
+                        }
+                    }
+                }
+                0 => {
+                    let sequence = self
+                        .sequence
+                        .as_ref()
+                        .ok_or_else(|| invalid("picture has no sequence header"))?;
+                    let picture = Picture::parse(&unit.data)?;
+                    let mut frame = sequence.frame(&picture, unit.offset)?;
+                    let mut slices = 0;
+                    let mut valid = 0;
+                    let mut first_error = None;
+                    while let Some(unit) = self.units.next()? {
+                        match unit.code {
+                            1..=0xaf => {
+                                slices += 1;
+                                let result = decode_slice(
+                                    sequence,
+                                    &picture,
+                                    &unit,
+                                    &mut frame,
+                                    self.past.as_deref(),
+                                    self.future.as_deref(),
+                                );
+                                match result {
+                                    Ok(()) => valid += 1,
+                                    Err(error) => {
+                                        frame.damaged = true;
+                                        first_error.get_or_insert_with(|| {
+                                            invalid(&format!("slice {}: {error}", unit.code))
+                                        });
+                                    }
+                                }
+                            }
+                            0xb2 => {}
+                            0xb5 => {
+                                return Err(io::Error::new(
+                                    io::ErrorKind::Unsupported,
+                                    "MPEG-2 video extensions are not decoded",
+                                ));
+                            }
+                            _ => {
+                                self.pending = Some(unit);
+                                break;
+                            }
+                        }
+                    }
+                    if slices == 0 || valid == 0 {
+                        return Err(
+                            first_error.unwrap_or_else(|| invalid("picture has no complete slice"))
+                        );
+                    }
+                    if frame.covered.iter().any(|&covered| !covered) {
+                        return Err(invalid("picture has missing macroblocks"));
+                    }
+                    let frame = Arc::new(frame);
+                    if picture.kind == 3 || picture.kind == 4 {
+                        return Ok(Some(frame));
+                    }
+                    let output = self.future.replace(frame);
+                    self.past = output.clone();
+                    if output.is_some() {
+                        return Ok(output);
+                    }
+                }
+                0xb7 => {
+                    self.past = None;
+                    if let Some(frame) = self.future.take() {
+                        return Ok(Some(frame));
+                    }
+                }
+                0xb2 | 0xb8 => {}
+                _ => return Err(invalid("unexpected video start code")),
+            }
+        }
+    }
+}
+
+impl<R: Read + Seek> MpegVideo<R> {
+    pub fn rewind(&mut self) -> io::Result<()> {
+        self.units.reader.seek(SeekFrom::Start(0))?;
+        self.units.position = 0;
+        self.units.pending = None;
+        self.units.eof = false;
+        self.pending = None;
+        self.sequence = None;
+        self.past = None;
+        self.future = None;
+        self.finished = false;
+        Ok(())
+    }
+}
+
+struct SliceState {
+    quant: i32,
+    dc: [i32; 3],
+    motion: [[i32; 2]; 2],
+    directions: u8,
+}
+
+fn decode_slice(
+    sequence: &Sequence,
+    picture: &Picture,
+    unit: &Unit,
+    frame: &mut VideoFrame,
+    past: Option<&VideoFrame>,
+    future: Option<&VideoFrame>,
+) -> io::Result<()> {
+    let mut bits = Bits::new(&unit.data);
+    let quant = bits.read(5)? as i32;
+    if quant == 0 {
+        return Err(invalid("zero slice quantizer"));
+    }
+    while bits.read(1)? != 0 {
+        bits.read(8)?;
+    }
+    let mut state = SliceState {
+        quant,
+        dc: [128; 3],
+        motion: [[0; 2]; 2],
+        directions: 0,
+    };
+    let columns = frame.stride / 16;
+    let total = columns * (frame.height as usize).div_ceil(16);
+    let mut address = (usize::from(unit.code) - 1) * columns;
+    let mut first = true;
+    let mut written = false;
+    while bits.remaining() != 0 {
+        if bits.peek(bits.remaining().min(23) as u8)? == 0 && bits.zero_tail() {
+            break;
+        }
+        let mut increment = 0_usize;
+        loop {
+            let value = bits.vlc(&tables::ADDRESS)?;
+            if value == 0 {
+                continue;
+            }
+            if value == 34 {
+                increment += 33;
+            } else {
+                increment += value as usize;
+                break;
+            }
+            if increment > total {
+                return Err(invalid("macroblock increment exceeds picture"));
+            }
+        }
+        if !first {
+            address += 1;
+        }
+        let target = address
+            .checked_add(increment - 1)
+            .filter(|&n| n < total)
+            .ok_or_else(|| invalid("macroblock address exceeds picture"))?;
+        if !first {
+            for skipped in address..target {
+                if picture.kind == 1 || picture.kind == 4 {
+                    return Err(invalid("skipped intra macroblock"));
+                }
+                state.dc = [128; 3];
+                if picture.kind == 2 {
+                    state.motion[0] = [0; 2];
+                    state.directions = 8;
+                }
+                predict(frame, skipped, picture, &state, past, future)?;
+                frame.covered[skipped] = true;
+            }
+        }
+        address = target;
+        first = false;
+        let flags = match picture.kind {
+            1 => bits.vlc(&tables::INTRA)? as u8,
+            2 => bits.vlc(&tables::PREDICTED)? as u8,
+            3 => bits.vlc(&tables::BIDIRECTIONAL)? as u8,
+            4 => {
+                if bits.read(1)? != 1 {
+                    return Err(invalid("invalid D macroblock type"));
+                }
+                1
+            }
+            _ => unreachable!(),
+        };
+        if flags & 16 != 0 {
+            state.quant = bits.read(5)? as i32;
+            if state.quant == 0 {
+                return Err(invalid("zero macroblock quantizer"));
+            }
+        }
+        let intra = flags & 1 != 0;
+        if intra {
+            state.motion = [[0; 2]; 2];
+            state.directions = 0;
+        } else {
+            state.dc = [128; 3];
+            state.directions = flags & 12;
+            for direction in 0..2 {
+                if flags & (8 >> direction) != 0 {
+                    for coordinate in &mut state.motion[direction] {
+                        *coordinate =
+                            motion_component(&mut bits, *coordinate, picture.residual[direction])?;
+                    }
+                }
+            }
+            if picture.kind == 2 && flags & 8 == 0 {
+                state.motion[0] = [0; 2];
+                state.directions = 8;
+            }
+            predict(frame, address, picture, &state, past, future)?;
+        }
+        let pattern = if flags & 2 != 0 {
+            bits.vlc(&tables::PATTERN)? as u8
+        } else if intra {
+            63
+        } else {
+            0
+        };
+        for block in 0..6 {
+            if pattern & (32 >> block) != 0 {
+                let coefficients = decode_block(
+                    &mut bits,
+                    &mut state,
+                    sequence,
+                    block,
+                    intra,
+                    picture.kind == 4,
+                )?;
+                write_block(frame, address, block, &inverse_dct(&coefficients), intra);
+            }
+        }
+        if picture.kind == 4 && bits.read(1)? != 1 {
+            return Err(invalid("invalid D macroblock marker"));
+        }
+        frame.covered[address] = true;
+        written = true;
+    }
+    if !written {
+        return Err(invalid("empty slice"));
+    }
+    Ok(())
+}
+
+fn motion_component(bits: &mut Bits<'_>, previous: i32, residual: u8) -> io::Result<i32> {
+    let code = i32::from(bits.vlc(&tables::MOTION)?);
+    let difference = if code == 0 {
+        0
+    } else {
+        let magnitude = ((code.abs() - 1) << residual) + bits.read(residual)? as i32 + 1;
+        if code < 0 { -magnitude } else { magnitude }
+    };
+    let limit = 16 << residual;
+    Ok((previous + difference + limit).rem_euclid(limit * 2) - limit)
+}
+
+fn decode_block(
+    bits: &mut Bits<'_>,
+    state: &mut SliceState,
+    sequence: &Sequence,
+    block: usize,
+    intra: bool,
+    dc_only: bool,
+) -> io::Result<[i16; 64]> {
+    let mut output = [0; 64];
+    let mut index = if intra { 0_i32 } else { -1 };
+    if intra {
+        let plane = if block < 4 { 0 } else { block - 3 };
+        let size = bits.vlc(if plane == 0 {
+            &tables::DC_LUMA
+        } else {
+            &tables::DC_CHROMA
+        })? as u8;
+        let raw = bits.read(size)? as i32;
+        let difference = if size == 0 || raw & (1 << (size - 1)) != 0 {
+            raw
+        } else {
+            raw + 1 - (1 << size)
+        };
+        state.dc[plane] += difference;
+        let value = state.dc[plane] * 8;
+        if !(-2048..=2047).contains(&value) {
+            return Err(invalid("intra DC predictor overflow"));
+        }
+        output[0] = value as i16;
+        if dc_only {
+            return Ok(output);
+        }
+    }
+    loop {
+        let (run, level) = if !intra && index == -1 && bits.peek(1)? != 0 {
+            bits.read(1)?;
+            (0, if bits.read(1)? == 0 { 1 } else { -1 })
+        } else {
+            let code = bits.vlc(&tables::AC)?;
+            if code == -1 {
+                break;
+            }
+            if code == -2 {
+                let run = bits.read(6)? as i32;
+                let raw = bits.read(8)?;
+                let level = match raw {
+                    0 => bits.read(8)? as i32,
+                    128 => bits.read(8)? as i32 - 256,
+                    _ => i32::from(raw as i8),
+                };
+                if level == 0 || level == -256 {
+                    return Err(invalid("invalid escaped coefficient"));
+                }
+                (run, level)
+            } else {
+                let sign = if bits.read(1)? == 0 { 1 } else { -1 };
+                (i32::from(code) >> 6, (i32::from(code) & 63) * sign)
+            }
+        };
+        index += run + 1;
+        if index >= 64 {
+            return Err(invalid("coefficient run exceeds block"));
+        }
+        let position = ZIGZAG[index as usize];
+        let matrix = if intra {
+            sequence.intra[position]
+        } else {
+            sequence.non_intra[position]
+        };
+        let magnitude = if intra {
+            level.abs() * state.quant * i32::from(matrix) / 8
+        } else {
+            (2 * level.abs() + 1) * state.quant * i32::from(matrix) / 16
+        };
+        let magnitude = if magnitude == 0 {
+            0
+        } else {
+            (magnitude - 1) | 1
+        };
+        output[position] = (magnitude * level.signum()).clamp(-2048, 2047) as i16;
+    }
+    Ok(output)
+}
+
+fn write_block(
+    frame: &mut VideoFrame,
+    address: usize,
+    block: usize,
+    values: &[i16; 64],
+    intra: bool,
+) {
+    let mb_x = address % (frame.stride / 16);
+    let mb_y = address / (frame.stride / 16);
+    let (plane, stride, x, y) = match block {
+        0..=3 => (
+            &mut frame.y,
+            frame.stride,
+            mb_x * 16 + (block & 1) * 8,
+            mb_y * 16 + (block >> 1) * 8,
+        ),
+        4 => (&mut frame.cb, frame.chroma_stride, mb_x * 8, mb_y * 8),
+        _ => (&mut frame.cr, frame.chroma_stride, mb_x * 8, mb_y * 8),
+    };
+    for row in 0..8 {
+        for col in 0..8 {
+            let index = (y + row) * stride + x + col;
+            let prediction = if intra { 0 } else { i32::from(plane[index]) };
+            plane[index] = (prediction + i32::from(values[row * 8 + col])).clamp(0, 255) as u8;
+        }
+    }
+}
+
+fn predict(
+    frame: &mut VideoFrame,
+    address: usize,
+    picture: &Picture,
+    state: &SliceState,
+    past: Option<&VideoFrame>,
+    future: Option<&VideoFrame>,
+) -> io::Result<()> {
+    if state.directions == 0 {
+        return Err(invalid("skipped B macroblock has no previous prediction"));
+    }
+    let columns = frame.stride / 16;
+    let mb_x = address % columns;
+    let mb_y = address / columns;
+    let mut count = 0;
+    for direction in 0..2 {
+        if state.directions & (8 >> direction) == 0 {
+            continue;
+        }
+        let source = if direction == 0 && picture.kind == 3 {
+            past
+        } else {
+            future
+        }
+        .ok_or_else(|| invalid("picture has no motion reference"))?;
+        if (source.width, source.height) != (frame.width, frame.height) {
+            return Err(invalid("reference dimensions changed"));
+        }
+        let factor = if picture.full[direction] { 2 } else { 1 };
+        let mv = state.motion[direction].map(|value| value * factor);
+        for plane in 0..3 {
+            let (input, output, stride, width, height, size) = if plane == 0 {
+                (
+                    &source.y,
+                    &mut frame.y,
+                    frame.stride,
+                    frame.stride,
+                    source.y.len() / frame.stride,
+                    16,
+                )
+            } else {
+                (
+                    if plane == 1 { &source.cb } else { &source.cr },
+                    if plane == 1 {
+                        &mut frame.cb
+                    } else {
+                        &mut frame.cr
+                    },
+                    frame.chroma_stride,
+                    frame.chroma_stride,
+                    source.cb.len() / frame.chroma_stride,
+                    8,
+                )
+            };
+            let mv = if plane == 0 {
+                mv
+            } else {
+                mv.map(|value| value / 2)
+            };
+            for y in 0..size {
+                for x in 0..size {
+                    let px = (mb_x * size + x) as i32 + (mv[0] >> 1);
+                    let py = (mb_y * size + y) as i32 + (mv[1] >> 1);
+                    let at = |x: i32, y: i32| -> u32 {
+                        u32::from(
+                            input[y.clamp(0, height as i32 - 1) as usize * stride
+                                + x.clamp(0, width as i32 - 1) as usize],
+                        )
+                    };
+                    let sample = match (mv[0] & 1, mv[1] & 1) {
+                        (0, 0) => at(px, py),
+                        (1, 0) => (at(px, py) + at(px + 1, py) + 1) >> 1,
+                        (0, 1) => (at(px, py) + at(px, py + 1) + 1) >> 1,
+                        _ => {
+                            (at(px, py) + at(px + 1, py) + at(px, py + 1) + at(px + 1, py + 1) + 2)
+                                >> 2
+                        }
+                    };
+                    let index = (mb_y * size + y) * stride + mb_x * size + x;
+                    output[index] = if count == 0 {
+                        sample as u8
+                    } else {
+                        ((u32::from(output[index]) + sample + 1) >> 1) as u8
+                    };
+                }
+            }
+        }
+        count += 1;
+    }
+    Ok(())
+}
