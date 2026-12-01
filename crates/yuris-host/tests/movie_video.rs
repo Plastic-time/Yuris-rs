@@ -1,0 +1,160 @@
+use std::io::Cursor;
+
+use yuris_host::movie::MpegVideo;
+
+#[derive(Default)]
+struct Writer {
+    bytes: Vec<u8>,
+    bits: usize,
+}
+
+impl Writer {
+    fn put(&mut self, value: u32, count: usize) {
+        for bit in (0..count).rev() {
+            if self.bits.is_multiple_of(8) {
+                self.bytes.push(0);
+            }
+            let last = self.bytes.last_mut().unwrap();
+            *last |= (((value >> bit) & 1) << (7 - self.bits % 8)) as u8;
+            self.bits += 1;
+        }
+    }
+
+    fn code(&mut self, code: u8) {
+        self.bits = self.bits.div_ceil(8) * 8;
+        self.bytes.extend([0, 0, 1, code]);
+        self.bits += 32;
+    }
+
+    fn sequence(&mut self, width: u32, height: u32, rate: u32) {
+        self.code(0xb3);
+        self.put(width, 12);
+        self.put(height, 12);
+        self.put(1, 4);
+        self.put(rate, 4);
+        self.put(0x3ffff, 18);
+        self.put(1, 1);
+        self.put(20, 10);
+        self.put(0, 3);
+    }
+
+    fn picture(&mut self, kind: u32, temporal: u32, width: usize, height: usize) {
+        self.code(0);
+        self.put(temporal, 10);
+        self.put(kind, 3);
+        self.put(0xffff, 16);
+        if kind == 2 || kind == 3 {
+            self.put(1, 1); // full-pel vectors
+            self.put(1, 3);
+        }
+        if kind == 3 {
+            self.put(0, 1);
+            self.put(1, 3);
+        }
+        self.put(0, 1);
+        for row in 0..height.div_ceil(16) {
+            self.code((row + 1) as u8);
+            self.put(8, 5);
+            self.put(0, 1);
+            for _ in 0..width.div_ceil(16) {
+                self.put(1, 1); // macroblock address increment = 1
+                match kind {
+                    1 | 4 => {
+                        self.put(1, 1); // intra macroblock
+                        for block in 0..6 {
+                            self.put(if block < 4 { 4 } else { 0 }, if block < 4 { 3 } else { 2 });
+                            if kind != 4 {
+                                self.put(2, 2); // End of block, DC difference = 0
+                            }
+                        }
+                        if kind == 4 {
+                            self.put(1, 1); // end_of_macroblock
+                        }
+                    }
+                    2 => {
+                        self.put(1, 3); // forward-only, not coded
+                        self.put(3, 2); // zero horizontal and vertical motion
+                    }
+                    3 => {
+                        self.put(2, 2); // bidirectional, not coded
+                        self.put(15, 4); // four zero motion components
+                    }
+                    _ => unreachable!(),
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn i_p_b_display_order_odd_dimensions_and_rewind() {
+    let mut data = Writer::default();
+    data.sequence(17, 19, 3);
+    for (kind, temporal) in [(1, 0), (2, 3), (3, 1), (3, 2), (2, 4)] {
+        data.picture(kind, temporal, 17, 19);
+    }
+    data.code(0xb7);
+    let mut video = MpegVideo::new(Cursor::new(data.bytes));
+    for temporal in 0..5 {
+        let frame = video.next_frame().unwrap().unwrap();
+        assert_eq!(frame.temporal_reference, temporal);
+        assert_eq!((frame.width, frame.height), (17, 19));
+        assert_eq!(frame.frame_rate_code, 3);
+        assert!(!frame.damaged);
+        assert!(frame.y.iter().chain(&frame.cb).chain(&frame.cr).all(|&p| p == 128));
+    }
+    assert!(video.next_frame().unwrap().is_none());
+    video.rewind().unwrap();
+    assert_eq!(video.next_frame().unwrap().unwrap().temporal_reference, 0);
+}
+
+#[test]
+fn d_pictures_do_not_need_reference_frames() {
+    let mut data = Writer::default();
+    data.sequence(31, 15, 4);
+    data.picture(4, 0, 31, 15);
+    data.picture(4, 1, 31, 15);
+    let mut video = MpegVideo::new(Cursor::new(data.bytes));
+    for temporal in 0..2 {
+        let frame = video.next_frame().unwrap().unwrap();
+        assert_eq!(frame.temporal_reference, temporal);
+        assert!(frame.y.iter().all(|&p| p == 128));
+    }
+    assert!(video.next_frame().unwrap().is_none());
+}
+
+#[test]
+fn sequence_changes_flush_the_last_picture_and_update_geometry() {
+    let mut data = Writer::default();
+    data.sequence(16, 16, 1);
+    data.picture(1, 0, 16, 16);
+    data.sequence(32, 48, 8);
+    data.picture(1, 0, 32, 48);
+    let mut video = MpegVideo::new(Cursor::new(data.bytes));
+    assert_eq!(video.next_frame().unwrap().unwrap().width, 16);
+    let frame = video.next_frame().unwrap().unwrap();
+    assert_eq!((frame.width, frame.height, frame.frame_rate_code), (32, 48, 8));
+    assert!(video.next_frame().unwrap().is_none());
+}
+
+#[test]
+fn invalid_sizes_rates_and_all_small_prefixes_return_safely() {
+    for (width, height, rate) in [(0, 16, 3), (16, 0, 3), (4095, 4095, 3), (16, 16, 0), (16, 16, 9)] {
+        let mut data = Writer::default();
+        data.sequence(width, height, rate);
+        data.picture(1, 0, 16, 16);
+        let error = MpegVideo::new(Cursor::new(data.bytes)).next_frame().unwrap_err();
+        assert_eq!(error.kind(), std::io::ErrorKind::InvalidData);
+    }
+    let mut data = Writer::default();
+    data.sequence(16, 16, 3);
+    data.picture(1, 0, 16, 16);
+    for length in 0..data.bytes.len() {
+        let mut video = MpegVideo::new(Cursor::new(&data.bytes[..length]));
+        for _ in 0..3 {
+            if !matches!(video.next_frame(), Ok(Some(_))) {
+                break;
+            }
+        }
+    }
+}
