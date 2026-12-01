@@ -748,3 +748,67 @@ fn a_bad_reference_at_the_end_of_a_group_still_takes_its_time() {
     ];
     assert_eq!(inferred(&pictures, Some(2)), [0, 1, 2]);
 }
+
+#[test]
+fn a_reference_shown_early_is_returned_once_and_forgotten_on_rewind() {
+    let pictures = [(1, 0), (2, 3), (3, 1), (3, 2), (3, 4)];
+    assert_eq!(inferred(&pictures.map(Some), None), [0, 1, 2, 3, 4]);
+    let mut data = Writer::default();
+    data.sequence(16, 16, 3);
+    for (kind, temporal) in pictures {
+        data.picture(kind, temporal, 16, 16);
+    }
+    for read in 0..=5 {
+        let mut video = MpegVideo::new(Cursor::new(data.bytes.clone()));
+        for _ in 0..read {
+            assert!(video.next_frame().unwrap().is_some());
+        }
+        video.rewind().unwrap();
+        let order: Vec<_> = times(&mut video).into_iter().map(|f| f.0).collect();
+        assert_eq!(order, [0, 1, 2, 3, 4], "{read}");
+    }
+}
+
+#[test]
+fn an_extension_code_after_a_slice_is_damage_even_in_the_first_picture() {
+    let mut data = Writer::default();
+    data.sequence(16, 32, 3);
+    data.picture(1, 0, 16, 32);
+    let slice = data
+        .bytes
+        .windows(4)
+        .position(|code| code == [0, 0, 1, 2])
+        .unwrap();
+    data.bytes[slice + 3] = 0xb5;
+    let frames = times(&mut MpegVideo::new(Cursor::new(data.bytes)));
+    assert_eq!(frames, [(0, 0, true)]);
+}
+
+#[test]
+fn skipped_macroblocks_count_as_decoded_ones() {
+    for (copies, damaged) in [(4, false), (5, true)] {
+        let mut data = Writer::default();
+        data.sequence(48, 16, 3);
+        data.picture(1, 0, 48, 16);
+        data.code(0);
+        data.put(1, 10);
+        data.put(2, 3);
+        data.put(0xffff, 16);
+        data.put(1, 1);
+        data.put(1, 3);
+        data.put(0, 1);
+        for _ in 0..copies {
+            data.code(1);
+            data.put(8, 5);
+            data.put(0, 1);
+            data.put(1, 1); // the first macroblock
+            data.put(1, 3);
+            data.put(3, 2);
+            data.put(3, 3); // skip one, then the last
+            data.put(1, 3);
+            data.put(3, 2);
+        }
+        let frames = times(&mut MpegVideo::new(Cursor::new(data.bytes)));
+        assert_eq!(frames, [(0, 0, false), (1, 40, damaged)]);
+    }
+}

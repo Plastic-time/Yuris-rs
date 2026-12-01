@@ -276,8 +276,8 @@ differ from FFmpeg; DirectShow with the Microsoft decoders is the reference.
 Use `YURIS_MOVIE_MEASURE_ONLY` only to collect ASF comparison statistics;
 a successful measurement does not establish a match with DirectShow.
 Several system decoders running in one process sometimes change a few pictures
-of one of them (measured on Windows 11: 48 of 2778 pictures in one run, mean
-difference far below one level). One decoder at a time gave identical output in
-every run. The cause is not established.
+of one of them. Measured on Windows 11: 48 of 2778 pictures in one run; in
+another 3 pictures, by at most 18 levels and 0.0025 on average. One decoder at a
+time gave identical output in every run. The cause is not established.
 Each time `MFCreateSourceReaderFromByteStream` refuses a file, two more process
 handles stay open. The system's own memory stream shows the same.

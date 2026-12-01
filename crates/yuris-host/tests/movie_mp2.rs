@@ -508,3 +508,62 @@ fn padded_frames_are_one_byte_longer() {
     }
     assert!(decoder.next_block().unwrap().is_none());
 }
+
+#[test]
+fn a_different_header_counts_only_with_a_following_frame_or_at_the_end() {
+    let frame = silence(8, 0, false);
+    let larger = silence(10, 0, false);
+    let expected: Vec<_> = (0..3).map(|n| Some(n * 2160)).collect();
+    assert_eq!(
+        timeline(&[frame.repeat(2), larger.clone()].concat()),
+        expected
+    );
+    assert_eq!(
+        timeline(&[frame.clone(), larger, frame.clone()].concat()),
+        expected
+    );
+    // The protection bit and the next header are damaged: one gap.
+    let mut bytes = frame.repeat(7);
+    bytes[2 * frame.len() + 1] ^= 1;
+    bytes[3 * frame.len()] = 0;
+    let expected = [0, 1, -1, 4, 5, 6].map(|n| (n >= 0).then_some(n * 2160));
+    assert_eq!(timeline(&bytes), expected);
+}
+
+#[test]
+fn id3_tag_sizes_are_limited_and_include_the_footer() {
+    let frame = silence(8, 0, false);
+    let tag = |size: usize, footer: bool| {
+        let mut bytes = b"ID3".to_vec();
+        bytes.extend([4, 0, if footer { 16 } else { 0 }, 0, 0]);
+        bytes.extend([(size >> 7) as u8, (size & 127) as u8]);
+        bytes.resize(10 + size + if footer { 10 } else { 0 }, 0);
+        bytes
+    };
+    for (tag, gap) in [
+        (tag(100, false), false),
+        (tag(100, true), false),
+        (tag(4082, false), false),
+        (tag(4083, false), true),
+        (tag(4072, true), false),
+        (tag(4073, true), true),
+    ] {
+        let times = timeline(&[frame.repeat(2), tag, frame.repeat(2)].concat());
+        assert_eq!(times.contains(&None), gap);
+        assert_eq!(times.iter().flatten().count(), 4);
+    }
+}
+
+#[test]
+fn rewinding_forgets_where_the_last_frame_ended() {
+    let mut bytes = vec![19; 9];
+    bytes.extend(silence(8, 0, false).repeat(4));
+    let mut decoder = Mp2Audio::new(Cursor::new(bytes));
+    for read in 0..4 {
+        decoder.rewind().unwrap();
+        for index in 0..read {
+            let offset = decoder.next_block().unwrap().unwrap().offset;
+            assert_eq!(offset, 9 + 384 * index);
+        }
+    }
+}
