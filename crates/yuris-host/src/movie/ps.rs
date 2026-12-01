@@ -1,5 +1,9 @@
 use super::{FailureClass, MovieStream, diagnostics::Diagnostics};
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
+use std::sync::{
+    Arc,
+    atomic::{AtomicBool, Ordering},
+};
 
 struct Tracked<R> {
     source: R,
@@ -100,6 +104,8 @@ pub struct ProgramStream<R> {
     pub(super) diagnostics: Diagnostics,
     class: FailureClass,
     pub(super) bounds: Option<(u8, u8)>,
+    pub(super) probe_limit: Option<(u64, Arc<AtomicBool>)>,
+    pub(super) probe_stopped: bool,
 }
 
 impl<R: Read + Seek> ProgramStream<R> {
@@ -121,6 +127,8 @@ impl<R: Read + Seek> ProgramStream<R> {
             diagnostics: Diagnostics::default(),
             class: FailureClass::Fatal,
             bounds: None,
+            probe_limit: None,
+            probe_stopped: false,
         }
     }
 
@@ -133,6 +141,7 @@ impl<R: Read + Seek> ProgramStream<R> {
         self.complete_record = false;
         self.reader.get_mut().failed = false;
         self.bounds = None;
+        self.probe_stopped = false;
         Ok(())
     }
 
@@ -162,6 +171,12 @@ impl<R: Read + Seek> ProgramStream<R> {
         let mut prefix = u32::MAX;
         let mut seen = false;
         loop {
+            if self.probe_limit.as_ref().is_some_and(|(limit, ready)| {
+                self.position() >= *limit && ready.load(Ordering::Acquire)
+            }) {
+                self.probe_stopped = true;
+                return Ok(None);
+            }
             let mut value = [0];
             if self.reader.read(&mut value)? == 0 {
                 if seen && self.complete_record {

@@ -13,7 +13,10 @@ fn find(bytes: &[u8], code: u8, nth: usize) -> usize {
 }
 
 fn pictures(bytes: &[u8]) -> usize {
-    bytes.windows(8).filter(|b| b[..4] == [0, 0, 1, 0] && (1..=4).contains(&((b[5] >> 3) & 7))).count()
+    bytes
+        .windows(8)
+        .filter(|b| b[..4] == [0, 0, 1, 0] && (1..=4).contains(&((b[5] >> 3) & 7)))
+        .count()
 }
 
 fn run(name: &str, bytes: Vec<u8>, expect_damage: bool) -> (usize, usize) {

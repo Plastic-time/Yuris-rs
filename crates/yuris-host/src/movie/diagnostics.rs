@@ -1,4 +1,7 @@
-use std::sync::{Arc, Mutex};
+use std::sync::{
+    Arc, Mutex,
+    atomic::{AtomicBool, Ordering},
+};
 
 use super::FailureClass;
 
@@ -28,7 +31,7 @@ pub struct MovieDiagnostics {
 }
 
 #[derive(Clone, Default)]
-pub(super) struct Diagnostics(Arc<Mutex<MovieDiagnostics>>);
+pub(super) struct Diagnostics(Arc<Mutex<MovieDiagnostics>>, Arc<AtomicBool>);
 impl Diagnostics {
     pub fn record(
         &self,
@@ -37,6 +40,11 @@ impl Diagnostics {
         class: FailureClass,
         error: impl std::fmt::Display,
     ) {
+        // A bounded probe deliberately closes its parser channels before EOF.
+        // Their incomplete tails are pending discovery, not file damage.
+        if class == FailureClass::Fatal && self.1.load(Ordering::Acquire) {
+            return;
+        }
         let mut data = self.0.lock().unwrap();
         data.total = data.total.saturating_add(1);
         if data.issues.len() < 64 {
@@ -47,6 +55,9 @@ impl Diagnostics {
                 message: error.to_string().chars().take(256).collect(),
             });
         }
+    }
+    pub fn probing_stop(&self, stopped: bool) {
+        self.1.store(stopped, Ordering::Release);
     }
     pub fn unavailable(&self, video: bool, reason: &str) {
         let mut data = self.0.lock().unwrap();

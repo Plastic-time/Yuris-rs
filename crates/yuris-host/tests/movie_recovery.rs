@@ -115,11 +115,38 @@ struct Counted {
 }
 
 #[test]
+fn a_headerless_audio_only_movie_leaves_video_discovery_pending_then_reports_absence() {
+    let mut audio = vec![0; 384];
+    audio[..4].copy_from_slice(&0xfffd_8400_u32.to_be_bytes());
+    let mut bytes = pes(0xc3, &audio.repeat(2));
+    for _ in 0..64 {
+        bytes.extend([0, 0, 1, 0xbe, 0xff, 0xff]);
+        bytes.extend([0x55; 65535]);
+    }
+    bytes.extend([0, 0, 1, 0xb9]);
+    let count = Arc::new(AtomicUsize::new(0));
+    let source = || Counted {
+        inner: Cursor::new(bytes.clone()),
+        count: count.clone(),
+    };
+    let mut movie = MovieDecoder::open(source(), source()).unwrap();
+    assert!(count.load(Ordering::Relaxed) < 2 * 1024 * 1024);
+    assert_eq!(movie.pending_streams(), [true, false]);
+    assert!(movie.next_video().unwrap().is_none());
+    assert_eq!(movie.pending_streams(), [false, false]);
+    assert!(movie.diagnostics().video_failure.is_some());
+    let after = count.load(Ordering::Relaxed);
+    assert!(movie.next_video().unwrap().is_none());
+    assert_eq!(count.load(Ordering::Relaxed), after);
+    assert_eq!(movie.next_audio().unwrap().unwrap().offset, 0);
+}
+
+#[test]
 fn fast_open_defers_an_unknown_late_track_without_reading_the_whole_file() {
     let original = movie();
     let first = positions(&original, 0xe0)[0];
-    let length = u16::from_be_bytes([original[first+4], original[first+5]]) as usize;
-    let mut bytes = original[first..first+6+length].to_vec();
+    let length = u16::from_be_bytes([original[first + 4], original[first + 5]]) as usize;
+    let mut bytes = original[first..first + 6 + length].to_vec();
     for _ in 0..64 {
         bytes.extend([0, 0, 1, 0xbe, 0xff, 0xff]);
         bytes.extend([0x55; 65535]);
@@ -129,9 +156,12 @@ fn fast_open_defers_an_unknown_late_track_without_reading_the_whole_file() {
     bytes.extend(pes(0xc2, &audio.repeat(2)));
     bytes.extend([0, 0, 1, 0xb9]);
     let count = Arc::new(AtomicUsize::new(0));
-    let source = || Counted { inner: Cursor::new(bytes.clone()), count: count.clone() };
+    let source = || Counted {
+        inner: Cursor::new(bytes.clone()),
+        count: count.clone(),
+    };
     let mut movie = MovieDecoder::open(source(), source()).unwrap();
-    assert!(count.load(Ordering::Relaxed) < 2*1024*1024);
+    assert!(count.load(Ordering::Relaxed) < 2 * 1024 * 1024);
     assert!(movie.metadata().video.is_some());
     assert!(movie.metadata().audio.is_none());
     assert_eq!(movie.pending_streams(), [false, true]);

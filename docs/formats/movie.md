@@ -37,8 +37,13 @@ discard other tracks instead of accumulating their packets. The Windows reader
 is confined to its opening thread. Move the inputs to that worker before opening.
 
 `open` reads initial formats and presentation times. A valid PS system header
-can establish that a track is absent. Without that information, finding a very
-late track or proving its absence can require reaching EOF. `open_with_duration`
+can establish that a track is absent. After finding a usable track, probing is
+limited to 1 MiB plus bounded packet/read lookahead. Very late or unknown tracks
+remain pending instead of delaying playback. `pending_streams()` distinguishes
+unknown video/audio from confirmed absence. Requesting that track with
+`next_video`/`next_audio` discovers its first usable unit and updates metadata,
+or reports absence at EOF. The earliest start can also update on discovery.
+`open_with_duration`
 also measures the end in one file traversal. One demuxer discovers stream IDs
 and feeds two syntax parsers, each with at most one queued PES. MP2 duration
 scanning validates the same frame payload and CRC but omits synthesis. ASF
@@ -48,7 +53,9 @@ duration measurement reads all native streams through one Source Reader.
 decoding cursors to the beginning, even after an unsuccessful scan. Call it
 before playback, or use a separate reader on a metadata worker while playing.
 `rewind` clears references, synthesis history and clock ownership. It does not
-erase accumulated diagnostics.
+erase accumulated diagnostics. ASF scanning uses a temporary native reader
+with its own logical input cursor. A failed system reader is released and
+rebuilt on rewind; no further methods are called after its stream-error flag.
 
 Metadata contains initial video/audio formats, the earliest presentation time
 seen during the probe and an optional duration. A full scan uses the last PTS
@@ -153,6 +160,8 @@ releases/reopens it; an empty DS filename fails before release. A failed reopen
 can leave the old PLAY byte equal to 1. PLAY=0 stops the selected backend and
 retains its resource. END releases only that backend, clears PLAY and restores
 volume 256; coordinates persist.
+247 MCI retains its playback position across STOP and repeated PLAY. Duration
+emulation resumes the remaining time. Other versions reopen on PLAY.
 
 DS empty-name/open diagnostics are `0x18c86`/`0x18c90`, state 0. The handler
 yields this task for one round; it does not stop the whole game. The distinct

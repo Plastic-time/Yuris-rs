@@ -15,6 +15,12 @@ pub trait MovieInput: Read + Seek + Send {}
 impl<T: Read + Seek + Send> MovieInput for T {}
 pub(super) type Input = Box<dyn MovieInput>;
 
+struct Probe {
+    metadata: MovieMetadata,
+    ids: [Option<u8>; 2],
+    pending: [bool; 2],
+}
+
 enum Backend {
     #[cfg(windows)]
     Asf(Box<super::windows::AsfMovie>),
@@ -32,11 +38,12 @@ pub struct MovieDecoder {
     metadata: MovieMetadata,
     diagnostics: Diagnostics,
     backend: Backend,
+    pending: [bool; 2],
 }
 
 impl MovieDecoder {
-    /// Read formats and initial presentation times. With no system header,
-    /// proving that a second stream is absent can require reaching EOF.
+    /// Read initial formats/times. After a usable track is found, limit
+    /// discovery to 1 MiB and leave very late/unknown tracks pending.
     pub fn open<V: MovieInput + 'static, A: MovieInput + 'static>(
         video: V,
         audio: A,
@@ -68,6 +75,7 @@ impl MovieDecoder {
                     metadata,
                     diagnostics,
                     backend: Backend::Asf(Box::new(backend)),
+                    pending: [false; 2],
                 });
             }
             #[cfg(not(windows))]
@@ -82,16 +90,24 @@ impl MovieDecoder {
                 "unsupported movie container",
             ));
         }
-        let (metadata, video_id, audio_id) = scan(&mut video, full, diagnostics.clone())?;
+        let probe = scan(&mut video, full, diagnostics.clone())?;
+        let [video_id, audio_id] = probe.ids;
         video.rewind()?;
-        let mut video = Box::new(MpegVideo::from_program_stream(video, video_id.unwrap_or(0)));
-        let mut audio = Box::new(Mp2Audio::from_program_stream(audio, audio_id.unwrap_or(0)));
+        let mut video = Box::new(match video_id {
+            Some(id) => MpegVideo::from_program_stream(video, id),
+            None => MpegVideo::first_stream(video),
+        });
+        let mut audio = Box::new(match audio_id {
+            Some(id) => Mp2Audio::from_program_stream(audio, id),
+            None => Mp2Audio::first_stream(audio),
+        });
         video.diagnostics(diagnostics.clone());
         audio.diagnostics(diagnostics.clone());
         Ok(Self {
-            metadata,
+            metadata: probe.metadata,
             diagnostics,
             backend: Backend::Mpeg { video, audio },
+            pending: probe.pending,
         })
     }
 
@@ -100,6 +116,11 @@ impl MovieDecoder {
     }
     pub fn diagnostics(&self) -> MovieDiagnostics {
         self.diagnostics.snapshot()
+    }
+    /// Video/audio discovery flags. None format plus true means unknown,
+    /// rather than absent. next_video/next_audio complete that discovery.
+    pub fn pending_streams(&self) -> [bool; 2] {
+        self.pending
     }
 
     /// Measure on a worker before playback, or on a separate reader while
@@ -119,31 +140,75 @@ impl MovieDecoder {
                 source.rewind()?;
                 let result = scan(source, true, self.diagnostics.clone());
                 self.rewind()?;
-                self.metadata = result?.0;
+                self.metadata = result?.metadata;
+                self.pending = [false; 2];
                 Ok(())
             }
         }
     }
 
     pub fn next_video(&mut self) -> Result<Option<Arc<VideoFrame>>, DecodeError> {
-        if self.metadata.video.is_none() {
+        if self.metadata.video.is_none() && !self.pending[0] {
             return Ok(None);
         }
-        match &mut self.backend {
+        let result = match &mut self.backend {
             #[cfg(windows)]
             Backend::Asf(movie) => movie.next_video(),
             Backend::Mpeg { video, .. } => video.next_frame(),
+        };
+        if self.pending[0] {
+            match &result {
+                Ok(Some(frame)) => {
+                    self.metadata.video = Some(frame.format.clone());
+                    self.metadata.start = self.metadata.start.min(frame.timing.pts);
+                    self.pending[0] = false;
+                }
+                Ok(None) => {
+                    self.pending[0] = false;
+                    self.diagnostics
+                        .unavailable(true, "no usable video access unit");
+                }
+                Err(e) if e.class == FailureClass::Fatal => {
+                    self.pending[0] = false;
+                    self.diagnostics.unavailable(true, &e.to_string());
+                }
+                _ => {}
+            }
         }
+        result
     }
     pub fn next_audio(&mut self) -> Result<Option<AudioBlock>, DecodeError> {
-        if self.metadata.audio.is_none() {
+        if self.metadata.audio.is_none() && !self.pending[1] {
             return Ok(None);
         }
-        match &mut self.backend {
+        let result = match &mut self.backend {
             #[cfg(windows)]
             Backend::Asf(movie) => movie.next_audio(),
             Backend::Mpeg { audio, .. } => audio.next_block(),
+        };
+        if self.pending[1] {
+            match &result {
+                Ok(Some(block)) => {
+                    self.metadata.audio = Some(super::AudioFormat {
+                        sample_rate: block.sample_rate,
+                        channels: block.channels,
+                    });
+                    self.metadata.start = self.metadata.start.min(block.timing.pts);
+                    self.pending[1] = false;
+                }
+                Ok(None) => {
+                    self.pending[1] = false;
+                    self.diagnostics
+                        .unavailable(false, "no usable audio access unit");
+                }
+                Err(e) if e.class == FailureClass::Fatal => {
+                    self.pending[1] = false;
+                    self.diagnostics.unavailable(false, &e.to_string());
+                }
+                _ => {}
+            }
         }
+        result
     }
     pub fn rewind(&mut self) -> io::Result<()> {
         match &mut self.backend {
@@ -161,11 +226,12 @@ fn scan<R: Read + Seek + Send>(
     source: R,
     full: bool,
     diagnostics: Diagnostics,
-) -> io::Result<(MovieMetadata, Option<u8>, Option<u8>)> {
+) -> io::Result<Probe> {
     // Only one demuxer touches the file. Two parsers receive at most one
     // queued PES each; they share the decoding syntax, clocks and recovery.
     let video_done = AtomicBool::new(false);
     let audio_done = AtomicBool::new(false);
+    let ready = Arc::new(AtomicBool::new(false));
     std::thread::scope(|scope| {
         let (vtx, vrx) = mpsc::sync_channel(1);
         let (atx, arx) = mpsc::sync_channel(1);
@@ -173,20 +239,31 @@ fn scan<R: Read + Seek + Send>(
         let ad = diagnostics.clone();
         let vdone = &video_done;
         let adone = &audio_done;
+        let vready = ready.clone();
+        let aready = ready.clone();
         let video = scope.spawn(move || {
             let input = PacketReader::from_packets(vrx, PacketKind::Video(0), vd.clone());
             let result = MpegVideo::from_packets(input, vd).scan_headers(full);
+            if result.as_ref().is_ok_and(|info| info.is_some()) {
+                vready.store(true, Ordering::Release);
+            }
             vdone.store(true, Ordering::Release);
             result
         });
         let audio = scope.spawn(move || {
             let input = PacketReader::from_packets(arx, PacketKind::Audio(0), ad.clone());
             let result = Mp2Audio::from_packets(input, ad).scan_headers(full);
+            if result.as_ref().is_ok_and(|info| info.is_some()) {
+                aready.store(true, Ordering::Release);
+            }
             adone.store(true, Ordering::Release);
             result
         });
         let mut stream = ProgramStream::new(source);
         stream.diagnostics = diagnostics.clone();
+        if !full {
+            stream.probe_limit = Some((1024 * 1024, ready));
+        }
         let (mut video_id, mut audio_id) = (None, None);
         let result = loop {
             match stream.next_packet() {
@@ -206,6 +283,9 @@ fn scan<R: Read + Seek + Send>(
                 }
                 Err(e) => break Err(e),
             }
+            if stream.input_failed() {
+                continue;
+            }
             if !full
                 && (video_done.load(Ordering::Acquire)
                     || stream.bounds.is_some_and(|(_, video)| video == 0))
@@ -215,6 +295,7 @@ fn scan<R: Read + Seek + Send>(
                 break Ok(());
             }
         };
+        diagnostics.probing_stop(stream.probe_stopped);
         drop(vtx);
         drop(atx);
         let v = video
@@ -223,14 +304,31 @@ fn scan<R: Read + Seek + Send>(
         let a = audio
             .join()
             .map_err(|_| io::Error::other("audio header worker panicked"))?;
+        diagnostics.probing_stop(false);
         result?;
+        let pending = [
+            stream.probe_stopped
+                && !v.as_ref().is_ok_and(|info| info.is_some())
+                && !stream.bounds.is_some_and(|(_, n)| n == 0),
+            stream.probe_stopped
+                && !a.as_ref().is_ok_and(|info| info.is_some())
+                && !stream.bounds.is_some_and(|(n, _)| n == 0)
+                && !a
+                    .as_ref()
+                    .err()
+                    .is_some_and(|e| e.kind() == io::ErrorKind::Unsupported),
+        ];
         if let Err(error) = &v {
             if error.kind() == io::ErrorKind::Unsupported {
                 return Err(io::Error::new(error.kind(), error.to_string()));
             }
-            diagnostics.unavailable(true, &error.to_string());
+            if !pending[0] {
+                diagnostics.unavailable(true, &error.to_string());
+            }
         }
-        if let Err(error) = &a {
+        if let Err(error) = &a
+            && !pending[1]
+        {
             diagnostics.unavailable(false, &error.to_string());
         }
         let unsupported = a
@@ -240,7 +338,7 @@ fn scan<R: Read + Seek + Send>(
             .map(|e| e.to_string());
         let v = v.ok().flatten();
         let a = a.ok().flatten();
-        if v.is_none() {
+        if v.is_none() && !pending[0] {
             diagnostics.unavailable(true, "no usable video access unit");
             if video_id.is_some() {
                 diagnostics.record(
@@ -251,7 +349,7 @@ fn scan<R: Read + Seek + Send>(
                 );
             }
         }
-        if a.is_none() {
+        if a.is_none() && !pending[1] {
             diagnostics.unavailable(false, "no usable audio access unit");
             if audio_id.is_some() {
                 diagnostics.record(
@@ -282,8 +380,8 @@ fn scan<R: Read + Seek + Send>(
             .chain(a.as_ref().map(|a| a.end))
             .max()
             .unwrap();
-        Ok((
-            MovieMetadata {
+        Ok(Probe {
+            metadata: MovieMetadata {
                 video: v.map(|v| v.format),
                 audio: a.map(|a| a.format),
                 start,
@@ -293,8 +391,8 @@ fn scan<R: Read + Seek + Send>(
                     None
                 },
             },
-            video_id,
-            audio_id,
-        ))
+            ids: [video_id, audio_id],
+            pending,
+        })
     })
 }

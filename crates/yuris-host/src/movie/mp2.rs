@@ -554,6 +554,14 @@ impl<R: Read + Seek> Mp2Audio<ElementaryStream<R>> {
         decoder.retain = Some(ElementaryStream::retain_from);
         decoder
     }
+    pub(super) fn first_stream(source: R) -> Self {
+        let mut input = ElementaryStream::first(source, false);
+        input.manual_retention();
+        let mut result = Self::new(input);
+        result.clock = Some(ElementaryStream::clock);
+        result.retain = Some(ElementaryStream::retain_from);
+        result
+    }
 
     pub(super) fn diagnostics(&mut self, diagnostics: Diagnostics) {
         self.reader.get_mut().diagnostics(diagnostics.clone());

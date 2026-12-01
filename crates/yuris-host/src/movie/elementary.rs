@@ -30,6 +30,7 @@ pub struct ElementaryStream<R> {
     keep_from: u64,
     packets: Option<Receiver<Packet>>,
     diagnostics: Diagnostics,
+    select_first: bool,
 }
 
 impl<R: Read + Seek> ElementaryStream<R> {
@@ -46,7 +47,20 @@ impl<R: Read + Seek> ElementaryStream<R> {
             keep_from: 0,
             packets: None,
             diagnostics: Diagnostics::default(),
+            select_first: false,
         }
+    }
+    pub(super) fn first(source: R, video: bool) -> Self {
+        let mut result = Self::new(
+            source,
+            if video {
+                PacketKind::Video(0)
+            } else {
+                PacketKind::Audio(0)
+            },
+        );
+        result.select_first = true;
+        result
     }
 
     pub(super) fn diagnostics(&mut self, diagnostics: Diagnostics) {
@@ -119,6 +133,12 @@ impl<R: Read + Seek> Read for ElementaryStream<R> {
             let Some(packet) = packet else {
                 return Ok(0);
             };
+            if self.select_first
+                && std::mem::discriminant(&packet.kind) == std::mem::discriminant(&self.kind)
+            {
+                self.kind = packet.kind;
+                self.select_first = false;
+            }
             if self.packets.is_none() && packet.kind != self.kind {
                 continue;
             }

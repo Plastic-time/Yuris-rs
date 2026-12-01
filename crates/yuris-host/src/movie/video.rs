@@ -621,6 +621,11 @@ impl<R: Read + Seek> MpegVideo<ElementaryStream<R>> {
         decoder.units.clock = Some(ElementaryStream::clock);
         decoder
     }
+    pub(super) fn first_stream(source: R) -> Self {
+        let mut result = Self::new(ElementaryStream::first(source, true));
+        result.units.clock = Some(ElementaryStream::clock);
+        result
+    }
 
     pub(super) fn diagnostics(&mut self, diagnostics: Diagnostics) {
         self.units.reader.get_mut().diagnostics(diagnostics.clone());

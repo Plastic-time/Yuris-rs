@@ -425,15 +425,19 @@ count `@15`. `COM=29` reads the resource-mode flag at `0x459e31`.
 
 ## Native stubs
 
+`MOVIE`, `MOVIEEND` and `MOVIEINFO` have versioned state and duration-based
+completion. See [movie commands](movie.md). The separate 555 MOVIE2 family
+retains its stubs; the twelve-archive census found no uses.
+
 | Command or query | Headless behavior |
 | --- | --- |
 | `CG`, `CGACT`, `CGEND` | Track layer state and skip drawing. |
-| `FONT`, `WINDOW`, `MOVIE` and their end commands | Skip rendering, movie and window effects. |
+| `FONT`, `WINDOW` and their end commands | Skip rendering and window effects outside the supported host paths. |
 | `YMV`, `YMVEND`, `YMVINFO` | Load and query versioned animation sources. FRAME updates CG dimensions in text mode and draws a JPEG frame in graphical hosts. See [YMV](ymv.md). |
 | `SOUND`, `SOUNDEND`, `SOUNDINFO` | Maintain versioned sound state and query source metadata through the host. Headless playback uses a separate deterministic audio clock. `render --sound` sends ordered buffer requests to an offline mixer. See [sound](sound.md). |
 | `WINDOWINFO` | Use configured width and height and report an active window. |
 | `CGINFO ONMOUSE`, `ONMOUSE2` | Return -1 for a miss. The terminal synthesises a hit for the selected legacy button. |
-| `CGINFO`, `FONTINFO`, `MOVIEINFO`, `TEXTINFO` | Return neutral values outside the supported layer queries. |
+| `CGINFO`, `FONTINFO`, `TEXTINFO` | Return neutral values outside the supported layer queries. |
 | `FILEINFO` | Check supported file and folder queries against the game data. Other queries return a neutral result. |
 | `SAVEINFO`, `LOAD`, `SAVE`, `SAVEEND` | Use empty save state. |
 | `DIALOG` | Accept confirmation. INPUT writes DEFSTR to LETSTR and 1 to LET; this is a headless replay policy. |
