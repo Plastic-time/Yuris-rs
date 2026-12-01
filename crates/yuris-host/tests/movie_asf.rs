@@ -25,11 +25,13 @@ fn decode_every_system_sample_and_rewind_without_a_device() {
         let mut first_video = None;
         let mut previous = None;
         let mut video_frames = 0_u64;
+        let mut end = metadata.start;
         while let Some(frame) = decoder.next_video().unwrap() {
             assert_eq!(frame.y.len(), frame.stride * frame.height as usize);
             assert!(previous.is_none_or(|time| time <= frame.timing.pts));
             first_video.get_or_insert(frame.timing.pts);
             previous = Some(frame.timing.pts);
+            end = end.max(frame.timing.pts.add_units(i64::from(frame.format.frame_rate.denominator()), u64::from(frame.format.frame_rate.numerator())).unwrap());
             video_frames += 1;
         }
         let mut audio_samples = 0_u64;
@@ -38,10 +40,12 @@ fn decode_every_system_sample_and_rewind_without_a_device() {
             assert!(block.samples.iter().all(|s| s.is_finite()));
             assert!(previous.is_none_or(|time| time <= block.timing.pts));
             previous = Some(block.timing.pts);
+            end = end.max(block.timing.pts.add_units((block.samples.len()/usize::from(block.channels)) as i64, u64::from(block.sample_rate)).unwrap());
             audio_samples += block.samples.len() as u64;
         }
         assert_eq!(video_frames != 0, metadata.video.is_some());
         assert_eq!(audio_samples != 0, metadata.audio.is_some());
+        assert_eq!(metadata.duration, Some(end.checked_sub(metadata.start).unwrap()));
         eprintln!(
             "metadata={metadata:?} video_frames={video_frames} audio_samples={audio_samples}"
         );
