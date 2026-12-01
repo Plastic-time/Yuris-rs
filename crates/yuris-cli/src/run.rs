@@ -119,7 +119,7 @@ fn execute(
     }
 
     let command_bytes = source.required(COMMANDS)?;
-    let commands = Commands::read(&command_bytes)?;
+    let commands = Commands::read_supported(&command_bytes)?;
     let label_bytes = source.required(LABELS)?;
     let labels = Labels::read(&label_bytes)?;
     let variable_bytes = source.required(VARIABLES)?;

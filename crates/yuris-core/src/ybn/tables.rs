@@ -44,6 +44,21 @@ impl<'a> Commands<'a> {
         })
     }
 
+    /// Reads the table of a game to run. Builds of the engine share version
+    /// numbers; one with another table has other register numbers too.
+    pub fn read_supported(bytes: &'a [u8]) -> Result<Self, Error> {
+        let (_, header, profile) = Reader::file(bytes, Kind::Commands)?;
+        let table = Self::read(bytes)?;
+        if table.commands.len() != profile.commands {
+            return Err(Error::UnsupportedBuild {
+                version: header.version,
+                commands: table.commands.len(),
+                supported: profile.commands,
+            });
+        }
+        Ok(table)
+    }
+
     pub fn get(&self, opcode: u8) -> Option<&Command<'a>> {
         self.commands.get(usize::from(opcode))
     }

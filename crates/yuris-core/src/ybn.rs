@@ -83,6 +83,11 @@ pub enum Error {
         actual: Kind,
     },
     UnsupportedVersion(u32),
+    UnsupportedBuild {
+        version: u32,
+        commands: usize,
+        supported: usize,
+    },
     Truncated {
         offset: usize,
         requested: usize,
@@ -106,6 +111,14 @@ impl fmt::Display for Error {
                 write!(f, "expected {}, found {}", expected.magic(), actual.magic())
             }
             Self::UnsupportedVersion(version) => write!(f, "unsupported YBN version {version}"),
+            Self::UnsupportedBuild {
+                version,
+                commands,
+                supported,
+            } => write!(
+                f,
+                "unsupported build of version {version}: its command table has {commands} entries, the supported one has {supported}"
+            ),
             Self::Truncated {
                 offset,
                 requested,

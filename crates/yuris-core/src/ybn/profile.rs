@@ -7,6 +7,8 @@ pub(super) enum ScriptLayout {
 #[derive(Clone, Copy)]
 pub(super) struct Profile {
     pub(super) script: ScriptLayout,
+    /// Entries of the command table in every title this version was checked with.
+    pub(super) commands: usize,
     pub(super) variable_extension: bool,
     pub(super) script_index_text_count: bool,
     pub(super) dimensions_offset: usize,
@@ -57,6 +59,7 @@ const EARLY_REGISTERS: RegisterLayout = RegisterLayout {
 
 const MODERN: Profile = Profile {
     script: ScriptLayout::Split,
+    commands: 119,
     variable_extension: true,
     script_index_text_count: true,
     dimensions_offset: 16,
@@ -77,6 +80,7 @@ const MODERN: Profile = Profile {
 };
 const EARLY: Profile = Profile {
     script: ScriptLayout::Inline { return_word: false },
+    commands: 85,
     variable_extension: false,
     script_index_text_count: false,
     dimensions_offset: 20,
@@ -89,6 +93,7 @@ pub(super) fn for_version(version: u32) -> Option<Profile> {
         247 => EARLY,
         290 => Profile {
             script: ScriptLayout::Inline { return_word: true },
+            commands: 93,
             dimensions_offset: 16,
             caption_offset: 64,
             registers: RegisterLayout {
@@ -102,6 +107,7 @@ pub(super) fn for_version(version: u32) -> Option<Profile> {
         },
         481 => MODERN,
         555 => Profile {
+            commands: 121,
             registers: RegisterLayout {
                 file_text: Some(52),
                 ..MODERN.registers
@@ -109,6 +115,7 @@ pub(super) fn for_version(version: u32) -> Option<Profile> {
             ..MODERN
         },
         500 => Profile {
+            commands: 99,
             variable_extension: false,
             script_index_text_count: false,
             caption_offset: 64,

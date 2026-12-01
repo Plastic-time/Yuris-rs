@@ -46,6 +46,9 @@ cargo run --release --bin yuris -- run game-data-dir --choices 1,2,1 --max-lines
 ```
 
 `game-data-dir` is the folder that contains `pac/bn.ypf` or `pac/ysbin.ypf`.
+A game is refused if its command table has another size than the tested games of
+its YSTB version. Such a game was made with another build of the engine, and the
+numbers of its system variables are not known.
 Dialogue is printed to stdout. Choices, the coverage summary and the reason for
 stopping go to stderr.
 

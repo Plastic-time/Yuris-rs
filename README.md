@@ -78,6 +78,9 @@ and the sixth has three pixels that are off by one level. Story scenes haven't
 been compared that way yet. Some of these games are for adults only. The files and
 hashes of the tested builds are listed in [`docs/games/`](docs/games/).
 
+Builds of YU-RIS can share a YSTB number and still differ. A game whose command
+table has another size than the tested games of its version is refused.
+
 ## Quick start
 
 You'll need Rust 1.90 or newer.

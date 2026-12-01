@@ -193,11 +193,29 @@ fn bundle(
     let mut vars = header(b"YSVR");
     vars.extend(variables);
     vec![
-        ("ysc.ybn", commands),
+        ("ysc.ybn", whole(commands)),
         ("ysl.ybn", labels),
         ("ysv.ybn", vars),
         ("yst00001.ybn", script),
     ]
+}
+
+/// Fills a command table up to the size that its version has in real titles.
+fn whole(mut table: Vec<u8>) -> Vec<u8> {
+    let field = |at: usize| u32::from_le_bytes(table[at..at + 4].try_into().unwrap());
+    let size: u32 = match field(4) {
+        247 => 85,
+        290 => 93,
+        481 => 119,
+        500 => 99,
+        555 => 121,
+        version => panic!("{version}"),
+    };
+    for _ in field(8)..size {
+        table.extend(b"UNUSED\0\0");
+    }
+    table[8..12].copy_from_slice(&size.to_le_bytes());
+    table
 }
 
 fn members() -> [(&'static str, Vec<u8>); 5] {
@@ -501,7 +519,7 @@ fn runs_the_entry_label_branches_calls_and_returns() {
     write_archive(
         &pac.join("bn.ypf"),
         &[
-            ("ysc.ybn", commands),
+            ("ysc.ybn", whole(commands)),
             ("ysl.ybn", labels),
             ("ysv.ybn", vars),
             ("yst00001.ybn", main),
@@ -574,7 +592,7 @@ fn keeps_writes_to_call_registers_in_the_frame() {
     write_archive(
         &pac.join("bn.ypf"),
         &[
-            ("ysc.ybn", commands),
+            ("ysc.ybn", whole(commands)),
             ("ysl.ybn", labels),
             ("ysv.ybn", vars),
             ("yst00001.ybn", main),
@@ -640,7 +658,7 @@ fn answers_a_mouse_hover_query_with_not_over_into_a_call_register() {
     write_archive(
         &pac.join("bn.ypf"),
         &[
-            ("ysc.ybn", commands),
+            ("ysc.ybn", whole(commands)),
             ("ysl.ybn", labels),
             ("ysv.ybn", vars),
             ("yst00001.ybn", main),
@@ -692,7 +710,7 @@ fn loop_bundle(folder: &Path, count: Option<u8>, body: Option<&[u8]>) {
     write_archive(
         &pac.join("bn.ypf"),
         &[
-            ("ysc.ybn", commands),
+            ("ysc.ybn", whole(commands)),
             ("ysl.ybn", labels),
             ("ysv.ybn", vars),
             ("yst00001.ybn", main),
@@ -777,7 +795,7 @@ fn names_the_last_instruction_when_a_script_falls_off_its_end() {
     write_archive(
         &pac.join("bn.ypf"),
         &[
-            ("ysc.ybn", commands),
+            ("ysc.ybn", whole(commands)),
             ("ysl.ybn", labels),
             ("ysv.ybn", vars),
             ("yst00001.ybn", main),
@@ -795,6 +813,43 @@ fn names_the_last_instruction_when_a_script_falls_off_its_end() {
         error.contains("yst00001.ybn:0x20 WORD: invalid fallthrough at end of script"),
         "{error}"
     );
+}
+
+#[test]
+fn refuses_another_build_that_shares_the_version_number() {
+    // A version 500 with the 121 commands of 555 has been reported.
+    for (version, known, other) in [
+        (247u32, 85u32, 84u32),
+        (290, 93, 94),
+        (481, 119, 105),
+        (500, 99, 121),
+        (555, 121, 99),
+    ] {
+        let folder = Temp::new();
+        loop_bundle(&folder.0, None, Some(b"x"));
+        let mut members = bundle(version, 0, b"", &[("SYSTEM_START", 0)], &[0, 0], Vec::new());
+        members[0].1.truncate(16);
+        members[0].1[8..12].copy_from_slice(&other.to_le_bytes());
+        for _ in 0..other {
+            members[0].1.extend(b"UNUSED\0\0");
+        }
+        write_archive(&folder.0.join("pac/bn.ypf"), &members);
+        let output = Command::new(env!("CARGO_BIN_EXE_yuris"))
+            .arg("run")
+            .arg(&folder.0)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr);
+        let wanted = format!(
+            "unsupported build of version {version}: its command table has {other} entries, the supported one has {known}"
+        );
+        assert!(error.contains(&wanted), "{error}");
+        // The tables and scripts of such a build can still be read.
+        let table = folder.0.join("ysc.ybn");
+        fs::write(&table, &members[0].1).unwrap();
+        assert!(success(run("info", &table, &[])).contains(&format!("version\t{version}")));
+    }
 }
 
 #[test]
@@ -858,7 +913,7 @@ fn submits_terminal_and_replayed_choices_to_the_script_callback() {
     write_archive(
         &pac.join("bn.ypf"),
         &[
-            ("ysc.ybn", commands),
+            ("ysc.ybn", whole(commands)),
             ("ysl.ybn", labels),
             ("ysv.ybn", vars),
             ("yst00001.ybn", main),
@@ -1856,7 +1911,7 @@ fn taskinfo_line0_reads_the_outermost_gosub_caller() {
     write_archive(
         &pac.join("bn.ypf"),
         &[
-            ("ysc.ybn", commands),
+            ("ysc.ybn", whole(commands)),
             ("ysl.ybn", labels),
             ("ysv.ybn", vars),
             ("yst00001.ybn", main),
