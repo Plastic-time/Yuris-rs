@@ -97,6 +97,13 @@ impl Backlog {
         if !self.active && self.entries.is_empty() {
             return false;
         }
+        // A moving mouse adds entries faster than a frame takes them.
+        if let (DeferredInput::Move(_), Some((_, last @ DeferredInput::Move(_)))) =
+            (input, self.entries.back_mut())
+        {
+            *last = input;
+            return true;
+        }
         if self.entries.len() == 65_536 || self.entries.try_reserve(1).is_err() {
             self.failed = true;
             return true;
@@ -123,14 +130,41 @@ mod tests {
     fn an_unanswered_open_has_a_bounded_input_backlog() {
         let mut backlog = Backlog::default();
         backlog.active(true);
-        for _ in 0..65536 {
-            assert!(backlog.push(DeferredInput::Move((1, 2))));
+        let key = |down| DeferredInput::Key { key: 65, down };
+        for n in 0..65536 {
+            assert!(backlog.push(key(n % 2 == 0)));
         }
         assert!(!backlog.failed());
-        assert!(backlog.push(DeferredInput::Move((3, 4))));
+        assert!(backlog.push(key(true)));
         assert!(backlog.failed());
         assert_eq!(backlog.entries.len(), 65536);
     }
+    #[test]
+    fn a_moving_mouse_neither_fills_the_backlog_nor_keeps_it_from_draining() {
+        let mut backlog = Backlog::default();
+        backlog.active(true);
+        for x in 0..100_000 {
+            assert!(backlog.push(DeferredInput::Move((x, 1))));
+        }
+        let down = DeferredInput::Button {
+            button: 1,
+            point: (5, 5),
+            down: true,
+        };
+        backlog.push(down);
+        for x in 0..1000 {
+            backlog.push(DeferredInput::Move((x, 2)));
+        }
+        backlog.active(false);
+        assert_eq!(backlog.take(), Some(DeferredInput::Move((99_999, 1))));
+        assert_eq!(backlog.take(), Some(down));
+        // Every frame sees at least one more move while the mouse goes on.
+        assert!(backlog.push(DeferredInput::Move((1000, 2))));
+        assert_eq!(backlog.take(), Some(DeferredInput::Move((1000, 2))));
+        assert!(!backlog.push(DeferredInput::Move((1001, 2))));
+        assert!(!backlog.failed());
+    }
+
     #[test]
     fn movie_wait_input_keeps_cross_window_order_and_new_input_follows_the_backlog() {
         let (mut a, mut b) = (Backlog::default(), Backlog::default());
