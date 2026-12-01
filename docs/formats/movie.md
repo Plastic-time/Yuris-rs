@@ -47,7 +47,9 @@ or reports absence at EOF. The earliest start can also update on discovery.
 also measures the end in one file traversal. One demuxer discovers stream IDs
 and feeds two syntax parsers, each with at most one queued PES. MP2 duration
 scanning validates the same frame payload and CRC but omits synthesis. ASF
-duration measurement reads all native streams through one Source Reader.
+duration measurement uses one Source Reader for native video timestamps and
+decoded audio sample counts. Compressed ASF audio durations can be quantized
+to milliseconds and cannot determine an exact PCM end.
 
 `scan_duration` supplies the separate duration operation. It resets both
 decoding cursors to the beginning, even after an unsuccessful scan. Call it
