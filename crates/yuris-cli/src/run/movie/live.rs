@@ -669,7 +669,8 @@ fn decode(
             });
             match result {
                 Ok(next) => {
-                    next.playback.follow(&prepared.playback);
+                    let shown = next.playback.follow(&prepared.playback);
+                    recent.retain(|(pts, _)| Some(*pts) == shown);
                     prepared = next;
                     let _ = request.reply.send(Ok(prepared.playback.clone()));
                 }
@@ -701,10 +702,7 @@ fn decode(
         if size.0 != playback.target_size() {
             size = (playback.target_size(), Instant::now());
         }
-        let due = prepared.video.as_ref().map(|v| time_ns(v.timing.pts));
-        let late =
-            playback.queue_levels().0 == 0 && due.is_some_and(|due| due <= playback.position_ns());
-        if !late && size.1.elapsed() >= SETTLED {
+        if size.1.elapsed() >= SETTLED {
             worked |= remake(playback, stale);
         }
         if playback.wants_video() {
@@ -730,16 +728,18 @@ fn decode(
                 if wanted(late, next.is_none(), queued.elapsed()) {
                     match MovieSurface::convert(&frame, playback.target_size()) {
                         Ok(surface) => {
-                            playback.queue_video(PresentedMovie {
+                            let taken = playback.queue_video(PresentedMovie {
                                 pts_ns: pts,
                                 end_ns: end,
                                 surface: Arc::new(surface),
                             });
                             queued = Instant::now();
-                            if recent.len() == 3 {
+                            if taken && recent.len() == 3 {
                                 recent.pop_front();
                             }
-                            recent.push_back((pts, frame));
+                            if taken {
+                                recent.push_back((pts, frame));
+                            }
                         }
                         Err(_) => {
                             playback.video_done(true);

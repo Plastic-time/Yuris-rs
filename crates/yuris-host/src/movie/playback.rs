@@ -194,9 +194,10 @@ impl MoviePlayback {
         self.stop();
     }
     /// The window goes on with this playback and still has the other's picture.
-    pub fn follow(&self, other: &MoviePlayback) {
+    pub fn follow(&self, other: &MoviePlayback) -> Option<i64> {
         let shown = other.queues().shown;
         self.queues().shown = shown;
+        shown.map(|(pts, _)| pts)
     }
     /// Pictures of the old size stay until the worker has made them again.
     pub fn resize(&self, size: (u32, u32)) {
@@ -228,8 +229,8 @@ impl MoviePlayback {
         }
     }
     /// The clock of a silent movie, of one without a device, and of one whose
-    /// device has not moved for half a second. A long discontinuity counts no time: waking resumes
-    /// where playback stopped.
+    /// device has not moved for half a second. A long discontinuity counts no
+    /// time: waking resumes where playback stopped.
     pub fn monotonic(&self, now_ns: i64) {
         if !self.running() {
             return;
@@ -277,17 +278,20 @@ impl MoviePlayback {
             && q.audio_end
                 .is_none_or(|end| end - self.position_ns() < AUDIO_AHEAD_NS)
     }
-    pub fn queue_video(&self, frame: PresentedMovie) {
+    /// A stopped movie takes no pictures.
+    pub fn queue_video(&self, frame: PresentedMovie) -> bool {
         // Storage is reserved at construction. No conversion or allocation
         // happens while a queue lock can be held against the window's retire.
         let mut q = self.queues();
         q.video_end = Some(frame.end_ns);
-        if !self.retired() && !self.stopped() {
-            if q.video.len() == 2 {
-                q.video.pop_front();
-            }
-            q.video.push_back(frame);
+        if self.retired() || self.stopped() {
+            return false;
         }
+        if q.video.len() == 2 {
+            q.video.pop_front();
+        }
+        q.video.push_back(frame);
+        true
     }
     pub fn queue_audio(&self, block: AudioBlock, pts_ns: i64) -> io::Result<()> {
         if block.sample_rate != OUTPUT_RATE

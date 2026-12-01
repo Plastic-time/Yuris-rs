@@ -248,6 +248,7 @@ mod tests {
     }
     const RED: [u8; 4] = [0, 0, 255, 255];
     const BLUE: [u8; 4] = [255, 0, 0, 255];
+    const GREEN: [u8; 4] = [0, 255, 0, 255];
     const GREY: u32 = 0x5a5a5a;
 
     #[test]
@@ -318,20 +319,25 @@ mod tests {
         on_hidden_desktop(|| {
             let (_window, movie, playback) = fixture(RED);
             movie.update().unwrap();
-            let halves = [RED.repeat(20), BLUE.repeat(20)].concat().repeat(30);
+            let halves = [RED.repeat(20), BLUE.repeat(20)].concat().repeat(15);
+            // The lower half begins green.
+            let lower = [GREEN.repeat(20), BLUE.repeat(20)].concat().repeat(15);
             let mut frame = picture(RED, (40, 30));
             frame.surface = Arc::new(MovieSurface {
                 size: (40, 30),
-                bgra: halves,
+                bgra: [halves, lower].concat(),
             });
             playback.queue_video(frame);
             movie.update().unwrap();
-            for size in [40, 80, 20] {
-                movie.configure(playback.clone(), move |_, _| (0, 0, size, 30));
+            for (size, height) in [(40, 30), (80, 30), (20, 30), (20, 60)] {
+                movie.configure(playback.clone(), move |_, _| (0, 0, size, height));
                 movie.update().unwrap();
-                let at = |x| pixel(movie.handle, x, 15);
+                let at = |x| pixel(movie.handle, x, 5);
                 assert_eq!((at(0), at(size / 2 - 1)), (0xff, 0xff), "{size}");
                 assert_eq!((at(size / 2), at(size - 1)), (0xff0000, 0xff0000));
+                let top = pixel(movie.handle, 1, height / 2 - 1);
+                let bottom = pixel(movie.handle, 1, height / 2);
+                assert_eq!((top, bottom), (0xff, 0xff00));
             }
         });
     }

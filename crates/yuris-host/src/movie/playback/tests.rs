@@ -189,7 +189,7 @@ fn stop_clears_both_queues_and_rejects_in_flight_output() {
             bgra: vec![0; 4],
         }),
     };
-    playback.queue_video(picture());
+    assert!(playback.queue_video(picture()));
     playback
         .queue_audio(block(0, 441, |_| [0.2; 2]), 0)
         .unwrap();
@@ -198,7 +198,7 @@ fn stop_clears_both_queues_and_rejects_in_flight_output() {
     playback.stop();
     assert_eq!(playback.queue_levels(), (0, 0));
     assert!(playback.0.queues.lock().unwrap().audio.is_empty());
-    playback.queue_video(picture());
+    assert!(!playback.queue_video(picture()));
     playback
         .queue_audio(block(441, 441, |_| [0.2; 2]), 10_000_000)
         .unwrap();
@@ -732,7 +732,7 @@ fn a_movie_without_a_device_begins_at_once() {
 
 #[test]
 fn a_device_that_appears_while_a_movie_plays_repeats_no_sound() {
-    let movie = long(200);
+    let movie = long(250);
     movie.play(1);
     let bus = MovieAudioBus::default();
     bus.set(movie.clone());
@@ -746,30 +746,37 @@ fn a_device_that_appears_while_a_movie_plays_repeats_no_sound() {
         now += 1_000_000;
         movie.monotonic(now);
     };
-    for _ in 0..500 {
-        tick();
-    }
-    assert_eq!(movie.position_ns(), 499_000_000);
-    device.open().unwrap();
-    // It is filled first, and plays some milliseconds later.
-    for _ in 0..12 {
-        device.write(&[[0.0; 2]; 441]).unwrap();
-        tick();
-    }
-    for _ in 0..50 {
-        state.lock().unwrap().played += 441;
-        device.status().unwrap();
-        device.write(&[[0.0; 2]; 441]).unwrap();
-        for _ in 0..10 {
+    // At first there is none, and later one is lost and comes back.
+    for silent in [500, 700] {
+        let before = movie.position_ns();
+        for _ in 0..silent {
             tick();
         }
+        assert!(movie.position_ns() > before);
+        device.open().unwrap();
+        state.lock().unwrap().captured.clear();
+        let begin = movie.position_ns();
+        // It is filled first, and plays some milliseconds later.
+        for _ in 0..12 {
+            device.write(&[[0.0; 2]; 441]).unwrap();
+            tick();
+        }
+        for _ in 0..50 {
+            state.lock().unwrap().played += 441;
+            device.status().unwrap();
+            device.write(&[[0.0; 2]; 441]).unwrap();
+            for _ in 0..10 {
+                tick();
+            }
+        }
+        let heard = (50 * 441 - LIMITER_DELAY as i64) * NS / 44100;
+        assert!((movie.position_ns() - begin - heard).abs() < 2_000_000);
+        let captured = &state.lock().unwrap().captured;
+        let pcm = &captured[(LIMITER_DELAY as u32 + TAIL) as usize..];
+        let steps = pcm.windows(2).map(|p| p[1][0] - p[0][0]);
+        assert!(steps.into_iter().all(|step| (step - 1e-5).abs() < 1e-6));
+        device.close();
     }
-    let heard = (50 * 441 - LIMITER_DELAY as i64) * NS / 44100;
-    assert!((movie.position_ns() - 499_000_000 - heard).abs() < 2_000_000);
-    let captured = &state.lock().unwrap().captured;
-    let pcm = &captured[(LIMITER_DELAY as u32 + TAIL) as usize..];
-    let steps = pcm.windows(2).map(|p| p[1][0] - p[0][0]);
-    assert!(steps.into_iter().all(|step| (step - 1e-5).abs() < 1e-6));
 }
 
 #[test]

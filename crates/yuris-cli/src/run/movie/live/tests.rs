@@ -396,6 +396,7 @@ fn mci_stop_resumes_the_retained_resource_and_natural_end_replays_from_start() {
     }
     let saved = prepared.position_ns();
     assert!(saved > 100_000_000);
+    until("two more pictures", || prepared.queue_levels().0 == 2);
     movies
         .event(
             MovieEvent::Stop {
@@ -424,6 +425,10 @@ fn mci_stop_resumes_the_retained_resource_and_natural_end_replays_from_start() {
     assert!(!prepared.retired() && !prepared.running());
     assert_eq!(resumed.position_ns(), saved);
     assert_eq!(resumed.generation(), 5);
+    // Both new pictures and the one of the window are made again.
+    until("two pictures", || resumed.queue_levels().0 == 2);
+    resumed.resize((36, 28));
+    until("three pictures made again", || resumed.stale().is_none());
     let deadline = Instant::now() + Duration::from_secs(10);
     let mut last = None;
     loop {
@@ -455,6 +460,14 @@ fn mci_stop_resumes_the_retained_resource_and_natural_end_replays_from_start() {
     assert_eq!(replay.position_ns(), 0);
     assert_eq!(replay.generation(), 6);
     assert!(!resumed.retired() && !resumed.running());
+    // Stopped before it showed one of its own, it still has that picture.
+    replay.stop();
+    replay.resize((40, 44));
+    until("the picture of the window", || {
+        replay
+            .take_video()
+            .is_some_and(|f| f.surface.size == (40, 44))
+    });
     movies
         .event(
             MovieEvent::Release {
@@ -497,10 +510,15 @@ impl yuris_host::AudioDevice for FakeDevice {
 }
 
 /// The fake device is faster than a clock. A busy machine gets some time to
-/// decode before the device passes the picture.
+/// decode before the device passes the picture, and less than the half second
+/// after which the movie no longer follows the device.
 fn decoded(playback: &MoviePlayback) {
-    let deadline = Instant::now() + Duration::from_millis(50);
-    while playback.queue_levels().0 == 0 && !playback.retired() && Instant::now() < deadline {
+    let deadline = Instant::now() + Duration::from_millis(400);
+    while playback.queue_levels().0 == 0
+        && playback.wants_video()
+        && !playback.stopped()
+        && Instant::now() < deadline
+    {
         thread::sleep(Duration::from_millis(1));
     }
 }
@@ -735,7 +753,8 @@ fn both_retained_movie_backends_decode_and_present_independently() {
         }
         thread::sleep(Duration::from_millis(1));
     }
-    assert!(shown.iter().all(|&n| n > 10));
+    // The first one goes on by itself while a busy machine opens the second.
+    assert!(shown[0] > 0 && shown[1] > 10, "{shown:?}");
     assert!(movies.views()[0].is_none() && movies.views()[1].is_some());
     assert_eq!(movies.completed(), [None, None]);
     std::fs::remove_file(path).unwrap();

@@ -442,8 +442,7 @@ and resampling storage. It excludes system codec allocations. The five BGRA
 surfaces have their own bound of 3840x2160 each; a larger window stretches them.
 Separate backends and retiring workers have separate estimates. After a resize
 has had no successor for 50 ms the worker makes the two queued pictures and the
-one in the window again, unless the next picture is already late. Until then the
-window scales what it has without smoothing. At most two worker lifetimes
+one in the window again. Until then the window scales what it has without smoothing. At most two worker lifetimes
 per backend can remain active or retiring. A third open pumps messages until one
 retires. Cancellation permits an already-running conversion to finish but does
 not start another surface allocation.
