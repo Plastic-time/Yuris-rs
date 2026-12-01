@@ -161,3 +161,46 @@ fn resampling_rejects_oversized_input_and_kernel_before_allocation() {
         .is_err()
     );
 }
+
+#[test]
+fn timestamps_rounded_to_milliseconds_neither_drop_nor_insert_samples() {
+    for rate in [44100, 48000] {
+        let blocks = (0..200).map(|n| {
+            let ms = n * 2048 * 1000 / i64::from(rate) + [0, 1, -1][n as usize % 3];
+            packet(rate, 1, vec![0.5; 2048], MediaTime::new(ms, 1000).unwrap())
+        });
+        let result = decode(blocks);
+        let frames: usize = result.iter().map(|b| b.samples.len() / 2).sum();
+        let expected = 200 * 2048 * 44100_i64 / i64::from(rate);
+        assert!(frames.abs_diff(expected as usize) <= 1, "{rate}: {frames}");
+        for pair in result.windows(2) {
+            let next = pair[0]
+                .timing
+                .pts
+                .add_units((pair[0].samples.len() / 2) as i64, 44100)
+                .unwrap();
+            assert_eq!(next, pair[1].timing.pts);
+        }
+    }
+}
+
+#[test]
+fn a_real_displacement_moves_the_sound_to_its_time() {
+    for ms in [19, 21] {
+        let blocks = [
+            packet(44100, 1, vec![0.5; 441], MediaTime::default()),
+            packet(
+                44100,
+                1,
+                vec![0.5; 441],
+                MediaTime::new(10 + ms, 1000).unwrap(),
+            ),
+        ];
+        let result = decode(blocks.into_iter());
+        let expected = if ms == 19 { 10 } else { 10 + ms };
+        assert_eq!(
+            result[1].timing.pts,
+            MediaTime::new(expected, 1000).unwrap()
+        );
+    }
+}

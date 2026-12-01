@@ -4,6 +4,8 @@ use crate::{OUTPUT_RATE, mixer::kernel::Kernel};
 use std::io;
 
 const MAX_BLOCK: usize = 1024 * 1024;
+/// One over the shortest displacement in seconds that is a real one.
+const JOIN_LIMIT: i128 = 50;
 const CHUNK: usize = OUTPUT_RATE as usize / 100;
 
 pub struct MoviePcm {
@@ -113,11 +115,11 @@ impl MoviePcm {
                 let frames = Self::validate(&block)?;
                 let expected = self.base.add_units(self.total, u64::from(self.rate))?;
                 let delta = block.timing.pts.checked_sub(expected)?;
-                // PES clocks quantize sample periods to 90 kHz. A displacement
-                // of a whole source frame instead starts a new timed segment.
+                // Timestamps are rounded to 90 kHz in MPEG and to milliseconds
+                // in ASF, and the samples are the better clock. Only a larger
+                // displacement starts a new timed segment.
                 let continuous = block.sample_rate == self.rate
-                    && i128::from(delta.ticks()).abs() * i128::from(self.rate)
-                        < i128::from(delta.rate());
+                    && i128::from(delta.ticks()).abs() * JOIN_LIMIT < i128::from(delta.rate());
                 if !continuous {
                     self.pending = Some(block);
                     return Ok(None);
