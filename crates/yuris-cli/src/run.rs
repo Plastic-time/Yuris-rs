@@ -163,7 +163,7 @@ fn execute(
         trace,
         choices,
         choices_shown: 0,
-        product_code: Some(behaviors.product_code),
+        product_code: behaviors.product_code,
         assets,
         fonts: text_font::FontState::new(BTreeMap::new()),
         layers: layer::Layers::default(),
@@ -281,7 +281,7 @@ struct TextHost<O, E> {
     trace: bool,
     choices: Option<VecDeque<NonZeroUsize>>,
     choices_shown: usize,
-    product_code: Option<Option<i64>>,
+    product_code: Option<i64>,
     assets: Assets,
     fonts: text_font::FontState,
     layers: layer::Layers,
@@ -786,12 +786,7 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
     }
 
     fn product_code(&mut self) -> io::Result<Option<i64>> {
-        if let Some(code) = self.product_code {
-            return Ok(code);
-        }
-        let code = self.assets.engine_behaviors(0)?.product_code;
-        self.product_code = Some(code);
-        Ok(code)
+        Ok(self.product_code)
     }
 
     fn layer(

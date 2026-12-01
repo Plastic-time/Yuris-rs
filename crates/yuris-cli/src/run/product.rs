@@ -123,23 +123,22 @@ pub(super) fn read(root: &Path, version: u32) -> io::Result<Behaviors> {
             return Ok(Behaviors::default());
         }
         let mut data = Vec::new();
-        File::open(entry.path())?
-            .take(MAX_IMAGE_SIZE + 1)
-            .read_to_end(&mut data)?;
-        if data.len() as u64 > MAX_IMAGE_SIZE {
+        // Virus scanners refuse to open some files in game folders. That must
+        // not keep the game from starting.
+        let read = File::open(entry.path())
+            .and_then(|file| file.take(MAX_IMAGE_SIZE + 1).read_to_end(&mut data));
+        if read.is_err() || data.len() as u64 > MAX_IMAGE_SIZE {
             continue;
         }
         if let Some(code) = program_text(&data) {
             let outline = text_outline(code);
             product_code.add(Ok(dispatch_literal(code)));
             text_cross.add(Ok(outline));
-            // Keep the existing 555 installer exclusion for blur detection.
-            blur.add(Ok(if version == 555 && outline.is_none() {
-                None
-            } else {
-                blur_variant(code)
-            }));
-            sound_play_retry.add(play_retry(code));
+            // 555 games come with a 481 installer. Only the game has a 555 outline.
+            if version != 555 || outline.is_some() {
+                blur.add(Ok(blur_variant(code)));
+                sound_play_retry.add(play_retry(code));
+            }
         }
     }
     Ok(Behaviors {
@@ -282,23 +281,72 @@ mod tests {
         assert_eq!(first.sound_play_retry, Some(Retry));
         assert_eq!(first.text_cross, Some(true));
         assert_eq!(first.blur, Some(BlurVariant::Weighted));
-        folder.add("other.exe", &image(&queue(false)));
+        folder.add("other.exe", &image(&[CROSS, &queue(false)].concat()));
         let conflict = super::read(folder.path(), 555).unwrap();
         assert_eq!(conflict.sound_play_retry, None);
         assert_eq!(conflict.text_cross, first.text_cross);
         assert_eq!(conflict.blur, first.blur);
         assert_eq!(assets.engine_behaviors(555).unwrap(), first);
-        folder.add("game.exe", &image(&[queue(false), queue(false)].concat()));
+        folder.add(
+            "game.exe",
+            &image(&[CROSS, &queue(false), &queue(false)].concat()),
+        );
         assert_eq!(
             super::read(folder.path(), 555).unwrap().sound_play_retry,
             None
         );
-        folder.add("game.exe", &image(&queue(false)));
+        folder.add("game.exe", &image(&[CROSS, &queue(false)].concat()));
         assert_eq!(
             super::read(folder.path(), 555).unwrap().sound_play_retry,
             Some(Acknowledge)
         );
         assert_eq!(assets.engine_behaviors(555).unwrap(), first);
+    }
+
+    #[test]
+    fn the_queue_of_a_bundled_481_installer_does_not_count_in_555() {
+        use yuris_core::vm::SoundPlayRetry::{Acknowledge, Retry};
+        // Sacrifice Villains ships a 481 installer, which retries, next to
+        // a game that does not. Its outline belongs to neither 555 build.
+        let installer = image(&queue(true));
+        for retry in [false, true] {
+            let game = image(&[nine(), queue(retry)].concat());
+            let folder = Folder::new(
+                "installer",
+                &[("inst.exe", &installer), ("game.exe", &game)],
+            );
+            let expected = if retry { Retry } else { Acknowledge };
+            assert_eq!(
+                super::read(folder.path(), 555).unwrap().sound_play_retry,
+                Some(expected)
+            );
+        }
+        let folder = Folder::new("installer", &[("inst.exe", &installer)]);
+        assert_eq!(
+            super::read(folder.path(), 555).unwrap().sound_play_retry,
+            None
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_executable_that_cannot_be_opened_is_skipped() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use yuris_core::vm::SoundPlayRetry::Retry;
+        let folder = Folder::new(
+            "locked",
+            &[
+                ("game.exe", &image(&[CROSS, &queue(true)].concat())),
+                ("other.exe", b"MZ"),
+            ],
+        );
+        let _locked = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(folder.path().join("other.exe"))
+            .unwrap();
+        let found = super::read(folder.path(), 555).unwrap();
+        assert_eq!(found.sound_play_retry, Some(Retry));
     }
 
     #[test]

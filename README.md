@@ -80,6 +80,9 @@ hashes of the tested builds are listed in [`docs/games/`](docs/games/).
 
 Builds of YU-RIS can share a YSTB number and still differ. A game whose command
 table has another size than the tested games of its version is refused.
+Two builds of 555 differ in how they play a sound that is still fading out. Keep
+the game's `.exe` in its folder: yuris-rs reads it, without running it, to tell
+which build it is.
 
 ## Quick start
 

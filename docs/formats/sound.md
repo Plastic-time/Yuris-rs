@@ -238,8 +238,10 @@ from state 4 does exercise slot 2's zero result and delays all following
 operations until its state-0 retry succeeds.
 
 **Host implementation.** PLAY retry is selected from its own unique
-instruction feature, independently of glyph and blur behavior. Each executable
-is read once per asset context. The value is captured when VM or live sound
+instruction feature. Each executable is read once per asset context. Only one
+with a 555 text outline counts: Neko-nin and Sacrifice Villains come with a
+481 installer, which retries. An executable that cannot be opened is skipped.
+The value is captured when VM or live sound
 state is created. Missing or ambiguous evidence retains Drapri's 555 rule
 and adds a coverage entry. Other versions retain their existing rules.
 **Open.** Exact native 3 ms retry timing, abnormal playback-state bytes and
