@@ -5,8 +5,10 @@ fn packet(data: &[u8], pts: u64) -> Vec<u8> {
     let mut bytes = vec![0, 0, 1, 0xc0];
     bytes.extend(((data.len() + 5) as u16).to_be_bytes());
     bytes.extend([
-        0x21 | (((pts >> 30) as u8 & 7) << 1), (pts >> 22) as u8,
-        (((pts >> 15) as u8 & 127) << 1) | 1, (pts >> 7) as u8,
+        0x21 | (((pts >> 30) as u8 & 7) << 1),
+        (pts >> 22) as u8,
+        (((pts >> 15) as u8 & 127) << 1) | 1,
+        (pts >> 7) as u8,
         ((pts as u8 & 127) << 1) | 1,
     ]);
     bytes.extend(data);
@@ -21,7 +23,9 @@ fn false_unsupported_headers_in_garbage_do_not_hide_valid_audio() {
         bytes.extend(silence(8, 0, false));
         bytes.extend(silence(8, 0, false));
         let mut decoder = Mp2Audio::new(Cursor::new(bytes));
-        for _ in 0..2 { assert_eq!(decoder.next_block().unwrap().unwrap().offset % 384, 27); }
+        for _ in 0..2 {
+            assert_eq!(decoder.next_block().unwrap().unwrap().offset % 384, 27);
+        }
         assert!(decoder.next_block().unwrap().is_none());
     }
 }
@@ -35,15 +39,34 @@ fn audio_header_crossing_a_packet_uses_its_first_byte_clock() {
     let mut bytes = packet(&data[..1], 9000);
     bytes.extend(packet(&data[1..], 18000));
     let mut decoder = Mp2Audio::from_program_stream(Cursor::new(bytes), 0);
-    for (i, time) in [MediaTime::new(1, 10).unwrap(), MediaTime::new(1, 5).unwrap(),
-        MediaTime::new(1, 5).unwrap().add_units(1152, 44100).unwrap()].into_iter().enumerate() {
+    for (i, time) in [
+        MediaTime::new(1, 10).unwrap(),
+        MediaTime::new(1, 5).unwrap(),
+        MediaTime::new(1, 5)
+            .unwrap()
+            .add_units(1152, 44100)
+            .unwrap(),
+    ]
+    .into_iter()
+    .enumerate()
+    {
         let block = decoder.next_block().unwrap().unwrap();
         assert_eq!(block.timing.pts, time);
-        assert_eq!(block.timing.origin, if i < 2 { TimestampOrigin::File } else { TimestampOrigin::Inferred });
+        assert_eq!(
+            block.timing.origin,
+            if i < 2 {
+                TimestampOrigin::File
+            } else {
+                TimestampOrigin::Inferred
+            }
+        );
     }
     assert!(decoder.next_block().unwrap().is_none());
     decoder.rewind().unwrap();
-    assert_eq!(decoder.next_block().unwrap().unwrap().timing.pts, MediaTime::new(1, 10).unwrap());
+    assert_eq!(
+        decoder.next_block().unwrap().unwrap().timing.pts,
+        MediaTime::new(1, 10).unwrap()
+    );
 }
 
 #[test]
@@ -56,7 +79,9 @@ fn complete_audio_precedes_one_terminal_truncation_error() {
     let mut decoder = Mp2Audio::from_program_stream(Cursor::new(bytes), 0);
     assert!(decoder.next_block().unwrap().is_some());
     assert_eq!(decoder.next_block().unwrap_err().class, FailureClass::Fatal);
-    for _ in 0..3 { assert!(decoder.next_block().unwrap().is_none()); }
+    for _ in 0..3 {
+        assert!(decoder.next_block().unwrap().is_none());
+    }
 }
 
 #[test]
@@ -68,11 +93,34 @@ fn crc_damage_consumes_one_frame_then_resynchronizes() {
     data[frame.len() + 4] ^= 1;
     let mut decoder = Mp2Audio::new(Cursor::new(data));
     assert!(decoder.next_block().unwrap().is_some());
-    assert_eq!(decoder.next_block().unwrap_err().class, FailureClass::Recoverable);
+    assert_eq!(
+        decoder.next_block().unwrap_err().class,
+        FailureClass::Recoverable
+    );
     let last = decoder.next_block().unwrap().unwrap();
     assert_eq!(last.offset, (2 * frame.len()) as u64);
     assert_eq!(last.timing.pts, MediaTime::new(2304, 48000).unwrap());
     assert!(decoder.next_block().unwrap().is_none());
+}
+
+#[test]
+fn reserved_scale_factor_conceals_only_its_subband() {
+    let mut frame = silence(8, 0, false);
+    let mut fields = Vec::new();
+    let mut put = |value: u32, count: usize| {
+        for i in (0..count).rev() { fields.push(((value >> i) & 1) as u8); }
+    };
+    for band in 0..27 {
+        let width = if band < 11 { 4 } else if band < 23 { 3 } else { 2 };
+        for channel in 0..2 { put(u32::from(band == 0 && channel == 0), width); }
+    }
+    put(2, 2); // one scale factor for all three groups
+    put(63, 6); // undefined in Table 3-B.1; conceal the allocated subband
+    for _ in 0..12 { put(0, 5); } // nonzero quantized input, muted by concealment
+    for (i, bit) in fields.into_iter().enumerate() { frame[4 + i / 8] |= bit << (7 - i % 8); }
+    let block = Mp2Audio::new(Cursor::new(frame)).next_block().unwrap().unwrap();
+    assert!(block.damaged);
+    assert!(block.samples.iter().all(|&sample| sample == 0.0));
 }
 
 #[test]
@@ -88,12 +136,14 @@ fn corrupted_audio_and_every_small_prefix_finish_after_bounded_calls() {
                     assert!(decoder.next_block().unwrap().is_none());
                     return;
                 }
-                _ => {},
+                _ => {}
             }
         }
         panic!("audio decoder did not finish");
     };
-    for length in 0..input.len() { check(&input[..length]); }
+    for length in 0..input.len() {
+        check(&input[..length]);
+    }
     let mut seed = 0x3129_ea79_u32;
     for _ in 0..2048 {
         let mut bytes = input.clone();
