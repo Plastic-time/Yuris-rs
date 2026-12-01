@@ -898,7 +898,11 @@ fn movieend_restores_the_default_volume_and_a_repeated_field_takes_its_last_valu
 fn a_live_movie_lasts_its_duration_however_long_opening_takes() {
     for open_cost in [0, 900, 2600] {
         let mut instructions = vec![(b"MOVIE".as_slice(), vec![file(), n(b"PLAY", 1)])];
-        instructions.extend((0..100).map(|_| (b"WAIT".as_slice(), vec![n(b"FRAME", 1)])));
+        for _ in 0..100 {
+            // Later commands must not be taken for another start.
+            instructions.extend((0..20).map(|_| (b"MOVIEINFO".as_slice(), vec![n(b"PLAY", 0)])));
+            instructions.push((b"WAIT", vec![n(b"FRAME", 1)]));
+        }
         instructions.push((b"END", vec![]));
         fixture(555, instructions, |program| {
             let mut host = Recording {
@@ -916,6 +920,19 @@ fn a_live_movie_lasts_its_duration_however_long_opening_takes() {
             assert!((1000..1020).contains(&lasted), "{open_cost}: {lasted}");
         });
     }
+}
+
+#[test]
+fn opening_a_movie_delays_only_its_own_end() {
+    let mut movie = MovieRuntime::new(555, MovieConfig::default());
+    for (slot, generation) in movie.backends.iter_mut().zip([1, 2]) {
+        slot.generation = generation;
+        slot.end = Some(1000);
+    }
+    movie.generation = 2;
+    movie.delay_start(300);
+    assert_eq!(movie.backends[0].end, Some(1000));
+    assert_eq!(movie.backends[1].end, Some(1300));
 }
 
 #[test]
