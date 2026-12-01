@@ -17,6 +17,7 @@ use crate::Result;
 use crate::ybn::source::{COMMANDS, CONFIG, INDEX, LABELS, Source, VARIABLES, script_id};
 mod assets;
 mod layer;
+mod movie;
 #[cfg(windows)]
 mod play;
 mod product;
