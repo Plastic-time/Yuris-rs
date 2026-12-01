@@ -278,7 +278,7 @@ impl<R: Read + Seek> ProgramStream<R> {
                             if let Some(error) = self.deferred.take() {
                                 return Err(error);
                             }
-                            if bytes[0] & bytes[2] & 1 != 0 && bytes[4] & 0x20 != 0 {
+                            if bytes[0] & 0x80 != 0 && bytes[2] & 1 != 0 && bytes[4] & 0x20 != 0 {
                                 self.bounds = Some((bytes[3] >> 2, bytes[4] & 31));
                             }
                             continue;

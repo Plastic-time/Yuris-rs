@@ -39,30 +39,36 @@ fn positions(bytes: &[u8], code: u8) -> Vec<usize> {
 }
 
 fn count(bytes: Vec<u8>, expected: usize, damaged: bool) {
-    let mut movie =
-        MovieDecoder::open_with_duration(Cursor::new(bytes.clone()), Cursor::new(bytes)).unwrap();
-    let mut frames = 0;
-    for _ in 0..128 {
-        match movie.next_video() {
-            Ok(Some(_)) => frames += 1,
-            Ok(None) => break,
-            Err(e) => {
-                if e.class == FailureClass::Fatal {
-                    assert_eq!(e.kind(), std::io::ErrorKind::UnexpectedEof);
-                    assert!(movie.next_video().unwrap().is_none());
-                    break;
+    for full in [false, true] {
+        let mut movie = if full {
+            MovieDecoder::open_with_duration(Cursor::new(bytes.clone()), Cursor::new(bytes.clone()))
+        } else {
+            MovieDecoder::open(Cursor::new(bytes.clone()), Cursor::new(bytes.clone()))
+        }
+        .unwrap();
+        let mut frames = 0;
+        for _ in 0..128 {
+            match movie.next_video() {
+                Ok(Some(_)) => frames += 1,
+                Ok(None) => break,
+                Err(e) => {
+                    if e.class == FailureClass::Fatal {
+                        assert_eq!(e.kind(), std::io::ErrorKind::UnexpectedEof);
+                        assert!(movie.next_video().unwrap().is_none());
+                        break;
+                    }
                 }
             }
         }
-    }
-    assert_eq!(frames, expected);
-    let diagnostics = movie.diagnostics();
-    if damaged {
-        assert!(diagnostics.total > 0);
-        assert!(!diagnostics.issues.is_empty());
-        assert!(diagnostics.issues.iter().all(|i| !i.message.is_empty()));
-    } else {
-        assert_eq!(diagnostics.total, 0);
+        assert_eq!(frames, expected);
+        let diagnostics = movie.diagnostics();
+        if damaged {
+            assert!(diagnostics.total > 0);
+            assert!(!diagnostics.issues.is_empty());
+            assert!(diagnostics.issues.iter().all(|i| !i.message.is_empty()));
+        } else {
+            assert_eq!(diagnostics.total, 0);
+        }
     }
 }
 
@@ -122,7 +128,9 @@ impl Seek for Counted {
 
 #[test]
 fn duration_reads_one_pass_and_fast_open_does_not_wait_for_the_tail() {
-    let bytes = movie().repeat(100);
+    let unit = movie();
+    let mut bytes = unit[..unit.len() - 4].repeat(100);
+    bytes.extend([0, 0, 1, 0xb9]);
     let count = Arc::new(AtomicUsize::new(0));
     let source = || Counted {
         inner: Cursor::new(bytes.clone()),
@@ -137,6 +145,109 @@ fn duration_reads_one_pass_and_fast_open_does_not_wait_for_the_tail() {
     let full = MovieDecoder::open_with_duration(source(), source()).unwrap();
     assert!(full.metadata().duration.is_some());
     assert!(count.load(Ordering::Relaxed) <= bytes.len() + 4);
+}
+
+#[test]
+fn a_single_stream_system_header_allows_fast_open_without_an_eof_search() {
+    let mut bytes = vec![
+        0, 0, 1, 0xbb, 0, 9, 0x80, 0, 1, 0, 0x21, 0xff, 0xe0, 0xc0, 0,
+    ];
+    let unit = movie();
+    let mut only_video = Vec::new();
+    for offset in positions(&unit, 0xe0) {
+        let length = u16::from_be_bytes([unit[offset + 4], unit[offset + 5]]) as usize;
+        only_video.extend_from_slice(&unit[offset..offset + 6 + length]);
+    }
+    bytes.extend(only_video.repeat(1000));
+    let count = Arc::new(AtomicUsize::new(0));
+    let source = || Counted {
+        inner: Cursor::new(bytes.clone()),
+        count: count.clone(),
+    };
+    let movie = MovieDecoder::open(source(), source()).unwrap();
+    assert!(movie.metadata().video.is_some());
+    assert!(movie.metadata().audio.is_none());
+    assert!(count.load(Ordering::Relaxed) < bytes.len() / 10);
+}
+
+#[test]
+fn fixed_seed_bit_damage_and_every_prefix_terminate_at_the_unified_boundary() {
+    let original = movie();
+    let mut seed = 0x7c21_9289_u32;
+    let started = std::time::Instant::now();
+    for index in 0..200 {
+        let mut bytes = original.clone();
+        for _ in 0..8 {
+            seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+            let offset = 12 + seed as usize % (bytes.len() - 12);
+            bytes[offset] ^= 1 << ((seed >> 16) & 7);
+        }
+        if let Ok(mut movie) =
+            MovieDecoder::open_with_duration(Cursor::new(bytes.clone()), Cursor::new(bytes))
+        {
+            let mut ended = false;
+            for _ in 0..128 {
+                if matches!(movie.next_video(), Ok(None)) {
+                    ended = true;
+                    break;
+                }
+            }
+            assert!(ended, "mutation {index}");
+        }
+    }
+    for end in 0..500 {
+        let bytes = original[..end].to_vec();
+        if let Ok(mut movie) =
+            MovieDecoder::open_with_duration(Cursor::new(bytes.clone()), Cursor::new(bytes))
+        {
+            for _ in 0..16 {
+                if matches!(movie.next_video(), Ok(None)) {
+                    break;
+                }
+            }
+            assert!(movie.next_video().unwrap().is_none());
+        }
+    }
+    assert!(started.elapsed().as_secs() < 20);
+}
+
+struct Failing {
+    inner: Cursor<Vec<u8>>,
+    kind: std::io::ErrorKind,
+}
+impl Read for Failing {
+    fn read(&mut self, out: &mut [u8]) -> std::io::Result<usize> {
+        let remaining = 512_u64.saturating_sub(self.inner.position()) as usize;
+        if remaining == 0 {
+            return Err(std::io::Error::new(self.kind, "injected source failure"));
+        }
+        let size = out.len().min(remaining);
+        self.inner.read(&mut out[..size])
+    }
+}
+impl Seek for Failing {
+    fn seek(&mut self, to: SeekFrom) -> std::io::Result<u64> {
+        self.inner.seek(to)
+    }
+}
+
+#[test]
+fn actual_io_errors_cannot_be_mistaken_for_recoverable_syntax_or_eof() {
+    use std::io::ErrorKind;
+    for kind in [
+        ErrorKind::PermissionDenied,
+        ErrorKind::InvalidData,
+        ErrorKind::UnexpectedEof,
+    ] {
+        let source = || Failing {
+            inner: Cursor::new(movie()),
+            kind,
+        };
+        let error = MovieDecoder::open_with_duration(source(), source())
+            .err()
+            .unwrap();
+        assert_eq!(error.kind(), kind);
+    }
 }
 
 #[test]
