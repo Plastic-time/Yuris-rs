@@ -327,7 +327,7 @@ impl Window {
             if RegisterClassW(&class) == 0 && GetLastError() != ERROR_CLASS_ALREADY_EXISTS {
                 return Err(io::Error::last_os_error());
             }
-            let style = WS_OVERLAPPEDWINDOW & !WS_THICKFRAME;
+            let style = (WS_OVERLAPPEDWINDOW & !WS_THICKFRAME) | WS_CLIPCHILDREN;
             let mut work = RECT::default();
             ok(SystemParametersInfoW(
                 SPI_GETWORKAREA,
@@ -695,7 +695,7 @@ impl Window {
         let (rect, style) = if enabled {
             let monitor = self.monitor()?.monitorInfo.rcMonitor;
             self.fullscreen = Some(self.rect(false)?);
-            (monitor, WS_POPUP)
+            (monitor, WS_POPUP | WS_CLIPCHILDREN)
         } else if let Some(normal) = self.fullscreen.take() {
             (normal, self.normal_style)
         } else {
