@@ -1,5 +1,79 @@
 use std::io::{self, Cursor};
-use yuris_host::movie::Mp2Audio;
+use yuris_host::movie::{FailureClass, MediaTime, Mp2Audio, TimestampOrigin};
+
+fn packet(data: &[u8], pts: u64) -> Vec<u8> {
+    let mut bytes = vec![0, 0, 1, 0xc0];
+    bytes.extend(((data.len() + 5) as u16).to_be_bytes());
+    bytes.extend([
+        0x21 | (((pts >> 30) as u8 & 7) << 1), (pts >> 22) as u8,
+        (((pts >> 15) as u8 & 127) << 1) | 1, (pts >> 7) as u8,
+        ((pts as u8 & 127) << 1) | 1,
+    ]);
+    bytes.extend(data);
+    bytes
+}
+
+#[test]
+fn false_unsupported_headers_in_garbage_do_not_hide_valid_audio() {
+    for word in [0xfff5_8400_u32, 0xffe5_8400, 0xfffd_0400] {
+        let mut bytes = word.to_be_bytes().to_vec();
+        bytes.extend([19; 23]);
+        bytes.extend(silence(8, 0, false));
+        bytes.extend(silence(8, 0, false));
+        let mut decoder = Mp2Audio::new(Cursor::new(bytes));
+        for _ in 0..2 { assert_eq!(decoder.next_block().unwrap().unwrap().offset % 384, 27); }
+        assert!(decoder.next_block().unwrap().is_none());
+    }
+}
+
+#[test]
+fn audio_header_crossing_a_packet_uses_its_first_byte_clock() {
+    let frame = silence_at(8, 0, false, 0);
+    let mut data = frame.clone();
+    data.extend(&frame);
+    data.extend(&frame);
+    let mut bytes = packet(&data[..1], 9000);
+    bytes.extend(packet(&data[1..], 18000));
+    let mut decoder = Mp2Audio::from_program_stream(Cursor::new(bytes), 0);
+    for (i, time) in [MediaTime::new(1, 10).unwrap(), MediaTime::new(1, 5).unwrap(),
+        MediaTime::new(1, 5).unwrap().add_units(1152, 44100).unwrap()].into_iter().enumerate() {
+        let block = decoder.next_block().unwrap().unwrap();
+        assert_eq!(block.timing.pts, time);
+        assert_eq!(block.timing.origin, if i < 2 { TimestampOrigin::File } else { TimestampOrigin::Inferred });
+    }
+    assert!(decoder.next_block().unwrap().is_none());
+    decoder.rewind().unwrap();
+    assert_eq!(decoder.next_block().unwrap().unwrap().timing.pts, MediaTime::new(1, 10).unwrap());
+}
+
+#[test]
+fn complete_audio_precedes_one_terminal_truncation_error() {
+    let frame = silence(8, 0, false);
+    let mut data = frame.clone();
+    data.extend(&frame[..29]);
+    let mut bytes = packet(&data, 9000);
+    bytes[4..6].copy_from_slice(&u16::MAX.to_be_bytes());
+    let mut decoder = Mp2Audio::from_program_stream(Cursor::new(bytes), 0);
+    assert!(decoder.next_block().unwrap().is_some());
+    assert_eq!(decoder.next_block().unwrap_err().class, FailureClass::Fatal);
+    for _ in 0..3 { assert!(decoder.next_block().unwrap().is_none()); }
+}
+
+#[test]
+fn crc_damage_consumes_one_frame_then_resynchronizes() {
+    let frame = silence(8, 0, true);
+    let mut data = frame.clone();
+    data.extend(&frame);
+    data.extend(&frame);
+    data[frame.len() + 4] ^= 1;
+    let mut decoder = Mp2Audio::new(Cursor::new(data));
+    assert!(decoder.next_block().unwrap().is_some());
+    assert_eq!(decoder.next_block().unwrap_err().class, FailureClass::Recoverable);
+    let last = decoder.next_block().unwrap().unwrap();
+    assert_eq!(last.offset, (2 * frame.len()) as u64);
+    assert_eq!(last.timing.pts, MediaTime::new(2304, 48000).unwrap());
+    assert!(decoder.next_block().unwrap().is_none());
+}
 
 fn silence(index: u32, mode: u32, crc: bool) -> Vec<u8> {
     silence_at(index, mode, crc, 1)
