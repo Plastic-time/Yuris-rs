@@ -1,6 +1,6 @@
 use std::io::Cursor;
 
-use yuris_host::movie::{MediaTime, MpegVideo, TimestampOrigin};
+use yuris_host::movie::{FailureClass, MediaTime, MpegVideo, TimestampOrigin};
 
 #[derive(Default)]
 struct Writer {
@@ -299,6 +299,70 @@ fn deterministic_damaged_video_is_bounded_and_never_panics() {
             }
         }
     }
+}
+
+#[test]
+fn leading_one_does_not_stand_in_for_a_three_byte_start_code_prefix() {
+    for bytes in [vec![1,0],vec![0,1,0],vec![1,0,0,1]] {
+        let mut video=MpegVideo::new(Cursor::new(bytes));
+        for _ in 0..4 {
+            if !matches!(video.next_frame(),Ok(Some(_))) { break; }
+        }
+    }
+}
+
+#[test]
+fn corrupt_i_p_and_last_pictures_are_concealed_and_enter_reference_order() {
+    for broken in 0..3 {
+        let mut data=Writer::default();
+        data.sequence(16,16,3);
+        for (i,kind) in [1,2,2].into_iter().enumerate() {
+            let start=data.bytes.len();
+            data.picture(kind,i as u32,16,16);
+            if i==broken {
+                let slice=data.bytes[start..].windows(4).position(|b| b==[0,0,1,1]).unwrap()+start;
+                data.bytes[slice+4]&=7; // invalid zero quantizer
+            }
+        }
+        let mut decoder=MpegVideo::new(Cursor::new(data.bytes));
+        for i in 0..3 {
+            let frame=decoder.next_frame().unwrap().unwrap();
+            assert_eq!(frame.temporal_reference,i);
+            assert_eq!(frame.damaged,usize::from(i)>=broken);
+            assert!(frame.y.iter().chain(&frame.cb).chain(&frame.cr).all(|&v| v==128));
+        }
+        assert!(decoder.next_frame().unwrap().is_none());
+    }
+}
+
+#[test]
+fn a_truncated_container_hands_out_its_last_reference_before_the_error() {
+    let mut data=Writer::default();
+    data.sequence(16,16,3);
+    data.picture(1,0,16,16);
+    data.picture(2,1,16,16);
+    let mut stream=packet(&data.bytes,Some(9000),None,8000);
+    stream[16..18].copy_from_slice(&u16::MAX.to_be_bytes());
+    let mut decoder=MpegVideo::from_program_stream(Cursor::new(stream),0);
+    for i in 0..2 { assert_eq!(decoder.next_frame().unwrap().unwrap().temporal_reference,i); }
+    assert_eq!(decoder.next_frame().unwrap_err().class,FailureClass::Fatal);
+    assert!(decoder.next_frame().unwrap().is_none());
+}
+
+#[test]
+fn stray_slice_and_unknown_start_codes_resynchronize_once() {
+    let mut data=Writer::default();
+    data.sequence(16,16,3);
+    data.code(1);
+    data.put(0,8);
+    data.code(0xb4);
+    data.put(0,8);
+    data.picture(1,0,16,16);
+    let mut decoder=MpegVideo::new(Cursor::new(data.bytes));
+    let frame=decoder.next_frame().unwrap().unwrap();
+    assert!(frame.damaged);
+    assert_eq!(frame.temporal_reference,0);
+    assert!(decoder.next_frame().unwrap().is_none());
 }
 
 #[test]
