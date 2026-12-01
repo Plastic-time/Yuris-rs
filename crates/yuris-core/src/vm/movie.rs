@@ -136,6 +136,7 @@ struct BackendState {
     file: Option<MovieFile>,
     generation: u64,
     end: Option<i64>,
+    remaining: Option<i64>,
     running: bool,
 }
 pub(super) struct MovieRuntime {
@@ -287,8 +288,12 @@ impl MovieRuntime {
                     },
                 )?;
                 self.play = false;
-                self.backends[backend.index()].running = false;
-                self.backends[backend.index()].end = None;
+                let slot = &mut self.backends[backend.index()];
+                if let Some(end) = slot.end {
+                    slot.remaining = Some(end.saturating_sub(now).max(0));
+                }
+                slot.running = false;
+                slot.end = None;
             }
             Some(1) => {
                 let reuse = self.version == 247 && backend == MovieBackend::Mci;
@@ -323,7 +328,15 @@ impl MovieRuntime {
                         if duration_ms < 0 {
                             return Err(Fault::Invalid("negative movie duration"));
                         }
-                        Some(now.saturating_add(duration_ms))
+                        let slot = &self.backends[backend.index()];
+                        let remaining = if reuse {
+                            slot.end
+                                .map(|end| end.saturating_sub(now).max(0))
+                                .or(slot.remaining)
+                        } else {
+                            None
+                        };
+                        Some(now.saturating_add(remaining.unwrap_or(duration_ms)))
                     } else {
                         None
                     };
@@ -331,6 +344,7 @@ impl MovieRuntime {
                         file,
                         generation,
                         end,
+                        remaining: end.map(|end| end.saturating_sub(now)),
                         running: true,
                     };
                     self.play = true;
@@ -376,6 +390,7 @@ impl MovieRuntime {
             let slot = &mut self.backends[completion.backend.index()];
             slot.running = false;
             slot.end = None;
+            slot.remaining = Some(0);
         }
         self.play = false;
         Ok(())
