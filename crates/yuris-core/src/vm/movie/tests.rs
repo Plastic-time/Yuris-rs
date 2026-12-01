@@ -227,10 +227,15 @@ struct Recording {
     instructions: usize,
     releases: Vec<usize>,
     external_completion: bool,
+    frames: Vec<i64>,
 }
 impl Host for Recording {
     fn draws(&self) -> bool {
         self.draws
+    }
+    fn headless_frame(&mut self, clock: i64) -> io::Result<bool> {
+        self.frames.push(clock);
+        Ok(false)
     }
     fn instruction(&mut self, _: Site, _: &Command<'_>) -> io::Result<()> {
         self.instructions += 1;
@@ -377,26 +382,38 @@ fn a_host_clock_owns_completion_until_the_matching_eof_arrives() {
 }
 
 #[test]
-fn busy_movie_polling_advances_the_clock_only_once_per_instruction_boundary() {
-    for version in [290, 555] {
+fn only_a_task_stuck_at_one_time_moves_the_headless_clock_while_a_movie_plays() {
+    for version in VERSIONS {
         for draws in [false, true] {
-            let mut instructions = vec![(b"MOVIE".as_slice(), vec![file(), n(b"PLAY", 1)])];
-            instructions.extend((0..3000).map(|_| (b"MOVIEINFO".as_slice(), vec![])));
-            instructions.push((b"END", vec![]));
-            fixture(version, instructions, |program| {
+            let run = |polls: usize| {
+                let mut instructions = vec![(b"MOVIE".as_slice(), vec![file(), n(b"PLAY", 1)])];
+                instructions.extend((0..polls).map(|_| (b"MOVIEINFO".as_slice(), vec![])));
+                instructions.push((b"END", vec![]));
                 let mut host = Recording {
                     draws,
-                    duration: Some(2),
+                    duration: Some(20),
                     ..Default::default()
                 };
-                assert_eq!(
+                fixture(version, instructions, |program| {
                     program
                         .run(&mut host, super::super::Limits::default())
-                        .unwrap(),
-                    super::super::Stop::End
-                );
-                assert_eq!(host.releases, [1, 2047], "{version} {draws}");
-            });
+                        .unwrap();
+                });
+                (host.releases, host.frames)
+            };
+            // The 290 text clock keeps its own millisecond for every 1024 instructions.
+            let legacy = draws && version == 290;
+            let (releases, frames) = run(8000);
+            assert_eq!(releases, [1], "{version} {draws}");
+            assert!(frames.is_empty(), "{version} {draws}");
+            let (releases, frames) = run(70_000);
+            // Two steps of 16 ms pass the 20 ms movie.
+            let end = if legacy { 20 * 1024 - 1 } else { 65 * 1024 - 1 };
+            assert_eq!(releases, [1, end], "{version} {draws}");
+            assert!(
+                frames.is_empty(),
+                "a poll is not a frame: {version} {draws}"
+            );
         }
     }
 }

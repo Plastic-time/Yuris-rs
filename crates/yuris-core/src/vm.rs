@@ -82,6 +82,9 @@ const CALL_LIMIT: usize = 64;
 /// 247 only has the limit of the whole text stream.
 const TEXT_EXPRESSION_LIMIT: usize = 0x400;
 const FRAME_MS: i64 = 250;
+/// Instructions at one headless time before movie polling moves the clock.
+const MOVIE_POLL_LIMIT: usize = 64 * 1024;
+const MOVIE_POLL_MS: i64 = 16;
 
 pub struct Program<'a> {
     pub scripts: &'a HashMap<u32, Script>,
@@ -705,6 +708,7 @@ impl<'a> Program<'a> {
             fault,
         };
         let mut presented_at = state.clock_ms;
+        let (mut steady_at, mut steady) = (state.clock_ms, 0usize);
         loop {
             if draws && state.live.is_none() && state.clock_ms > presented_at {
                 if host
@@ -766,14 +770,26 @@ impl<'a> Program<'a> {
                     let time = state.caption_clock.sample(time, host.caption_pause_ms());
                     live.time = time;
                     state.clock_ms = time.game_ms;
-                } else if ((draws && version == 290) || state.movie.has_timed_playback())
-                    && idle.is_multiple_of(1024)
-                {
+                } else if draws && version == 290 && idle.is_multiple_of(1024) {
                     state.clock_ms = state.clock_ms.saturating_add(1);
-                    if draws && version == 290 {
-                        presented_at = state.clock_ms;
-                    }
+                    presented_at = state.clock_ms;
                 }
+            }
+            // A task can also poll a movie without a WAIT. Only a clock that
+            // has stood still for this long is moved: ordinary scripts run
+            // thousands of instructions at one time, and an extra millisecond
+            // would take their later waits off the frame grid.
+            if state.clock_ms != steady_at {
+                (steady_at, steady) = (state.clock_ms, 0);
+            }
+            steady += 1;
+            if steady >= MOVIE_POLL_LIMIT
+                && steady.is_multiple_of(1024)
+                && state.live.is_none()
+                && state.movie.has_timed_playback()
+            {
+                state.clock_ms = state.clock_ms.saturating_add(MOVIE_POLL_MS);
+                (steady_at, presented_at) = (state.clock_ms, state.clock_ms);
             }
             // A read sets this while its instruction is evaluated.
             if state.extended_timers.get() && !reported_timers {
