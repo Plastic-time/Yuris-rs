@@ -89,16 +89,19 @@ fn a_source_reader_error_is_followed_only_by_release() {
         actual_stream: 0,
         source,
         failed: false,
+        format_changed: false,
+        expected_eos: 1,
+        eos_streams: Vec::new(),
         ended: false,
         next_time: MediaTime::default(),
         video: None,
         audio: None,
         _runtime: runtime,
     };
-    assert!(reader.probe_movie_end().is_err());
+    assert!(reader.probe_movie_end(true, false).is_err());
     assert!(reader.failed);
-    // One selection before reading, then the error. No selection or seek afterward.
-    assert_eq!(calls.load(Ordering::Relaxed), 2);
+    // Two selections before reading, then the error. No methods afterward.
+    assert_eq!(calls.load(Ordering::Relaxed), 3);
 }
 use std::io::{Cursor, Read, Seek, SeekFrom};
 use std::sync::{

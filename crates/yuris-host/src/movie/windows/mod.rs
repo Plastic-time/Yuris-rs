@@ -71,6 +71,30 @@ struct VideoLayout {
     format: VideoFormat,
     stride: i32,
 }
+
+fn audio_format(media: &Com) -> io::Result<AudioFormat> {
+    if !same_guid(&media.guid(&MF_MT_SUBTYPE)?, &FLOAT) {
+        return Err(invalid("system audio output is not float"));
+    }
+    let rate = media
+        .u32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)?
+        .ok_or_else(|| invalid("missing audio rate"))?;
+    let channels = media
+        .u32(&MF_MT_AUDIO_NUM_CHANNELS)?
+        .ok_or_else(|| invalid("missing audio channels"))?;
+    if rate == 0 || channels == 0 || channels > 32 {
+        return Err(invalid("invalid system audio format"));
+    }
+    Ok(AudioFormat {
+        sample_rate: rate,
+        channels: channels as u16,
+    })
+}
+
+struct DurationFormat {
+    frame: Option<MediaTime>,
+    audio: Option<AudioFormat>,
+}
 impl VideoLayout {
     fn parse(media: &Com) -> io::Result<Self> {
         if !same_guid(&media.guid(&MF_MT_SUBTYPE)?, &NV12) {
@@ -416,30 +440,49 @@ impl Reader {
     fn probe_end(&mut self) -> io::Result<Option<MediaTime>> {
         let mut end = None;
         let mut complete = true;
-        let mut fallback = Vec::new();
+        let mut fallback: Vec<(u32, DurationFormat)> = Vec::new();
         while let Some(sample) = self.sample()? {
             let time = self.timing(&sample)?.pts;
-            let mut duration = sample_duration(&sample)?;
-            if duration.is_none() {
-                let frame = if let Some((_, frame)) =
-                    fallback.iter().find(|&&(id, _)| id == self.actual_stream)
-                {
-                    *frame
-                } else {
-                    if fallback.len() == 32 {
-                        return Err(invalid("too many ASF streams"));
-                    }
-                    let media = self.native_type(self.actual_stream)?;
-                    let frame = media
-                        .u64(&MF_MT_FRAME_RATE)?
-                        .filter(|&r| r as u32 != 0 && r >> 32 != 0)
-                        .map(|r| MediaTime::new(i64::from(r as u32), r >> 32))
-                        .transpose()?;
-                    fallback.push((self.actual_stream, frame));
-                    frame
-                };
-                duration = frame;
+            if std::mem::take(&mut self.format_changed) {
+                fallback.clear();
             }
+            let index = if let Some(index) = fallback
+                .iter()
+                .position(|(id, _)| *id == self.actual_stream)
+            {
+                index
+            } else {
+                if fallback.len() == 32 {
+                    return Err(invalid("too many ASF streams"));
+                }
+                let media = self.type_for(self.actual_stream)?;
+                let frame = media
+                    .u64(&MF_MT_FRAME_RATE)?
+                    .filter(|&r| r as u32 != 0 && r >> 32 != 0)
+                    .map(|r| MediaTime::new(i64::from(r as u32), r >> 32))
+                    .transpose()?;
+                let audio = if same_guid(&media.guid(&MF_MT_SUBTYPE)?, &FLOAT) {
+                    Some(audio_format(&media)?)
+                } else {
+                    None
+                };
+                fallback.push((self.actual_stream, DurationFormat { frame, audio }));
+                fallback.len() - 1
+            };
+            let format = &fallback[index].1;
+            let duration = if let Some(audio) = &format.audio {
+                let buffer = Locked::new(contiguous(&sample)?, None)?;
+                let bytes_per_frame = 4 * usize::from(audio.channels);
+                if buffer.length > 4 * 1024 * 1024 || buffer.length % bytes_per_frame != 0 {
+                    return Err(invalid("invalid duration audio block"));
+                }
+                Some(MediaTime::new(
+                    (buffer.length / bytes_per_frame) as i64,
+                    u64::from(audio.sample_rate),
+                )?)
+            } else {
+                format.frame.or(sample_duration(&sample)?)
+            };
             if let Some(duration) = duration {
                 let next = time.add_units(duration.ticks(), duration.rate())?;
                 end = Some(end.map_or(next, |old: MediaTime| old.max(next)));
@@ -475,7 +518,7 @@ impl Reader {
         Ok(end)
     }
 
-    fn probe_movie_end(&mut self) -> io::Result<Option<MediaTime>> {
+    fn probe_movie_end(&mut self, video: bool, audio: bool) -> io::Result<Option<MediaTime>> {
         type Select = unsafe extern "system" fn(Raw, u32, i32) -> Hr;
         let select = |stream, enabled| {
             // SAFETY: IMFSourceReader::SetStreamSelection slot 4 borrows this live reader with SDK stream indices.
@@ -484,7 +527,19 @@ impl Reader {
                 "SetStreamSelection(duration)",
             )
         };
-        select(ALL, 1)?;
+        select(ALL, 0)?;
+        if video {
+            select(VIDEO, 1)?;
+        }
+        if audio {
+            select(AUDIO, 1)?;
+        }
+        // Compressed ASF durations are millisecond-quantized. Audio output
+        // lengths give exact sample periods without decoding the video.
+        if audio {
+            self.configure_output(AUDIO)?;
+        }
+        self.expected_eos = u8::from(video) + u8::from(audio);
         let selected = self.stream;
         self.stream = ALL; // MF_SOURCE_READER_ANY_STREAM has the same SDK value.
         let result = self.probe_end();
@@ -583,11 +638,13 @@ impl AsfMovie {
         let runtime = Runtime::new()?;
         let mut video = Reader::open(video, VIDEO, runtime.clone())?;
         let mut audio = Reader::open(audio, AUDIO, runtime)?;
+        let video_present = video.is_some();
+        let audio_present = audio.is_some();
         let end = if full {
             video
                 .as_mut()
                 .or(audio.as_mut())
-                .map(|r| r.probe_movie_end())
+                .map(|r| r.probe_movie_end(video_present, audio_present))
                 .transpose()?
                 .flatten()
         } else {
@@ -655,7 +712,7 @@ impl AsfMovie {
                 template._runtime.clone(),
             )?
             .ok_or_else(|| invalid("ASF stream disappeared during duration scan"))?;
-            reader.probe_movie_end()?
+            reader.probe_movie_end(self.video.is_some(), self.audio.is_some())?
         } else {
             None
         };
@@ -922,6 +979,9 @@ struct Reader {
     actual_stream: u32,
     source: stream::Source,
     failed: bool,
+    format_changed: bool,
+    expected_eos: u8,
+    eos_streams: Vec<u32>,
     ended: bool,
     next_time: MediaTime,
     video: Option<VideoLayout>,
@@ -1015,6 +1075,9 @@ impl Reader {
             actual_stream: 0,
             source,
             failed: false,
+            format_changed: false,
+            expected_eos: 1,
+            eos_streams: Vec::new(),
             ended: false,
             next_time: MediaTime::default(),
             video: None,
@@ -1024,11 +1087,16 @@ impl Reader {
     }
 
     fn configure(&mut self) -> io::Result<()> {
+        self.configure_output(self.stream)?;
+        self.refresh()
+    }
+
+    fn configure_output(&self, stream: u32) -> io::Result<()> {
         // SAFETY: MFCreateMediaType writes an owned interface to the initialized out pointer while Runtime keeps its DLL loaded.
         let media = Com::create("MFCreateMediaType", |out| unsafe {
             (self._runtime.api.media_type)(out)
         })?;
-        let video = self.stream == VIDEO;
+        let video = stream == VIDEO;
         media.set_guid(
             &MF_MT_MAJOR_TYPE,
             if video { &VIDEO_GUID } else { &AUDIO_GUID },
@@ -1043,29 +1111,23 @@ impl Reader {
             unsafe {
                 self.reader.slot::<SetType>(7)(
                     self.reader.raw(),
-                    self.stream,
+                    stream,
                     ptr::null_mut(),
                     media.raw(),
                 )
             },
             "SetCurrentMediaType",
-        )?;
-        self.refresh()
+        )
     }
 
     fn current_type(&self) -> io::Result<Com> {
+        self.type_for(self.stream)
+    }
+    fn type_for(&self, stream: u32) -> io::Result<Com> {
         type GetType = unsafe extern "system" fn(Raw, u32, *mut Raw) -> Hr;
         // SAFETY: IMFSourceReader::GetCurrentMediaType slot 6 returns an owned interface to the initialized out pointer.
         Com::create("GetCurrentMediaType", |out| unsafe {
-            self.reader.slot::<GetType>(6)(self.reader.raw(), self.stream, out)
-        })
-    }
-
-    fn native_type(&self, stream: u32) -> io::Result<Com> {
-        type Native = unsafe extern "system" fn(Raw, u32, u32, *mut Raw) -> Hr;
-        // SAFETY: IMFSourceReader::GetNativeMediaType slot 5 receives the actual stream index returned by ReadSample and initialized output storage.
-        Com::create("GetNativeMediaType(duration)", |out| unsafe {
-            self.reader.slot::<Native>(5)(self.reader.raw(), stream, 0, out)
+            self.reader.slot::<GetType>(6)(self.reader.raw(), stream, out)
         })
     }
 
@@ -1074,22 +1136,7 @@ impl Reader {
         if self.stream == VIDEO {
             self.video = Some(VideoLayout::parse(&media)?);
         } else {
-            if !same_guid(&media.guid(&MF_MT_SUBTYPE)?, &FLOAT) {
-                return Err(invalid("system audio output is not float"));
-            }
-            let rate = media
-                .u32(&MF_MT_AUDIO_SAMPLES_PER_SECOND)?
-                .ok_or_else(|| invalid("missing audio rate"))?;
-            let channels = media
-                .u32(&MF_MT_AUDIO_NUM_CHANNELS)?
-                .ok_or_else(|| invalid("missing audio channels"))?;
-            if rate == 0 || channels == 0 || channels > 32 {
-                return Err(invalid("invalid system audio format"));
-            }
-            self.audio = Some(AudioFormat {
-                sample_rate: rate,
-                channels: channels as u16,
-            });
+            self.audio = Some(audio_format(&media)?);
         }
         Ok(())
     }
@@ -1129,6 +1176,21 @@ impl Reader {
                 return Err(invalid("system reader reported a stream error"));
             }
             self.ended = flags & 2 != 0;
+            self.format_changed |= flags & 0x30 != 0;
+            if self.ended && self.stream == ALL && actual < VIDEO {
+                if !self.eos_streams.contains(&actual) {
+                    self.eos_streams.push(actual);
+                }
+                self.ended = self.eos_streams.len() >= usize::from(self.expected_eos);
+                if !self.ended {
+                    type Select = unsafe extern "system" fn(Raw, u32, i32) -> Hr;
+                    // SAFETY: This live reader reported EOS for this actual stream; slot 4 deselects it before reading the remaining stream.
+                    check(
+                        unsafe { self.reader.slot::<Select>(4)(self.reader.raw(), actual, 0) },
+                        "deselect completed duration stream",
+                    )?;
+                }
+            }
             if flags & 0x30 != 0 && (self.video.is_some() || self.audio.is_some()) {
                 self.refresh()?;
             }
@@ -1153,6 +1215,7 @@ impl Reader {
         }
         self.ended = false;
         self.next_time = MediaTime::default();
+        self.eos_streams.clear();
         Ok(())
     }
 
