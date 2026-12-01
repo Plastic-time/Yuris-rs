@@ -390,11 +390,6 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
                 // MCI retains the actual final picture when its completion stops
                 // and clears the producer queues.
                 play.present_movies()?;
-                for (index, view) in live.views().into_iter().enumerate() {
-                    if let Some((_, rect)) = view {
-                        live.target(index, play.movie_target(index, rect, false)?);
-                    }
-                }
             }
             return Ok(live.completed());
         }

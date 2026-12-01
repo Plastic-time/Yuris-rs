@@ -228,11 +228,6 @@ impl LiveMovies {
                 .map(|s| (s.playback.clone(), s.rect))
         })
     }
-    pub(in crate::run) fn target(&self, index: usize, size: (u32, u32)) {
-        if let Some(session) = &self.sessions[index] {
-            session.playback.resize(size);
-        }
-    }
     pub(in crate::run) fn completed(&mut self) -> [Option<MovieCompletion>; 2] {
         std::array::from_fn(|index| {
             let session = self.sessions[index].as_mut()?;

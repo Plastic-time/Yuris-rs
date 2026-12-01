@@ -1,4 +1,6 @@
+#[cfg(any(windows, test))]
 use std::collections::VecDeque;
+#[cfg(any(windows, test))]
 use std::sync::atomic::{AtomicU64, Ordering};
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -80,11 +82,13 @@ impl DeferredState {
     }
 }
 #[derive(Default)]
+#[cfg(any(windows, test))]
 pub(crate) struct Backlog {
     active: bool,
     entries: VecDeque<(u64, DeferredInput)>,
     failed: bool,
 }
+#[cfg(any(windows, test))]
 impl Backlog {
     pub fn active(&mut self, active: bool) {
         self.active = active;

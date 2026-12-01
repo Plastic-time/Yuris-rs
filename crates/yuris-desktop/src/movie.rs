@@ -87,6 +87,7 @@ mod tests {
         });
         p.play(7);
         let shown = view.update((800, 600), false);
+        assert_eq!(shown.rect, (10, 20, 2, 2));
         assert!(shown.visible && shown.repaint);
         assert!(Arc::ptr_eq(view.surface.as_ref().unwrap(), &surface));
         assert_eq!(p.position_ns(), 0);
