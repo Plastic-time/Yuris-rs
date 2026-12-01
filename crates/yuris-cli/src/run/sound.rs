@@ -1,11 +1,10 @@
 use std::collections::BTreeMap;
 use std::io;
 
-use encoding_rs::SHIFT_JIS;
 use yuris_core::vm::{SoundAsset, SoundFile};
 use yuris_host::{AudioDecoder, AudioInfo, probe_stream_audio};
 
-use super::assets::{Assets, ResourceData};
+use super::assets::{Assets, ResourceData, canonical_name, native_name};
 
 const MAX_AUDIO_BYTES: usize = 512 * 1024 * 1024;
 const MAX_DECODED_ENTRIES: usize = 16;
@@ -327,67 +326,6 @@ impl Decoded {
         }
         self.samples.get(usize::from(channel)).copied()
     }
-}
-
-fn canonical_name(raw: &[u8]) -> io::Result<Vec<u8>> {
-    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid sound asset path");
-    if raw.starts_with(b"/")
-        || raw.starts_with(b"\\")
-        || raw.contains(&b':')
-        || raw.contains(&0)
-        || SHIFT_JIS
-            .decode_without_bom_handling_and_without_replacement(raw)
-            .is_none()
-    {
-        return Err(invalid());
-    }
-    // Split only single-byte separators. A CP932 trail byte can be 0x5c.
-    let mut components = Vec::new();
-    let mut start = 0;
-    let mut position = 0;
-    while position <= raw.len() {
-        if position == raw.len() || matches!(raw[position], b'/' | b'\\') {
-            let part = &raw[start..position];
-            if part == b".." {
-                if components.pop().is_none() {
-                    return Err(invalid());
-                }
-            } else if !part.is_empty() && part != b"." {
-                components.push(part);
-            }
-            start = position + 1;
-        } else if matches!(raw[position], 0x81..=0x9f | 0xe0..=0xfc) {
-            position += 1;
-        }
-        position += 1;
-    }
-    let mut name = components.join(&b'/');
-    let mut position = 0;
-    while position < name.len() {
-        if matches!(name[position], 0x81..=0x9f | 0xe0..=0xfc) {
-            position += 2;
-        } else {
-            name[position].make_ascii_lowercase();
-            position += 1;
-        }
-    }
-    Ok(name)
-}
-
-fn native_name(name: &[u8]) -> Vec<u8> {
-    let mut name = name.to_vec();
-    let mut position = 0;
-    while position < name.len() {
-        if matches!(name[position], 0x81..=0x9f | 0xe0..=0xfc) {
-            position += 2;
-        } else {
-            if name[position] == b'/' {
-                name[position] = 0x5c;
-            }
-            position += 1;
-        }
-    }
-    name
 }
 
 fn extension_type(name: &[u8]) -> i8 {

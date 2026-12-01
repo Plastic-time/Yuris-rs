@@ -1,0 +1,176 @@
+//! Duration-only movie host. All display modes use this boundary; no frame
+//! is submitted to a renderer and no movie PCM is submitted to an output.
+use super::Assets;
+use std::fs::File;
+use std::io::{self, Read};
+use yuris_core::vm::{MovieBackend, MovieEvent, MovieFailure, MovieFile, MovieReply};
+use yuris_host::movie::{DecodeError, FailureClass, MediaTime, MovieDecoder, MovieMetadata};
+
+#[cfg(test)]
+mod tests;
+
+#[derive(Default)]
+pub(super) struct MovieHost {
+    pub(super) settings: Option<Vec<u8>>,
+    prepared: [Option<(MovieFile, MovieMetadata)>; 2],
+}
+
+impl MovieHost {
+    pub(super) fn new(assets: &Assets) -> io::Result<Self> {
+        let settings = if let Some(file) = assets.loose_native_file(b"yscfg.dat")? {
+            let mut bytes = Vec::new();
+            File::open(file.path)?.take(128).read_to_end(&mut bytes)?;
+            Some(bytes)
+        } else {
+            None
+        };
+        Ok(Self {
+            settings,
+            ..Self::default()
+        })
+    }
+    pub(super) fn event(&mut self, event: MovieEvent<'_>) -> io::Result<MovieReply> {
+        let index = |backend| usize::from(backend == MovieBackend::Mci);
+        match event {
+            MovieEvent::Prepare { backend, file, .. } => self.open(index(backend), file),
+            MovieEvent::Play {
+                backend,
+                file,
+                reuse,
+                ..
+            } => {
+                let Some(file) = file else {
+                    return Ok(MovieReply::Failed(MovieFailure::Missing));
+                };
+                let slot = index(backend);
+                if reuse {
+                    return Ok(match &self.prepared[slot] {
+                        Some((previous, metadata)) if previous == file => reply(metadata)?,
+                        _ => MovieReply::Failed(MovieFailure::Invalid),
+                    });
+                }
+                self.open(slot, file)
+            }
+            MovieEvent::Release { backend, .. } => {
+                self.prepared[index(backend)] = None;
+                Ok(MovieReply::Done)
+            }
+            MovieEvent::Stop { .. } | MovieEvent::Volume { .. } | MovieEvent::Diagnostic { .. } => {
+                Ok(MovieReply::Done)
+            }
+        }
+    }
+    fn open(&mut self, slot: usize, file: &MovieFile) -> io::Result<MovieReply> {
+        self.prepared[slot] = None;
+        // Construct and drop COM objects on one worker. Only owned metadata
+        // crosses the join, including when a GUI host already uses an STA.
+        let path = file.path.clone();
+        let result = std::thread::spawn(move || -> io::Result<MovieMetadata> {
+            let mut movie = MovieDecoder::open(File::open(&path)?, File::open(&path)?)?;
+            let mut metadata = movie.metadata().clone();
+            if metadata.duration.is_none() {
+                metadata.duration = measure(&mut movie)?;
+            }
+            Ok(metadata)
+        })
+        .join()
+        .map_err(|_| io::Error::other("movie metadata worker panicked"))?;
+        match result {
+            Ok(metadata) => {
+                let result = reply(&metadata)?;
+                self.prepared[slot] = Some((file.clone(), metadata));
+                Ok(result)
+            }
+            Err(error) => Ok(MovieReply::Failed(match error.kind() {
+                io::ErrorKind::NotFound => MovieFailure::Missing,
+                io::ErrorKind::Unsupported => MovieFailure::Unsupported,
+                _ => MovieFailure::Invalid,
+            })),
+        }
+    }
+}
+
+fn reply(metadata: &MovieMetadata) -> io::Result<MovieReply> {
+    let Some(duration) = metadata.duration else {
+        return Ok(MovieReply::Failed(MovieFailure::Invalid));
+    };
+    if duration.ticks() < 0 {
+        return Ok(MovieReply::Failed(MovieFailure::Invalid));
+    }
+    let rate = i128::from(duration.rate());
+    let milliseconds = (i128::from(duration.ticks()) * 1000 + rate - 1) / rate;
+    Ok(MovieReply::Opened {
+        duration_ms: i64::try_from(milliseconds)
+            .map_err(|_| io::Error::other("movie duration overflow"))?,
+    })
+}
+
+fn measure(movie: &mut MovieDecoder) -> io::Result<Option<MediaTime>> {
+    fn error(error: DecodeError) -> io::Result<()> {
+        if error.class == FailureClass::Recoverable {
+            Ok(())
+        } else {
+            Err(error.into())
+        }
+    }
+    let mut end = None;
+    loop {
+        match movie.next_video() {
+            Ok(Some(frame)) => {
+                let next = frame.timing.pts.add_units(
+                    i64::from(frame.format.frame_rate.denominator()),
+                    u64::from(frame.format.frame_rate.numerator()),
+                )?;
+                end = Some(end.map_or(next, |old: MediaTime| old.max(next)));
+            }
+            Ok(None) => break,
+            Err(e) => error(e)?,
+        }
+    }
+    loop {
+        match movie.next_audio() {
+            Ok(Some(block)) => {
+                let next = block.timing.pts.add_units(
+                    (block.samples.len() / usize::from(block.channels)) as i64,
+                    u64::from(block.sample_rate),
+                )?;
+                end = Some(end.map_or(next, |old| old.max(next)));
+            }
+            Ok(None) => break,
+            Err(e) => error(e)?,
+        }
+    }
+    end.map(|end| end.checked_sub(movie.metadata().start))
+        .transpose()
+}
+
+pub(super) fn codec(assets: &Assets, name: &[u8]) -> io::Result<u8> {
+    let file = match assets.loose_native_file(name) {
+        Ok(Some(file)) => file,
+        Ok(None) | Err(_) => return Ok(0),
+    };
+    let Ok(mut file) = File::open(file.path) else {
+        return Ok(0);
+    };
+    let mut prefix = [0; 5];
+    let mut count = 0;
+    while count < prefix.len() {
+        match file.read(&mut prefix[count..]) {
+            Ok(0) => break,
+            Ok(n) => count += n,
+            Err(e) if e.kind() == io::ErrorKind::Interrupted => continue,
+            Err(_) => return Ok(0),
+        }
+    }
+    Ok(if prefix[..4] == [0, 0, 1, 0xba] {
+        if prefix[4] & 0xf0 == 0x20 {
+            1
+        } else if prefix[4] & 0xc0 == 0x40 {
+            2
+        } else {
+            255
+        }
+    } else {
+        255
+    })
+}

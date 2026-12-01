@@ -48,6 +48,45 @@ impl Assets {
         &self.root
     }
 
+    /// Resolve native FILE bytes once, using the shared sound path rules and
+    /// loose-file lookup. Movie sources never fall through to YPF members.
+    pub(super) fn loose_native_file(
+        &self,
+        raw: &[u8],
+    ) -> io::Result<Option<yuris_core::vm::MovieFile>> {
+        let canonical = canonical_name(raw)?;
+        if canonical.is_empty() {
+            return Ok(None);
+        }
+        let decoded = SHIFT_JIS
+            .decode_without_bom_handling_and_without_replacement(&canonical)
+            .ok_or_else(|| invalid("invalid native resource path"))?;
+        let Some(path) = self.resource_loose_path(decoded.as_ref())? else {
+            return Ok(None);
+        };
+        let file = match File::open(&path) {
+            Ok(file) => file,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound
+                        | io::ErrorKind::PermissionDenied
+                        | io::ErrorKind::IsADirectory
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        if !file.metadata()?.is_file() {
+            return Ok(None);
+        }
+        Ok(Some(yuris_core::vm::MovieFile {
+            name: native_name(&canonical),
+            path,
+        }))
+    }
+
     fn index(&mut self) -> io::Result<()> {
         if self.indexed {
             return Ok(());
@@ -453,4 +492,65 @@ fn resource_update(path: &Path) -> u8 {
 
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+pub(super) fn canonical_name(raw: &[u8]) -> io::Result<Vec<u8>> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid native resource path");
+    if raw.starts_with(b"/")
+        || raw.starts_with(b"\\")
+        || raw.contains(&b':')
+        || raw.contains(&0)
+        || SHIFT_JIS
+            .decode_without_bom_handling_and_without_replacement(raw)
+            .is_none()
+    {
+        return Err(invalid());
+    }
+    // Split only single-byte separators. A CP932 trail byte can be 0x5c.
+    let mut components = Vec::new();
+    let mut start = 0;
+    let mut position = 0;
+    while position <= raw.len() {
+        if position == raw.len() || matches!(raw[position], b'/' | b'\\') {
+            let part = &raw[start..position];
+            if part == b".." {
+                if components.pop().is_none() {
+                    return Err(invalid());
+                }
+            } else if !part.is_empty() && part != b"." {
+                components.push(part);
+            }
+            start = position + 1;
+        } else if matches!(raw[position], 0x81..=0x9f | 0xe0..=0xfc) {
+            position += 1;
+        }
+        position += 1;
+    }
+    let mut name = components.join(&b'/');
+    let mut position = 0;
+    while position < name.len() {
+        if matches!(name[position], 0x81..=0x9f | 0xe0..=0xfc) {
+            position += 2;
+        } else {
+            name[position].make_ascii_lowercase();
+            position += 1;
+        }
+    }
+    Ok(name)
+}
+
+pub(super) fn native_name(name: &[u8]) -> Vec<u8> {
+    let mut name = name.to_vec();
+    let mut position = 0;
+    while position < name.len() {
+        if matches!(name[position], 0x81..=0x9f | 0xe0..=0xfc) {
+            position += 2;
+        } else {
+            if name[position] == b'/' {
+                name[position] = 0x5c;
+            }
+            position += 1;
+        }
+    }
+    name
 }

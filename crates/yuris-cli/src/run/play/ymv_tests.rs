@@ -62,6 +62,7 @@ impl Fixture {
             layers: layer::Layers::default(),
             sound: sound::SoundHost::new(None),
             ymv: ymv::Global::default(),
+            movie: super::super::movie::MovieHost::default(),
             dimensions: (17, 11),
             display: Some(Display::Desktop(Box::new(play))),
             steps: 0,

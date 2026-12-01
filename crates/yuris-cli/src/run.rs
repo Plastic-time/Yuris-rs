@@ -153,6 +153,8 @@ fn execute(
     {
         sound.export(partial)?;
     }
+    let assets = Assets::new(game)?;
+    let movie = movie::MovieHost::new(&assets)?;
     let mut host = TextHost {
         stdout: BufWriter::new(io::stdout().lock()),
         stderr: io::stderr().lock(),
@@ -161,11 +163,12 @@ fn execute(
         choices_shown: 0,
         product_code: None,
         game,
-        assets: Assets::new(game)?,
+        assets,
         fonts: text_font::FontState::new(BTreeMap::new()),
         layers: layer::Layers::default(),
         sound,
         ymv: ymv::Global::default(),
+        movie,
         dimensions,
         display: match output {
             Output::Text => None,
@@ -270,6 +273,7 @@ struct TextHost<'a, O, E> {
     layers: layer::Layers,
     sound: sound::SoundHost,
     ymv: ymv::Global,
+    movie: movie::MovieHost,
     dimensions: (i64, i64),
     display: Option<Display>,
     steps: usize,
@@ -289,6 +293,43 @@ impl<O, E> TextHost<'_, O, E> {
 }
 
 impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
+    fn movie_config(&mut self, version: u32) -> yuris_core::vm::MovieConfig {
+        yuris_core::vm::MovieConfig::from_user_settings(
+            version,
+            self.dimensions.0 as i32,
+            self.dimensions.1 as i32,
+            self.movie.settings.as_deref(),
+        )
+    }
+    fn movie_file(&mut self, name: &[u8]) -> io::Result<Option<yuris_core::vm::MovieFile>> {
+        match self.assets.loose_native_file(name) {
+            Ok(file) => Ok(file),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::InvalidInput
+                        | io::ErrorKind::InvalidData
+                        | io::ErrorKind::PermissionDenied
+                ) =>
+            {
+                Ok(None)
+            }
+            Err(error) => Err(error),
+        }
+    }
+    fn movie_event(
+        &mut self,
+        _version: u32,
+        event: yuris_core::vm::MovieEvent<'_>,
+    ) -> io::Result<yuris_core::vm::MovieReply> {
+        if let yuris_core::vm::MovieEvent::Diagnostic { code, fatal } = event {
+            writeln!(self.stderr, "movie diagnostic {code:#x} (fatal={fatal})")?;
+        }
+        self.movie.event(event)
+    }
+    fn movie_codec(&mut self, name: &[u8]) -> io::Result<u8> {
+        movie::codec(&self.assets, name)
+    }
     fn random_seed(&mut self) -> u32 {
         #[cfg(windows)]
         if matches!(self.display, Some(Display::Desktop(_))) {
@@ -721,9 +762,10 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
         };
         let effect = match command.name {
             b"ERROR" | b"CG" | b"CGACT" | b"CGEND" | b"WINDOW" | b"WINDOWEND" | b"SOUND"
-            | b"SOUNDEND" | b"MOVIE" | b"MOVIEEND" | b"YMV" | b"YMVEND" | b"SYSTEM" | b"SAVE"
-            | b"SAVEEND" | b"FILEACT" | b"FPS" | b"DEBUGLIST" | b"INPUT" | b"MOUSE" | b"MENU"
-            | b"MENUACT" | b"MENUEND" => Effect::Ignore,
+            | b"SOUNDEND" | b"YMV" | b"YMVEND" | b"SYSTEM" | b"SAVE" | b"SAVEEND" | b"FILEACT"
+            | b"FPS" | b"DEBUGLIST" | b"INPUT" | b"MOUSE" | b"MENU" | b"MENUACT" | b"MENUEND" => {
+                Effect::Ignore
+            }
             b"DIALOG" if uses(b"LET") => Effect::IntegerResult(1),
             b"DIALOG" => Effect::Ignore,
             b"PRODUCT" if uses(b"COM") => {
@@ -748,8 +790,8 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
             b"CGINFO" if uses(b"LET") && (uses(b"ONMOUSE") || uses(b"ONMOUSE2")) => {
                 Effect::IntegerResult(-1)
             }
-            b"CGINFO" | b"SOUNDINFO" | b"MOVIEINFO" | b"YMVINFO" | b"FILEINFO" | b"TEXTINFO"
-            | b"SYSTEMINFO" | b"SAVEINFO" | b"LOAD" | b"MENUINFO"
+            b"CGINFO" | b"SOUNDINFO" | b"YMVINFO" | b"FILEINFO" | b"TEXTINFO" | b"SYSTEMINFO"
+            | b"SAVEINFO" | b"LOAD" | b"MENUINFO"
                 if uses(b"LET") =>
             {
                 if uses(b"MFILE") || uses(b"CAPTION") {
