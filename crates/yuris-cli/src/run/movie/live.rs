@@ -10,8 +10,8 @@ use yuris_core::vm::{
     MovieRect, MovieReply,
 };
 use yuris_host::movie::{
-    FailureClass, MovieAudioBus, MovieDecoder, MoviePlayback, MovieSurface, PresentedMovie,
-    VideoFrame, time_ns,
+    FailureClass, MovieAudioBus, MovieDecoder, MoviePcm, MoviePlayback, MovieSurface,
+    PresentedMovie, VideoFrame, time_ns,
 };
 
 /// The only callback allowed while a movie command waits: dispatch window
@@ -142,6 +142,7 @@ impl Drop for Session {
 
 pub(in crate::run) struct LiveMovies {
     sessions: [Option<Session>; 2],
+    retiring: [Vec<JoinHandle<()>>; 2],
     opening: Arc<AtomicBool>,
     bus: MovieAudioBus,
     gains: [(i32, f32); 2],
@@ -183,9 +184,38 @@ impl LiveMovies {
     pub(in crate::run) fn new(bus: MovieAudioBus) -> Self {
         Self {
             sessions: [None, None],
+            retiring: std::array::from_fn(|_| Vec::with_capacity(2)),
             opening: Arc::default(),
             bus,
             gains: [(256, 1.0); 2],
+        }
+    }
+    fn retire(&mut self, index: usize) {
+        if let Some(mut session) = self.sessions[index].take() {
+            session.cancel.store(true, Ordering::Release);
+            session.playback.retire();
+            self.bus.clear_slot(index);
+            if let Some(thread) = session.thread.take() {
+                self.retiring[index].push(thread);
+            }
+        }
+        self.retiring[index].retain(|thread| !thread.is_finished());
+    }
+    fn capacity(
+        &mut self,
+        index: usize,
+        mut present: impl FnMut() -> io::Result<bool>,
+    ) -> io::Result<bool> {
+        let _guard = Opening::enter(&self.opening)?;
+        loop {
+            self.retiring[index].retain(|thread| !thread.is_finished());
+            if self.retiring[index].len() < 2 {
+                return Ok(true);
+            }
+            if !present()? {
+                return Ok(false);
+            }
+            thread::sleep(Duration::from_millis(1));
         }
     }
     pub(in crate::run) fn views(&self) -> [Option<(MoviePlayback, MovieRect)>; 2] {
@@ -197,6 +227,7 @@ impl LiveMovies {
     }
     pub(in crate::run) fn target(&self, index: usize, size: (u32, u32)) {
         if let Some(session) = &self.sessions[index] {
+            session.playback.resize(size);
             session.target.store(packed(size), Ordering::Release);
         }
     }
@@ -208,6 +239,7 @@ impl LiveMovies {
             }
             let failed = session.playback.completed()?;
             session.completed = true;
+            session.playback.stop();
             Some(MovieCompletion {
                 backend: if index == 0 {
                     MovieBackend::DirectShow
@@ -254,7 +286,7 @@ impl LiveMovies {
                     .as_ref()
                     .is_some_and(|s| s.playback.generation() == generation)
                 {
-                    self.sessions[index] = None;
+                    self.retire(index);
                 }
                 Ok(MovieReply::Done)
             }
@@ -296,7 +328,7 @@ impl LiveMovies {
                 {
                     session.rect = rect;
                     session.playback.play(generation);
-                    self.bus.set(session.playback.clone());
+                    self.bus.set_slot(slot(backend), session.playback.clone());
                     return Ok(MovieReply::Started);
                 }
                 self.open(
@@ -323,10 +355,13 @@ impl LiveMovies {
         volume: i32,
         size: (u32, u32),
         playing: bool,
-        present: impl FnMut() -> io::Result<bool>,
+        mut present: impl FnMut() -> io::Result<bool>,
     ) -> io::Result<MovieReply> {
         let index = slot(backend);
-        self.sessions[index] = None;
+        self.retire(index);
+        if !self.capacity(index, &mut present)? {
+            return Ok(MovieReply::Failed(MovieFailure::Invalid));
+        }
         let gain = if self.gains[index].0 == volume {
             self.gains[index].1
         } else {
@@ -350,8 +385,19 @@ impl LiveMovies {
                     let mut movie = MovieDecoder::open_for_playback(input()?, input()?, size)?;
                     // Pending means unknown, not absent. Discover both tracks on
                     // this worker before selecting the device or monotonic clock.
-                    let video = next_video(&mut movie)?;
-                    let audio = next_audio(&mut movie)?;
+                    let video_result = next_video(&mut movie);
+                    let video_failed = video_result.is_err();
+                    let video = video_result.ok().flatten();
+                    let audio_result = next_audio(&mut movie)
+                        .and_then(|first| first.map(MoviePcm::new).transpose());
+                    let audio_failed = audio_result.is_err();
+                    let mut pcm = audio_result.ok().flatten();
+                    let audio_result = pcm
+                        .as_mut()
+                        .map(|pcm| pcm.next_block(|| next_audio(&mut movie)))
+                        .transpose();
+                    let audio_failed = audio_failed || audio_result.is_err();
+                    let audio = audio_result.ok().flatten().flatten();
                     if video.is_none() && audio.is_none() {
                         return Err(io::Error::other("movie contains no decodable output"));
                     }
@@ -363,20 +409,28 @@ impl LiveMovies {
                     );
                     let has_video = video.is_some();
                     let has_audio = audio.is_some();
+                    playback.resize(size);
                     if let Some(audio) = audio {
                         let pts = time_ns(audio.timing.pts);
                         playback.queue_audio(audio, pts)?;
                     }
                     if !has_audio {
-                        playback.audio_done(false);
+                        playback.audio_done(audio_failed);
                     }
                     if !has_video {
-                        playback.video_done(false);
+                        playback.video_done(video_failed);
                     }
                     if ready.send(Ok(playback.clone())).is_err() {
                         return Ok(());
                     }
-                    decode(&mut movie, &playback, &cancel_worker, &target_worker, video);
+                    decode(
+                        &mut movie,
+                        &mut pcm,
+                        &playback,
+                        &cancel_worker,
+                        &target_worker,
+                        video,
+                    );
                     Ok(())
                 })();
                 if let Err(error) = result {
@@ -388,7 +442,7 @@ impl LiveMovies {
             Ok(Some(Ok(playback))) => {
                 if playing {
                     playback.play(generation);
-                    self.bus.set(playback.clone());
+                    self.bus.set_slot(index, playback.clone());
                 }
                 self.sessions[index] = Some(Session {
                     file: file.clone(),
@@ -451,6 +505,7 @@ fn period(frame: &VideoFrame, previous: Option<i64>) -> i64 {
 }
 fn decode(
     movie: &mut MovieDecoder,
+    pcm: &mut Option<MoviePcm>,
     playback: &MoviePlayback,
     cancel: &AtomicBool,
     target: &AtomicU64,
@@ -463,7 +518,12 @@ fn decode(
         let mut worked = false;
         if playback.wants_audio() {
             worked = true;
-            match next_audio(movie) {
+            let next = pcm
+                .as_mut()
+                .map(|pcm| pcm.next_block(|| next_audio(movie)))
+                .transpose()
+                .map(Option::flatten);
+            match next {
                 Ok(Some(block)) => {
                     let pts = time_ns(block.timing.pts);
                     if playback.queue_audio(block, pts).is_err() {
@@ -490,6 +550,9 @@ fn decode(
                 previous_period = Some(end.saturating_sub(pts));
                 // Late pictures still passed through the reference decoder.
                 if end > playback.position_ns() || next.is_none() {
+                    if cancel.load(Ordering::Acquire) || playback.retired() {
+                        break;
+                    }
                     match MovieSurface::convert(&frame, unpacked(target.load(Ordering::Acquire))) {
                         Ok(surface) => playback.queue_video(PresentedMovie {
                             pts_ns: pts,

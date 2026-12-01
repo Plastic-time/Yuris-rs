@@ -13,6 +13,9 @@ struct DeviceState {
 struct Fake(Arc<Mutex<DeviceState>>);
 impl AudioDevice for Fake {
     fn open(&mut self) -> io::Result<()> {
+        let mut state = self.0.lock().unwrap();
+        state.played = 0;
+        state.submitted = 0;
         Ok(())
     }
     fn close(&mut self) {}
@@ -107,6 +110,29 @@ fn silent_movie_clock_ignores_focus_and_sleep_and_stops_at_stop() {
     playback.stop();
     playback.monotonic(600_030_000_010);
     assert_eq!(playback.position_ns(), 20_000_000);
+}
+
+#[test]
+fn a_silent_movie_keeps_its_monotonic_clock_when_the_shared_device_runs() {
+    let p = playback(false);
+    p.play(1);
+    p.monotonic(0);
+    p.monotonic(10_000_000);
+    let bus = MovieAudioBus::default();
+    bus.set(p.clone());
+    let state = Arc::new(Mutex::new(DeviceState::default()));
+    let mut device = MovieDevice::new(Fake(state.clone()), bus);
+    device.open().unwrap();
+    for _ in 0..10 {
+        device.write(&[[0.0; 2]; 441]).unwrap();
+    }
+    state.lock().unwrap().played = 4410;
+    device.status().unwrap();
+    assert_eq!(p.position_ns(), 10_000_000);
+    for ms in (15..=180_000).step_by(5) {
+        p.monotonic(ms * 1_000_000);
+    }
+    assert_eq!(p.position_ns(), 180_000_000_000);
 }
 
 #[test]
@@ -250,5 +276,155 @@ fn retired_movie_clears_queues_and_the_next_movie_starts_after_the_tail() {
     assert!(state.captured[first_new..].iter().all(|s| s[0] <= 0.0));
     for pair in state.captured[1000..].windows(2) {
         assert!((pair[1][0] - pair[0][0]).abs() < 0.01);
+    }
+}
+
+#[test]
+fn both_movie_backends_mix_and_keep_independent_device_clock_origins() {
+    let bus = MovieAudioBus::default();
+    let a = playback(true);
+    a.queue_audio(block(0, 8000, |_| [0.2; 2]), 0).unwrap();
+    a.play(1);
+    bus.set_slot(0, a.clone());
+    let state = Arc::new(Mutex::new(DeviceState {
+        capture: true,
+        ..DeviceState::default()
+    }));
+    let mut device = MovieDevice::new(Fake(state.clone()), bus.clone());
+    device.open().unwrap();
+    for _ in 0..4 {
+        device.write(&[[0.1; 2]; 441]).unwrap();
+    }
+    let b = MoviePlayback::new(MediaTime::new(7, 10).unwrap(), true, 2, 1.0);
+    let mut audio = block(0, 8000, |_| [0.3; 2]);
+    audio.timing.pts = MediaTime::new(7, 10).unwrap();
+    b.queue_audio(audio, 700_000_000).unwrap();
+    b.play(2);
+    bus.set_slot(1, b.clone());
+    for _ in 0..4 {
+        device.write(&[[0.1; 2]; 441]).unwrap();
+    }
+    state.lock().unwrap().played = 2646;
+    device.status().unwrap();
+    assert_eq!(
+        a.position_ns(),
+        (2646 - LIMITER_DELAY) as i64 * NS / i64::from(OUTPUT_RATE)
+    );
+    assert_eq!(
+        b.position_ns(),
+        700_000_000 + (2646 - 1764 - LIMITER_DELAY) as i64 * NS / i64::from(OUTPUT_RATE)
+    );
+    assert!((state.lock().unwrap().captured[3200][0] - 0.6).abs() < 1e-6);
+    a.stop();
+    bus.clear_slot(0);
+    for _ in 0..3 {
+        device.write(&[[0.1; 2]; 441]).unwrap();
+    }
+    assert!((state.lock().unwrap().captured.last().unwrap()[0] - 0.4).abs() < 1e-6);
+    assert!(b.running());
+}
+
+#[test]
+fn device_reopen_resumes_the_consumed_source_position_without_old_pcm() {
+    let bus = MovieAudioBus::default();
+    let playback = playback(true);
+    let values = |i| [(i % 127) as f32 / 512.0, -0.1];
+    playback.queue_audio(block(0, 8000, values), 0).unwrap();
+    playback.play(1);
+    bus.set(playback.clone());
+    let state = Arc::new(Mutex::new(DeviceState {
+        capture: true,
+        ..DeviceState::default()
+    }));
+    let mut device = MovieDevice::new(Fake(state.clone()), bus);
+    device.open().unwrap();
+    for _ in 0..5 {
+        device.write(&[[0.0; 2]; 441]).unwrap();
+    }
+    state.lock().unwrap().played = 1323;
+    device.status().unwrap();
+    let saved = playback.position_ns();
+    device.close();
+    device.open().unwrap();
+    let boundary = state.lock().unwrap().captured.len();
+    for _ in 0..4 {
+        device.write(&[[0.0; 2]; 441]).unwrap();
+    }
+    state.lock().unwrap().played = 1323;
+    device.status().unwrap();
+    assert_eq!(
+        playback.position_ns(),
+        saved + (1323 - LIMITER_DELAY) as i64 * NS / i64::from(OUTPUT_RATE)
+    );
+    assert_eq!(
+        state.lock().unwrap().captured[boundary + 1000 + LIMITER_DELAY as usize],
+        values(1103 + 1000)
+    );
+}
+
+#[test]
+fn resize_discards_queued_old_surfaces_before_accepting_the_new_size() {
+    let p = playback(false);
+    p.resize((2, 2));
+    let frame = |size, pts| PresentedMovie {
+        pts_ns: pts,
+        end_ns: pts + 10,
+        surface: Arc::new(MovieSurface {
+            size,
+            bgra: vec![0; size.0 as usize * size.1 as usize * 4],
+        }),
+    };
+    p.queue_video(frame((2, 2), 0));
+    let displayed = p.take_video().unwrap();
+    let first = frame((2, 2), 10);
+    let a = Arc::downgrade(&first.surface);
+    p.queue_video(first);
+    let second = frame((2, 2), 20);
+    let b = Arc::downgrade(&second.surface);
+    p.queue_video(second);
+    p.resize((3, 3));
+    assert!(a.upgrade().is_none() && b.upgrade().is_none());
+    assert_eq!(displayed.surface.size, (2, 2));
+    p.queue_video(frame((2, 2), 30));
+    assert_eq!(
+        p.queue_levels().0,
+        0,
+        "an in-flight old conversion was enqueued after resize"
+    );
+    p.queue_video(frame((3, 3), 40));
+    assert_eq!(p.queue_levels().0, 1);
+    p.retire();
+    assert_eq!(p.queue_levels(), (0, 0));
+    p.queue_video(frame((3, 3), 50));
+    assert_eq!(p.queue_levels(), (0, 0));
+}
+
+#[test]
+fn one_failed_track_does_not_turn_the_other_tracks_end_into_an_error_abort() {
+    for (video_failed, audio_failed, audio_present, video_present, expected) in [
+        (true, false, true, false, false),
+        (false, true, false, true, false),
+        (true, true, true, false, true),
+        (true, false, false, false, true),
+    ] {
+        let p = playback(audio_present);
+        if audio_present {
+            p.queue_audio(block(0, 441, |_| [0.0; 2]), 0).unwrap();
+        }
+        if video_present {
+            p.queue_video(PresentedMovie {
+                pts_ns: 0,
+                end_ns: 10,
+                surface: Arc::new(MovieSurface {
+                    size: (1, 1),
+                    bgra: vec![0; 4],
+                }),
+            });
+        }
+        p.video_done(video_failed);
+        p.audio_done(audio_failed);
+        p.play(1);
+        p.0.position.store(NS, Ordering::Release);
+        assert_eq!(p.completed(), Some(expected));
     }
 }

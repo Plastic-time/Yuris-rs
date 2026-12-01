@@ -21,7 +21,6 @@ pub struct PresentedMovie {
     pub surface: Arc<MovieSurface>,
 }
 
-#[derive(Default)]
 struct Queues {
     video: VecDeque<PresentedMovie>,
     audio: VecDeque<AudioBlock>,
@@ -30,7 +29,25 @@ struct Queues {
     audio_end: Option<i64>,
     video_done: bool,
     audio_done: bool,
-    failed: bool,
+    video_failed: bool,
+    audio_failed: bool,
+    target: Option<(u32, u32)>,
+}
+impl Default for Queues {
+    fn default() -> Self {
+        Self {
+            video: VecDeque::with_capacity(2),
+            audio: VecDeque::with_capacity(256),
+            audio_bytes: 0,
+            video_end: None,
+            audio_end: None,
+            video_done: false,
+            audio_done: false,
+            video_failed: false,
+            audio_failed: false,
+            target: None,
+        }
+    }
 }
 
 struct Shared {
@@ -118,6 +135,13 @@ impl MoviePlayback {
         queues.audio_bytes = 0;
         queues.video.clear();
     }
+    pub fn resize(&self, size: (u32, u32)) {
+        let mut queues = self.0.queues.lock().unwrap_or_else(|p| p.into_inner());
+        if queues.target != Some(size) {
+            queues.video.clear();
+            queues.target = Some(size);
+        }
+    }
     /// The monotonic clock is only an authority for a silent movie. A long
     /// discontinuity counts no time: waking resumes where playback stopped.
     pub fn monotonic(&self, now_ns: i64) {
@@ -137,19 +161,26 @@ impl MoviePlayback {
     pub fn wants_audio(&self) -> bool {
         let q = self.0.queues.lock().unwrap_or_else(|p| p.into_inner());
         !q.audio_done
+            && q.audio.len() < 256
             && q.audio_bytes < AUDIO_BYTES / 2
             && q.audio_end
                 .is_none_or(|end| end - self.position_ns() < AUDIO_AHEAD_NS)
     }
     pub fn queue_video(&self, frame: PresentedMovie) {
+        // Storage is reserved at construction. No conversion or allocation
+        // happens while a queue lock can be held against the window's retire.
         let mut q = self.0.queues.lock().unwrap_or_else(|p| p.into_inner());
         q.video_end = Some(frame.end_ns);
-        if !self.retired() {
+        if !self.retired() && q.target.is_none_or(|size| size == frame.surface.size) {
+            if q.video.len() == 2 {
+                q.video.pop_front();
+            }
             q.video.push_back(frame);
         }
     }
     pub fn queue_audio(&self, block: AudioBlock, pts_ns: i64) -> io::Result<()> {
-        if block.channels == 0
+        if block.sample_rate != OUTPUT_RATE
+            || block.channels == 0
             || block.sample_rate == 0
             || !block
                 .samples
@@ -164,7 +195,7 @@ impl MoviePlayback {
             .checked_mul(4)
             .ok_or_else(|| io::Error::other("movie PCM storage overflow"))?;
         let mut q = self.0.queues.lock().unwrap_or_else(|p| p.into_inner());
-        if size > AUDIO_BYTES.saturating_sub(q.audio_bytes) {
+        if size > AUDIO_BYTES.saturating_sub(q.audio_bytes) || q.audio.len() == 256 {
             return Err(io::Error::other(
                 "movie PCM queue exceeds its storage budget",
             ));
@@ -181,12 +212,12 @@ impl MoviePlayback {
     pub fn video_done(&self, failed: bool) {
         let mut q = self.0.queues.lock().unwrap_or_else(|p| p.into_inner());
         q.video_done = true;
-        q.failed |= failed;
+        q.video_failed |= failed;
     }
     pub fn audio_done(&self, failed: bool) {
         let mut q = self.0.queues.lock().unwrap_or_else(|p| p.into_inner());
         q.audio_done = true;
-        q.failed |= failed;
+        q.audio_failed |= failed;
     }
     /// A window never waits for a decoder holding this lock. All expired
     /// presentations are discarded, but every reference picture was decoded.
@@ -205,8 +236,10 @@ impl MoviePlayback {
         }
         let q = self.0.queues.try_lock().ok()?;
         let end = q.video_end.into_iter().chain(q.audio_end).max();
+        let failed = q.video_failed && (q.audio_failed || !self.0.audio)
+            || q.audio_failed && q.video_end.is_none();
         (q.video_done && q.audio_done && end.is_none_or(|end| self.position_ns() >= end))
-            .then_some(q.failed)
+            .then_some(failed)
     }
     pub fn queue_levels(&self) -> (usize, usize) {
         let q = self.0.queues.lock().unwrap_or_else(|p| p.into_inner());
@@ -215,15 +248,33 @@ impl MoviePlayback {
 }
 
 #[derive(Clone, Default)]
-pub struct MovieAudioBus(Arc<Mutex<Option<MoviePlayback>>>);
+pub struct MovieAudioBus(Arc<Mutex<[Option<MoviePlayback>; 2]>>);
 impl MovieAudioBus {
     pub fn set(&self, playback: MoviePlayback) {
-        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = Some(playback);
+        self.set_slot(0, playback);
+    }
+    pub fn set_slot(&self, index: usize, playback: MoviePlayback) -> bool {
+        let mut slots = self.0.lock().unwrap_or_else(|p| p.into_inner());
+        let Some(slot) = slots.get_mut(index) else {
+            return false;
+        };
+        *slot = Some(playback);
+        true
+    }
+    pub fn clear_slot(&self, index: usize) {
+        if let Some(slot) = self
+            .0
+            .lock()
+            .unwrap_or_else(|p| p.into_inner())
+            .get_mut(index)
+        {
+            *slot = None;
+        }
     }
     pub fn clear(&self) {
-        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = None;
+        *self.0.lock().unwrap_or_else(|p| p.into_inner()) = [None, None];
     }
-    fn current(&self) -> Option<MoviePlayback> {
+    fn current(&self) -> [Option<MoviePlayback>; 2] {
         self.0.lock().unwrap_or_else(|p| p.into_inner()).clone()
     }
 }
@@ -234,35 +285,58 @@ impl MovieAudioBus {
 pub struct MovieDevice<D> {
     inner: D,
     bus: MovieAudioBus,
+    voices: [MovieVoice; 2],
+    submitted: u64,
+    limiter: Limiter,
+    pending: Vec<[f32; 2]>,
+    pending_at: usize,
+}
+impl<D> MovieDevice<D> {
+    pub fn new(inner: D, bus: MovieAudioBus) -> Self {
+        Self {
+            inner,
+            bus,
+            voices: std::array::from_fn(|_| MovieVoice::new()),
+            submitted: 0,
+            limiter: Limiter::default(),
+            pending: Vec::new(),
+            pending_at: 0,
+        }
+    }
+    fn mix(&mut self, frames: &mut [[f32; 2]]) {
+        for (voice, next) in self.voices.iter_mut().zip(self.bus.current()) {
+            voice.mix(frames, next, self.submitted);
+        }
+        self.limiter.apply(frames);
+        for frame in frames {
+            for value in frame {
+                *value = value.clamp(-1.0, 1.0);
+            }
+        }
+    }
+}
+struct MovieVoice {
     voice: Option<MoviePlayback>,
     submitted: u64,
     played: u64,
     last: [f32; 2],
     tail: u32,
     level: f32,
-    limiter: Limiter,
-    pending: Vec<[f32; 2]>,
-    pending_at: usize,
 }
 
-impl<D> MovieDevice<D> {
-    pub fn new(inner: D, bus: MovieAudioBus) -> Self {
+impl MovieVoice {
+    fn new() -> Self {
         Self {
-            inner,
-            bus,
             voice: None,
             submitted: 0,
             played: 0,
             last: [0.0; 2],
             tail: 0,
             level: 0.0,
-            limiter: Limiter::default(),
-            pending: Vec::new(),
-            pending_at: 0,
         }
     }
-    fn update_voice(&mut self) {
-        let next = self.bus.current().filter(|v| v.running() && !v.retired());
+    fn update_voice(&mut self, next: Option<MoviePlayback>) {
+        let next = next.filter(|v| v.has_audio() && v.running() && !v.retired());
         let same = self
             .voice
             .as_ref()
@@ -278,8 +352,9 @@ impl<D> MovieDevice<D> {
         self.voice = next;
         self.level = 0.0;
     }
-    fn mix(&mut self, frames: &mut [[f32; 2]]) {
-        self.update_voice();
+    fn mix(&mut self, frames: &mut [[f32; 2]], next: Option<MoviePlayback>, submitted: u64) {
+        self.submitted = submitted;
+        self.update_voice(next);
         let voice = self.voice.clone();
         let mut queues = voice
             .as_ref()
@@ -331,12 +406,6 @@ impl<D> MovieDevice<D> {
             self.last = sample.map(|value| value.clamp(-1.0, 1.0) * self.level);
             for (out, value) in out.iter_mut().zip(self.last) {
                 *out += value;
-            }
-        }
-        self.limiter.apply(frames);
-        for frame in frames {
-            for value in frame {
-                *value = value.clamp(-1.0, 1.0);
             }
         }
     }
@@ -411,19 +480,30 @@ impl<D: AudioDevice> AudioDevice for MovieDevice<D> {
     fn open(&mut self) -> io::Result<()> {
         self.inner.open()?;
         self.submitted = 0;
-        self.played = 0;
         self.pending.clear();
         self.pending_at = 0;
         self.limiter = Limiter::default();
-        if let Some(voice) = &self.voice {
-            voice.0.base.store(voice.position_ns(), Ordering::Release);
-            voice.0.anchor.store(NO_ANCHOR, Ordering::Release);
+        for track in &mut self.voices {
+            track.played = 0;
+            track.level = 0.0;
+            track.tail = 0;
+            track.last = [0.0; 2];
+            if let Some(voice) = &track.voice {
+                voice.0.base.store(voice.position_ns(), Ordering::Release);
+                voice.0.base_frames.store(
+                    voice.0.position_frames.load(Ordering::Acquire),
+                    Ordering::Release,
+                );
+                voice.0.anchor.store(NO_ANCHOR, Ordering::Release);
+            }
         }
         Ok(())
     }
     fn status(&mut self) -> io::Result<AudioDeviceStatus> {
         let status = self.inner.status()?;
-        self.consumed(status.played_frames);
+        for voice in &mut self.voices {
+            voice.consumed(status.played_frames);
+        }
         self.submitted = self.submitted.max(status.played_frames);
         Ok(status)
     }

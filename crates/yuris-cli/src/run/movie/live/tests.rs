@@ -125,6 +125,43 @@ fn a_stale_release_or_stop_does_not_touch_a_new_movie_session() {
 }
 
 #[test]
+fn a_third_play_waits_for_retirement_and_close_does_not_join_the_workers() {
+    let mut movies = LiveMovies::new(MovieAudioBus::default());
+    let (a, held_a) = mpsc::sync_channel::<()>(1);
+    let (b, held_b) = mpsc::sync_channel::<()>(1);
+    movies.retiring[0].push(thread::spawn(move || {
+        held_a.recv().unwrap();
+    }));
+    movies.retiring[0].push(thread::spawn(move || {
+        held_b.recv().unwrap();
+    }));
+    let mut pumps = 0;
+    assert!(
+        !movies
+            .capacity(0, || {
+                pumps += 1;
+                Ok(pumps < 4)
+            })
+            .unwrap()
+    );
+    assert_eq!(pumps, 4);
+    assert_eq!(movies.retiring[0].len(), 2);
+    assert!(
+        movies
+            .capacity(1, || panic!("unrelated backend waited"))
+            .unwrap()
+    );
+    a.send(()).unwrap();
+    b.send(()).unwrap();
+    assert!(movies.capacity(0, || Ok(true)).unwrap());
+    let deadline = Instant::now() + Duration::from_secs(1);
+    while movies.retiring[0].iter().any(|h| !h.is_finished()) {
+        assert!(Instant::now() < deadline);
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
 fn movie_volume_uses_the_native_request_for_both_backends() {
     assert_eq!(native_gain(MovieBackend::DirectShow, -10000), 0.0);
     assert_eq!(native_gain(MovieBackend::DirectShow, 0), 1.0);
