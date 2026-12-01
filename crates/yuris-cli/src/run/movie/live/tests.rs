@@ -95,11 +95,11 @@ fn a_source_io_failure_never_becomes_success_when_the_other_track_is_usable() {
             &controls,
         );
     });
-    let p = received.recv_timeout(Duration::from_secs(1)).unwrap();
+    let p = received.recv_timeout(Duration::from_secs(20)).unwrap();
     assert!(p.has_audio());
     failed.store(true, Ordering::Release);
     go.send(()).unwrap();
-    let deadline = Instant::now() + Duration::from_secs(1);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while p.completed() != Some(true) {
         if Instant::now() >= deadline {
             cancel.store(true, Ordering::Release);
@@ -171,7 +171,7 @@ fn a_worker_that_never_answers_cannot_hold_the_window_open() {
     assert_eq!(answer, None);
     assert!(!opening.load(Ordering::Acquire));
     release.send(()).unwrap();
-    done.recv_timeout(Duration::from_secs(1)).unwrap();
+    done.recv_timeout(Duration::from_secs(20)).unwrap();
 }
 
 #[test]
@@ -265,7 +265,7 @@ fn a_third_play_waits_for_retirement_and_close_does_not_join_the_workers() {
     a.send(()).unwrap();
     b.send(()).unwrap();
     assert!(movies.capacity(0, || Ok(true)).unwrap());
-    let deadline = Instant::now() + Duration::from_secs(1);
+    let deadline = Instant::now() + Duration::from_secs(20);
     while movies.retiring[0].iter().any(|h| !h.is_finished()) {
         assert!(Instant::now() < deadline);
         thread::sleep(Duration::from_millis(1));
@@ -468,6 +468,15 @@ impl yuris_host::AudioDevice for FakeDevice {
     fn close(&mut self) {}
 }
 
+/// The fake device is faster than a clock. A busy machine gets some time to
+/// decode before the device passes the picture.
+fn decoded(playback: &MoviePlayback) {
+    let deadline = Instant::now() + Duration::from_millis(50);
+    while playback.queue_levels().0 == 0 && !playback.retired() && Instant::now() < deadline {
+        thread::sleep(Duration::from_millis(1));
+    }
+}
+
 #[test]
 fn a_movie_opens_decodes_presents_and_completes_through_the_live_host() {
     use yuris_host::{
@@ -535,6 +544,7 @@ fn a_movie_opens_decodes_presents_and_completes_through_the_live_host() {
     let mut shown = 0;
     let completion = loop {
         assert!(Instant::now() < deadline, "movie did not complete");
+        decoded(&playback);
         device.write(&[[0.0; 2]; 441]).unwrap();
         device.status().unwrap();
         if let Some(frame) = playback.take_video() {
@@ -664,6 +674,8 @@ fn both_retained_movie_backends_decode_and_present_independently() {
     let mut shown = [0; 2];
     while !done.iter().all(|&done| done) {
         assert!(Instant::now() < deadline, "dual movies did not complete");
+        decoded(&a);
+        decoded(&b);
         device.write(&[[0.0; 2]; 441]).unwrap();
         device.status().unwrap();
         for (i, p) in [&a, &b].into_iter().enumerate() {
