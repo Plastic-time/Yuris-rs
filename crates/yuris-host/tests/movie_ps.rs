@@ -576,12 +576,16 @@ fn rewinding_forgets_the_end_code() {
     }
 }
 
-struct Failing(Cursor<Vec<u8>>);
+/// Fails once at its end, or every time.
+struct Failing(Cursor<Vec<u8>>, Option<bool>);
 
 impl Read for Failing {
     fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
         match self.0.read(out)? {
-            0 => Err(io::ErrorKind::PermissionDenied.into()),
+            0 if self.1 != Some(true) => {
+                self.1 = self.1.map(|_| true);
+                Err(io::ErrorKind::PermissionDenied.into())
+            }
             count => Ok(count),
         }
     }
@@ -597,11 +601,13 @@ impl Seek for Failing {
 fn a_failing_source_is_an_error_after_an_end_code_too() {
     for tail in [&[][..], &[0, 0, 1], &[0, 0, 1, 0xba, 0x21]] {
         let bytes = [pack(0), vec![0, 0, 1, 0xb9], tail.to_vec()].concat();
-        let mut stream = ProgramStream::new(Failing(Cursor::new(bytes)));
-        assert_eq!(
-            stream.next_packet().unwrap_err().kind(),
-            io::ErrorKind::PermissionDenied
-        );
+        for once in [None, Some(false)] {
+            let mut stream = ProgramStream::new(Failing(Cursor::new(bytes.clone()), once));
+            assert_eq!(
+                stream.next_packet().unwrap_err().kind(),
+                io::ErrorKind::PermissionDenied
+            );
+        }
     }
 }
 
