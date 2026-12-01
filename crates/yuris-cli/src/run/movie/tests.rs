@@ -324,3 +324,63 @@ fn a_real_archive_signature_is_not_treated_as_playable_movie_data() {
         .unwrap();
     assert_eq!(reply, MovieReply::Failed(MovieFailure::Unsupported));
 }
+
+#[test]
+fn durations_round_up_and_negative_ones_fail() {
+    let metadata = |ticks, rate| MovieMetadata {
+        video: None,
+        audio: None,
+        start: MediaTime::default(),
+        duration: Some(MediaTime::new(ticks, rate).unwrap()),
+    };
+    for (ticks, duration_ms) in [(0, 0), (1, 1), (90, 1), (91, 2), (90_000, 1000)] {
+        assert_eq!(
+            reply(&metadata(ticks, 90_000)).unwrap(),
+            MovieReply::Opened { duration_ms }
+        );
+    }
+    assert_eq!(
+        reply(&metadata(-1, 90_000)).unwrap(),
+        MovieReply::Failed(MovieFailure::Invalid)
+    );
+}
+
+#[test]
+fn a_prepared_slot_answers_only_for_its_file_and_is_lost_when_reopening_fails() {
+    let dir = Scratch::new();
+    fs::write(dir.0.join("pac/a.ypf"), generated_movie()).unwrap();
+    fs::write(dir.0.join("pac/b.ypf"), generated_movie()).unwrap();
+    let assets = Assets::new(&dir.0).unwrap();
+    let a = assets.loose_native_file(b"pac/a.ypf").unwrap().unwrap();
+    let b = assets.loose_native_file(b"pac/b.ypf").unwrap().unwrap();
+    let mut host = MovieHost::default();
+    let mut send = |file: &MovieFile, play: bool| {
+        host.event(if play {
+            MovieEvent::Play {
+                backend: MovieBackend::Mci,
+                generation: 1,
+                file: Some(file),
+                rect: MovieRect::default(),
+                volume: 256,
+                reuse: true,
+            }
+        } else {
+            MovieEvent::Prepare {
+                backend: MovieBackend::Mci,
+                generation: 1,
+                file,
+                rect: MovieRect::default(),
+                volume: 256,
+            }
+        })
+        .unwrap()
+    };
+    let opened = MovieReply::Opened { duration_ms: 40 };
+    let invalid = MovieReply::Failed(MovieFailure::Invalid);
+    assert_eq!(send(&a, false), opened);
+    assert_eq!(send(&b, true), invalid);
+    assert_eq!(send(&a, true), opened);
+    fs::remove_file(&a.path).unwrap();
+    assert_eq!(send(&a, false), MovieReply::Failed(MovieFailure::Missing));
+    assert_eq!(send(&a, true), invalid);
+}

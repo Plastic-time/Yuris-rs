@@ -211,3 +211,24 @@ fn deterministic_corruption_always_makes_progress() {
         }
     }
 }
+
+#[test]
+fn rewinding_after_a_whole_clock_period_restores_the_first_epoch() {
+    let third = (1_u64 << 33) / 3;
+    let mut bytes = Vec::new();
+    for scr in [0, third, 2 * third, 30] {
+        bytes.extend(pack(scr));
+        bytes.extend(pes(0xe0, Some(scr), None, b"x"));
+    }
+    let mut stream = ProgramStream::new(Cursor::new(bytes));
+    let read = |stream: &mut ProgramStream<_>| {
+        (0..4)
+            .map(|_| stream.next_packet().unwrap().unwrap().pts.unwrap().0)
+            .collect::<Vec<_>>()
+    };
+    let first = read(&mut stream);
+    assert_eq!(first[0], 0);
+    assert_eq!(first[3], (1 << 33) + 30);
+    stream.rewind().unwrap();
+    assert_eq!(read(&mut stream), first);
+}

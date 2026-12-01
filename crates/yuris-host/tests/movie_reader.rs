@@ -121,3 +121,75 @@ fn limited_range_conversion_rounds_and_saturates_at_the_shared_boundary() {
     assert_eq!(bt601_limited_rgb(0, 0, 0), [0, 135, 0]);
     assert_eq!(bt601_limited_rgb(255, 255, 255), [255, 125, 255]);
 }
+
+#[test]
+fn only_the_first_audio_stream_reaches_the_audio_decoder() {
+    let mut source = packet(0xe0, &video(), 0);
+    source.extend(packet(0xc1, &audio(), 0));
+    source.extend(packet(0xc2, &audio().repeat(50), 0));
+    let mut movie =
+        MovieDecoder::open_with_duration(Cursor::new(source.clone()), Cursor::new(source)).unwrap();
+    assert_eq!(
+        movie.metadata().duration,
+        Some(MediaTime::new(40, 1000).unwrap())
+    );
+    assert!(movie.next_audio().unwrap().is_some());
+    assert!(movie.next_audio().unwrap().is_none());
+}
+
+#[test]
+fn an_unsupported_audio_format_does_not_hide_usable_video() {
+    let mut source = packet(0xe0, &video(), 0);
+    // MPEG-2 low sampling rate, Layer II.
+    source.extend(packet(0xc0, &0xfff5_8400_u32.to_be_bytes(), 0));
+    let mut movie =
+        MovieDecoder::open_with_duration(Cursor::new(source.clone()), Cursor::new(source)).unwrap();
+    assert!(movie.metadata().audio.is_none());
+    assert!(movie.diagnostics().audio_failure.is_some());
+    assert!(movie.next_video().unwrap().is_some());
+}
+
+#[test]
+fn scanning_the_duration_restarts_both_streams() {
+    let mut source = packet(0xe0, &video(), 0);
+    source.extend(packet(0xc0, &audio().repeat(2), 0));
+    let mut movie = MovieDecoder::open(Cursor::new(source.clone()), Cursor::new(source)).unwrap();
+    for _ in 0..2 {
+        assert!(movie.next_video().unwrap().is_some());
+        assert!(movie.next_audio().unwrap().is_some());
+        movie.scan_duration().unwrap();
+        assert_eq!(
+            movie.metadata().duration,
+            Some(MediaTime::new(48, 1000).unwrap())
+        );
+    }
+    assert_eq!(movie.next_video().unwrap().unwrap().offset, 12);
+    assert_eq!(movie.next_audio().unwrap().unwrap().offset, 0);
+}
+
+#[test]
+fn a_track_found_after_opening_can_move_the_start_earlier() {
+    let late = |first: Vec<u8>, second: Vec<u8>| {
+        let mut source = first;
+        for _ in 0..32 {
+            source.extend([0, 0, 1, 0xbe, 0xff, 0xff]);
+            source.extend([0x55; 65535]);
+        }
+        source.extend(second);
+        source.extend([0, 0, 1, 0xb9]);
+        MovieDecoder::open(Cursor::new(source.clone()), Cursor::new(source)).unwrap()
+    };
+    let mut movie = late(
+        packet(0xc0, &audio().repeat(2), 18000),
+        packet(0xe0, &video(), 9000),
+    );
+    assert_eq!(movie.metadata().start, MediaTime::new(1, 5).unwrap());
+    assert!(movie.next_video().unwrap().is_some());
+    assert_eq!(movie.metadata().start, MediaTime::new(1, 10).unwrap());
+    let mut movie = late(
+        packet(0xe0, &video(), 18000),
+        packet(0xc0, &audio().repeat(2), 9000),
+    );
+    assert!(movie.next_audio().unwrap().is_some());
+    assert_eq!(movie.metadata().start, MediaTime::new(1, 10).unwrap());
+}

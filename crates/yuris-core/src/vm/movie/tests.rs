@@ -786,3 +786,24 @@ fn coordinate_arithmetic_keeps_low_words_and_does_not_guard_the_result() {
     assert_eq!(backend_volume(MovieBackend::Mci, 1), 3);
     assert_eq!(backend_volume(MovieBackend::Mci, 256), 1000);
 }
+
+#[test]
+fn movieend_restores_the_default_volume_and_a_repeated_field_takes_its_last_value() {
+    for version in VERSIONS {
+        fixture(
+            version,
+            vec![
+                (b"MOVIE", vec![n(b"VOLUME", 12), n(b"X", 3), n(b"X", 9)]),
+                (b"MOVIEEND", vec![]),
+            ],
+            |program| {
+                let mut state = state(program, version);
+                let mut host = Recording::default();
+                run(program, &mut state, &mut host, 0).unwrap();
+                assert_eq!((state.movie.volume, state.movie.rect.x), (12, 9));
+                run(program, &mut state, &mut host, 1).unwrap();
+                assert_eq!((state.movie.volume, state.movie.rect.x), (256, 9));
+            },
+        );
+    }
+}
