@@ -6,7 +6,8 @@ use super::{VideoFrame, bits::invalid, bt601_limited_rgb};
 /// PCM together. Native codec allocations are outside this owned-storage cap.
 pub const PLAYBACK_BYTES: usize = 64 * 1024 * 1024;
 const INPUT_BYTES: usize = 2 * 8 * 1024 * 1024 + 1024 * 1024;
-const AUDIO_BYTES: usize = 2 * 1024 * 1024;
+// Queued PCM, one decoder block, the resampling kernel and bounded headers.
+const AUDIO_BYTES: usize = 3 * 1024 * 1024 + 256 * 1024;
 
 #[derive(Clone, Copy, Debug)]
 pub struct PlaybackStorage {
@@ -38,7 +39,8 @@ impl PlaybackStorage {
                 .checked_add(AUDIO_BYTES)?
                 .checked_add(picture.checked_mul(4)?)?
                 .checked_add(surfaces)?
-                .checked_add(usize::try_from(target.0).ok()?.checked_mul(8)?)
+                .checked_add(usize::try_from(target.0).ok()?.checked_mul(40)?)?
+                .checked_add(w.checked_mul(4)?)
         };
         let bytes = calculate()
             .filter(|&n| n <= PLAYBACK_BYTES)
@@ -48,7 +50,7 @@ impl PlaybackStorage {
 }
 
 /// Top-down BGRA, ready for a window to retain by shared ownership. Conversion
-/// and nearest-sample scaling run on the decoder worker, never the window.
+/// and bilinear RGB scaling run on the decoder worker, never the window.
 #[derive(Debug)]
 pub struct MovieSurface {
     pub size: (u32, u32),
@@ -79,40 +81,83 @@ impl MovieSurface {
         bgra.try_reserve_exact(out_w * out_h * 4)
             .map_err(io::Error::other)?;
         bgra.resize(out_w * out_h * 4, 0);
-        let columns: Vec<_> = (0..out_w).map(|x| x * w / out_w).collect();
-        let mut previous = None;
+        if size == (frame.width, frame.height) {
+            for y in 0..h {
+                rgb_row(frame, y, &mut bgra[y * w * 4..][..w * 4]);
+            }
+            return Ok(Self { size, bgra });
+        }
+        let mut columns = Vec::new();
+        columns.try_reserve_exact(out_w).map_err(io::Error::other)?;
+        columns.extend((0..out_w).map(|x| coordinate(x, w, out_w)));
+        let mut scratch = filled(w * 4, 0u8)?;
+        let mut rows = [filled(out_w, [0u32; 3])?, filled(out_w, [0u32; 3])?];
+        let mut cached = [None, None];
         for y in 0..out_h {
-            let source_y = y * h / out_h;
-            let (before, after) = bgra.split_at_mut(y * out_w * 4);
-            let row = &mut after[..out_w * 4];
-            if previous == Some(source_y) {
-                row.copy_from_slice(&before[before.len() - row.len()..]);
-                continue;
-            }
-            previous = Some(source_y);
-            let luma = &frame.y[source_y * frame.stride..][..w];
-            let cb = &frame.cb[source_y / 2 * frame.chroma_stride..][..cw];
-            let cr = &frame.cr[source_y / 2 * frame.chroma_stride..][..cw];
-            if out_w == w {
-                // Adjacent luma samples share chroma. Keeping the pair in one
-                // iteration also shares the conversion's chroma products.
-                for (x, pair) in luma.as_chunks::<2>().0.iter().enumerate() {
-                    let [r0, g0, b0] = bt601_limited_rgb(pair[0], cb[x], cr[x]);
-                    let [r1, g1, b1] = bt601_limited_rgb(pair[1], cb[x], cr[x]);
-                    row[x * 8..][..8].copy_from_slice(&[b0, g0, r0, 255, b1, g1, r1, 255]);
+            let (top, fraction) = coordinate(y, h, out_h);
+            let bottom = (top + 1).min(h - 1);
+            let a = cached.iter().position(|&row| row == Some(top)).unwrap_or(0);
+            let b = if top == bottom { a } else { 1 - a };
+            for (slot, source_y) in [(a, top), (b, bottom)] {
+                if cached[slot] == Some(source_y) {
+                    continue;
                 }
-                if !w.is_multiple_of(2) {
-                    let [r, g, b] = bt601_limited_rgb(luma[w - 1], cb[cw - 1], cr[cw - 1]);
-                    row[(w - 1) * 4..].copy_from_slice(&[b, g, r, 255]);
+                rgb_row(frame, source_y, &mut scratch);
+                for (pixel, &(left, fraction)) in rows[slot].iter_mut().zip(&columns) {
+                    let right = (left + 1).min(w - 1);
+                    for (channel, out) in pixel.iter_mut().enumerate() {
+                        *out = u32::from(scratch[left * 4 + channel]) * (65536 - fraction)
+                            + u32::from(scratch[right * 4 + channel]) * fraction;
+                    }
                 }
-                continue;
+                cached[slot] = Some(source_y);
             }
-            for (pixel, &x) in row.as_chunks_mut::<4>().0.iter_mut().zip(&columns) {
-                let [r, g, b] = bt601_limited_rgb(luma[x], cb[x / 2], cr[x / 2]);
-                *pixel = [b, g, r, 255];
+            for (x, pixel) in bgra[y * out_w * 4..][..out_w * 4]
+                .as_chunks_mut::<4>()
+                .0
+                .iter_mut()
+                .enumerate()
+            {
+                for channel in 0..3 {
+                    let sum = u64::from(rows[a][x][channel]) * u64::from(65536 - fraction)
+                        + u64::from(rows[b][x][channel]) * u64::from(fraction);
+                    pixel[channel] = ((sum + (1 << 31)) >> 32) as u8;
+                }
+                pixel[3] = 255;
             }
         }
         Ok(Self { size, bgra })
+    }
+}
+
+fn filled<T: Clone>(length: usize, value: T) -> io::Result<Vec<T>> {
+    let mut bytes = Vec::new();
+    bytes.try_reserve_exact(length).map_err(io::Error::other)?;
+    bytes.resize(length, value);
+    Ok(bytes)
+}
+fn coordinate(at: usize, source: usize, target: usize) -> (usize, u32) {
+    let position = (((2 * at as u128 + 1) * source as u128 * 65536 / (2 * target as u128))
+        .saturating_sub(32768))
+    .min((source as u128 - 1) * 65536);
+    ((position / 65536) as usize, (position % 65536) as u32)
+}
+fn rgb_row(frame: &VideoFrame, y: usize, row: &mut [u8]) {
+    let w = frame.width as usize;
+    let cw = w.div_ceil(2);
+    let luma = &frame.y[y * frame.stride..][..w];
+    let cb = &frame.cb[y / 2 * frame.chroma_stride..][..cw];
+    let cr = &frame.cr[y / 2 * frame.chroma_stride..][..cw];
+    // Each pair shares its chroma products; all coefficients stay in the
+    // decoder's single bt601_limited_rgb conversion boundary.
+    for (x, pair) in luma.as_chunks::<2>().0.iter().enumerate() {
+        let [r0, g0, b0] = bt601_limited_rgb(pair[0], cb[x], cr[x]);
+        let [r1, g1, b1] = bt601_limited_rgb(pair[1], cb[x], cr[x]);
+        row[x * 8..][..8].copy_from_slice(&[b0, g0, r0, 255, b1, g1, r1, 255]);
+    }
+    if !w.is_multiple_of(2) {
+        let [r, g, b] = bt601_limited_rgb(luma[w - 1], cb[cw - 1], cr[cw - 1]);
+        row[(w - 1) * 4..].copy_from_slice(&[b, g, r, 255]);
     }
 }
 
@@ -149,16 +194,46 @@ mod tests {
             let surface = MovieSurface::convert(&frame, size).unwrap();
             for y in 0..size.1 as usize {
                 for x in 0..size.0 as usize {
-                    let (sx, sy) = (x * 5 / size.0 as usize, y * 3 / size.1 as usize);
-                    let [r, g, b] = bt601_limited_rgb(
-                        frame.y[sy * 8 + sx],
-                        frame.cb[sy / 2 * 4 + sx / 2],
-                        frame.cr[sy / 2 * 4 + sx / 2],
-                    );
-                    assert_eq!(
-                        &surface.bgra[(y * size.0 as usize + x) * 4..][..4],
-                        &[b, g, r, 255]
-                    );
+                    let sx = ((x as f64 + 0.5) * 5.0 / f64::from(size.0) - 0.5).clamp(0.0, 4.0);
+                    let sy = ((y as f64 + 0.5) * 3.0 / f64::from(size.1) - 0.5).clamp(0.0, 2.0);
+                    let pixel = |x: usize, y: usize| {
+                        bt601_limited_rgb(
+                            frame.y[y * 8 + x],
+                            frame.cb[y / 2 * 4 + x / 2],
+                            frame.cr[y / 2 * 4 + x / 2],
+                        )
+                    };
+                    let (left, top) = (sx.floor() as usize, sy.floor() as usize);
+                    let corners = [
+                        pixel(left, top),
+                        pixel((left + 1).min(4), top),
+                        pixel(left, (top + 1).min(2)),
+                        pixel((left + 1).min(4), (top + 1).min(2)),
+                    ];
+                    let (fx, fy) = (sx.fract(), sy.fract());
+                    let weights = [
+                        (1.0 - fx) * (1.0 - fy),
+                        fx * (1.0 - fy),
+                        (1.0 - fx) * fy,
+                        fx * fy,
+                    ];
+                    let expected: [u8; 3] = std::array::from_fn(|channel| {
+                        corners
+                            .iter()
+                            .zip(weights)
+                            .map(|(rgb, w)| f64::from(rgb[channel]) * w)
+                            .sum::<f64>()
+                            .round() as u8
+                    });
+                    let actual = &surface.bgra[(y * size.0 as usize + x) * 4..][..4];
+                    for (got, expected) in actual[..3].iter().zip(expected.into_iter().rev()) {
+                        assert!(
+                            (i16::from(*got) - i16::from(expected)).abs()
+                                <= i16::from(size != (5, 3)),
+                            "{size:?} ({x},{y}): {actual:?} expected {expected}"
+                        );
+                    }
+                    assert_eq!(actual[3], 255);
                 }
             }
         }
@@ -174,7 +249,8 @@ mod tests {
                 + AUDIO_BYTES
                 + 4 * (pixels * 3 / 2 + pixels / 256)
                 + 4 * 1920 * 1080 * 4
-                + 1920 * 8
+                + 1920 * 40
+                + 1920 * 4
         );
         assert!(budget.bytes <= PLAYBACK_BYTES);
         for size in [(0, 1), (1, 0), (4095, 4095), (u32::MAX, u32::MAX)] {
@@ -220,25 +296,42 @@ mod tests {
             if PlaybackStorage::new((1920, 1080), size).is_err() {
                 continue;
             }
+            let mut retained = std::collections::VecDeque::new();
+            for _ in 0..4 {
+                retained.push_back(MovieSurface::convert(&frame, size).unwrap());
+            }
+            let mut convert = || {
+                retained.pop_front();
+                retained.push_back(std::hint::black_box(
+                    MovieSurface::convert(&frame, size).unwrap(),
+                ));
+            };
             for _ in 0..2000 {
-                std::hint::black_box(MovieSurface::convert(&frame, size).unwrap());
+                convert();
             }
             let mut times = Vec::new();
+            let mut frames = Vec::with_capacity(1800);
             for _ in 0..9 {
                 let started = Instant::now();
                 for _ in 0..200 {
-                    std::hint::black_box(MovieSurface::convert(&frame, size).unwrap());
+                    let begin = Instant::now();
+                    convert();
+                    frames.push(begin.elapsed().as_secs_f64() * 1000.0);
                 }
                 times.push(started.elapsed().as_secs_f64() * 1000.0 / 200.0);
             }
             times.sort_by(f64::total_cmp);
+            frames.sort_by(f64::total_cmp);
             println!(
-                "movie conversion source=1920x1080 target={}x{} median_ms={:.6} min_ms={:.6} max_ms={:.6} rounds=9 frames_per_round=200 warmup=2000 budget_bytes={}",
+                "movie conversion source=1920x1080 target={}x{} round_median_ms={:.6} round_min_ms={:.6} round_max_ms={:.6} frame_p95_ms={:.6} frame_p99_ms={:.6} frame_max_ms={:.6} rounds=9 frames_per_round=200 warmup=2000 retained_surfaces=4 budget_bytes={}",
                 size.0,
                 size.1,
                 times[4],
                 times[0],
                 times[8],
+                frames[frames.len() * 95 / 100],
+                frames[frames.len() * 99 / 100],
+                frames[frames.len() - 1],
                 PlaybackStorage::new((1920, 1080), size).unwrap().bytes
             );
         }
