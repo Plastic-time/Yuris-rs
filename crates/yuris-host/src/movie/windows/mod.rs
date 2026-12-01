@@ -16,6 +16,7 @@ use windows_sys::Win32::System::LibraryLoader::{
 use windows_sys::core::{GUID, w};
 
 use super::bits::invalid;
+use super::diagnostics::Diagnostics;
 use super::reader::Input;
 use super::video::zeroed;
 use super::{
@@ -447,11 +448,22 @@ fn sample_duration(sample: &Com) -> io::Result<Option<MediaTime>> {
 
 impl Reader {
     fn probe_end(&mut self) -> io::Result<Option<MediaTime>> {
+        let mut first: Option<MediaTime> = None;
         let mut end = None;
         let mut complete = true;
         let mut fallback: Vec<(u32, DurationFormat)> = Vec::new();
-        while let Some(sample) = self.sample()? {
+        loop {
+            let sample = match self.sample() {
+                Ok(Some(sample)) => sample,
+                // Playback reaches the damage too and ends there.
+                Err(_) if end.is_some() && complete => return Ok(end),
+                result => match result? {
+                    Some(sample) => sample,
+                    None => break,
+                },
+            };
             let time = self.timing(&sample)?.pts;
+            first = Some(first.map_or(time, |first| first.min(time)));
             if std::mem::take(&mut self.format_changed) {
                 fallback.clear();
             }
@@ -517,16 +529,17 @@ impl Reader {
                 // SAFETY: The preceding successful result and VT_UI8 discriminator select the uhVal union field.
                 let ticks = i64::try_from(unsafe { value.0.Anonymous.Anonymous.Anonymous.uhVal })
                     .map_err(|_| invalid("ASF duration overflow"))?;
-                let duration = MediaTime::new(ticks, 10_000_000)?;
-                end = Some(end.map_or(duration, |old| old.max(duration)));
+                // The declared duration counts from the first sample.
+                let total = first.unwrap_or_default().add_units(ticks, 10_000_000)?;
+                end = Some(end.map_or(total, |old| old.max(total)));
             } else {
                 end = None;
             }
         }
-        self.rewind()?;
         Ok(end)
     }
 
+    /// Reads the file to its end. This reader cannot play afterwards.
     fn probe_movie_end(&mut self, video: bool, audio: bool) -> io::Result<Option<MediaTime>> {
         type Select = unsafe extern "system" fn(Raw, u32, i32) -> Hr;
         let select = |stream, enabled| {
@@ -549,28 +562,8 @@ impl Reader {
             self.configure_output(AUDIO)?;
         }
         self.expected_eos = u8::from(video) + u8::from(audio);
-        let selected = self.stream;
         self.stream = ALL; // MF_SOURCE_READER_ANY_STREAM has the same SDK value.
-        let result = self.probe_end();
-        if result.is_err() {
-            // MF_SOURCE_READERF_ERROR forbids further reader method calls.
-            // A failed metadata reader is dropped, never repositioned/reused.
-            self.failed = true;
-            self.ended = true;
-            return result;
-        }
-        self.stream = selected;
-        // SAFETY: IMFSourceReader::SetStreamSelection slot 4 receives the live reader and the SDK all-streams index.
-        check(
-            unsafe { self.reader.slot::<Select>(4)(self.reader.raw(), ALL, 0) },
-            "SetStreamSelection(duration reset)",
-        )?;
-        // SAFETY: The selected stream was validated when this reader opened; it remains owned on this thread.
-        check(
-            unsafe { self.reader.slot::<Select>(4)(self.reader.raw(), selected, 1) },
-            "SetStreamSelection(duration restore)",
-        )?;
-        result
+        self.probe_end()
     }
 
     fn video_frame(&mut self) -> io::Result<Option<Arc<VideoFrame>>> {
@@ -648,62 +641,60 @@ impl AsfMovie {
         video: Input,
         audio: Input,
         full: bool,
+        diagnostics: &Diagnostics,
     ) -> io::Result<(Self, MovieMetadata)> {
         let runtime = Runtime::new()?;
-        let mut video = Reader::open(video, VIDEO, runtime.clone())?;
-        let mut audio = Reader::open(audio, AUDIO, runtime)?;
-        let video_present = video.is_some();
-        let audio_present = audio.is_some();
-        let end = if full {
-            video
-                .as_mut()
-                .or(audio.as_mut())
-                // A file that cannot be scanned to its end can still be played.
-                .and_then(|r| r.probe_movie_end(video_present, audio_present).ok())
-                .flatten()
-        } else {
-            None
-        };
-        if let Some(video) = &mut video {
-            video.configure()?;
+        // A track that cannot be decoded leaves the other one playable.
+        let video = Reader::start(video, VIDEO, runtime.clone(), Reader::video_frame);
+        let audio = Reader::start(audio, AUDIO, runtime, Reader::audio_block);
+        let failure = [&video.as_ref().err(), &audio.as_ref().err()]
+            .into_iter()
+            .flatten()
+            .next()
+            .map(|error| io::Error::new(error.kind(), error.to_string()));
+        if let Err(error) = &video {
+            diagnostics.unavailable(true, &error.to_string());
         }
-        if let Some(audio) = &mut audio {
-            audio.configure()?;
+        if let Err(error) = &audio {
+            diagnostics.unavailable(false, &error.to_string());
         }
-        let first_video = video
-            .as_mut()
-            .map(|v| v.video_frame())
-            .transpose()?
-            .flatten();
-        let first_audio = audio
-            .as_mut()
-            .map(|a| a.audio_block())
-            .transpose()?
-            .flatten();
+        let (video, first_video) = video.ok().flatten().unzip();
+        let (audio, first_audio) = audio.ok().flatten().unzip();
         let start = first_video
             .as_ref()
             .map(|v| v.timing.pts)
             .into_iter()
             .chain(first_audio.as_ref().map(|a| a.timing.pts))
             .min()
-            .ok_or_else(|| invalid("ASF contains no decoded access units"))?;
-        let duration = end.map(|end| end.checked_sub(start)).transpose()?;
+            .ok_or_else(|| {
+                failure.unwrap_or_else(|| invalid("ASF contains no decoded access units"))
+            })?;
         let metadata = MovieMetadata {
             video: video
                 .as_ref()
-                .and_then(|v| v.video.as_ref().map(|v| v.format.clone())),
-            audio: audio.as_ref().and_then(|a| a.audio.clone()),
+                .and_then(|v: &Reader| v.video.as_ref().map(|v| v.format.clone())),
+            audio: audio.as_ref().and_then(|a: &Reader| a.audio.clone()),
             start,
-            duration,
+            duration: None,
+        };
+        let mut movie = Self {
+            video,
+            audio,
+            first_video,
+            first_audio,
+        };
+        let duration = if full {
+            // A file that cannot be scanned to its end can still be played.
+            movie.scan_duration(start).unwrap_or(None)
+        } else {
+            None
         };
         Ok((
-            Self {
-                video,
-                audio,
-                first_video,
-                first_audio,
+            movie,
+            MovieMetadata {
+                duration,
+                ..metadata
             },
-            metadata,
         ))
     }
     pub(super) fn next_video(&mut self) -> Result<Option<Arc<VideoFrame>>, DecodeError> {
@@ -1016,8 +1007,20 @@ impl Drop for ByteStream {
 }
 
 impl Reader {
-    fn open(input: Input, stream: u32, runtime: Rc<Runtime>) -> io::Result<Option<Self>> {
-        Self::from_source(stream::Source::new(input)?, stream, runtime)
+    /// Opens a stream and decodes its first unit. None if the file has no such
+    /// stream or nothing in it.
+    fn start<T>(
+        input: Input,
+        stream: u32,
+        runtime: Rc<Runtime>,
+        unit: fn(&mut Self) -> io::Result<Option<T>>,
+    ) -> io::Result<Option<(Self, T)>> {
+        let source = stream::Source::new(input)?;
+        let Some(mut reader) = Self::from_source(source, stream, runtime)? else {
+            return Ok(None);
+        };
+        reader.configure()?;
+        Ok(unit(&mut reader)?.map(|unit| (reader, unit)))
     }
 
     fn from_source(
@@ -1132,6 +1135,37 @@ impl Reader {
                 )
             },
             "SetCurrentMediaType",
+        )?;
+        if video {
+            self.single_threaded_decoder()?;
+        }
+        Ok(())
+    }
+
+    /// The system WMV decoder changes pictures when several of its worker
+    /// threads run beside another decoder: about a third of the runs with its
+    /// default number of threads, none with one. One is fast enough for 1080p.
+    fn single_threaded_decoder(&self) -> io::Result<()> {
+        type Service =
+            unsafe extern "system" fn(Raw, u32, *const GUID, *const GUID, *mut Raw) -> Hr;
+        // SAFETY: IMFSourceReader::GetServiceForStream slot 11 borrows live GUIDs and writes an owned reference to the initialized out pointer.
+        let store = Com::create("GetServiceForStream", |out| unsafe {
+            self.reader.slot::<Service>(11)(
+                self.reader.raw(),
+                VIDEO,
+                &NULL_GUID,
+                &IID_PROPERTY_STORE,
+                out,
+            )
+        })?;
+        let mut value = PROPVARIANT::default();
+        value.Anonymous.Anonymous.vt = 3; // VT_I4
+        value.Anonymous.Anonymous.Anonymous.lVal = 1;
+        type Set = unsafe extern "system" fn(Raw, *const PropertyKey, *const PROPVARIANT) -> Hr;
+        check(
+            // SAFETY: IPropertyStore::SetValue slot 6 borrows a live key and an initialized VT_I4 value, which owns nothing, for this call.
+            unsafe { store.slot::<Set>(6)(store.raw(), &MFPKEY_NUMTHREADSDEC, &value) },
+            "IPropertyStore::SetValue(threads)",
         )
     }
 

@@ -812,3 +812,177 @@ fn skipped_macroblocks_count_as_decoded_ones() {
         assert_eq!(frames, [(0, 0, false), (1, 40, damaged)]);
     }
 }
+
+impl Writer {
+    /// A picture header with both vector scales, up to the first macroblock.
+    fn header(&mut self, kind: u32, temporal: u32, full: [u32; 2]) {
+        self.code(0);
+        self.put(temporal, 10);
+        self.put(kind, 3);
+        self.put(0xffff, 16);
+        for full in &full[..if kind == 3 { 2 } else { usize::from(kind == 2) }] {
+            self.put(*full, 1);
+            self.put(2, 3); // f_code 2: one residual bit
+        }
+        self.put(0, 1);
+    }
+
+    fn slice(&mut self, quantizer: u32) {
+        self.code(1);
+        self.put(quantizer, 5);
+        self.put(0, 1);
+    }
+
+    /// An intra macroblock whose six blocks differ by one from their prediction.
+    fn brighter(&mut self) {
+        self.put(3, 2); // address increment and intra type
+        for block in 0..6 {
+            self.put(u32::from(block > 3), 2); // one bit of difference
+            self.put(1, 1);
+            self.put(2, 2);
+        }
+    }
+}
+
+#[test]
+fn each_direction_scales_its_vectors_by_its_own_flag() {
+    for full in [[0, 0], [1, 0], [0, 1], [1, 1]] {
+        let mut data = Writer::default();
+        data.sequence(64, 16, 3);
+        data.picture(1, 0, 64, 16);
+        data.header(1, 2, [0; 2]);
+        data.slice(8);
+        for _ in 0..3 {
+            data.put(3, 2);
+            for block in 0..6 {
+                data.put(if block < 4 { 4 } else { 0 }, if block < 4 { 3 } else { 2 });
+                data.put(2, 2);
+            }
+        }
+        data.brighter(); // the last of four macroblocks
+        data.header(3, 1, full);
+        data.slice(8);
+        for delta in [0, 31, -31, 0_i32] {
+            data.put(1, 1);
+            data.put(2, 3); // backward only, not coded
+            if delta == 0 {
+                data.put(1, 1);
+            } else {
+                // Code 16 and residual 0: 15.5 pixels, or 31 at full scale.
+                data.put(0x0c, 10);
+                data.put(u32::from(delta < 0), 1);
+                data.put(0, 1);
+            }
+            data.put(1, 1);
+        }
+        let mut video = MpegVideo::new(Cursor::new(data.bytes));
+        let frames: Vec<_> = std::iter::from_fn(|| video.next_frame().unwrap()).collect();
+        assert_eq!(frames.len(), 3);
+        assert!(frames.iter().all(|frame| !frame.damaged));
+        let row = &frames[1].y[..64];
+        assert!(row[48..].iter().all(|&y| y > 128) && row[32..48].iter().all(|&y| y == 128));
+        // Only the full-scale vector reaches the last macroblock.
+        assert_eq!(
+            row[16..32].iter().any(|&y| y > 128),
+            full[1] == 1,
+            "{full:?}"
+        );
+    }
+}
+
+#[test]
+fn a_lost_b_picture_shows_the_reference_before_it() {
+    let mut data = Writer::default();
+    data.sequence(16, 16, 3);
+    data.picture(1, 0, 16, 16);
+    data.header(1, 2, [0; 2]);
+    data.slice(8);
+    data.brighter();
+    data.header(3, 1, [0; 2]);
+    let mut video = MpegVideo::new(Cursor::new(data.bytes));
+    let frames: Vec<_> = std::iter::from_fn(|| video.next_frame().unwrap()).collect();
+    assert_eq!(
+        frames
+            .iter()
+            .map(|f| f.temporal_reference)
+            .collect::<Vec<_>>(),
+        [0, 1, 2]
+    );
+    assert_eq!(
+        frames.iter().map(|f| f.damaged).collect::<Vec<_>>(),
+        [false, true, false]
+    );
+    assert_ne!(frames[0].y, frames[2].y);
+    assert_ne!(frames[0].cb, frames[2].cb);
+    assert_eq!((&frames[1].y, &frames[1].cb), (&frames[0].y, &frames[0].cb));
+}
+
+/// The luma of one block: a first coefficient and one escaped level.
+fn escaped(bytes: &[u32]) -> (Vec<u8>, bool) {
+    let mut data = Writer::default();
+    data.sequence(16, 16, 3);
+    data.header(1, 0, [0; 2]);
+    data.slice(1);
+    data.put(3, 2);
+    for block in 0..6 {
+        data.put(if block < 4 { 4 } else { 0 }, if block < 4 { 3 } else { 2 });
+        if block == 0 {
+            data.put(1, 6);
+            data.put(0, 6); // run
+            for &byte in bytes {
+                data.put(byte, 8);
+            }
+        }
+        data.put(2, 2);
+    }
+    let mut video = MpegVideo::new(Cursor::new(data.bytes));
+    let frame = video.next_frame().unwrap().unwrap();
+    (frame.y.clone(), frame.damaged)
+}
+
+#[test]
+fn escaped_levels_in_one_and_two_bytes_have_the_same_scale() {
+    for level in 1..128 {
+        assert_eq!(escaped(&[level]), escaped(&[0, level]), "{level}");
+        assert_eq!(
+            escaped(&[256 - level]),
+            escaped(&[128, 256 - level]),
+            "-{level}"
+        );
+    }
+    assert!(!escaped(&[255]).1);
+    assert_ne!(escaped(&[0, 200]).0, escaped(&[0, 201]).0);
+    assert_ne!(escaped(&[128, 56]).0, escaped(&[128, 55]).0);
+    for bad in [&[0_u32, 0][..], &[128, 0]] {
+        assert!(escaped(bad).1, "{bad:?}");
+    }
+}
+
+#[test]
+fn a_d_picture_macroblock_ends_with_its_marker() {
+    let mut data = Writer::default();
+    data.sequence(16, 16, 3);
+    data.picture(4, 0, 16, 16);
+    let end = data.bits - 1;
+    for damaged in [false, true] {
+        let mut bytes = data.bytes.clone();
+        bytes[end / 8] ^= u8::from(damaged) << (7 - end % 8);
+        let frames = times(&mut MpegVideo::new(Cursor::new(bytes)));
+        assert_eq!(frames, [(0, 0, damaged)]);
+    }
+}
+
+#[test]
+fn a_new_size_continues_the_timeline() {
+    let mut data = Writer::default();
+    for (width, temporal) in [(16, 2), (32, 0)] {
+        data.sequence(width, 16, 3);
+        data.picture(1, temporal, width as usize, 16);
+        data.picture(1, temporal + 100, width as usize, 16);
+    }
+    let times: Vec<_> = times(&mut MpegVideo::new(Cursor::new(data.bytes)))
+        .iter()
+        .map(|f| f.1 / 40)
+        .collect();
+    assert_eq!(times, [2, 3, 4, 5]);
+}

@@ -567,3 +567,44 @@ fn rewinding_forgets_where_the_last_frame_ended() {
         }
     }
 }
+
+#[test]
+fn joint_stereo_shares_samples_and_not_scale_factors() {
+    let mut frame = silence(8, 1, false);
+    let mut fields = Vec::new();
+    let mut put = |value: u32, count: usize| {
+        for i in (0..count).rev() {
+            fields.push(((value >> i) & 1) as u8);
+        }
+    };
+    for band in 0..27 {
+        let width = match band {
+            0..11 => 4,
+            11..23 => 3,
+            _ => 2,
+        };
+        // Both channels have their own allocation below band 4.
+        for _ in 0..if band < 4 { 2 } else { 1 } {
+            put(u32::from(band == 4), width);
+        }
+    }
+    put(2, 2);
+    put(2, 2);
+    put(3, 6);
+    put(6, 6); // half of the other channel
+    for _ in 0..12 {
+        put(21, 5);
+    }
+    for (i, bit) in fields.into_iter().enumerate() {
+        frame[4 + i / 8] |= bit << (7 - i % 8);
+    }
+    let block = Mp2Audio::new(Cursor::new(frame))
+        .next_block()
+        .unwrap()
+        .unwrap();
+    assert!(!block.damaged);
+    assert!(block.samples.iter().any(|s| s.abs() > 0.1));
+    for pair in block.samples.chunks(2) {
+        assert!((pair[0] - 2.0 * pair[1]).abs() < 1e-6, "{pair:?}");
+    }
+}

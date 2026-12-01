@@ -1,5 +1,6 @@
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::bits::{Bits, invalid};
 use super::elementary::{ClockReader, PacketReader};
@@ -299,6 +300,7 @@ const REFERENCE_GAP: i64 = 64;
 #[derive(Default)]
 struct PictureClock {
     base: MediaTime,
+    lead: Option<MediaTime>,
     reference_end: Option<MediaTime>,
     reference_index: Option<i64>,
 }
@@ -312,7 +314,8 @@ impl PictureClock {
             let raw = (i64::from(unit.data[0]) << 2) | i64::from(unit.data[1] >> 6);
             let temporal = self.nearest(raw)?;
             if let Some(pts) = unit.clock.and_then(|c| c.pts) {
-                self.base = add_frames(MediaTime::new(pts.0, 90000)?, -temporal, rate)?;
+                let base = add_frames(MediaTime::new(pts.0, 90000)?, -temporal, rate)?;
+                self.rebase(base)?;
             }
             // Only a lost reference is later than the previous one.
             let reference = self.reference_index.unwrap_or(-1);
@@ -321,6 +324,14 @@ impl PictureClock {
             }
         }
         picture
+    }
+
+    fn rebase(&mut self, base: MediaTime) -> io::Result<()> {
+        if self.lead.is_none() {
+            self.lead = Some(base.checked_sub(self.base)?);
+        }
+        self.base = base;
+        Ok(())
     }
 
     /// The value congruent to a ten-bit temporal reference that lies nearest
@@ -373,7 +384,7 @@ impl PictureClock {
         let inferred = add_frames(self.base, temporal, rate)?;
         let timing = FrameTiming::new(clock, inferred);
         if clock.is_some_and(|c| c.pts.is_some()) {
-            self.base = add_frames(timing.pts, -temporal, rate)?;
+            self.rebase(add_frames(timing.pts, -temporal, rate)?)?;
         }
         if picture.kind != 3 {
             self.reference(temporal, timing.pts, rate)?;
@@ -432,6 +443,7 @@ pub struct MpegVideo<R> {
     mpeg1: bool,
     finished: bool,
     timeline: PictureClock,
+    start: MediaTime,
     terminal: Option<io::Error>,
     pending_damage: bool,
     progress: u64,
@@ -451,6 +463,7 @@ impl<R: Read> MpegVideo<R> {
             mpeg1: false,
             finished: false,
             timeline: PictureClock::default(),
+            start: MediaTime::default(),
             terminal: None,
             pending_damage: false,
             progress: 0,
@@ -701,7 +714,7 @@ impl<R: Read + Seek> MpegVideo<R> {
         self.ready = None;
         self.mpeg1 = false;
         self.finished = false;
-        self.timeline = PictureClock::default();
+        self.start_at(self.start);
         self.terminal = None;
         self.pending_damage = false;
         self.progress = 0;
@@ -740,17 +753,29 @@ impl MpegVideo<PacketReader> {
 }
 
 impl<R: Read> MpegVideo<R> {
+    /// The time of the first picture unless the file states it. Applies to a
+    /// decoder that has not read yet.
+    pub(super) fn start_at(&mut self, start: MediaTime) {
+        self.start = start;
+        self.timeline = PictureClock {
+            base: start,
+            ..PictureClock::default()
+        };
+    }
+
     pub(super) fn scan_headers(
         &mut self,
         full: bool,
+        ready: &AtomicBool,
     ) -> io::Result<Option<StreamInfo<VideoFormat>>> {
         let mut info: Option<StreamInfo<VideoFormat>> = None;
         loop {
             let offset = self.units.position;
             let result = self.scan_unit(&mut info);
+            ready.fetch_or(info.is_some(), Ordering::Release);
             match result {
                 Ok(false) => break,
-                Ok(true) if !full && info.is_some() => break,
+                Ok(true) if !full && info.as_ref().is_some_and(StreamInfo::located) => break,
                 Ok(true) => {}
                 Err(error) => {
                     let class = if error.kind() == io::ErrorKind::InvalidData
@@ -797,19 +822,15 @@ impl<R: Read> MpegVideo<R> {
                     let timing = self.timeline.timing(&picture, sequence.rate, unit.clock)?;
                     let end = add_frames(timing.pts, 1, sequence.rate)?;
                     if let Some(info) = info {
-                        info.start = info.start.min(timing.pts);
-                        info.end = info.end.max(end);
+                        info.unit(timing.pts, end, self.timeline.lead)?;
                     } else {
-                        *info = Some(StreamInfo {
-                            format: VideoFormat::mpeg(
-                                sequence.width,
-                                sequence.height,
-                                sequence.aspect,
-                                sequence.rate,
-                            )?,
-                            start: timing.pts,
-                            end,
-                        });
+                        let format = VideoFormat::mpeg(
+                            sequence.width,
+                            sequence.height,
+                            sequence.aspect,
+                            sequence.rate,
+                        )?;
+                        *info = Some(StreamInfo::new(format, timing.pts, end, self.timeline.lead));
                     }
                 }
                 0xb7 | 0xb8 => self.timeline.next_gop(),

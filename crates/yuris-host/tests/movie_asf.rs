@@ -136,3 +136,95 @@ mod failure_fixture {
         assert_eq!(movie.next_video().unwrap().unwrap().timing.pts, first);
     }
 }
+
+#[cfg(windows)]
+mod damaged {
+    use super::*;
+    use std::io::Cursor;
+
+    fn source() -> Option<Vec<u8>> {
+        let path = std::env::var_os("YURIS_MOVIE_ASF")?;
+        Some(std::fs::read(path).unwrap())
+    }
+
+    fn open(bytes: &[u8], full: bool) -> std::io::Result<MovieDecoder> {
+        let input = || Cursor::new(bytes.to_vec());
+        if full {
+            MovieDecoder::open_with_duration(input(), input())
+        } else {
+            MovieDecoder::open(input(), input())
+        }
+    }
+
+    fn frames(movie: &mut MovieDecoder) -> usize {
+        std::iter::from_fn(|| movie.next_video().ok().flatten()).count()
+    }
+
+    #[test]
+    fn a_damaged_middle_leaves_the_beginning_playable() {
+        let Some(mut bytes) = source() else {
+            return;
+        };
+        let whole = open(&bytes, true).unwrap().metadata().duration.unwrap();
+        let middle = bytes.len() / 2;
+        bytes.drain(middle..middle + 3000);
+        for full in [false, true] {
+            let mut movie = open(&bytes, full).unwrap();
+            assert!(full || movie.metadata().duration.is_none());
+            assert!(frames(&mut movie) > 10);
+            while let Ok(Some(_)) = movie.next_audio() {}
+            assert!(movie.diagnostics().total <= 2);
+            movie.rewind().unwrap();
+            assert!(frames(&mut movie) > 10);
+            if let Some(duration) = movie.metadata().duration {
+                assert!(duration <= whole);
+            }
+        }
+    }
+
+    /// Replaces the codec of one stream in the file header.
+    fn without(bytes: &[u8], kind: u8, tag: usize) -> Vec<u8> {
+        let mut guid = [
+            0x40, 0x9e, 0x69, 0xf8, 0x4d, 0x5b, 0xcf, 0x11, 0xa8, 0xfd, 0, 0x80, 0x5f, 0x5c, 0x44,
+            0x2b,
+        ];
+        guid[..4].copy_from_slice(match kind {
+            0 => &[0xc0, 0xef, 0x19, 0xbc],
+            _ => &[0x40, 0x9e, 0x69, 0xf8],
+        });
+        let offset = bytes.windows(16).position(|w| w == guid).unwrap() + 54 + tag;
+        let mut bytes = bytes.to_vec();
+        bytes[offset..offset + 2].copy_from_slice(b"zz");
+        bytes
+    }
+
+    #[test]
+    fn a_stream_with_another_codec_leaves_the_other_one_playable() {
+        let Some(bytes) = source() else {
+            return;
+        };
+        let count = frames(&mut open(&bytes, false).unwrap());
+        let silent = without(&bytes, 1, 0);
+        let blind = without(&bytes, 0, 11 + 16);
+        for full in [false, true] {
+            let mut movie = open(&silent, full).unwrap();
+            assert!(movie.metadata().audio.is_none());
+            assert!(movie.diagnostics().audio_failure.is_some());
+            assert!(movie.diagnostics().video_failure.is_none());
+            assert!(movie.next_audio().unwrap().is_none());
+            assert_eq!(frames(&mut movie), count);
+            assert_eq!(movie.metadata().duration.is_some(), full);
+            let mut movie = open(&blind, full).unwrap();
+            assert!(movie.metadata().video.is_none());
+            assert!(movie.diagnostics().video_failure.is_some());
+            assert!(movie.next_video().unwrap().is_none());
+            assert!(movie.next_audio().unwrap().is_some());
+            assert_eq!(movie.metadata().duration.is_some(), full);
+        }
+        let neither = without(&silent, 0, 11 + 16);
+        assert_eq!(
+            open(&neither, false).err().unwrap().kind(),
+            std::io::ErrorKind::Unsupported
+        );
+    }
+}

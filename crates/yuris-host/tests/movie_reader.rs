@@ -344,3 +344,217 @@ fn opening_waits_for_every_stream_the_system_headers_list() {
         assert_eq!(movie.pending_streams(), [false, false]);
     }
 }
+
+fn open(source: &[u8]) -> [MovieDecoder; 2] {
+    let input = || Cursor::new(source.to_vec());
+    [
+        MovieDecoder::open(input(), input()).unwrap(),
+        MovieDecoder::open_with_duration(input(), input()).unwrap(),
+    ]
+}
+
+/// Elapsed times of both streams in 1/90,000 second.
+fn elapsed(movie: &mut MovieDecoder) -> [Vec<i64>; 2] {
+    let start = movie.metadata().start;
+    let ticks = |time: MediaTime| {
+        let time = time.checked_sub(start).unwrap();
+        time.ticks() * 90_000 / time.rate() as i64
+    };
+    let mut result = [Vec::new(), Vec::new()];
+    while let Some(frame) = movie.next_video().unwrap() {
+        result[0].push(ticks(frame.timing.pts));
+    }
+    while let Some(block) = movie.next_audio().unwrap() {
+        result[1].push(ticks(block.timing.pts));
+    }
+    result
+}
+
+fn untimed(id: u8, data: &[u8]) -> Vec<u8> {
+    let mut bytes = vec![0, 0, 1, id];
+    bytes.extend(((data.len() + 1) as u16).to_be_bytes());
+    bytes.push(15);
+    bytes.extend(data);
+    bytes
+}
+
+#[test]
+fn units_before_the_first_time_stamp_lead_up_to_it() {
+    // Pictures last 3600 ticks and audio frames 2160.
+    let source = [
+        untimed(0xe0, &video()),
+        untimed(0xc0, &audio()),
+        untimed(0xe0, &video()),
+        untimed(0xc0, &audio()),
+        packet(0xe0, &video(), 107_200),
+        packet(0xc0, &audio().repeat(2), 106_000),
+    ]
+    .concat();
+    for mut movie in open(&source) {
+        let known = movie.metadata().duration.is_some();
+        for _ in 0..2 {
+            assert_eq!(
+                movie.metadata().start,
+                MediaTime::new(100_000, 90_000).unwrap()
+            );
+            assert_eq!(
+                elapsed(&mut movie),
+                [vec![0, 3600, 7200], vec![1680, 3840, 6000, 8160]]
+            );
+            movie.rewind().unwrap();
+        }
+        if !known {
+            movie.scan_duration().unwrap();
+        }
+        assert_eq!(
+            movie.metadata().duration,
+            Some(MediaTime::new(10_800, 90_000).unwrap())
+        );
+        assert_eq!(elapsed(&mut movie)[0], [0, 3600, 7200]);
+    }
+}
+
+#[test]
+fn a_stream_without_time_stamps_begins_with_the_other_one() {
+    for timed in [0, 1] {
+        let source = [
+            if timed == 0 {
+                packet(0xe0, &video(), 90_000)
+            } else {
+                untimed(0xe0, &video())
+            },
+            if timed == 1 {
+                packet(0xc0, &audio().repeat(2), 90_000)
+            } else {
+                untimed(0xc0, &audio().repeat(2))
+            },
+            untimed(0xe0, &video()),
+        ]
+        .concat();
+        for mut movie in open(&source) {
+            assert_eq!(movie.metadata().start, MediaTime::new(1, 1).unwrap());
+            assert_eq!(elapsed(&mut movie), [vec![0, 3600], vec![0, 2160]]);
+            movie.rewind().unwrap();
+            assert_eq!(elapsed(&mut movie), [vec![0, 3600], vec![0, 2160]]);
+        }
+    }
+    let source = [untimed(0xe0, &video()), untimed(0xc0, &audio())].concat();
+    for mut movie in open(&source) {
+        assert_eq!(movie.metadata().start, MediaTime::default());
+        assert_eq!(elapsed(&mut movie), [vec![0], vec![0]]);
+    }
+}
+
+#[test]
+fn the_search_for_the_first_time_stamp_is_bounded() {
+    for (pictures, start) in [(63, 100_000 - 63 * 3600), (64, 0)] {
+        let mut source = untimed(0xe0, &video()).repeat(pictures);
+        source.extend(packet(0xe0, &video(), 100_000));
+        let [fast, full] = open(&source);
+        let full_start = 100_000 - pictures as i64 * 3600;
+        assert_eq!(
+            full.metadata().start,
+            MediaTime::new(full_start, 90_000).unwrap()
+        );
+        assert_eq!(
+            fast.metadata().start,
+            MediaTime::new(start, 90_000).unwrap()
+        );
+    }
+}
+
+#[test]
+fn a_damaged_first_stream_id_does_not_hide_the_stream() {
+    let streams = |first_video, first_audio, packets| {
+        let mut source = packet(first_video, &video(), 0);
+        source.extend(packet(first_audio, &audio(), 0));
+        for index in 1..packets {
+            source.extend(packet(0xe0, &video(), index * 3600));
+            source.extend(packet(0xc0, &audio(), index * 2160));
+        }
+        source
+    };
+    for (ids, counts) in [
+        ([0xe0, 0xc0], [9, 9]),
+        ([0xe4, 0xc0], [8, 9]),
+        ([0xe0, 0xc8], [9, 8]),
+        ([0xe1, 0xd0], [8, 8]),
+    ] {
+        for mut movie in open(&streams(ids[0], ids[1], 9)) {
+            for _ in 0..2 {
+                assert_eq!(elapsed(&mut movie).map(|t| t.len()), counts, "{ids:x?}");
+                movie.rewind().unwrap();
+            }
+            movie.scan_duration().unwrap();
+            // Without its first packet the stream starts later.
+            let first = match (ids[0] == 0xe0, ids[1] == 0xc0) {
+                (true, _) | (_, true) => 0,
+                _ => 24,
+            };
+            assert_eq!(
+                movie.metadata().duration,
+                Some(MediaTime::new(9 * 40 - first, 1000).unwrap())
+            );
+            assert_eq!(elapsed(&mut movie).map(|t| t.len()), counts, "{ids:x?}");
+        }
+    }
+    // Too little to tell, and two streams that both go on.
+    for mut movie in open(&streams(0xe1, 0xc1, 8)) {
+        assert_eq!(elapsed(&mut movie).map(|t| t.len()), [1, 1]);
+    }
+    let mut source = streams(0xe1, 0xc1, 2);
+    source.extend(packet(0xe1, &video(), 3600));
+    source.extend(packet(0xc1, &audio(), 2160));
+    source.extend(streams(0xe0, 0xc0, 20));
+    for mut movie in open(&source) {
+        assert_eq!(elapsed(&mut movie).map(|t| t.len()), [2, 2]);
+    }
+}
+
+#[test]
+fn an_issue_counts_once_however_often_it_is_read() {
+    let mut source = packet(0xe0, &video(), 0);
+    source.extend([0, 0, 1, 0xb0]);
+    source.extend(packet(0xe0, &video(), 3600));
+    source.extend(packet(0xc0, &audio().repeat(2), 0));
+    for mut movie in open(&source) {
+        for _ in 0..3 {
+            while movie.next_video().unwrap().is_some() {}
+            while movie.next_audio().unwrap().is_some() {}
+            movie.scan_duration().unwrap();
+            assert_eq!(movie.diagnostics().total, 1);
+            assert_eq!(movie.diagnostics().issues.len(), 1);
+        }
+    }
+}
+
+#[test]
+fn the_number_of_issues_is_bounded() {
+    let mut source = packet(0xe0, &video(), 0);
+    for _ in 0..5000 {
+        source.extend([0, 0, 1, 0xb0]);
+    }
+    source.extend(packet(0xe0, &video(), 3600));
+    let [_, movie] = open(&source);
+    assert_eq!(movie.diagnostics().total, 4096);
+    assert_eq!(movie.diagnostics().issues.len(), 64);
+}
+
+#[test]
+fn the_movie_starts_with_the_earliest_picture_in_any_order() {
+    let source = [
+        packet(0xe0, &video(), 10_800),
+        packet(0xe0, &video(), 3_600),
+        packet(0xe0, &video(), 7_200),
+    ]
+    .concat();
+    let [_, full] = open(&source);
+    assert_eq!(
+        full.metadata().start,
+        MediaTime::new(3_600, 90_000).unwrap()
+    );
+    assert_eq!(
+        full.metadata().duration,
+        Some(MediaTime::new(12, 100).unwrap())
+    );
+}

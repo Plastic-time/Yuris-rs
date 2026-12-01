@@ -1,6 +1,7 @@
 use std::collections::VecDeque;
 use std::io::{self, BufReader, Read, Seek, SeekFrom};
 use std::sync::OnceLock;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::bits::{Bits, invalid};
 use super::elementary::{ClockReader, PacketReader};
@@ -8,6 +9,7 @@ use super::metadata::StreamInfo;
 use super::tables::ANALYSIS_WINDOW_Q21;
 use super::{
     AudioFormat, DecodeError, ElementaryStream, FailureClass, FrameTiming, MediaTime, PacketKind,
+    TimestampOrigin,
 };
 use super::{MovieStream, diagnostics::Diagnostics};
 
@@ -145,6 +147,8 @@ pub struct Mp2Audio<R> {
     clock: Option<ClockReader<R>>,
     retain: Option<fn(&mut R, u64)>,
     next_time: MediaTime,
+    start: MediaTime,
+    lead: Option<MediaTime>,
     history: [[f64; 1024]; 2],
     channels: usize,
     diagnostics: Diagnostics,
@@ -170,6 +174,8 @@ impl<R: Read> Mp2Audio<R> {
             clock: None,
             retain: None,
             next_time: MediaTime::default(),
+            start: MediaTime::default(),
+            lead: None,
             history: [[0.0; 1024]; 2],
             channels: 0,
             diagnostics: Diagnostics::default(),
@@ -213,16 +219,26 @@ impl<R: Read> Mp2Audio<R> {
     }
 
     /// Skip a byte that begins no usable frame.
-    fn skip(&mut self) {
+    fn skip(&mut self) -> io::Result<()> {
         if self.expected == Some(self.position) {
             // It can still carry the time of the packet it starts.
-            let clock = self
-                .clock
-                .and_then(|clock| clock(self.reader.get_mut(), self.position, true));
-            self.next_time = FrameTiming::new(clock, self.next_time).pts;
+            self.timing(self.position)?;
         }
         self.synced = false;
         self.consume(1);
+        Ok(())
+    }
+
+    fn timing(&mut self, offset: u64) -> io::Result<FrameTiming> {
+        let clock = self
+            .clock
+            .and_then(|clock| clock(self.reader.get_mut(), offset, true));
+        let timing = FrameTiming::new(clock, self.next_time);
+        if self.lead.is_none() && timing.origin == TimestampOrigin::File {
+            self.lead = Some(timing.pts.checked_sub(self.next_time)?);
+        }
+        self.next_time = timing.pts;
+        Ok(timing)
     }
 
     /// The size of an ID3v2 tag at the current position. Anything else that
@@ -266,7 +282,7 @@ impl<R: Read> Mp2Audio<R> {
             }
             let word = self.word(0);
             if !audio_header(word) {
-                self.skip();
+                self.skip()?;
                 continue;
             }
             if (word >> 19) & 3 != 3 || (word >> 12) & 15 == 0 {
@@ -293,7 +309,7 @@ impl<R: Read> Mp2Audio<R> {
                 if confirmed {
                     return Err(io::Error::new(io::ErrorKind::Unsupported, message));
                 }
-                self.skip();
+                self.skip()?;
                 continue;
             }
             let header = Header::parse(word)?;
@@ -309,7 +325,7 @@ impl<R: Read> Mp2Audio<R> {
                 !self.eof
             };
             if !valid_next && doubtful {
-                self.skip();
+                self.skip()?;
                 continue;
             }
             if self.input.len() < header.bytes {
@@ -319,7 +335,7 @@ impl<R: Read> Mp2Audio<R> {
                     }));
                 }
                 truncated = true;
-                self.skip();
+                self.skip()?;
                 continue;
             }
             let offset = self.position;
@@ -343,10 +359,7 @@ impl<R: Read> Mp2Audio<R> {
                     "lost Layer II synchronization; presentation gap retained",
                 ));
             }
-            let clock = self
-                .clock
-                .and_then(|clock| clock(self.reader.get_mut(), offset, true));
-            let timing = FrameTiming::new(clock, self.next_time);
+            let timing = self.timing(offset)?;
             self.next_time = timing.pts.add_units(1152, u64::from(header.rate))?;
             let bytes = self
                 .input
@@ -564,7 +577,7 @@ impl<R: Read + Seek> Mp2Audio<R> {
         self.source_error = None;
         self.finished = false;
         self.synced = false;
-        self.next_time = MediaTime::default();
+        self.start_at(self.start);
         self.history = [[0.0; 1024]; 2];
         self.channels = 0;
         self.expected = None;
@@ -612,9 +625,18 @@ impl Mp2Audio<PacketReader> {
 }
 
 impl<R: Read> Mp2Audio<R> {
+    /// The time of the first frame unless the file states it. Applies to a
+    /// decoder that has not read yet.
+    pub(super) fn start_at(&mut self, start: MediaTime) {
+        self.start = start;
+        self.next_time = start;
+        self.lead = None;
+    }
+
     pub(super) fn scan_headers(
         &mut self,
         full: bool,
+        ready: &AtomicBool,
     ) -> io::Result<Option<StreamInfo<AudioFormat>>> {
         self.scan_only = true;
         let mut info: Option<StreamInfo<AudioFormat>> = None;
@@ -631,19 +653,21 @@ impl<R: Read> Mp2Audio<R> {
                 }
             };
             if let Some(info) = &mut info {
-                info.start = info.start.min(block.timing.pts);
-                info.end = info.end.max(self.next_time);
+                info.unit(block.timing.pts, self.next_time, self.lead)?;
             } else {
-                info = Some(StreamInfo {
-                    format: AudioFormat {
-                        sample_rate: block.sample_rate,
-                        channels: block.channels,
-                    },
-                    start: block.timing.pts,
-                    end: self.next_time,
-                });
+                let format = AudioFormat {
+                    sample_rate: block.sample_rate,
+                    channels: block.channels,
+                };
+                info = Some(StreamInfo::new(
+                    format,
+                    block.timing.pts,
+                    self.next_time,
+                    self.lead,
+                ));
+                ready.store(true, Ordering::Release);
             }
-            if !full {
+            if !full && info.as_ref().is_some_and(StreamInfo::located) {
                 break;
             }
         }
