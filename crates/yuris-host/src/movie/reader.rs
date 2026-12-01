@@ -8,9 +8,11 @@ use super::{
 
 pub trait MovieInput: Read + Seek + Send {}
 impl<T: Read + Seek + Send> MovieInput for T {}
-type Input = Box<dyn MovieInput>;
+pub(super) type Input = Box<dyn MovieInput>;
 
 enum Backend {
+    #[cfg(windows)]
+    Asf(Box<super::windows::AsfMovie>),
     Mpeg {
         video: Option<Box<MpegVideo<ElementaryStream<Input>>>>,
         audio: Option<Box<Mp2Audio<ElementaryStream<Input>>>>,
@@ -37,6 +39,22 @@ impl MovieDecoder {
         let mut prefix = [0; 4];
         video.read_exact(&mut prefix)?;
         video.rewind()?;
+        if prefix == [0x30, 0x26, 0xb2, 0x75] {
+            #[cfg(windows)]
+            {
+                let (backend, metadata) =
+                    super::windows::AsfMovie::open(Box::new(video), Box::new(audio))?;
+                return Ok(Self {
+                    metadata,
+                    backend: Backend::Asf(Box::new(backend)),
+                });
+            }
+            #[cfg(not(windows))]
+            return Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "ASF decoding requires system Media Foundation codecs",
+            ));
+        }
         if prefix != [0, 0, 1, 0xba] && prefix[..3] != [0, 0, 1] {
             return Err(io::Error::new(
                 io::ErrorKind::Unsupported,
@@ -107,16 +125,22 @@ impl MovieDecoder {
     }
     pub fn next_video(&mut self) -> Result<Option<Arc<VideoFrame>>, DecodeError> {
         match &mut self.backend {
+            #[cfg(windows)]
+            Backend::Asf(movie) => movie.next_video(),
             Backend::Mpeg { video, .. } => video.as_mut().map_or(Ok(None), |v| v.next_frame()),
         }
     }
     pub fn next_audio(&mut self) -> Result<Option<AudioBlock>, DecodeError> {
         match &mut self.backend {
+            #[cfg(windows)]
+            Backend::Asf(movie) => movie.next_audio(),
             Backend::Mpeg { audio, .. } => audio.as_mut().map_or(Ok(None), |a| a.next_block()),
         }
     }
     pub fn rewind(&mut self) -> io::Result<()> {
         match &mut self.backend {
+            #[cfg(windows)]
+            Backend::Asf(movie) => movie.rewind()?,
             Backend::Mpeg { video, audio } => {
                 if let Some(video) = video {
                     video.rewind()?;

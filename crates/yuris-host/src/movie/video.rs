@@ -48,7 +48,7 @@ pub struct VideoFrame {
     pub damaged: bool,
     pub timing: FrameTiming,
     pub format: VideoFormat,
-    covered: Vec<bool>,
+    pub(super) covered: Vec<bool>,
 }
 
 #[derive(Clone)]
@@ -133,7 +133,7 @@ impl Sequence {
     }
 }
 
-fn zeroed<T: Default + Clone>(count: usize) -> io::Result<Vec<T>> {
+pub(super) fn zeroed<T: Default + Clone>(count: usize) -> io::Result<Vec<T>> {
     let mut data = Vec::new();
     data.try_reserve_exact(count).map_err(io::Error::other)?;
     data.resize(count, T::default());

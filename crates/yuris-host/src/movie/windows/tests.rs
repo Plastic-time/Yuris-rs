@@ -1,0 +1,234 @@
+use super::*;
+use std::io::{Cursor, Read, Seek, SeekFrom};
+use std::sync::{
+    Arc,
+    atomic::{AtomicUsize, Ordering},
+};
+
+fn layout(width: u32, height: u32, stride: i32) -> VideoLayout {
+    VideoLayout {
+        format: VideoFormat {
+            width,
+            height,
+            sample_aspect_ratio: Ratio::new(1, 1).unwrap(),
+            frame_rate: Ratio::new(30, 1).unwrap(),
+            frame_rate_code: None,
+            matrix: ColorMatrix::Bt601,
+            range: ColorRange::Limited,
+            aperture: None,
+        },
+        stride,
+    }
+}
+
+#[test]
+fn nv12_handles_padding_negative_stride_and_every_truncated_plane() {
+    for pitch in [6, -6] {
+        let mut bytes = vec![255; 36];
+        for y in 0..4 {
+            for x in 0..4 {
+                let row = if pitch > 0 { y } else { 3 - y };
+                bytes[row * 6 + x] = (y * 4 + x) as u8;
+            }
+        }
+        for y in 0..2 {
+            for x in 0..2 {
+                let row = if pitch > 0 { y } else { 1 - y };
+                bytes[24 + row * 6 + x * 2] = (50 + y * 2 + x) as u8;
+                bytes[25 + row * 6 + x * 2] = (80 + y * 2 + x) as u8;
+            }
+        }
+        let y_offset = if pitch > 0 { 0 } else { 18 };
+        let frame = nv12_frame(
+            &bytes,
+            &layout(4, 4, pitch),
+            y_offset,
+            pitch,
+            FrameTiming::default(),
+        )
+        .unwrap();
+        assert_eq!(frame.y, (0..16).collect::<Vec<u8>>());
+        assert_eq!(frame.cb, [50, 51, 52, 53]);
+        assert_eq!(frame.cr, [80, 81, 82, 83]);
+        for length in 0..34 {
+            assert!(
+                nv12_frame(
+                    &bytes[..length],
+                    &layout(4, 4, pitch),
+                    y_offset,
+                    pitch,
+                    FrameTiming::default()
+                )
+                .is_err()
+            );
+        }
+        assert!(
+            nv12_frame(
+                &bytes[..34],
+                &layout(4, 4, pitch),
+                y_offset,
+                pitch,
+                FrameTiming::default()
+            )
+            .is_ok()
+        );
+    }
+    assert!(nv12_frame(&[0; 24], &layout(4, 4, 3), 0, 3, FrameTiming::default()).is_err());
+}
+
+#[test]
+fn fractional_aperture_is_preserved_and_checked_against_the_surface() {
+    let mut bytes = [0; 16];
+    bytes[..2].copy_from_slice(&32768_u16.to_le_bytes()); // x = 1.5
+    bytes[2..4].copy_from_slice(&1_i16.to_le_bytes());
+    bytes[8..12].copy_from_slice(&10_i32.to_le_bytes());
+    bytes[12..].copy_from_slice(&8_i32.to_le_bytes());
+    let aperture = parse_aperture(&bytes, 12, 8).unwrap();
+    assert_eq!(aperture.x_16, 98304);
+    assert_eq!(aperture.width, 10);
+    assert!(parse_aperture(&bytes, 11, 8).is_err());
+    bytes[2..4].copy_from_slice(&(-1_i16).to_le_bytes());
+    assert!(parse_aperture(&bytes, 12, 8).is_err());
+    bytes[2..4].copy_from_slice(&0_i16.to_le_bytes());
+    bytes[12..].copy_from_slice(&0_i32.to_le_bytes());
+    assert!(parse_aperture(&bytes, 12, 8).is_err());
+}
+
+#[test]
+fn allocation_limit_is_checked_before_any_surface_allocation() {
+    assert!(frame_bytes(4096, 5418).is_ok());
+    assert!(frame_bytes(4096, 5419).is_err());
+    for (w, h) in [
+        (0, 1),
+        (1, 0),
+        (u32::MAX, 1),
+        (1, u32::MAX),
+        (u32::MAX, u32::MAX),
+    ] {
+        assert!(frame_bytes(w, h).is_err());
+    }
+}
+
+#[test]
+fn media_type_refresh_preserves_format_and_color_changes() {
+    let runtime = Runtime::new().unwrap();
+    let media = Com::create("MFCreateMediaType", |out| unsafe {
+        (runtime.api.media_type)(out)
+    })
+    .unwrap();
+    media.set_guid(&MF_MT_SUBTYPE, &NV12).unwrap();
+    type Set = unsafe extern "system" fn(Raw, *const GUID, u64) -> Hr;
+    let set = |key: &GUID, a: u32, b: u32| {
+        check(
+            unsafe { media.slot::<Set>(22)(media.raw(), key, (u64::from(a) << 32) | u64::from(b)) },
+            "SetUINT64",
+        )
+        .unwrap();
+    };
+    set(&MF_MT_FRAME_SIZE, 16, 16);
+    set(&MF_MT_FRAME_RATE, 30000, 1001);
+    set(&MF_MT_PIXEL_ASPECT_RATIO, 4, 3);
+    media.set_u32(&MF_MT_YUV_MATRIX, 1).unwrap();
+    media.set_u32(&MF_MT_VIDEO_NOMINAL_RANGE, 1).unwrap();
+    let first = VideoLayout::parse(&media).unwrap();
+    assert_eq!(first.format.matrix, ColorMatrix::Bt709);
+    assert_eq!(first.format.range, ColorRange::Full);
+    assert_eq!(first.format.frame_rate, Ratio::new(30000, 1001).unwrap());
+    assert_eq!(first.format.sample_aspect_ratio, Ratio::new(4, 3).unwrap());
+    set(&MF_MT_FRAME_SIZE, 32, 48);
+    set(&MF_MT_FRAME_RATE, 25, 1);
+    media.set_u32(&MF_MT_YUV_MATRIX, 77).unwrap();
+    media.set_u32(&MF_MT_VIDEO_NOMINAL_RANGE, 88).unwrap();
+    let changed = VideoLayout::parse(&media).unwrap();
+    assert_eq!((changed.format.width, changed.format.height), (32, 48));
+    assert_eq!(changed.format.matrix, ColorMatrix::Other(77));
+    assert_eq!(changed.format.range, ColorRange::Other(88));
+    set(&MF_MT_FRAME_SIZE, 0, 16);
+    assert!(VideoLayout::parse(&media).is_err());
+}
+
+struct Counted {
+    cursor: Cursor<Vec<u8>>,
+    drops: Arc<AtomicUsize>,
+}
+impl Read for Counted {
+    fn read(&mut self, out: &mut [u8]) -> io::Result<usize> {
+        let n = out.len().min(1);
+        self.cursor.read(&mut out[..n])
+    }
+}
+impl Seek for Counted {
+    fn seek(&mut self, at: SeekFrom) -> io::Result<u64> {
+        self.cursor.seek(at)
+    }
+}
+impl Drop for Counted {
+    fn drop(&mut self) {
+        self.drops.fetch_add(1, Ordering::SeqCst);
+    }
+}
+
+#[test]
+fn stream_fills_short_reads_seeks_and_releases_every_reference() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let stream = stream::create(Box::new(Counted {
+        cursor: Cursor::new(vec![1, 2, 3]),
+        drops: drops.clone(),
+    }))
+    .unwrap();
+    let cloned = stream
+        .query(&guid(0x0000000c00000000c000000000000046))
+        .unwrap();
+    type ReadCall = unsafe extern "system" fn(Raw, *mut c_void, u32, *mut u32) -> Hr;
+    type SeekCall = unsafe extern "system" fn(Raw, i64, u32, *mut u64) -> Hr;
+    let mut output = [0_u8; 4];
+    let mut read = 999;
+    assert_eq!(
+        unsafe {
+            stream.slot::<ReadCall>(3)(stream.raw(), output.as_mut_ptr().cast(), 4, &mut read)
+        },
+        1
+    );
+    assert_eq!(read, 3);
+    assert_eq!(output, [1, 2, 3, 0]);
+    assert_eq!(
+        unsafe { stream.slot::<SeekCall>(5)(stream.raw(), -2, 2, ptr::null_mut()) },
+        0
+    );
+    assert_eq!(
+        unsafe {
+            stream.slot::<ReadCall>(3)(stream.raw(), output.as_mut_ptr().cast(), 2, &mut read)
+        },
+        0
+    );
+    assert_eq!(read, 2);
+    assert_eq!(&output[..2], &[2, 3]);
+    assert!(stream.query(&guid(1)).is_err());
+    drop(stream);
+    assert_eq!(drops.load(Ordering::SeqCst), 0);
+    drop(cloned);
+    assert_eq!(drops.load(Ordering::SeqCst), 1);
+}
+
+#[test]
+fn failed_source_creation_releases_both_readers_and_system_startup() {
+    let drops = Arc::new(AtomicUsize::new(0));
+    let reader = || {
+        Box::new(Counted {
+            cursor: Cursor::new(vec![0; 64]),
+            drops: drops.clone(),
+        }) as Input
+    };
+    assert!(AsfMovie::open(reader(), reader()).is_err());
+    for _ in 0..100 {
+        if drops.load(Ordering::SeqCst) == 2 {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
+    assert_eq!(drops.load(Ordering::SeqCst), 2);
+    assert_eq!(
+        check(0xc00d5212_u32 as i32, "codec").unwrap_err().kind(),
+        io::ErrorKind::Unsupported
+    );
+}

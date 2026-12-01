@@ -4,11 +4,16 @@ use yuris_host::movie::MovieDecoder;
 
 #[test]
 fn decode_every_system_sample_and_rewind_without_a_device() {
-    let Some(path) = std::env::var_os("YURIS_MOVIE_ASF") else { return; };
+    let Some(path) = std::env::var_os("YURIS_MOVIE_ASF") else {
+        return;
+    };
     let opened = MovieDecoder::open(File::open(&path).unwrap(), File::open(&path).unwrap());
     #[cfg(not(windows))]
     {
-        assert_eq!(opened.err().unwrap().kind(), std::io::ErrorKind::Unsupported);
+        assert_eq!(
+            opened.err().unwrap().kind(),
+            std::io::ErrorKind::Unsupported
+        );
     }
     #[cfg(windows)]
     {
@@ -34,8 +39,13 @@ fn decode_every_system_sample_and_rewind_without_a_device() {
         }
         assert_eq!(video_frames != 0, metadata.video.is_some());
         assert_eq!(audio_samples != 0, metadata.audio.is_some());
-        eprintln!("metadata={metadata:?} video_frames={video_frames} audio_samples={audio_samples}");
+        eprintln!(
+            "metadata={metadata:?} video_frames={video_frames} audio_samples={audio_samples}"
+        );
         decoder.rewind().unwrap();
-        assert_eq!(decoder.next_video().unwrap().map(|f| f.timing.pts), first_video);
+        assert_eq!(
+            decoder.next_video().unwrap().map(|f| f.timing.pts),
+            first_video
+        );
     }
 }

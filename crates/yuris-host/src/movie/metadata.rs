@@ -48,6 +48,15 @@ pub enum ColorRange {
 }
 
 #[derive(Clone, Debug, PartialEq, Eq)]
+pub struct VideoAperture {
+    /// Signed 16.16 sample coordinates, including any fractional offset.
+    pub x_16: i32,
+    pub y_16: i32,
+    pub width: u32,
+    pub height: u32,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq)]
 pub struct VideoFormat {
     pub width: u32,
     pub height: u32,
@@ -57,6 +66,9 @@ pub struct VideoFormat {
     pub frame_rate_code: Option<u8>,
     pub matrix: ColorMatrix,
     pub range: ColorRange,
+    /// Optional display rectangle within the decoded surface. Plane data
+    /// remains uncropped, preserving fractional offsets and chroma phase.
+    pub aperture: Option<VideoAperture>,
 }
 
 impl VideoFormat {
@@ -81,6 +93,7 @@ impl VideoFormat {
             frame_rate_code: Some(rate),
             matrix: ColorMatrix::Bt601,
             range: ColorRange::Limited,
+            aperture: None,
         })
     }
 }

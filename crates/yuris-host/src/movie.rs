@@ -11,11 +11,15 @@ mod tables;
 mod time;
 mod transform;
 mod video;
+#[cfg(windows)]
+#[allow(unsafe_code)]
+mod windows;
 
 pub use elementary::ElementaryStream;
 pub use error::{DecodeError, FailureClass};
 pub use metadata::{
-    AudioFormat, ColorMatrix, ColorRange, MovieMetadata, Ratio, VideoFormat, bt601_limited_rgb,
+    AudioFormat, ColorMatrix, ColorRange, MovieMetadata, Ratio, VideoAperture, VideoFormat,
+    bt601_limited_rgb,
 };
 pub use mp2::{AudioBlock, Mp2Audio};
 pub use ps::{Packet, PacketKind, ProgramStream, Timestamp};
