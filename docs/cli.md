@@ -127,8 +127,8 @@ See [graphics coverage](formats/graphics.md).
 YMV animations work in `run`, `render` and `play`. The script picks every frame
 itself; the FPS stored in the file does not start a timer. See
 [YMV behavior and limits](formats/ymv.md). Desktop MPEG/ASF `MOVIE` playback
-presents pictures and mixes PCM through the existing audio device. `run`,
-`render`, and a desktop with no device at startup use measured duration instead.
+presents pictures and mixes PCM through the existing audio device. `run` and
+`render` use measured duration instead.
 See [movie decoding and commands](formats/movie.md)
 for supported formats, worker interfaces and native compatibility limits.
 

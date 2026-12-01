@@ -8,8 +8,7 @@ MPEG-2 program streams/video, free-format MP2 and MPEG-2/2.5 Layer II return
 required system component is unavailable.
 
 Desktop `play` presents movie pictures and mixes PCM through the existing audio
-device. `run`, `render`, and a desktop with no audio device at startup keep
-duration emulation. The ordinary renderer and sound mixer retain their sources.
+device. `run` and `render` keep duration emulation. The ordinary renderer and sound mixer retain their sources.
 
 ## Reader contract
 
@@ -393,37 +392,41 @@ handles stay open. The system's own memory stream shows the same.
 
 ## Desktop playback
 
-`play` uses `MovieReply::Started` when the shared audio output is available.
-`run`, `render`, and a desktop with no output device at startup keep duration
-emulation through `MovieReply::Opened`. Device loss during live playback holds
-the consumed movie position until the existing output thread reconnects.
+`play` uses `MovieReply::Started`. `run` and `render` keep duration emulation
+through `MovieReply::Opened`. Half a second after the device stops reporting, or
+if there is none, the movie follows the system clock without sound. A device that
+comes back continues from there.
 
 Each backend owns a decoding worker. That worker opens two independent input
 handles, owns all decoder and COM state, normalizes PCM and converts pictures.
-The window only retains a shared BGRA surface. A message timer keeps presentation
+It fills the sound queue, 200 ms, before it makes the next picture. The window
+only retains a shared BGRA surface. A message timer keeps presentation
 working inside native move/resize loops. The parent clips its child windows from
 ordinary canvas repainting. See "Playback window" for the measured native rules.
 
 Opening preserves the synchronous command reply. During the wait the host only
-dispatches window messages and presents. It queues input in order and excludes
-the wait from game time. It does not run script tasks or deliver completions.
-Close cancels the wait without joining a decoder on the window thread. An input
-backlog above 65,536 events aborts opening instead of growing without a bound.
+handles paints, timers and posted messages. Keys and buttons stay in the system
+queue, as they do while the native engine opens a file. Game time goes on. The
+host does not run script tasks or deliver completions. A window with `CLOSEMODE=2`
+cancels the wait without joining a decoder; other modes answer after it.
 
 Voiced movies use the shared device's consumed frame count at 44,100 Hz. Their
 anchors include the common limiter's delay. Silent movies use monotonic time.
 A discontinuity above one second holds the previous position. This sleep policy
 remains **Open** against the native engine. Both 247 backends have independent
 queues and clock anchors. Decoder references are always decoded; expired display
-pictures can be discarded.
+pictures can be discarded. A machine that is always late still shows four a
+second.
 
 PCM is clipped before resampling and again before output. `MoviePcm` uses the
 ordinary mixer's sinc kernel, retaining filter history across adjacent packets.
+Timestamps within 20 ms of the sample count continue it: ASF times are whole
+milliseconds. Larger displacements take the timestamp.
 Mono is duplicated; inputs with more than two channels use the first two. Movie
 and ordinary sound share one device and one final limiter. Native volume units
 select each backend's gain. Gain slew is limited to a full-scale change per four milliseconds;
-replacement and stop retain an eight-millisecond cosine tail before a new voice
-anchor. One unusable track does not prevent the other from playing.
+at the start, the end, a gap, stop or replacement the difference to the last value
+decays over eight milliseconds. One unusable track does not prevent the other from playing.
 
 Picture conversion uses the single `bt601_limited_rgb` boundary. Chroma uses
 nearest 4:2:0 samples. Scaling applies bilinear RGB interpolation with rounded
@@ -432,17 +435,18 @@ is at most one code value. A 1:1 picture bypasses scaling. Pixel aspect ratio do
 not change the destination rectangle. See "Reference measurements".
 
 `PlaybackStorage` checks a static per-movie estimate before allocating a source
-or target size. Its 64 MiB allowance includes four padded YUV pictures, four BGRA
-surfaces, bounded inputs, PCM and resampling storage. It excludes system codec
-allocations. Separate backends and retiring workers have separate estimates.
-Resize clears queued old-size surfaces before new conversion; the displayed old
-surface can remain until its replacement arrives. At most two worker lifetimes
+size. Its 64 MiB allowance includes seven padded YUV pictures, bounded inputs, PCM
+and resampling storage. It excludes system codec allocations. The four BGRA
+surfaces have their own bound of 3840x2160 each; a larger window stretches them.
+Separate backends and retiring workers have separate estimates. After a resize
+the worker makes the two queued pictures and the one in the window again. Until
+then the window scales what it has without smoothing. At most two worker lifetimes
 per backend can remain active or retiring. A third open pumps messages until one
 retires. Cancellation permits an already-running conversion to finish but does
 not start another surface allocation.
 
 Stop freezes the movie clock and clears producer queues. The display keeps its
-last picture. A 247 MCI resume rewinds and decodes to the saved consumed position
+last picture, in any window size. A 247 MCI resume rewinds and decodes to the saved consumed position
 on the same worker and retained input handles. After natural end its next play
 starts from the beginning. Completion is delivered once with backend and
 generation. A failed track is independent of the other track; when no usable

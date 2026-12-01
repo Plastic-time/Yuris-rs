@@ -35,8 +35,8 @@ need your own copy of a game.
 > [!NOTE]
 > yuris-rs is at an early stage. All nine games we test get from the title screen
 > into the story, and sound plays on Windows, though it is still being checked by
-> ear. YMV animations work. Movies aren't shown yet and saves don't work, so it isn't ready for
-> a full playthrough. It is ready if you want to unpack archives, read scripts,
+> ear. YMV animations work, and movies play on Windows. Saves don't work yet, so it
+> isn't ready for a full playthrough. It is ready if you want to unpack archives, read scripts,
 > follow along or help out.
 
 ## What works
@@ -50,7 +50,7 @@ need your own copy of a game.
 | Graphics | Partial | Backgrounds, sprites, transitions, masks, filters, 3D layers, and text with outlines and shadows. A few rarely used operands are still stubs |
 | Sound | Preview | Streams WAV and Ogg Vorbis, covers the sound commands and queries of all five YSTB versions, plays live on Windows and exports WAV with `render --sound`. Volume, fades and resampling match measurements of DirectSound; live playback also has a limiter and softens abrupt cuts. Still being checked by ear |
 | YMV animations | Works | The frame-by-frame animations of YSTB 481, 500 and 555. Only the frames the script shows are decoded |
-| Movies | In progress | MPEG-1 and, on Windows, WMV/WMA files are decoded, and the `MOVIE` commands follow the real running time. The picture and sound are not presented yet |
+| Movies | Preview | Windows plays MPEG-1 and WMV/WMA files with picture and sound, above the game as the original shows them. Text mode and `render` follow the real running time. MPEG-2 is not supported. Not yet checked by ear and eye in the games |
 | Saves, menus, settings | Not yet | |
 | Other platforms | Not yet | Only the preview window is tied to Windows. Archives, scripts, text mode and headless rendering don't depend on it |
 
@@ -135,7 +135,7 @@ inferred, along with the versions it was checked against.
 - [x] M1 scripts
 - [x] M2 text virtual machine
 - [x] M3 graphics and window (implemented; the window still needs hands-on testing)
-- [ ] **M4 sound and movies** (live sound works, and the popping we heard is gone in the one game rechecked by ear; YMV animations work; movies are decoded but not shown yet; presenting them and listening to the other games are next)
+- [ ] **M4 sound and movies** (live sound works, and the popping we heard is gone in the one game rechecked by ear; YMV animations work; movies play in the preview window; trying them in the games and listening to the other games are next)
 - [ ] M5 saves, menus, settings
 - [ ] M6 a full playthrough of one game
 
