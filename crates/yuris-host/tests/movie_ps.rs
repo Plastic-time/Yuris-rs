@@ -105,11 +105,19 @@ fn bad_lengths_and_timestamp_markers_are_errors() {
     for length in [0, 1, 4, u16::MAX] {
         let mut bytes = valid.clone();
         bytes[16..18].copy_from_slice(&length.to_be_bytes());
-        assert!(ProgramStream::new(Cursor::new(bytes)).next_packet().is_err());
+        assert!(
+            ProgramStream::new(Cursor::new(bytes))
+                .next_packet()
+                .is_err()
+        );
     }
     let mut bytes = valid.clone();
     bytes[18] &= !1;
-    assert!(ProgramStream::new(Cursor::new(bytes)).next_packet().is_err());
+    assert!(
+        ProgramStream::new(Cursor::new(bytes))
+            .next_packet()
+            .is_err()
+    );
     for length in 1..valid.len() {
         // Every nonempty prefix ends inside a pack or PES. A complete pack
         // alone is allowed to have no elementary streams.

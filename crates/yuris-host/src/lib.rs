@@ -14,6 +14,7 @@ mod layer_key;
 #[cfg(test)]
 mod matrix;
 mod mixer;
+pub mod movie;
 mod png;
 mod resample;
 mod scene;
