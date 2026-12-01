@@ -422,6 +422,11 @@ fn a_time_stamp_far_from_its_pack_clock_is_ignored_unless_the_next_one_agrees() 
             None
         ]
     );
+    // After a good one the same value has to appear twice again.
+    assert_eq!(
+        times(&[(0, far), (0, 1), (0, far), (0, far)]),
+        [None, Some(1), None, Some(18_000_000)]
+    );
     // Every bit of a later time stamp: the ones that move it far are ignored.
     for bit in 0..33 {
         let time = 90_000_u64 ^ (1 << bit);
@@ -469,6 +474,19 @@ fn a_pack_clock_half_a_period_away_moves_no_time_stamp() {
     assert_eq!(
         times(&[(90, 100), (90 + half, 200), (90, 300), (90, 400)]),
         [Some(100), Some(200), Some(300), Some(400)]
+    );
+    // Until the next pack there is no clock to compare with.
+    assert_eq!(
+        times(&[(90, 100), (90 + half, 2_000_000), (2_000_000, 2_000_100)]),
+        [Some(100), Some(2_000_000), Some(2_000_100)]
+    );
+    let bytes = [pack(90), pack(90 + half), pes(0xe0, Some(100), None, b"x")].concat();
+    assert_eq!(
+        read(bytes),
+        [
+            Err(io::ErrorKind::InvalidData),
+            Ok((Some(100), b"x".into()))
+        ]
     );
     // Damage of the first one only chooses another beginning.
     let moved = times(&[(90 + half, 100), (90, 200), (90, 300), (90, 400)]);
@@ -543,6 +561,18 @@ fn only_a_pack_resumes_after_an_end_code() {
         if tail.len() != 3 && tail != [0, 0, 1, 0xba] {
             assert_eq!(read(resumed).len(), 2, "{tail:?}");
         }
+    }
+}
+
+#[test]
+fn rewinding_forgets_the_end_code() {
+    let packet = pes(0xe0, Some(10), None, b"a");
+    let bytes = [packet, vec![0, 0, 1, 0xb9]].concat();
+    let mut stream = ProgramStream::new(Cursor::new(bytes));
+    for _ in 0..2 {
+        assert_eq!(stream.next_packet().unwrap().unwrap().data, b"a");
+        assert!(stream.next_packet().unwrap().is_none());
+        stream.rewind().unwrap();
     }
 }
 
