@@ -1,0 +1,211 @@
+# Movie decoding and commands
+
+`yuris-host::movie` decodes MPEG-1 program streams, MPEG-1 I/P/B/D pictures
+and MPEG-1 Layer II audio. ASF uses Windows Media Foundation for WMV3, WVC1,
+WMA v2 and WMA Pro. Decoding opens no window or audio output device.
+MPEG-2 program streams/video, free-format MP2 and MPEG-2/2.5 Layer II return
+`Unsupported`. ASF returns `Unsupported` on other platforms or when the
+required system component is unavailable.
+
+The current CLI implements command state and duration-based completion in
+`run`, `render` and `play`. Movie pixels and PCM are not presented yet. The
+ordinary renderer and sound mixer continue to process their existing sources.
+
+## Reader contract
+
+```rust,no_run
+use std::fs::File;
+use yuris_host::movie::MovieDecoder;
+
+// Construct, use and drop on the decoding worker, including COM ownership.
+let mut movie = MovieDecoder::open(
+    File::open("movie.dat")?,
+    File::open("movie.dat")?,
+)?;
+let initial = movie.metadata();
+// initial.duration is None: playback does not need a whole-file duration scan.
+while let Some(frame) = movie.next_video()? {
+    // Owned Y, Cb, Cr planes, their strides, frame format and exact PTS.
+}
+# Ok::<(), Box<dyn std::error::Error>>(())
+```
+
+Both inputs implement `Read + Seek + Send + 'static`. They address identical,
+immutable bytes with **independent seek positions**. Open a file twice;
+`File::try_clone` can share the underlying position. MPEG elementary traversals
+discard other tracks instead of accumulating their packets. The Windows reader
+is confined to its opening thread. Move the inputs to that worker before opening.
+
+`open` reads initial formats and presentation times. A valid PS system header
+can establish that a track is absent. Without that information, finding a very
+late track or proving its absence can require reaching EOF. `open_with_duration`
+also measures the end in one file traversal. One demuxer discovers stream IDs
+and feeds two syntax parsers, each with at most one queued PES. MP2 duration
+scanning validates the same frame payload and CRC but omits synthesis. ASF
+duration measurement reads all native streams through one Source Reader.
+
+`scan_duration` supplies the separate duration operation. It resets both
+decoding cursors to the beginning, even after an unsuccessful scan. Call it
+before playback, or use a separate reader on a metadata worker while playing.
+`rewind` clears references, synthesis history and clock ownership. It does not
+erase accumulated diagnostics.
+
+Metadata contains initial video/audio formats, the earliest presentation time
+seen during the probe and an optional duration. A full scan uses the last PTS
+plus unit duration, taking the longer track and subtracting the earliest start.
+Each video frame carries its own format, including changes during the stream.
+Frames preserve pixel aspect ratio, frame rate, matrix, range and fractional
+display aperture; plane data remains uncropped. MPEG uses BT.601 limited range.
+`bt601_limited_rgb` is the single integer YUV-to-RGB conversion boundary.
+
+`MediaTime` is signed integer ticks over a nonzero 64-bit rate. Rational
+arithmetic preserves sample periods without repeatedly rounding to milliseconds.
+PTS, DTS and SCR retain their file epoch, including 33-bit wrap. Subtract
+metadata `start` to obtain elapsed time. A PES timestamp belongs to the first
+access unit beginning in that packet; a split prefix belongs to the packet
+containing its first byte. Further units infer time from frame/sample counts.
+`TimestampOrigin` distinguishes those cases. B pictures are returned in display
+order. Ten-bit temporal references also unwrap across long GOPs.
+
+## Damage and storage
+
+`DecodeError::class` distinguishes recoverable progress from a terminal error.
+A recoverable call consumed input and the next call resumes later. A terminal
+error is reported once; subsequent calls return `None` until rewind. Available
+bytes from a truncated PES and buffered reference pictures are delivered first.
+Actual source I/O errors remain terminal, including I/O errors whose kind is
+`InvalidData` or `UnexpectedEof`.
+
+Bad PS headers and stray start codes resynchronize to a later packet. A bad
+video header is skipped. Bad slices conceal missing macroblocks from a reference
+or neutral samples, set `damaged`, and retain that picture in the reference and
+display queues. A lost MP2 header reports recovery and preserves an inferred
+time gap; a later explicit PTS takes precedence. When the lost frame size is
+unknown, the gap uses the preceding frame size and rate. Reserved MP2 scale
+factor 63 conceals its subband. Out-of-range grouped codes retain the complete
+third radix digit and mark damage.
+
+Opening can retain a usable track when the other has no usable access units.
+`diagnostics()` returns the unavailable-track reasons, total issue count and
+the first 64 issues. Each issue has a class and position: container offsets are
+file bytes; video/audio offsets are elementary-stream bytes. Clock ranges are
+bounded at 4096. Overflow evicts the oldest mapping, records its position and
+allows affected units to infer timestamps.
+
+Internal work buffers have a 64 MiB budget checked before allocating from
+dimensions. MPEG start-code units are limited to 8 MiB, PES payloads to 65,535
+bytes and MP2 framing lookahead to 4096 bytes. Audio synthesis history is fixed.
+The budget excludes caller-retained output frames, input-provider storage and
+Media Foundation's private allocations. Consumers must bound their output
+queues separately.
+
+## Native command evidence
+
+**Confirmed** means the named executable's instructions and command table were
+read. **Inferred** describes the host policy derived from those observations.
+**Open** identifies a boundary the inspected instruction chain does not settle.
+Addresses below identify these executable SHA-256 values, independently of
+filenames or installation paths:
+
+| Build | Executable SHA-256 | MOVIE / MOVIEEND / MOVIEINFO |
+| --- | --- | --- |
+| 247 | `07f87c19c1de1ee72ee640f56b9c74c3597bf351dd696357bcddaa1548229a0f` | `0x425514` / `0x425bf8` / `0x425c3c` |
+| 290 | `f2fadf35c058158c09d11ffba97b554269e9f306716bcfb0426663d3cc873b73` | `0x432a00` / `0x4330ac` / `0x4330f8` |
+| 481 | `a2e27ed71683b760ef203b4683ec6e2e99d3d99cf5700694913ed57ebbc63aaf` | `0x44c580` / `0x44ce4c` / `0x44cea0` |
+| 500 | `d5c7579a122a9f0e22dd8cc8897ef892972026516dc78fb3c8f0f4838b1d3ed8` | `0x43afec` / `0x43b834` / `0x43b888` |
+| 555 | `a5661c0ba64c49172c3a5b576c259b32fe4fa9a046cbf6eb390a0f232c63d3d7` | `0x449c58` / `0x44a238` / `0x44a28c` |
+
+| Rule and status | 247 | 290 | 481 | 500 | 555 |
+| --- | --- | --- | --- | --- | --- |
+| Confirmed: MOVIE operands | FILE, PLAY, X, Y, SX, SY, VOLUME, METHOD | Same | No METHOD | No METHOD | No METHOD |
+| Confirmed: INFO operands | PLAY, X, Y, SX, SY, VOLUME, LET | Same | Adds CODEC before LET | Same as 247 | Same as 481 |
+| Confirmed: execution order | X, Y, SX, SY, METHOD, FILE, VOLUME, PLAY | Same, METHOD ignored | No METHOD step | No METHOD step | No METHOD step |
+| Confirmed: method | Supplied low byte selects DS or MCI | Settings choose; operand ignored | Settings choose | Settings choose | Settings choose |
+| Confirmed: missing FILE | Fatal diagnostic `0x1967c` | Same | Same | Same | Silent return; skip VOLUME and PLAY |
+| Confirmed: MCI preparation | FILE closes/opens MCIWnd; DS filename unchanged | PLAY opens | PLAY opens MPEGVideo | Same | Same |
+| Confirmed: MCI open failure | Yield without setting PLAY | Set PLAY=1 | Set PLAY=1 | Set PLAY=1 | Set PLAY=1 |
+| Confirmed: END | Release selected backend; clear filename only for DS | Always clear filename | Same | Same | Same |
+| Confirmed: settings | Ignore file; default method 1 | First DWORD 0/1 selects method | Same | Same | Same |
+| Inferred: host emulation | Game-clock duration completion, common decoder | Same | Same | Same | Same |
+| Open: OS display, input forwarding and focus/sleep effects | Runtime observation needed | Same | Same | Same | Same |
+
+All operands are evaluated and guarded before any state or host call changes.
+PLAY, METHOD and numeric INFO selectors accept a low unsigned DWORD of 0 or 1;
+PLAY starts/stops only when the **complete** integer equals 1/0. VOLUME accepts
+low unsigned DWORD 0 through 256. SX/SY require the supplied signed i64 to be
+at least 1, with no upper bound. X/Y have no numeric guard. Floats truncate
+toward zero; invalid conversion produces `i64::MIN` before these checks.
+
+Coordinates use signed DWORD state, i64 assignment/add/subtract/multiply/divide,
+then retain the low DWORD. Division truncates; division by zero and unknown
+assignment tags preserve the old value. Only the supplied operand is guarded,
+so a valid assignment can produce a zero or negative size. FILE applies defaults
+to *absent* coordinates after supplied assignments: X/Y=0, SX/SY=configured
+game dimensions. These changes precede file preflight and survive its failure.
+
+FILE preflight resolves a readable loose file through the shared resource path
+service. ASCII case/slash handling preserves CP932 trail bytes. The VM retains
+the resolved file instead of normalizing it again. A genuine archive member
+does not fall through to movie decoding. Container sniffing determines format,
+including loose files with an archive-like extension. Successful FILE clears
+the script PLAY byte but does not release an old DS resource. PLAY=1 then
+releases/reopens it; an empty DS filename fails before release. A failed reopen
+can leave the old PLAY byte equal to 1. PLAY=0 stops the selected backend and
+retains its resource. END releases only that backend, clears PLAY and restores
+volume 256; coordinates persist.
+
+DS empty-name/open diagnostics are `0x18c86`/`0x18c90`, state 0. The handler
+yields this task for one round; it does not stop the whole game. The distinct
+247 MCI preparation diagnostic is `0x18c9a`, also state 0. The inspected MOVIE
+chains do not consume the ERROR command's MOVIE switches. Representative
+failure sites are 247 `0x4256e6`, 290 `0x432d59`, 481 `0x44ca90`,
+500 `0x43b47a` and 555 `0x449e34`.
+
+Raw volume is stored and queried. DS receives 0 -> -10000; otherwise
+`clamp(trunc(4000 * log10(v / 256)), -10000, 0)` hundredths of a dB.
+MCI receives `trunc(v * 1000 / 256)`. INFO chooses the first supplied selector
+in PLAY, X, Y, SX, SY, VOLUME, CODEC order, even when the selector value is 0.
+Without a selector it leaves storage untouched. LET uses the shared numeric
+setter, including its default destination and bounds/type behavior.
+
+481/555 CODEC reads five bytes: missing file -> 0; MPEG-1 pack -> 1;
+MPEG-2 pack -> 2; other opened content -> 255. Short reads are zero-filled
+by this implementation. The original used an uninitialized short-read tail.
+**Open:** native CODEC prepends a separate buffer (481 `0x683680`,
+555 `0x660d40`); its upstream initialization and IAT contracts remain unknown.
+The CLI uses its mounted game-root path service. This policy does not establish
+that the native prefix was empty or followed the SOUND directory.
+
+Native DS Complete/UserAbort release the graph and clear PLAY; ErrorAbort
+leaves the byte/resource intact. Completion events carry backend and generation
+to reject stale EOF from an earlier playback. `MovieReply::Opened` explicitly
+selects duration emulation, used in all current CLI modes. Future playback can
+return `Started` and complete through `Host::movie_completed`; game-clock jumps
+then cannot manufacture a media EOF. The `es.MoviePlay` wait shortcut respects
+running playback instead of immediately synthesizing a skip click.
+
+555 also declares MOVIE2/END/INFO (`0x44a6d8`, `0x44ad64`, `0x44ad88`).
+A census of twelve script archives found zero uses of all three. They retain
+their existing stubs. Their DLL-backed object and cross-reads of MOVIE state
+are not implemented; table presence alone does not prove operand consumption.
+
+## Standards and checks
+
+VLC assignments and MPEG-1 differences use [ITU-T H.262](https://www.itu.int/rec/T-REC-H.262).
+Layer II allocation/quantization tables use the public
+[CD 11172-3 draft](https://courses.e-ce.uth.gr/CE401/tree_menu/tutorials/MPEG1/MPEG1_3.PDF),
+Tables 3-B.2a-d and 3-B.4. The 512 synthesis-window integers also agree with
+the analysis window in [ETSI EN 300 401](https://www.etsi.org/deliver/etsi_en/300400_300499/300401/01.04.01_60/en_300401v010401p.pdf).
+Table tests check prefix/domain coverage, allocation totals and reconstruction
+gain. IDCT tests use IEEE-1180 error bounds against an independent direct
+transform. Optional FFmpeg tests compare decoded planes, PCM and timestamps
+through the public movie boundary. FFmpeg is an external test reference, not a
+runtime dependency.
+
+Media Foundation ABI follows the Microsoft SDK's `mfobjects.h`,
+`mfreadwrite.h` and `objidl.h`. Output tests cover signed/padded NV12 stride,
+fractional aperture, changing geometry/color attributes, allocation bounds,
+IStream short reads/seek/refcounts, and failed source creation cleanup. Actual
+mid-stream ASF format changes and a system without installed codecs require
+additional platform fixtures; media-type tests alone do not establish those
+runtime cases.

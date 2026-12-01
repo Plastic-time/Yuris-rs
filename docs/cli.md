@@ -126,8 +126,10 @@ See [graphics coverage](formats/graphics.md).
 
 YMV animations work in `run`, `render` and `play`. The script picks every frame
 itself; the FPS stored in the file does not start a timer. See
-[YMV behavior and limits](formats/ymv.md). `MOVIE` playback (MPEG and ASF) is not
-implemented yet.
+[YMV behavior and limits](formats/ymv.md). MPEG/ASF `MOVIE` commands now track
+state and finish after the measured duration in every mode. Movie pictures and
+PCM are not presented yet. See [movie decoding and commands](formats/movie.md)
+for supported formats, worker interfaces and native compatibility limits.
 
 ## Real-game tests
 

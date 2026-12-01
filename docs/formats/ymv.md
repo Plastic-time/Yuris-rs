@@ -2,7 +2,7 @@
 
 YMV stores individually obfuscated JPEG frames. Scripts select frames explicitly;
 the FPS field is query metadata and does not advance an animation on its own.
-This is separate from the MPEG/ASF `MOVIE` family, which remains unimplemented.
+This is separate from the MPEG/ASF [MOVIE family](movie.md).
 
 ## Native command behavior
 
