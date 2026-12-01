@@ -110,6 +110,36 @@ fn silent_movie_clock_ignores_focus_and_sleep_and_stops_at_stop() {
 }
 
 #[test]
+fn repeated_play_on_a_running_movie_does_not_repeat_or_freeze_consumed_audio() {
+    let bus = MovieAudioBus::default();
+    let playback = playback(true);
+    playback
+        .queue_audio(block(0, 8000, |_| [0.2; 2]), 0)
+        .unwrap();
+    playback.play(1);
+    bus.set(playback.clone());
+    let state = Arc::new(Mutex::new(DeviceState::default()));
+    let mut device = MovieDevice::new(Fake(state.clone()), bus);
+    for _ in 0..4 {
+        device.write(&[[0.0; 2]; 441]).unwrap();
+    }
+    state.lock().unwrap().played = 661;
+    device.status().unwrap();
+    assert_eq!(playback.position_ns(), 10_000_000);
+    // MCI's PLAY while already playing neither seeks nor resets the device
+    // timeline. Its new generation still rejects notifications from the old one.
+    playback.play(2);
+    device.write(&[[0.0; 2]; 441]).unwrap();
+    state.lock().unwrap().played = 1323;
+    device.status().unwrap();
+    assert_eq!(playback.generation(), 2);
+    assert_eq!(
+        playback.position_ns(),
+        (1323 - LIMITER_DELAY) as i64 * NS / i64::from(OUTPUT_RATE)
+    );
+}
+
+#[test]
 fn device_clock_drift_stays_synchronized_for_three_minutes_without_queue_growth() {
     use crate::AudioOutput;
     for ppm in [-5000i64, 5000] {

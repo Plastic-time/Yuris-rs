@@ -92,6 +92,10 @@ impl MoviePlayback {
     }
 
     pub fn play(&self, generation: u64) {
+        if self.running() {
+            self.0.generation.store(generation, Ordering::Release);
+            return;
+        }
         self.0.base.store(self.position_ns(), Ordering::Release);
         self.0.base_frames.store(
             self.0.position_frames.load(Ordering::Acquire),
@@ -231,7 +235,6 @@ pub struct MovieDevice<D> {
     inner: D,
     bus: MovieAudioBus,
     voice: Option<MoviePlayback>,
-    generation: u64,
     submitted: u64,
     played: u64,
     last: [f32; 2],
@@ -248,7 +251,6 @@ impl<D> MovieDevice<D> {
             inner,
             bus,
             voice: None,
-            generation: 0,
             submitted: 0,
             played: 0,
             last: [0.0; 2],
@@ -265,13 +267,15 @@ impl<D> MovieDevice<D> {
             .voice
             .as_ref()
             .zip(next.as_ref())
-            .is_some_and(|(a, b)| Arc::ptr_eq(&a.0, &b.0) && self.generation == b.generation());
-        if same || self.voice.is_none() && next.is_none() {
+            .is_some_and(|(a, b)| Arc::ptr_eq(&a.0, &b.0));
+        if same {
+            return;
+        }
+        if self.voice.is_none() && next.is_none() {
             return;
         }
         self.tail = if self.last == [0.0; 2] { 0 } else { TAIL };
         self.voice = next;
-        self.generation = self.voice.as_ref().map_or(0, MoviePlayback::generation);
         self.level = 0.0;
     }
     fn mix(&mut self, frames: &mut [[f32; 2]]) {
