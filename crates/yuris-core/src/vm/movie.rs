@@ -252,11 +252,9 @@ impl MovieRuntime {
                         volume: self.volume,
                     },
                 )?;
-                let MovieReply::Opened { duration_ms } = reply else {
-                    self.diagnostic(host, 0x18c9a, false)?;
-                    return Ok(true);
-                };
-                if duration_ms < 0 {
+                // MCIWndCreate returns its window for media it cannot open, so
+                // FILE goes on to VOLUME and PLAY either way.
+                if matches!(reply, MovieReply::Opened { duration_ms } if duration_ms < 0) {
                     return Err(Fault::Invalid("negative movie duration"));
                 }
                 self.backends[backend.index()] = BackendState {
@@ -335,6 +333,8 @@ impl MovieRuntime {
                             slot.end
                                 .map(|end| end.saturating_sub(now).max(0))
                                 .or(slot.remaining)
+                                // MCI plays from the start again after its end.
+                                .filter(|&remaining| remaining > 0)
                         } else {
                             None
                         };
@@ -351,7 +351,8 @@ impl MovieRuntime {
                     };
                     self.play = true;
                     self.started = true;
-                } else if backend == MovieBackend::Mci && self.version != 247 {
+                } else if backend == MovieBackend::Mci && (!reuse || file.is_some()) {
+                    // A 247 window without media accepts MCI_PLAY as well.
                     self.play = true;
                 } else {
                     if backend == MovieBackend::DirectShow {

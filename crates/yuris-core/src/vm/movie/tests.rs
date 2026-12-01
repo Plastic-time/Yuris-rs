@@ -377,6 +377,13 @@ fn only_247_mci_resumes_the_remaining_position_after_stop_or_repeated_play() {
                 assert!(state.movie.play);
                 state.movie.advance(&mut host, end).unwrap();
                 assert!(!state.movie.play, "version {version}");
+                // Playing again after the end starts over.
+                state.clock_ms = 10_000;
+                run(program, &mut state, &mut host, 3).unwrap();
+                state.movie.advance(&mut host, 10_999).unwrap();
+                assert!(state.movie.play, "version {version}");
+                state.movie.advance(&mut host, 11_000).unwrap();
+                assert!(!state.movie.play, "version {version}");
             },
         );
     }
@@ -662,7 +669,7 @@ fn successful_file_does_not_release_or_stop_the_previous_graph() {
 }
 
 #[test]
-fn mci_failure_is_versioned_and_247_does_not_replace_the_ds_filename() {
+fn a_failed_mci_play_sets_the_byte_and_247_does_not_replace_the_ds_filename() {
     for version in VERSIONS {
         fixture(
             version,
@@ -674,9 +681,8 @@ fn mci_failure_is_versioned_and_247_does_not_replace_the_ds_filename() {
                 run(p, &mut s, &mut h, 0).unwrap();
                 assert_eq!(s.movie.filename.is_some(), version != 247);
                 h.fail = true;
-                let yielded = run(p, &mut s, &mut h, 1).unwrap();
-                assert_eq!(yielded, version == 247);
-                assert_eq!(s.movie.play, version != 247);
+                assert!(!run(p, &mut s, &mut h, 1).unwrap());
+                assert!(s.movie.play);
             },
         );
     }
@@ -1101,35 +1107,29 @@ fn each_failure_reports_its_own_native_diagnostic() {
         assert_eq!(open, ((Some(true), 7), vec![(0x18c90, false)]));
         // 247 opens the MCI window with FILE; later versions with PLAY.
         let mci = code(0, all(), false);
-        if version == 247 {
-            assert_eq!(mci, ((Some(true), 256), vec![(0x18c9a, false)]));
-        } else {
-            assert_eq!(mci, ((Some(false), 7), vec![]), "{version}");
-        }
+        assert_eq!(mci, ((Some(false), 7), vec![]), "{version}");
     }
-    // A prepared 247 MCI movie that cannot play yields without a diagnostic.
-    fixture(
-        247,
-        vec![(b"MOVIE", vec![file()]), (b"MOVIE", vec![n(b"PLAY", 1)])],
-        |p| {
-            let mut s = state(p, 247);
-            s.movie.method = 0;
-            let mut h = Recording::default();
-            run(p, &mut s, &mut h, 0).unwrap();
-            h.fail = true;
-            assert!(run(p, &mut s, &mut h, 1).unwrap());
-            assert!(h.diagnostics.is_empty());
-        },
-    );
+    // 247 MCI has no window to play in before the first FILE.
+    fixture(247, vec![(b"MOVIE", vec![n(b"PLAY", 1)])], |p| {
+        let mut s = state(p, 247);
+        s.movie.method = 0;
+        let mut h = Recording {
+            fail: true,
+            ..Default::default()
+        };
+        assert!(run(p, &mut s, &mut h, 0).unwrap());
+        assert!(h.diagnostics.is_empty() && !s.movie.play);
+    });
 }
 
 #[test]
-fn a_failed_247_mci_preparation_keeps_the_play_byte() {
+fn a_247_mci_window_without_media_still_takes_volume_and_play() {
     fixture(
         247,
         vec![
             (b"MOVIE", vec![file(), n(b"PLAY", 1)]),
-            (b"MOVIE", vec![file()]),
+            (b"MOVIE", vec![file(), n(b"VOLUME", 7)]),
+            (b"MOVIE", vec![n(b"PLAY", 1)]),
         ],
         |p| {
             let mut s = state(p, 247);
@@ -1137,7 +1137,12 @@ fn a_failed_247_mci_preparation_keeps_the_play_byte() {
             let mut h = Recording::default();
             run(p, &mut s, &mut h, 0).unwrap();
             h.fail = true;
-            assert!(run(p, &mut s, &mut h, 1).unwrap());
+            assert!(!run(p, &mut s, &mut h, 1).unwrap());
+            assert_eq!((s.movie.play, s.movie.volume), (false, 7));
+            assert!(!run(p, &mut s, &mut h, 2).unwrap());
+            assert!(s.movie.play && !s.movie.has_playback());
+            // Nothing plays, so nothing ends it.
+            s.movie.advance(&mut h, i64::MAX).unwrap();
             assert!(s.movie.play);
         },
     );
