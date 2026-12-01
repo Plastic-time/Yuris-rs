@@ -2,7 +2,7 @@
 
 use std::time::{Duration, Instant};
 mod deferred;
-pub use deferred::DeferredInput;
+pub use deferred::{DeferredInput, DeferredState};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]

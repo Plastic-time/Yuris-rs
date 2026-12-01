@@ -207,6 +207,12 @@ fn execute(
     }
     let result = program.run(&mut host, limits);
     #[cfg(windows)]
+    let result = if matches!(&host.display, Some(Display::Desktop(play)) if play.closed()) {
+        Ok(Stop::Closed)
+    } else {
+        result
+    };
+    #[cfg(windows)]
     {
         host.movie.live = None;
         let stopped = host.sound.stop_live();

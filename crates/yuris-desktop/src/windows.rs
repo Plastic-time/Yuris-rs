@@ -758,6 +758,9 @@ impl Window {
     pub fn take_deferred(&self) -> Option<crate::DeferredInput> {
         self.events.deferred.borrow_mut().take()
     }
+    pub fn deferred_failed(&self) -> bool {
+        self.events.deferred.borrow().failed()
+    }
 
     pub fn take_button(&self) -> Option<u8> {
         self.events.mouse_pressed.take()
@@ -1258,11 +1261,28 @@ unsafe extern "system" fn window_proc(
                     _ => {}
                 },
                 WM_MOUSEWHEEL => {
-                    events.wheel.set((wparam >> 16) as i16);
+                    let mut point = POINT {
+                        x: lparam as u16 as i16 as i32,
+                        y: (lparam >> 16) as u16 as i16 as i32,
+                    };
+                    ScreenToClient(hwnd, &mut point);
+                    let input = crate::DeferredInput::Wheel {
+                        delta: (wparam >> 16) as i16,
+                        point: (point.x, point.y),
+                    };
+                    if !events.deferred.borrow_mut().push(input) {
+                        events.wheel.set((wparam >> 16) as i16);
+                    }
                     return 0;
                 }
                 WM_MOUSEMOVE => {
-                    events.moved.set(true);
+                    let input = crate::DeferredInput::Move((
+                        lparam as u16 as i16 as i32,
+                        (lparam >> 16) as u16 as i16 as i32,
+                    ));
+                    if !events.deferred.borrow_mut().push(input) {
+                        events.moved.set(true);
+                    }
                     return 0;
                 }
                 WM_KEYDOWN => {
@@ -1270,7 +1290,7 @@ unsafe extern "system" fn window_proc(
                         && !events
                             .deferred
                             .borrow_mut()
-                            .push(crate::DeferredInput::Key(key))
+                            .push(crate::DeferredInput::Key { key, down: true })
                     {
                         events.key_pressed.set(Some(key));
                     }
@@ -1278,9 +1298,37 @@ unsafe extern "system" fn window_proc(
                 WM_SYSKEYDOWN
                     if wparam == usize::from(VK_F10) || wparam == usize::from(VK_MENU) =>
                 {
+                    events
+                        .deferred
+                        .borrow_mut()
+                        .push(crate::DeferredInput::Key {
+                            key: wparam as u8,
+                            down: true,
+                        });
                     return 0;
                 }
+                WM_SYSKEYDOWN => {
+                    if let Ok(key) = u8::try_from(wparam) {
+                        events
+                            .deferred
+                            .borrow_mut()
+                            .push(crate::DeferredInput::Key { key, down: true });
+                    }
+                }
+                WM_KEYUP | WM_SYSKEYUP => {
+                    if let Ok(key) = u8::try_from(wparam) {
+                        events
+                            .deferred
+                            .borrow_mut()
+                            .push(crate::DeferredInput::Key { key, down: false });
+                    }
+                }
                 WM_KILLFOCUS | WM_CANCELMODE => {
+                    events.deferred.borrow_mut().push(if msg == WM_KILLFOCUS {
+                        crate::DeferredInput::FocusLost
+                    } else {
+                        crate::DeferredInput::ButtonsReleased
+                    });
                     if events.buttons.get() != 0 && GetCapture() == hwnd {
                         ReleaseCapture();
                     }
@@ -1300,6 +1348,7 @@ unsafe extern "system" fn window_proc(
                             lparam as u16 as i16 as i32,
                             (lparam >> 16) as u16 as i16 as i32,
                         ),
+                        down: true,
                     };
                     if !events.deferred.borrow_mut().push(input) {
                         events.mouse_pressed.set(Some(button));
@@ -1322,6 +1371,17 @@ unsafe extern "system" fn window_proc(
                         WM_RBUTTONUP => 2,
                         _ => 4,
                     };
+                    events
+                        .deferred
+                        .borrow_mut()
+                        .push(crate::DeferredInput::Button {
+                            button,
+                            point: (
+                                lparam as u16 as i16 as i32,
+                                (lparam >> 16) as u16 as i16 as i32,
+                            ),
+                            down: false,
+                        });
                     events.buttons.set(events.buttons.get() & !button);
                     if events.buttons.get() == 0 {
                         ReleaseCapture();
@@ -1329,6 +1389,10 @@ unsafe extern "system" fn window_proc(
                 }
                 // Capturing the mouse again reports this window as the new owner.
                 WM_CAPTURECHANGED if lparam as HWND != hwnd => {
+                    events
+                        .deferred
+                        .borrow_mut()
+                        .push(crate::DeferredInput::ButtonsReleased);
                     events.buttons.set(0);
                 }
                 WM_SIZING if let Some(canvas) = events.resize_canvas.get() => {

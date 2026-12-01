@@ -188,6 +188,7 @@ impl Pointer {
 }
 
 pub(super) struct Play {
+    deferred: yuris_desktop::DeferredState,
     movies: [Option<MovieView>; 2],
     movie_game: (i32, i32),
     pub(super) graphics: Graphics,
@@ -237,6 +238,7 @@ impl Play {
         let start = Instant::now();
         Ok(Self {
             movies: [None, None],
+            deferred: yuris_desktop::DeferredState::default(),
             movie_game: (size.0 as i32, size.1 as i32),
             sound_window,
             graphics: Graphics::new(size, options.substitutes)?,
@@ -377,13 +379,36 @@ impl Play {
         if self.closed {
             return Ok(false);
         }
+        if self
+            .views
+            .iter()
+            .flatten()
+            .any(|view| view.native.deferred_failed())
+        {
+            return Err(io::Error::other(
+                "input queue exceeded its bound while opening a movie",
+            ));
+        }
         self.present_movies()?;
         Ok(true)
     }
-    pub(super) fn defer_movie_input(&self, active: bool) {
+    pub(super) fn defer_movie_input(&mut self, active: bool) {
+        if active
+            && self
+                .views
+                .iter()
+                .flatten()
+                .all(|view| view.native.deferred_sequence().is_none())
+        {
+            self.deferred.keys = keyboard().unwrap_or([false; 256]);
+            self.deferred.positions = [None; 4];
+        }
         for view in self.views.iter().flatten() {
             view.native.defer_movie_input(active);
         }
+    }
+    pub(super) fn closed(&self) -> bool {
+        self.closed
     }
 
     pub(super) fn native_text_frame(
@@ -536,9 +561,15 @@ impl Play {
             } else {
                 None
             };
-            let point = match buffered {
-                Some(yuris_desktop::DeferredInput::Button { point, .. }) => point,
-                _ => view.native.mouse_position()?,
+            if let Some(input) = buffered {
+                self.deferred.apply(index, input);
+            }
+            let point = if deferred_window.is_some() {
+                self.deferred.positions[index]
+                    .map(Ok)
+                    .unwrap_or_else(|| view.native.mouse_position())?
+            } else {
+                view.native.mouse_position()?
             };
             let logical = view.logical(self.graphics.size);
             let ((x, y), inside) = if index == 0 {
@@ -564,21 +595,26 @@ impl Play {
                 y,
                 client_inside && view.native.visible() && !view.native.minimized(),
             );
-            let wheel = view.native.take_wheel();
-            let native_move = view.native.take_move();
-            let last_key = if deferred_window.is_some() {
+            let wheel = if deferred_window.is_some() {
                 match buffered {
-                    Some(yuris_desktop::DeferredInput::Key(key)) => Some(key),
-                    _ => None,
+                    Some(yuris_desktop::DeferredInput::Wheel { delta, .. }) => delta,
+                    _ => 0,
                 }
+            } else {
+                view.native.take_wheel()
+            };
+            let native_move = if deferred_window.is_some() {
+                matches!(buffered, Some(yuris_desktop::DeferredInput::Move(_)))
+            } else {
+                view.native.take_move()
+            };
+            let last_key = if deferred_window.is_some() {
+                buffered.and_then(yuris_desktop::DeferredInput::pressed_key)
             } else {
                 view.native.take_key()
             };
             let last_button = if deferred_window.is_some() {
-                match buffered {
-                    Some(yuris_desktop::DeferredInput::Button { button, .. }) => Some(button),
-                    _ => None,
-                }
+                buffered.and_then(yuris_desktop::DeferredInput::pressed_button)
             } else {
                 view.native.take_button()
             };
@@ -594,34 +630,39 @@ impl Play {
                 }
             }
             if view.native.active() || buffered.is_some() {
-                let state = keyboard()?;
+                let state = if deferred_window.is_some() {
+                    self.deferred.keys
+                } else {
+                    keyboard()?
+                };
                 if self.accept_keyboard {
                     keys[8..256].copy_from_slice(&state[8..]);
-                    key_pressed = last_key;
-                    if buffered.is_some()
-                        && let Some(key) = last_key
-                    {
-                        keys[usize::from(key)] = true;
-                    }
+                    key_pressed = key_pressed.or(last_key);
                 }
                 if self.accept_mouse {
                     moved = native_move;
-                    let held = view.native.buttons();
+                    let held = if deferred_window.is_some() {
+                        0
+                    } else {
+                        view.native.buttons()
+                    };
                     for button in [1usize, 2, 4] {
-                        keys[button] =
-                            (client_inside && state[button]) || (held & button as u8) != 0;
+                        keys[button] = if deferred_window.is_some() {
+                            state[button]
+                        } else {
+                            (client_inside && state[button]) || (held & button as u8) != 0
+                        };
                     }
                     keys[5] = wheel > 0;
                     keys[6] = wheel < 0;
                     keys[7] = native_move;
-                    mouse_pressed = last_button.filter(|_| inside);
-                    if buffered.is_some()
-                        && let Some(button) = mouse_pressed
-                    {
-                        keys[usize::from(button)] = true;
-                    }
+                    mouse_pressed = mouse_pressed.or(last_button.filter(|_| inside));
                 }
             }
+        }
+        if deferred_window.is_some() && self.accept_mouse {
+            keys[5..8].copy_from_slice(&self.deferred.keys[5..8]);
+            moved = self.deferred.keys[7];
         }
         // Only 481 and 555 import joyGetPosEx.
         if self.accept_pad && matches!(self.graphics.version, 481 | 555) {
