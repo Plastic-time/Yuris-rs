@@ -1079,6 +1079,72 @@ fn configuring_a_missing_task_is_an_error() {
 }
 
 #[test]
+fn typed_call_arguments_and_results_keep_version_specific_integer_conversion() {
+    let inputs = [
+        7.5,
+        f64::from_bits(0x43df_ffff_ffff_ffff),
+        2f64.powi(63),
+        f64::INFINITY,
+        f64::NAN,
+    ];
+    let floating = |value: f64| [b"F\x08\0".as_slice(), &value.to_le_bytes()].concat();
+    for (version, parameters, returns) in [
+        (247, 34, 38),
+        (290, 34, 38),
+        (481, 53, 60),
+        (500, 34, 38),
+        (555, 53, 60),
+    ] {
+        let mut vm = Fixture::default();
+        let mut arguments = vec![("#", string("call"))];
+        arguments.extend(
+            ["PINT", "PINT2", "PINT3", "PINT4", "PINT5"]
+                .into_iter()
+                .zip(inputs)
+                .map(|(name, value)| (name, floating(value))),
+        );
+        let first = vm.args.len();
+        vm.emit("GOSUB", &arguments);
+        for arg in &mut vm.args[first + 1..] {
+            arg.1 = 2;
+        }
+        for index in 1..=inputs.len() as i64 {
+            vm.emit("_", &[("", cell(b'@', returns, index))]);
+        }
+        vm.emit("END", &[]);
+        vm.label("call");
+        for index in 1..=inputs.len() as i64 {
+            vm.emit("_", &[("", cell(b'@', parameters, index))]);
+        }
+        let results: Vec<_> = ["RINT", "RINT2", "RINT3", "RINT4", "RINT5"]
+            .into_iter()
+            .zip(inputs)
+            .map(|(name, value)| (name, floating(value)))
+            .collect();
+        let first = vm.args.len();
+        vm.emit("RETURN", &results);
+        for arg in &mut vm.args[first..] {
+            arg.1 = 2;
+        }
+        // The 500 integer-result wrapper uses FISTP for both precision modes.
+        let expected = if version == 500 {
+            [7, i64::MAX - 1023, i64::MIN, i64::MIN, i64::MIN]
+        } else {
+            [7, i64::MAX - 1023, i64::MAX, i64::MAX, 0]
+        };
+        let expected: String = expected
+            .into_iter()
+            .map(|value| format!("{value}\n"))
+            .collect();
+        assert_eq!(
+            vm.run_version(version, false).0,
+            expected.repeat(2),
+            "{version}"
+        );
+    }
+}
+
+#[test]
 fn task_registers_change_only_with_a_label() {
     for (version, register) in [(481, 50), (500, 42), (555, 50)] {
         for (label, expected) in [(None, "5\n6\n"), (Some("other"), "0\n9\n")] {
