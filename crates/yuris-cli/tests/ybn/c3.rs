@@ -288,7 +288,7 @@ fn timer_reads_wrap_as_unsigned_32_bit_values() {
 fn scalar_timer_alias_shares_the_first_counter() {
     for version in [481, 555] {
         let mut vm = Fixture::default();
-        let alias = || vec![b'V', 3, 0, b'@', 111, 0];
+        let alias = || reference(b'@', 111);
         vm.emit("WAIT", &[("TIME", integer(17))]);
         vm.emit("_", &[("", alias())]);
         vm.emit("SYSTEM", &[("TIMECOUNT", integer(0))]);
