@@ -1,4 +1,5 @@
 use std::{cell::Cell, io};
+use yuris_core::x87::Precision;
 
 use crate::bitmap::extent;
 use crate::{Bitmap, Blend, Pixel, Pixels, Rect, surface};
@@ -185,6 +186,10 @@ impl TextureDraw {
         mut shade: impl FnMut(TextureSample, [u8; 4]) -> [u8; 4],
         compose: impl Fn(&mut Pixel<u8>, [u8; 4]),
     ) {
+        if self.version == 500 && self.transform.rotation == [0.0; 3] {
+            self.raster_500(target, source, padded, shade, compose);
+            return;
+        }
         let geometry = Geometry::new(self.transform, self.origin);
         let tiles = source.axes;
         let [x_end, y_end] = tiles.map(|axis| {
@@ -212,6 +217,77 @@ impl TextureDraw {
                 };
                 let color = shade(sample, sample.read(source.bitmap));
                 compose(target.get_pixel_mut(x as u32, y as u32), color);
+            }
+        }
+    }
+
+    fn raster_500(
+        self,
+        target: &mut Pixels,
+        source: TextureTiles<'_>,
+        padded: bool,
+        mut shade: impl FnMut(TextureSample, [u8; 4]) -> [u8; 4],
+        compose: impl Fn(&mut Pixel<u8>, [u8; 4]),
+    ) {
+        let tiles = source.axes;
+        let p = Precision::main_thread(self.version);
+        let edges = |axis: AxisTiles, position, scale| {
+            let scale = p.coordinate(scale);
+            let mut start = p.sub(p.coordinate(position), 0.5);
+            (0..axis.count())
+                .map(|index| {
+                    let span = axis.span(index);
+                    let end = p.add(start, p.div(p.mul(span as f64, scale), 100.0));
+                    let edge = (start, end);
+                    start = end;
+                    edge
+                })
+                .collect::<Vec<_>>()
+        };
+        // Vertex preparation is on the main thread. GPU interpolation below
+        // is a different arithmetic domain and must not call the PC24 kernel.
+        let xs = edges(tiles[0], self.transform.position.0, self.transform.scale.0);
+        let ys = edges(tiles[1], self.transform.position.1, self.transform.scale.1);
+        for (iy, &(top, bottom)) in ys.iter().enumerate() {
+            for (ix, &(left, right)) in xs.iter().enumerate() {
+                let span = [tiles[0].span(ix as i64), tiles[1].span(iy as i64)];
+                let geometry = Geometry::rectangle([left, top], [right, bottom], span, self.origin);
+                let extent = [tiles[0].cap * ix as i64, tiles[1].cap * iy as i64];
+                let visible = std::array::from_fn::<_, 2, _>(|axis| {
+                    if padded {
+                        span[axis] as f64
+                    } else {
+                        (tiles[axis].extent - extent[axis] as f64).min(span[axis] as f64)
+                    }
+                });
+                let clip = geometry
+                    .bounds(visible[0], visible[1])
+                    .intersect(self.clip)
+                    .intersect(Rect::image(target));
+                for y in clip.top..clip.bottom {
+                    for x in clip.left..clip.right {
+                        let axes = geometry.source(x as f64, y as f64);
+                        if !(0.0..visible[0]).contains(&axes[0])
+                            || !(0.0..visible[1]).contains(&axes[1])
+                        {
+                            continue;
+                        }
+                        let sample = TextureSample {
+                            // 500 writes uncorrected 0..1 UV endpoints.
+                            axes: std::array::from_fn(|axis| {
+                                tiles[axis].sample_uv(
+                                    [ix, iy][axis] as i64,
+                                    axes[axis] / span[axis] as f64,
+                                )
+                            }),
+                            columns: tiles[0].count(),
+                        };
+                        compose(
+                            target.get_pixel_mut(x as u32, y as u32),
+                            shade(sample, sample.read(source.bitmap)),
+                        );
+                    }
+                }
             }
         }
     }
@@ -288,6 +364,18 @@ struct Geometry {
 }
 
 impl Geometry {
+    fn rectangle(start: [f64; 2], end: [f64; 2], span: [i64; 2], origin: (i64, i64)) -> Self {
+        let scale = std::array::from_fn(|i| (end[i] - start[i]) / span[i] as f64);
+        Self {
+            base: start,
+            scale,
+            start: [start[0] + origin.0 as f64, start[1] + origin.1 as f64],
+            horizontal: [scale[0], 0.0],
+            vertical: [0.0, scale[1]],
+            determinant: scale[0] * scale[1],
+        }
+    }
+
     fn new(transform: TextureTransform, origin: (i64, i64)) -> Self {
         let (x, y) = transform.position;
         let base = [x as f64 / 100.0 - 0.5, y as f64 / 100.0 - 0.5];
@@ -533,6 +621,44 @@ fn read_texels(source: &Bitmap, [x, y]: [AxisSample; 2]) -> [u8; 4] {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_500_interpolates_the_measured_pc24_vertices_without_uv_correction() {
+        let source = Bitmap::solid(512, 256, [71, 113, 197, 255]).unwrap();
+        let mut target = surface(1, 1, [0; 4]).unwrap();
+        let mut uv = None;
+        TextureDraw {
+            version: 500,
+            mode: None,
+            transform: TextureTransform {
+                position: (25, -33),
+                scale: (10234, 9876),
+                ..TextureTransform::default()
+            },
+            origin: (0, 0),
+            clip: Rect::new(0, 0, 1, 1),
+            opacity: 255,
+            blend: Blend::Normal,
+        }
+        .draw_shaded_on(
+            &mut target,
+            &source,
+            &TextureDevice::default(),
+            (false, false),
+            |sample, color| {
+                uv = Some(sample.axes.map(|axis| axis.normalized));
+                color
+            },
+        );
+        // Both 500 builds, 0x4085f3..0x4086c7: the first quad's XY values.
+        let expected = [
+            0.25 / (523.730_773_925_781_2 + 0.25),
+            0.830_000_042_915_344_2 / (251.995_605_468_75 + 0.830_000_042_915_344_2),
+        ];
+        for (actual, expected) in uv.unwrap().into_iter().zip(expected) {
+            assert!((actual - expected).abs() < 1e-16);
+        }
+    }
 
     #[test]
     fn upload_is_a_snapshot_and_copy_uses_destination_pitch() {

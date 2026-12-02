@@ -1,5 +1,6 @@
 use std::io;
 use std::sync::Arc;
+use yuris_core::x87::Precision;
 
 use crate::{Bitmap, Pixel, Pixels, ResizeAxes, ResizePass, dimensions, surface};
 
@@ -168,7 +169,7 @@ impl Bitmap {
                     }
                 }
             }
-            1..=359 => rotate_rows(&bitmap, &mut pixels, angle, rotation, blank),
+            1..=359 => rotate_rows(&bitmap, &mut pixels, angle, rotation, blank, version),
             _ => {}
         }
         if output_size != (width, height) {
@@ -779,17 +780,32 @@ fn rotation_spans(
     (width, height): (i64, i64),
     angle: i64,
     rotation: Rotation,
+    precision: Precision,
     mut draw: impl FnMut(RotationRow),
 ) {
     let (cx, cy) = (width / 2, height / 2);
-    let (sin, cos) = (angle as f64 * ENGINE_PI / 180.0).sin_cos();
-    let s = (sin * 65536.0) as i64;
-    let c = (cos * 65536.0) as i64;
+    // The signed angle is reduced to degrees before this path. Bitmap extents
+    // and every PC24 intermediate here fit binary64's exponent range.
+    let (sin, cos) = precision
+        .div(precision.mul(angle as f64, ENGINE_PI), 180.0)
+        .sin_cos();
+    let s = precision.mul(sin, 65536.0) as i64;
+    let c = precision.mul(cos, 65536.0) as i64;
     let corner = |x: i64, y: i64| {
         let (x, y) = ((x - cx) as f64, (y - cy) as f64);
         (
-            (cx as f64 + x * cos - y * sin) as i64,
-            (cy as f64 + x * sin + y * cos) as i64,
+            precision.sub(
+                precision.add(cx as f64, precision.mul(x, cos)),
+                precision.mul(y, sin),
+            ) as i64,
+            if precision == Precision::Bits53 {
+                (cy as f64 + x * sin + y * cos) as i64
+            } else {
+                precision.add(
+                    precision.add(cy as f64, precision.mul(y, cos)),
+                    precision.mul(x, sin),
+                ) as i64
+            },
         )
     };
     let quarter_turn = angle % 90 == 0;
@@ -834,6 +850,7 @@ fn rotate_rows(
     angle: i64,
     rotation: Rotation,
     blank: [u8; 4],
+    version: u32,
 ) {
     let (width, height) = bitmap.bitmap.size();
     let direct = |x, y| {
@@ -847,7 +864,14 @@ fn rotate_rows(
     };
     let read = |x, y| bitmap.bitmap.pixel((x, bitmap.source_y(y)));
     let mut cleared = 0;
-    rotation_spans((width, height), angle, rotation, |row| {
+    // The 500 bilinear selector has no closed native dispatch chain yet.
+    // Retain that pre-existing model while changing the proved two routines.
+    let precision = if rotation == Rotation::Bilinear {
+        Precision::Bits53
+    } else {
+        Precision::main_thread(version)
+    };
+    rotation_spans((width, height), angle, rotation, precision, |row| {
         let clear_edges = rotation != Rotation::LinearIndex || row.quarter_turn;
         let dest_y = bitmap.destination_y(output, row.y as u32);
         let (left, right) = (row.columns.start, row.columns.end);
@@ -953,7 +977,7 @@ fn rotate_dib(
                     }
                 }
             }
-            1..=359 => rotation_spans((width, height), angle, rotation, |row| {
+            1..=359 => rotation_spans((width, height), angle, rotation, Precision::Bits53, |row| {
                 let clear_edges = rotation != Rotation::LinearIndex || row.quarter_turn;
                 let base = row.y as usize * src_pitch;
                 let next = base + src_pitch;
