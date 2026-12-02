@@ -210,3 +210,30 @@ fn math_atan2_uses_the_native_positive_axis_zero() {
         }
     }
 }
+
+#[test]
+fn math_atan2_keeps_the_unproved_exceptional_input_fallback() {
+    for version in [247, 290, 481, 500, 555] {
+        let nan_coordinate = if version == 500 { i64::MIN } else { 0 };
+        for (a, b) in [
+            (f64::NAN, f64::INFINITY),
+            (-f64::NAN, f64::INFINITY),
+            (-0.0, f64::NAN),
+            (0.0, -f64::NAN),
+        ] {
+            assert_eq!(
+                observe(version, 1.0, b"ATAN2", a, b),
+                nan_coordinate,
+                "{version}, {a:?}, {b:?}"
+            );
+        }
+        assert_eq!(
+            observe(version, 1.0, b"ATAN2", f64::INFINITY, f64::INFINITY),
+            2
+        );
+        assert_eq!(
+            observe(version, 1.0, b"ATAN2", f64::NEG_INFINITY, f64::INFINITY),
+            -2
+        );
+    }
+}
