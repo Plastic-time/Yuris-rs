@@ -84,6 +84,10 @@ Two builds of 555 differ in how they play a sound that is still fading out. Keep
 the game's `.exe` in its folder: yuris-rs reads it, without running it, to tell
 which build it is.
 
+The original engine of YSTB 500 switches its main thread to 24-bit floating-point
+precision when it starts its default renderer. yuris-rs rounds the decimals of
+those scripts, coordinates and rotations the same way. Other versions keep 53 bits.
+
 ## Quick start
 
 You'll need Rust 1.90 or newer.
