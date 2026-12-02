@@ -54,9 +54,12 @@ impl<'a> Operands<'a, '_> {
         let arg = self
             .argument(name)
             .ok_or(Fault::Invalid("missing variable operand"))?;
-        value::evaluate(state.precision, destination_bytes(self.script, arg)?, |p| {
-            program.read(state, self.id, p)
-        })?
+        value::evaluate(
+            state.precision,
+            state.native_float_ops,
+            destination_bytes(self.script, arg)?,
+            |p| program.read(state, self.id, p),
+        )?
         .place()
     }
 

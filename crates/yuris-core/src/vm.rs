@@ -490,6 +490,7 @@ struct State<'a> {
     declarations: Declarations<'a>,
     layout: RegisterLayout,
     precision: crate::x87::Precision,
+    native_float_ops: bool,
     texture_backend: bool,
     text_files: file_text::TextFiles,
     sound: sound::Sound,
@@ -638,6 +639,7 @@ impl<'a> Program<'a> {
             declarations: Declarations::new(self.variables, self.script_index).map_err(entry)?,
             layout,
             precision: crate::x87::Precision::main_thread(version),
+            native_float_ops: matches!(version, 247 | 481 | 500 | 555),
             // euphoria 500 at 0x41b06a returns zero even with a device.
             texture_backend: version != 500 && host.uses_texture_backend(),
             text_files: file_text::TextFiles::default(),
@@ -1772,6 +1774,8 @@ impl<'a> Program<'a> {
         let read = |place: &Place| self.read(state, script, place);
         value::evaluate_mode(
             state.precision,
+            state.native_float_ops
+                && (state.precision == crate::x87::Precision::Bits24 || mode == 2),
             if state.precision == crate::x87::Precision::Bits24 {
                 mode
             } else {
@@ -1979,11 +1983,12 @@ impl<'a> Program<'a> {
             return value.read(place);
         }
         storage::cell(state.declarations.dimensions(index), place)?;
-        state
-            .declarations
-            .initial(index, state.precision, |source, place| {
-                self.read_at(state, source, place, depth + 1)
-            })
+        state.declarations.initial(
+            index,
+            state.precision,
+            state.native_float_ops,
+            |source, place| self.read_at(state, source, place, depth + 1),
+        )
     }
 
     fn assign(
@@ -1995,9 +2000,12 @@ impl<'a> Program<'a> {
         command: &[u8],
         assignment: u8,
     ) -> Result<(), Fault> {
-        let place = value::evaluate(state.precision, destination, |place| {
-            self.read(state, script, place)
-        })?
+        let place = value::evaluate(
+            state.precision,
+            state.native_float_ops,
+            destination,
+            |place| self.read(state, script, place),
+        )?
         .place()?;
         let slot = place.slot;
         if command == b"LET"
@@ -2118,11 +2126,12 @@ impl<'a> Program<'a> {
         if !state.shared.contains_key(&index) {
             let var = Variable::new(
                 state.declarations.dimensions(index),
-                state
-                    .declarations
-                    .initial(index, state.precision, |source, place| {
-                        self.read_at(state, source, place, 1)
-                    })?,
+                state.declarations.initial(
+                    index,
+                    state.precision,
+                    state.native_float_ops,
+                    |source, place| self.read_at(state, source, place, 1),
+                )?,
             )?;
             state.shared.try_reserve(1).map_err(Fault::Allocation)?;
             state.shared.insert(index, var);

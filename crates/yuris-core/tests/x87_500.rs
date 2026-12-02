@@ -321,3 +321,29 @@ fn version_500_uses_the_system_integer_getter_for_pi_in_integer_mode() {
     assert_eq!(coordinate_kind(500, 1, b"H\x03\0@\x0a\0".to_vec()), 0);
     assert_eq!(coordinate_kind(500, 2, b"H\x03\0@\x0a\0".to_vec()), 3);
 }
+
+#[test]
+fn the_other_proved_float_division_paths_return_zero_for_zero_divisors() {
+    for version in [247, 481, 555] {
+        assert_eq!(coordinate(version, binary(5.5, b'/', 0.0)), 0, "{version}");
+    }
+}
+
+#[test]
+fn the_other_proved_float_remainder_paths_discard_the_right_operand() {
+    for version in [247, 481, 555] {
+        assert_eq!(coordinate(version, binary(5.5, b'%', 2.0)), 5, "{version}");
+    }
+}
+
+#[test]
+fn the_unproved_290_float_remainder_keeps_its_existing_result() {
+    assert_eq!(coordinate(290, binary(5.5, b'%', 2.0)), 1);
+}
+
+#[test]
+fn non_500_integer_mode_does_not_receive_the_float_remainder_correction() {
+    for version in [247, 290, 481, 555] {
+        assert_eq!(coordinate_kind(version, 1, binary(5.5, b'%', 2.0)), 1);
+    }
+}

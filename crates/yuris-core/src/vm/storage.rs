@@ -105,6 +105,7 @@ impl<'a> Declarations<'a> {
         &self,
         index: usize,
         precision: crate::x87::Precision,
+        native_float_ops: bool,
         read: impl Fn(u32, &Place) -> Result<Value<'a>, Fault>,
     ) -> Result<Value<'a>, Fault> {
         let variable = &self.variables.variables[index];
@@ -115,7 +116,7 @@ impl<'a> Declarations<'a> {
             VariableInitial::StringExpression(bytes) => {
                 let read = |place: &Place| read(u32::from(variable.script_id), place);
                 Ok(Value::String(
-                    value::evaluate(precision, bytes, read)?
+                    value::evaluate(precision, native_float_ops, bytes, read)?
                         .value(read)?
                         .string()?,
                 ))

@@ -534,7 +534,7 @@ fn decode<'a>(
         let bytes = destination_bytes(input.script, argument)?;
         if definition.name == b"LET" {
             result.output = Some((
-                value::evaluate(state.precision, bytes, |place| {
+                value::evaluate(state.precision, state.native_float_ops, bytes, |place| {
                     program.read(state, input.id, place)
                 })?
                 .place()?,
