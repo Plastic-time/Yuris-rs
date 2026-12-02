@@ -1080,7 +1080,7 @@ fn configuring_a_missing_task_is_an_error() {
 
 #[test]
 fn task_registers_change_only_with_a_label() {
-    for (version, register) in [(481, 50), (500, 42), (555, 50)] {
+    for (version, register) in [(481, 67), (500, 42), (555, 67)] {
         for (label, expected) in [(None, "5\n6\n"), (Some("other"), "0\n9\n")] {
             let mut vm = Fixture::default();
             let first = [("A", 0), ("TINT", 5), ("TINT2", 6)];
@@ -1096,6 +1096,44 @@ fn task_registers_change_only_with_a_label() {
             let text = vm.run_version(version, false).0;
             assert_eq!(text, expected, "{version}");
         }
+    }
+}
+
+#[test]
+fn task_parameter_lanes_keep_their_owner_across_nested_calls() {
+    // The pinned 481/555 getters use 67/68/69. Slots 50/51/52 read handles.
+    for (version, task, parameter) in [(481, 67, 53), (500, 42, 34), (555, 67, 53)] {
+        let mut vm = Fixture::default();
+        vm.emit(
+            "TASK",
+            &[
+                ("#", string("target")),
+                ("TINT", integer(73)),
+                ("TFLT", integer(19)),
+                ("TSTR", string("task")),
+            ],
+        );
+        vm.label("target");
+        for pass in 0..2 {
+            for (prefix, slot) in [(b'@', task), (b'@', task + 1), (b'$', task + 2)] {
+                vm.emit("_", &[("", cell(prefix, slot, 1))]);
+            }
+            if pass == 0 {
+                vm.emit("GOSUB", &[("#", string("sub")), ("PINT", integer(991))]);
+            }
+        }
+        vm.emit("END", &[]);
+        vm.label("sub");
+        for (prefix, slot) in [(b'@', task), (b'@', task + 1), (b'$', task + 2)] {
+            vm.emit("_", &[("", cell(prefix, slot, 1))]);
+        }
+        vm.emit("_", &[("", cell(b'@', parameter, 1))]);
+        vm.emit("RETURN", &[]);
+        assert_eq!(
+            vm.run_version(version, false).0,
+            "73\n19\ntask\n73\n19\ntask\n991\n73\n19\ntask\n",
+            "{version}"
+        );
     }
 }
 
