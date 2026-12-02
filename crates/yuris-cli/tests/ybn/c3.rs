@@ -285,6 +285,33 @@ fn timer_reads_wrap_as_unsigned_32_bit_values() {
 }
 
 #[test]
+fn scalar_timer_alias_shares_the_first_counter() {
+    for version in [481, 555] {
+        let mut vm = Fixture::default();
+        let alias = || vec![b'V', 3, 0, b'@', 111, 0];
+        vm.emit("WAIT", &[("TIME", integer(17))]);
+        vm.emit("_", &[("", alias())]);
+        vm.emit("SYSTEM", &[("TIMECOUNT", integer(0))]);
+        vm.emit("WAIT", &[("TIME", integer(6))]);
+        vm.emit("_", &[("", alias())]);
+        vm.emit("SYSTEM", &[("TIMECOUNT2", integer(0))]);
+        vm.emit("WAIT", &[("TIME", integer(15))]);
+        vm.emit(
+            "SYSTEM",
+            &[("TIMECOUNT", integer(1)), ("TIMECOUNT2", integer(1))],
+        );
+        vm.emit("WAIT", &[("TIME", integer(5))]);
+        vm.emit("_", &[("", alias())]);
+        vm.emit("_", &[("", cell(b'@', 1, 1))]);
+        assert_eq!(
+            vm.run_version(version, false).0,
+            "17\n17\n7\n7\n",
+            "{version}"
+        );
+    }
+}
+
+#[test]
 fn task_position_obeys_query_priority_and_requires_a_string_destination() {
     let mut vm = Fixture::default();
     vm.emit(
