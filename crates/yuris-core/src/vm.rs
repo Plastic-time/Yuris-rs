@@ -923,7 +923,7 @@ impl<'a> Program<'a> {
                         return Err(at(Fault::Invalid("text expression length")));
                     }
                     if draws {
-                        let native = text::normalize_expression(text).map_err(at)?;
+                        let native = text::expression_output(text, version).map_err(at)?;
                         if state.layout.word_text.is_some() {
                             state.word_buffer.append(&native).map_err(at)?;
                         }

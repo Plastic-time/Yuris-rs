@@ -240,9 +240,15 @@ full text-consumer state machine.
 
 **Observed (247).** The string-expression formatter at `0x428b90` calls
 the string reader at `0x410018`. Its `strlen` call at `0x4100a9` stops at
-the first NUL. Bytes after it contribute neither to the expression's length
-nor to its output. An empty expression can therefore follow 8189 text bytes.
-The VM uses that same prefix for both length checks and output. The other
+the first NUL. Both length checks use that prefix. An empty expression can
+therefore follow 8189 text bytes. The output loop at `0x42a9f1` copies a
+CP932 lead byte together with the following byte, even when that byte is
+the formatter's terminating NUL. For a formatted source `82 00`, length is
+1 but the stored cursor advances by 2. Appending `41` then stores
+`82 00 41 00`; a subsequent C-string consumer still sees only `82`.
+The complete literal formatter was executed with all three native copy
+dispatch targets. The output slice and CRT length consumer were checked
+separately; the full task/text-consumer chain remains open. The other
 versions' full formatting chains remain outside this observation.
 
 ## Windows desktop

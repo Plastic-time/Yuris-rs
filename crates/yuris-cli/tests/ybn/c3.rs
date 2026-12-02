@@ -1501,6 +1501,20 @@ fn text_expression_checks_buffer_space_before_the_source_limit() {
 }
 
 #[test]
+fn a_247_lead_byte_can_fill_the_last_slot_after_the_length_check() {
+    let mut vm = text_fixture(247);
+    vm.emit("WORD", &[("", vec![b'a'; 8188])]);
+    vm.args.last_mut().unwrap().1 = 0;
+    vm.emit("_", &[("", string_bytes(b"\x82\0"))]);
+    let (output, _) = vm.execute_version(247, true);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+}
+
+#[test]
 fn a_position_of_another_task_holds_that_tasks_metadata() {
     for version in [500, 481, 555] {
         let mut vm = Fixture::default();

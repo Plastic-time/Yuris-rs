@@ -141,6 +141,29 @@ pub fn normalize_expression(bytes: &[u8]) -> Result<Cow<'_, [u8]>, Fault> {
     })
 }
 
+pub(super) fn expression_output(bytes: &[u8], version: u32) -> Result<Cow<'_, [u8]>, Fault> {
+    let normalized = normalize_expression(bytes)?;
+    if version != 247 {
+        return Ok(normalized);
+    }
+    let mut index = 0;
+    while index < bytes.len() {
+        index += if native::lead(bytes[index]) { 2 } else { 1 };
+    }
+    if index == bytes.len() {
+        return Ok(normalized);
+    }
+    // 247 copies a lead byte together with the formatter's terminating NUL.
+    // strlen excludes that NUL, but the output cursor includes it.
+    let mut output = Vec::new();
+    output
+        .try_reserve_exact(normalized.len() + 1)
+        .map_err(Fault::Allocation)?;
+    output.extend_from_slice(&normalized);
+    output.push(0);
+    Ok(Cow::Owned(output))
+}
+
 /// The bytecode can construct display controls through the byte-character table.
 pub(super) fn printable(bytes: &[u8]) -> Result<Cow<'_, [u8]>, Fault> {
     let mut copy = None;
