@@ -515,9 +515,26 @@ not acknowledged or consumed, and later operations are not run. The worker
 at `0x418a43..0x418c39` takes its error/exit path. A synchronous caller
 polling only ACK can remain waiting; the negative value is not a normal
 SOUND result. FILE, PLAY and PAUSE can propagate such helper failures.
+
+**Observed in a bounded process probe (Steam 555).** With Play forced to
+return `E_FAIL`, the sound worker exits with its current queue item still
+unacknowledged: head 2, tail 3 and ACK 0 before the failure and at the thread
+exit event. The critical-section record at `0x834740` still contains the
+exiting thread ID and recursion count 1. The worker's diagnostic MessageBox
+call at `0x418c27` was replaced with an immediate IDOK return. No diagnostic
+window or audible output was produced. A muted Drapri control with the same
+forced Play error completes three outer-loop iterations instead.
+
+This probe covers one queued Play failure, with all sound buffers muted
+before Play. It does not execute the diagnostic UI or establish the disc
+build's runtime behavior, other failure branches, hook timing invariance,
+or complete original-game picture/audio equivalence.
+
 **Open; host boundary.** The PLAY-retry feature does not select all of
 these failure policies. Failed source/buffer creation, recursive pause/resume,
 natural-end and refill behavior in the Neko-nin worker remain separate work.
+The live host reports faults to its caller; it does not reproduce the native
+unacknowledged wait or retain a critical section owned by an exited thread.
 
 **Derived from the public API.** SetVolume uses hundredths of a decibel,
 and pan attenuates one channel while the other remains at full volume.
