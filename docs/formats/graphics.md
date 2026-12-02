@@ -228,8 +228,8 @@ output modes remains open; the sample scripts select 0 and the old
 startup mode is 1. Native numeric expression formatting remains open.
 
 **Observed (247, 290, 481, 500 disc, 555 Drapri).** `_` rejects a source
-longer than `0x400` bytes. It also rejects a text write cursor plus source
-length of `0x1ffe` or more, before checking the source limit. The checks
+longer than `0x400` bytes before its first NUL. It also rejects a text write
+cursor plus source length of `0x1ffe` or more, before checking the source limit. The checks
 are at `0x42aa97/0x42aab3`, `0x43b837/0x43b843`,
 `0x4580be/0x4580ca`, `0x444989/0x444995` and
 `0x455c3a/0x455c46`, respectively. The native instruction slices agree on
@@ -237,6 +237,13 @@ are at `0x42aa97/0x42aab3`, `0x43b837/0x43b843`,
 at the buffer limit. `WORD` retains its separate inclusive `0x1ffe` limit.
 These checks do not establish equivalence of expression formatting or the
 full text-consumer state machine.
+
+**Observed (247).** The string-expression formatter at `0x428b90` calls
+the string reader at `0x410018`. Its `strlen` call at `0x4100a9` stops at
+the first NUL. Bytes after it contribute neither to the expression's length
+nor to its output. An empty expression can therefore follow 8189 text bytes.
+The VM uses that same prefix for both length checks and output. The other
+versions' full formatting chains remain outside this observation.
 
 ## Windows desktop
 

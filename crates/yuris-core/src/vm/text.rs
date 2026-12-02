@@ -17,11 +17,11 @@ pub(super) struct WordBuffer {
 }
 
 impl WordBuffer {
-    pub(super) fn append_expression(&mut self, text: &[u8]) -> Result<(), Fault> {
-        if text.len() >= WORD_LIMIT - self.text.len() {
+    pub(super) fn check_expression_space(&self, length: usize) -> Result<(), Fault> {
+        if length >= WORD_LIMIT - self.text.len() {
             return Err(Fault::Invalid("text expression buffer limit"));
         }
-        self.append(text)
+        Ok(())
     }
 
     pub(super) fn append(&mut self, text: &[u8]) -> Result<(), Fault> {

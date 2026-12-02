@@ -908,18 +908,29 @@ impl<'a> Program<'a> {
                         )
                         .and_then(Value::string)
                         .map_err(at)?;
-                    if text.get().len() > TEXT_EXPRESSION_LIMIT {
+                    let bytes = text.get();
+                    let text = &bytes[..bytes
+                        .iter()
+                        .position(|&byte| byte == 0)
+                        .unwrap_or(bytes.len())];
+                    if draws && state.layout.word_text.is_some() {
+                        state
+                            .word_buffer
+                            .check_expression_space(text.len())
+                            .map_err(at)?;
+                    }
+                    if text.len() > TEXT_EXPRESSION_LIMIT {
                         return Err(at(Fault::Invalid("text expression length")));
                     }
                     if draws {
-                        let native = text::normalize_expression(text.get()).map_err(at)?;
+                        let native = text::normalize_expression(text).map_err(at)?;
                         if state.layout.word_text.is_some() {
-                            state.word_buffer.append_expression(&native).map_err(at)?;
+                            state.word_buffer.append(&native).map_err(at)?;
                         }
                         host.text_stream(site, &native)
                             .map_err(|error| at(Fault::Host(error)))?;
                     }
-                    let printable = text::printable(text.get()).map_err(at)?;
+                    let printable = text::printable(text).map_err(at)?;
                     if !printable.is_empty() {
                         host.word(site, &printable)
                             .map_err(|error| at(Fault::Host(error)))?;
