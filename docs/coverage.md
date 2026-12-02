@@ -50,16 +50,97 @@ Read at source commit `38f16c740ccf1d5c2f1c4d20fc1357e1667fb31c`. This is a gap 
 | Sound | Selected state/call records, decoder and offline mixer checks; no complete paired original-device timeline in this ledger. | incomplete |
 | Playthrough | No claim that every route, ending, save/menu operation and output matches an original build. | incomplete |
 
+## Function comparison scopes
+
+These scopes inventory historical receipts. They were not rerun for this
+ledger. The historical comparator binaries have not been bound to the
+current source commit. Their results do not certify the current player.
+Build names below refer to the [executable pin table](formats/README.md#executables-behind-the-addresses).
+
+### CG function scope
+
+`plain-alpha-after-2500.json` and `tid-all-2500-final.json` each contain
+760 row records, 2,500 cases per record: 1,900,000 cases per receipt.
+Both record zero differing cases and pixels against the historical Rust
+comparator. Builds are Four-leaf, eroge, Erewhon, Maggot baits,
+Fraternite HD, euphoria disc, euphoria 1.02, Neko-nin disc, Drapri and
+Sacrifice Villains. Neko Steam is not included.
+
+Each build covers MODE 0..18, marked 0/1 and full-opacity 0/1.
+Widths are 1..9, 33 and 100; alignment is 0..3. Opacities are
+1, 2, 64, 127, 128, 129, 173, 200, 254, 255 and 256.
+TID uses fixed boundary pairs and sampled T=1..255, TA=-256..256.
+The probes execute initialized native row functions over synthetic,
+guarded buffers. They restore CPU context between cases. Resource
+loading, CG dispatch/name binding, cross-job packed-register state,
+GPU work and whole-frame ordering are outside this comparison.
+Native initialization and synthetic memory setup are part of the
+historical harness; its complete callee/source attestation remains open.
+See the [software-row notes](formats/graphics.md#software-fades-and-masks).
+
+### TEXT function scope
+
+`text-probe.json` records 152 cases for each of three 555 handlers:
+Drapri, Neko-nin disc and Neko Steam. It compares the native builds
+with each other, not native output with Rust. The two Neko builds agree;
+32 cases differ across the three builds.
+
+Inputs include all 16 combinations of four boolean config flags, eight
+specified resource-probe result vectors, six short line-ending variants,
+capacity 0/1/8, and selected reader returns -1/-2. The recorded outputs
+are handler return, diagnostic trace, resource trace and writer calls.
+The parser, normalization, resource probes/readers, variable writer,
+allocation/free, copy and formatter paths use stand-ins. Writer calls
+do not execute real array writes. This establishes bounded dispatch and
+line splitting, not the real parser, resources, array bounds or full
+text-consumer chain. See the [555 resource notes](formats/vm.md#registered-resources-within-version-555).
+
+### SOUND function scope
+
+The historical `orig.py`/`fuzz.py` probes execute SOUND and SOUNDEND
+handlers, queue consumption, fade, natural-end and refill functions.
+`qfuzz.py` also calls SOUNDINFO. The five builds are Four-leaf (247),
+eroge (290), Erewhon (481), euphoria disc (500) and Drapri (555).
+Their cached PE raw sections were compared with those pinned files.
+
+The synthetic file set has four PCM fixtures: 8,000 Hz mono 8-bit
+(12,000 and 700 bytes), 22,050 Hz stereo 16-bit (30,001 bytes), and
+11,025 Hz mono 16-bit (5,000 bytes). Sequences select node/group names,
+file changes and missing files, play/end/pause, volume 0..256,
+pan/pitch 0..512, loop 0..3 and bounded start/restart/end/fade values.
+Selected time increments are 1, 3, 7, 20, 21, 40, 100, 333, 999 and
+1,500 ms. These are sampled sequences, not their Cartesian product.
+
+Parameter descriptors are synthesized. Allocation/free, diagnostics,
+resource loading, decoder leaves, CRT memory operations, WinMM I/O,
+clock/sleep, critical sections and DirectSound/device cursors use
+stand-ins. SOUNDINFO's output writers record values rather than
+executing the native variable setter. Compared fields include node
+state, pause, loop count, positions, ranges, volume/fade and metadata;
+the harness skips selected fields and unmodeled/error paths.
+
+`oracle_final.log` records 167,148 selected query-field comparisons
+without a reported mismatch, subject to its skips and TIME exemption
+for stopped or invalid-position cases. The same log retains position
+differences in 481/500/555 sequence tests. It is not an all-fields pass.
+
+Separately, `queue-probe.json` records nine 555 consumer cases:
+operation return -1/0/1 in Drapri, Neko-nin disc and Neko Steam.
+It checks ACK/index writes with the operation leaf replaced. It does
+not execute codecs/devices or establish each SOUND operand separately.
+See [queue completion](formats/sound.md#queue-completion-within-555).
+
 ## Local follow-up evidence after the source commit
 
 These local audits are not merged into the source counted above. They add no original-game output tier.
 
 | Audit | Source | Native scope | State checkpoints | Original picture/audio | Result |
 |---|---|---|---|---|---|
-| Text boundaries and 555 labels | `bfe855f3be9735a7aef2e852fa3262d91d78f6ab` | Static producer/consumer/label paths and bounded Unicorn instruction slices. NUL formatter scope is 247; other full formatter chains remain open. | No original game started | None from this audit | incomplete |
-| Stop-point observer | `38f16c740ccf1d5c2f1c4d20fc1357e1667fb31c` | Read-only memory tool tested on its own process; equal samples do not prove an atomic or stopped state. | 0 paired original checkpoints; the planned 200-point run was not performed | None | incomplete |
-| Clock and DirectSound observer | `38f16c740ccf1d5c2f1c4d20fc1357e1667fb31c` | Its own zero-audio host and hook ABI tests. No original hook identity, unchanged-result control, native device-cursor model or concurrent publication proof. | No original game started; stop-point comparison not rerun | None | incomplete |
+| Text boundaries and 555 labels | `d33a1b5ea3df196fd52eae0381196445eb008e6f` | Static producer/consumer/label paths, bounded slices and a complete 247 literal formatter. Length excludes NUL; a final CP932 lead byte copies that terminator. Other full formatter chains remain open. | No original game started for this audit | None from this audit | incomplete |
+| Stop-point observer | `38f16c740ccf1d5c2f1c4d20fc1357e1667fb31c` plus private observer | A muted Drapri process pilot records 600 inspected outer-loop iterations, raw task candidates and six GDI source canvases. The loop counter is not a presented-frame or dialogue anchor. | 0 paired original checkpoints; the planned 200 dialogue stops were not reached | Unpaired GDI source images; no current-player comparison | incomplete |
+| Clock and DirectSound observer | `38f16c740ccf1d5c2f1c4d20fc1357e1667fb31c` plus private observer | Own zero-PCM fixtures and bounded original Drapri/Neko Steam process pilots. Play wrappers mute intercepted buffers. Full clock/cursor freezing, hook identity and per-thread timeline remain open. | Debug-event snapshots and committed call records; no paired stop-point comparison | No paired picture/audio timeline | incomplete |
 | Numerical rules and precision split | `bd6b4b346d545d185c7a3d4a93b2dda859dbf1e1` | Measured numerical domain: pass. Coordinate FILD/divide/store instruction host and independent direct x87 checks. The 28,230 default-profile results compare old and new implementations, not the original engine. | No paired original-game checkpoints | None | incomplete |
+| Queued Play failure | `1f1c47e30bbba77321a5cd9981470ddb1f56efe1` | Three muted Neko Steam process probes force E_FAIL. The worker exits with an unacknowledged item and still-owned critical section; diagnostic UI is replaced by IDOK. A Drapri control advances three outer loops. | Bounded queue/ACK/thread-exit snapshots, not ordinary gameplay | No native audio-output or full-picture equivalence claim | incomplete |
 
 ## Static corpus totals
 
@@ -85,7 +166,7 @@ The default handling applies unless an operand override is listed below. A row m
 
 | Command | M | Samples | Instructions | Default | Where or limit | Native evidence | Docs |
 |---|---|---:|---:|---|---|---|---|
-| `CG` | M3 | 9 | 10758 | READ | run/render/graphics.rs change(); bitmap/texture paths implemented; GPU edges and full matrix chain remain open | Function comparison: [247/290/481/500/555 software rows in ten inspected builds; GPU, whole-frame ordering and unlisted builds open](formats/graphics.md#software-fades-and-masks) | graphics.md:23 |
+| `CG` | M3 | 9 | 10758 | READ | run/render/graphics.rs change(); bitmap/texture paths implemented; GPU edges and full matrix chain remain open | Function comparison: [historical bounded software-row comparisons in ten builds; input domain and comparator limits below](#cg-function-scope) | graphics.md:23 |
 | `CGACT` | M3 | 9 | 4184 | READ | run/render/graphics.rs act(); native selector order; unsupported resize variants retain diagnostics | Disassembly only: [selected 247/290/481/500/555 dispatcher/kernel instructions; per-operation execution receipts not mapped](formats/graphics.md#bitmap-effects-and-texture-readback) | graphics.md:101 |
 | `CGEND` | M3 | 9 | 2736 | READ | vm/layer.rs and run/render/graphics.rs | Disassembly only: [layer/property handlers and hit-query branches](formats/graphics.md#layers-and-composition) | graphics.md:387 |
 | `CGINFO` | M3 | 9 | 1341 | READ | vm/layer.rs and live/graphics host; includes COLOR and hit queries | Disassembly only: [layer/property handlers and hit-query branches](formats/graphics.md#layers-and-composition) | graphics.md:39 |
@@ -129,7 +210,7 @@ The default handling applies unless an operand override is listed below. A row m
 | `MATH3D` | M3 | 6 | 6 | READ | vm/math3d.rs; x87 CRT last bits near extreme exponents remain unverified | Disassembly only: [481/555 command and calculator; extreme CRT last bits open](formats/math3d.md#original-handlers) | math3d.md:1 |
 | `MENU` | M5 | 9 | 167 | SKIP | run.rs effect(); resource registration, file operations and native menu tree are not implemented | Not inspected (no scoped entry in this ledger) | vm.md:596 |
 | `MENUINFO` | M5 | 9 | 9 | FIXED | run.rs effect(); LET receives 0 | Not inspected (no scoped entry in this ledger) | vm.md:596 |
-| `MOUSE` | M3 | 9 | 34 | READ | run/play.rs mouse(); includes custom-cursor hotspot HX/HY | Disassembly only: [documented desktop/input branches; host behavior is a separate boundary](formats/graphics.md#windows-desktop) | graphics.md:303 |
+| `MOUSE` | M3 | 9 | 34 | READ | run/play.rs mouse(); includes custom-cursor ID and hotspot HX/HY | Disassembly only: [documented desktop/input branches; host behavior is a separate boundary](formats/graphics.md#windows-desktop) | graphics.md:303 |
 | `MOVIE` | M4 | 9 | 138 | READ | vm/movie.rs and run/movie; versioned state, metadata, Windows playback and offline decode; see movie.md | Disassembly only: [versioned command and backend call chains; end-to-end original playback open](formats/movie.md#playback-window) | movie.md:170 |
 | `MOVIEEND` | M4 | 9 | 31 | READ | vm/movie.rs and run/movie; versioned state, metadata, Windows playback and offline decode; see movie.md | Disassembly only: [versioned command and backend call chains; end-to-end original playback open](formats/movie.md#playback-window) | movie.md:170 |
 | `MOVIEINFO` | M4 | 9 | 50 | READ | vm/movie.rs and run/movie; versioned state, metadata, Windows playback and offline decode; see movie.md | Disassembly only: [versioned command and backend call chains; end-to-end original playback open](formats/movie.md#playback-window) | movie.md:15 |
@@ -138,9 +219,9 @@ The default handling applies unless an operand override is listed below. A row m
 | `RETURNCODE` | M3 | 7 | 156215 | READ | vm.rs and native text producer; descriptor-only fallback is ignored without a native text buffer | Disassembly only: [producer/consumer instructions; local boundary slices are not complete command calls](formats/graphics.md#native-text-output) | graphics.md:149 |
 | `SAVE` | M5 | 9 | 2055 | SKIP | run.rs effect(); no persistent save implementation | Not inspected (no scoped entry in this ledger) | vm.md:596 |
 | `SAVEEND` | M5 | 9 | 51 | SKIP | run.rs effect(); no persistent save implementation | Not inspected (no scoped entry in this ledger) | vm.md:596 |
-| `SOUND` | M4 | 9 | 596 | READ | vm/sound and run/sound; versioned state, live output and offline mixing; native scheduling/device failures remain open | Function comparison: [selected 247/290/481/500/555 handler/worker records; 555 queue consumers scoped separately; codec/device stand-ins and unlisted builds open](formats/sound.md#queue-completion-within-555) | movie.md:251 |
-| `SOUNDEND` | M4 | 9 | 46 | READ | vm/sound and run/sound; versioned state, live output and offline mixing; native scheduling/device failures remain open | Function comparison: [selected 247/290/481/500/555 handler/worker records; 555 queue consumers scoped separately; codec/device stand-ins and unlisted builds open](formats/sound.md#queue-completion-within-555) | sound.md:15 |
-| `SOUNDINFO` | M4 | 9 | 164 | READ | vm/sound and run/sound; versioned state, live output and offline mixing; native scheduling/device failures remain open | Function comparison: [selected 247/290/481/500/555 handler/worker records; 555 queue consumers scoped separately; codec/device stand-ins and unlisted builds open](formats/sound.md#queue-completion-within-555) | sound.md:15 |
+| `SOUND` | M4 | 9 | 596 | READ | vm/sound and run/sound; versioned state, live output and offline mixing; native scheduling/device failures remain open | Function comparison: [historical five-build handler/worker/query comparisons and separate 555 queue probes; domain and stand-ins below](#sound-function-scope) | movie.md:251 |
+| `SOUNDEND` | M4 | 9 | 46 | READ | vm/sound and run/sound; versioned state, live output and offline mixing; native scheduling/device failures remain open | Function comparison: [historical five-build handler/worker/query comparisons and separate 555 queue probes; domain and stand-ins below](#sound-function-scope) | sound.md:15 |
+| `SOUNDINFO` | M4 | 9 | 164 | READ | vm/sound and run/sound; versioned state, live output and offline mixing; native scheduling/device failures remain open | Function comparison: [historical five-build handler/worker/query comparisons and separate 555 queue probes; domain and stand-ins below](#sound-function-scope) | sound.md:15 |
 | `STR` | M2 | 9 | 4488 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | vm.md:39 |
 | `SYSTEM` | M3 | 8 | 54 | READ | run/play.rs; extended timers are not implemented | Disassembly only: [documented desktop/input branches; host behavior is a separate boundary](formats/graphics.md#windows-desktop) | graphics.md:3 |
 | `SYSTEMINFO` | M2 | 4 | 27 | READ | vm.rs; SCRIPTNUM, SCRIPTFILE and TEXTNUM use the script index; other queries use host answers | Not inspected (no scoped entry in this ledger) | vm.md:91 |
@@ -150,7 +231,7 @@ The default handling applies unless an operand override is listed below. A row m
 | `TASK` | M2 | 9 | 76 | READ | vm.rs, vm/tasks.rs, vm/saved_tasks.rs and vm/position.rs; SCRIPTPOS is implemented | Disassembly only: [inspected handlers and saved-position layouts; full fetch/scheduler chain open](formats/vm.md#entry-and-input) | vm.md:75 |
 | `TASKEND` | M2 | 9 | 20 | READ | vm.rs, vm/tasks.rs, vm/saved_tasks.rs and vm/position.rs; SCRIPTPOS is implemented | Disassembly only: [inspected handlers and saved-position layouts; full fetch/scheduler chain open](formats/vm.md#entry-and-input) | vm.md:75 |
 | `TASKINFO` | M2 | 9 | 154 | READ | vm.rs, vm/tasks.rs, vm/saved_tasks.rs and vm/position.rs; SCRIPTPOS is implemented | Disassembly only: [inspected handlers and saved-position layouts; full fetch/scheduler chain open](formats/vm.md#entry-and-input) | sound.md:751 |
-| `TEXT` | M3 | 9 | 20 | READ | vm/native_text.rs and run/render/text_window.rs; FILE/LET uses the 555 external-text path | Function comparison: [555 Neko-nin/Drapri kind-4 TEXT handler with resource/variable-writer stand-ins; other builds and backends open](formats/vm.md#registered-resources-within-version-555) | graphics.md:101 |
+| `TEXT` | M3 | 9 | 20 | READ | vm/native_text.rs and run/render/text_window.rs; FILE/LET uses the 555 external-text path | Function comparison: [152 cross-build handler cases with parser/resource/CRT/writer stand-ins; not a Rust comparison](#text-function-scope) | graphics.md:101 |
 | `TRAY` | M5 | 8 | 16 | STOP | no handler | Not inspected (no scoped entry in this ledger) | none |
 | `VARACT` | M2 | 9 | 2249 | READ | vm/native.rs; includes STRFIRST and NO2 | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | vm.md:302 |
 | `VARINFO` | M2 | 9 | 897 | READ | vm/native.rs; includes STRFIRST and NO2 | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | vm.md:302 |
@@ -193,15 +274,15 @@ Each row has a separate native-evidence entry. Missing entries are work to audit
 | `CG` | `LINT` | READ | 22 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
 | `CG` | `LINT2` | READ | 32 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
 | `CG` | `MIPMAP` | READ | 11 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:907 |
-| `CG` | `MODE` | PART | 328 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [247/290/481/500/555 row kernels in ten inspected builds, modes 0..18 and bounded synthetic rows; no handler/name-binding or unlisted-build claim](formats/graphics.md#software-fades-and-masks) | none |
+| `CG` | `MODE` | PART | 328 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [historical row kernels in ten builds, modes 0..18; bounded inputs and replaced-state limits below](#cg-function-scope) | none |
 | `CG` | `NO` | READ | 1746 | four-leaf, eroge | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
 | `CG` | `REMALLOC` | READ | 7 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:876 |
 | `CG` | `SX` | READ | 497 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
 | `CG` | `SY` | READ | 474 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
-| `CG` | `T` | READ | 100 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [247/290/481/500/555 row kernels in ten inspected builds, modes 0..18 and bounded synthetic rows; no handler/name-binding or unlisted-build claim](formats/graphics.md#software-fades-and-masks) | graphics.md:23 |
+| `CG` | `T` | READ | 100 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [historical row kernels in ten builds, modes 0..18; bounded inputs and replaced-state limits below](#cg-function-scope) | graphics.md:23 |
 | `CG` | `TA` | READ | 34 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:717 |
 | `CG` | `TEX` | READ | 45 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:717 |
-| `CG` | `TID` | READ | 78 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [247/290/481/500/555 row kernels in ten inspected builds, modes 0..18 and bounded synthetic rows; no handler/name-binding or unlisted-build claim](formats/graphics.md#software-fades-and-masks) | graphics.md:539 |
+| `CG` | `TID` | READ | 78 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [historical row kernels in ten builds, modes 0..18; bounded inputs and replaced-state limits below](#cg-function-scope) | graphics.md:539 |
 | `CG` | `TNO` | READ | 10 | four-leaf, eroge | Not inspected (no scoped entry in this ledger) | none |
 | `CG` | `TSX` | READ | 3 | euphoria, neko-nin, drapri | Not inspected (no scoped entry in this ledger) | graphics.md:907 |
 | `CG` | `TSY` | READ | 3 | euphoria, neko-nin, drapri | Not inspected (no scoped entry in this ledger) | graphics.md:907 |
@@ -430,7 +511,7 @@ Each row has a separate native-evidence entry. Missing entries are work to audit
 | `MOUSE` | `CURSOR` | READ | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
 | `MOUSE` | `HX` | READ | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented desktop/input branches; host behavior is a separate boundary](formats/graphics.md#windows-desktop) | none |
 | `MOUSE` | `HY` | READ | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented desktop/input branches; host behavior is a separate boundary](formats/graphics.md#windows-desktop) | none |
-| `MOUSE` | `ID` | SKIP | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `MOUSE` | `ID` | READ | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
 | `MOUSE` | `MODE` | READ | 18 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:355 |
 | `MOUSE` | `TIME` | READ | 15 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:355 |
 | `MOUSE` | `WHEEL` | READ | 17 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:355 |
@@ -490,31 +571,31 @@ Each row has a separate native-evidence entry. Missing entries are work to audit
 | `SAVE` | `ID` | SKIP | 11 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
 | `SAVE` | `MEM` | SKIP | 12 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
 | `SAVE` | `SET` | SKIP | 1949 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
-| `SOUND` | `E` | READ | 7 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](formats/sound.md#queue-completion-within-555) | sound.md:44 |
-| `SOUND` | `END` | READ | 15 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](formats/sound.md#queue-completion-within-555) | none |
-| `SOUND` | `FADE` | READ | 121 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](formats/sound.md#queue-completion-within-555) | none |
-| `SOUND` | `FILE` | READ | 149 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](formats/sound.md#queue-completion-within-555) | sound.md:37 |
-| `SOUND` | `ID` | READ | 596 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](formats/sound.md#queue-completion-within-555) | sound.md:37 |
-| `SOUND` | `LOOP` | READ | 79 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](formats/sound.md#queue-completion-within-555) | none |
-| `SOUND` | `NO` | READ | 65 | four-leaf, eroge | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](formats/sound.md#queue-completion-within-555) | none |
-| `SOUND` | `PAN` | READ | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](formats/sound.md#queue-completion-within-555) | none |
-| `SOUND` | `PAUSE` | READ | 26 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](formats/sound.md#queue-completion-within-555) | sound.md:512 |
-| `SOUND` | `PITCH` | READ | 11 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](formats/sound.md#queue-completion-within-555) | none |
-| `SOUND` | `PLAY` | READ | 238 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](formats/sound.md#queue-completion-within-555) | sound.md:231 |
-| `SOUND` | `RESTART` | READ | 13 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](formats/sound.md#queue-completion-within-555) | none |
-| `SOUND` | `START` | READ | 18 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](formats/sound.md#queue-completion-within-555) | none |
-| `SOUND` | `VOLUME` | READ | 234 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](formats/sound.md#queue-completion-within-555) | none |
-| `SOUNDEND` | `ID` | READ | 46 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](formats/sound.md#queue-completion-within-555) | sound.md:29 |
-| `SOUNDEND` | `NO` | READ | 5 | four-leaf, eroge | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](formats/sound.md#queue-completion-within-555) | sound.md:29 |
+| `SOUND` | `E` | READ | 7 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#sound-function-scope) | sound.md:44 |
+| `SOUND` | `END` | READ | 15 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#sound-function-scope) | none |
+| `SOUND` | `FADE` | READ | 121 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#sound-function-scope) | none |
+| `SOUND` | `FILE` | READ | 149 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#sound-function-scope) | sound.md:37 |
+| `SOUND` | `ID` | READ | 596 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#sound-function-scope) | sound.md:37 |
+| `SOUND` | `LOOP` | READ | 79 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#sound-function-scope) | none |
+| `SOUND` | `NO` | READ | 65 | four-leaf, eroge | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#sound-function-scope) | none |
+| `SOUND` | `PAN` | READ | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#sound-function-scope) | none |
+| `SOUND` | `PAUSE` | READ | 26 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#sound-function-scope) | sound.md:512 |
+| `SOUND` | `PITCH` | READ | 11 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#sound-function-scope) | none |
+| `SOUND` | `PLAY` | READ | 238 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#sound-function-scope) | sound.md:231 |
+| `SOUND` | `RESTART` | READ | 13 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#sound-function-scope) | none |
+| `SOUND` | `START` | READ | 18 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#sound-function-scope) | none |
+| `SOUND` | `VOLUME` | READ | 234 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#sound-function-scope) | none |
+| `SOUNDEND` | `ID` | READ | 46 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#sound-function-scope) | sound.md:29 |
+| `SOUNDEND` | `NO` | READ | 5 | four-leaf, eroge | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#sound-function-scope) | sound.md:29 |
 | `SOUNDINFO` | `CODEC` | READ | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
 | `SOUNDINFO` | `DATALEFT` | READ | 12 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
 | `SOUNDINFO` | `DATARIGHT` | READ | 12 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
-| `SOUNDINFO` | `ID` | READ | 164 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](formats/sound.md#queue-completion-within-555) | sound.md:29 |
+| `SOUNDINFO` | `ID` | READ | 164 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#sound-function-scope) | sound.md:29 |
 | `SOUNDINFO` | `LET` | READ | 164 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | sound.md:252 |
-| `SOUNDINFO` | `NO` | READ | 9 | four-leaf, eroge | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](formats/sound.md#queue-completion-within-555) | sound.md:29 |
-| `SOUNDINFO` | `PLAY` | READ | 81 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](formats/sound.md#queue-completion-within-555) | sound.md:174 |
-| `SOUNDINFO` | `TIME` | READ | 30 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](formats/sound.md#queue-completion-within-555) | none |
-| `SOUNDINFO` | `TOTALTIME` | READ | 23 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](formats/sound.md#queue-completion-within-555) | none |
+| `SOUNDINFO` | `NO` | READ | 9 | four-leaf, eroge | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#sound-function-scope) | sound.md:29 |
+| `SOUNDINFO` | `PLAY` | READ | 81 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#sound-function-scope) | sound.md:174 |
+| `SOUNDINFO` | `TIME` | READ | 30 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#sound-function-scope) | none |
+| `SOUNDINFO` | `TOTALTIME` | READ | 23 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#sound-function-scope) | none |
 | `STR` | `SET` | READ | 8714 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | none |
 | `SYSTEM` | `BACKGROUNDEXEC` | READ | 40 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:281 |
 | `SYSTEM` | `SCREENSAVER` | READ | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
@@ -549,8 +630,8 @@ Each row has a separate native-evidence entry. Missing entries are work to audit
 | `TASKINFO` | `SCRIPTPOS` | READ | 21 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, sacrifice | Disassembly only: [inspected handlers and saved-position layouts; full fetch/scheduler chain open](formats/vm.md#entry-and-input) | vm.md:82 |
 | `TASKINFO` | `TEXTLINE` | READ | 18 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [inspected handlers and saved-position layouts; full fetch/scheduler chain open](formats/vm.md#entry-and-input) | none |
 | `TEXT` | `CLEAR` | READ | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:191 |
-| `TEXT` | `FILE` | PART | 4 | neko-nin, drapri | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](formats/vm.md#registered-resources-within-version-555) | vm.md:518 |
-| `TEXT` | `LET` | PART | 4 | neko-nin, drapri | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](formats/vm.md#registered-resources-within-version-555) | vm.md:518 |
+| `TEXT` | `FILE` | PART | 4 | neko-nin, drapri | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#text-function-scope) | vm.md:518 |
+| `TEXT` | `LET` | PART | 4 | neko-nin, drapri | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#text-function-scope) | vm.md:518 |
 | `TEXT` | `OUTPUTMODE` | READ | 6 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite | Not inspected (no scoped entry in this ledger) | graphics.md:166 |
 | `TEXT` | `RETURN` | READ | 1 | four-leaf | Not inspected (no scoped entry in this ledger) | graphics.md:191 |
 | `TRAY` | `E` | STOP | 16 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
