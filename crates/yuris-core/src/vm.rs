@@ -555,6 +555,14 @@ impl<'a> State<'a> {
         }
     }
 
+    fn timer(&self, index: usize) -> i64 {
+        let now = self
+            .live
+            .as_ref()
+            .map_or(self.clock_ms, |live| live.time.elapsed_ms);
+        self.clocks.read(index, now)
+    }
+
     fn press_left_button(&mut self) {
         self.keys
             .insert(self.layout.left_button, (self.clock_ms, 1));
@@ -1913,6 +1921,9 @@ impl<'a> Program<'a> {
             if state.layout.is_key(slot) {
                 return Ok(Value::Integer(state.key_count(slot)));
             }
+            if Some(slot) == state.layout.game_clock {
+                return Ok(Value::Integer(state.timer(0)));
+            }
             if Some(slot) == state.layout.texture_backend {
                 return Ok(Value::Integer(i64::from(state.texture_backend)));
             }
@@ -1941,11 +1952,7 @@ impl<'a> Program<'a> {
                         as u32,
                 )
             } else {
-                let now = state
-                    .live
-                    .as_ref()
-                    .map_or(state.clock_ms, |live| live.time.elapsed_ms);
-                state.clocks.read(*index as usize - 1, now)
+                state.timer(*index as usize - 1)
             };
             return Ok(Value::Integer(time));
         }

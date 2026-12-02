@@ -229,7 +229,9 @@ zero-extended unsigned 32-bit values. `@1[0]` is the system tick count.
 247 and 290 support only `@1[1]`; indices 2 through 4 return zero. Their
 first timer subtracts a startup tick without inactive-window compensation.
 The later engines have four timers, initially running with the same
-startup tick. `SYSTEM TIMECOUNT`, `TIMECOUNT2`, `TIMECOUNT3` and `TIMECOUNT4`
+startup tick. In 481 and 555, scalar `@111` aliases `@1[1]`. The scalar
+dispatch tables are Erewhon `0x58eaa0` and Drapri `0x5778c0`; entry 111
+reaches the same first-timer state in each build. `SYSTEM TIMECOUNT`, `TIMECOUNT2`, `TIMECOUNT3` and `TIMECOUNT4`
 control them in that order. Each supplied value is narrowed to a byte:
 0 pauses, 1 resumes, and other byte values are ignored. Repeating the
 current value does nothing. All operands are read before any switch changes.
