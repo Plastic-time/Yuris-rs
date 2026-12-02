@@ -553,10 +553,40 @@ mod tests {
                     compound(precision, rules, "/", Value::Float(5.5), Value::Float(0.0)).unwrap(),
                     Value::Float(if native { 5.5 } else { f64::INFINITY })
                 );
+                let mut expression = b"F\x08\0".to_vec();
+                expression.extend(5.5f64.to_le_bytes());
+                expression.extend(b"F\x08\0");
+                expression.extend(0.0f64.to_le_bytes());
+                expression.extend(b"/\0\0");
+                let read = |_: &Place| panic!("unexpected variable");
+                assert_eq!(
+                    evaluate_mode(precision, rules, 2, &expression, read)
+                        .unwrap()
+                        .value(read)
+                        .unwrap(),
+                    Value::Float(if rules != NumericRules::Legacy {
+                        0.0
+                    } else {
+                        f64::INFINITY
+                    })
+                );
                 assert_eq!(
                     compound(precision, rules, "%", Value::Float(5.5), Value::Float(2.0)).unwrap(),
                     Value::Float(if native { 1.0 } else { 1.5 })
                 );
+                if native {
+                    for rhs in [f64::NAN, 0.0, -0.0] {
+                        assert_eq!(
+                            compound(precision, rules, "%", Value::Float(5.5), Value::Float(rhs))
+                                .unwrap(),
+                            Value::Float(5.5)
+                        );
+                    }
+                    assert!(matches!(
+                        compound(precision, rules, "%", Value::Float(5.5), Value::Float(0.5)),
+                        Err(Fault::Invalid("compound remainder integer zero divisor"))
+                    ));
+                }
                 assert_eq!(
                     Value::Float(f64::INFINITY).int_at(rules).unwrap(),
                     if native { i64::MIN } else { i64::MAX }
