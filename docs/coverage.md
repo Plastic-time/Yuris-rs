@@ -104,8 +104,8 @@ eroge (290), Erewhon (481), euphoria disc (500) and Drapri (555).
 Their cached PE raw sections were compared with those pinned files.
 
 The synthetic file set has four PCM fixtures: 8,000 Hz mono 8-bit
-(12,000 and 700 bytes), 22,050 Hz stereo 16-bit (30,001 bytes), and
-11,025 Hz mono 16-bit (5,000 bytes). Sequences select node/group names,
+(12,000 and 700 sample frames), 22,050 Hz stereo 16-bit (30,001 sample
+frames), and 11,025 Hz mono 16-bit (5,000 sample frames). Sequences select node/group names,
 file changes and missing files, play/end/pause, volume 0..256,
 pan/pitch 0..512, loop 0..3 and bounded start/restart/end/fade values.
 Selected time increments are 1, 3, 7, 20, 21, 40, 100, 333, 999 and
