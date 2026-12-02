@@ -1,10 +1,10 @@
 # フラテルニテ HDリマスター
 
-2019 Japanese HD release. Archive listing, extraction and script disassembly were verified on this build.
+2019 Japanese HD release. We verified archive listing, extraction and script disassembly on this build.
 
 ## YPF archives
 
-Listed and extracted 9 archives with 21,595 entries. The names, sizes and extracted SHA-256 values for 21,595 entries match MeguLit.
+All 9 archives, with 21,595 entries in total, can be listed and extracted. The name, size and extracted SHA-256 of every entry match MeguLit.
 
 | Archive | Bytes | SHA-256 | YPF version | Entries |
 | --- | ---: | --- | ---: | ---: |
@@ -18,7 +18,7 @@ Listed and extracted 9 archives with 21,595 entries. The names, sizes and extrac
 | `pac/vo.ypf` | 706482418 | 95ea9e89e2e57875e87b3c02c004eddd550eaaa24b821b045177a8850311c152 | 490 | 8780 |
 | `pac/vof.ypf` | 469908718 | d0ad709170a65f725be1d7ac50a43b18ae81c1dbfaf349d2c02d3e571df94793 | 490 | 8423 |
 
-### Other files with a .ypf suffix
+### Other files with a .ypf extension
 
 | File | Bytes | SHA-256 | Type |
 | --- | ---: | --- | --- |
@@ -31,10 +31,10 @@ Listed and extracted 9 archives with 21,595 entries. The names, sizes and extrac
 
 ## YBN scripts
 
-`pac/bn.ypf` contains 315 YSTB version 481 files and seven companion tables. The parser and CLI agree on 128,877 instructions.
-The byte comparison against MeguLit `words` matched 23,214 of 23,214 WORD records.
+`pac/bn.ypf` contains 315 YSTB version 481 files and seven companion tables. The parser and the CLI both find 128,877 instructions.
+All 23,214 WORD records match MeguLit `words` byte for byte.
 
-The following files have an empty argument section. MeguLit returns zero instructions for each. Their headers and the CLI give the counts below.
+The files below have an empty argument section. MeguLit finds no instructions in them, while their headers and the CLI agree on these counts.
 
 | Script | Instructions |
 | --- | ---: |

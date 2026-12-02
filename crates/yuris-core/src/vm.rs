@@ -1,5 +1,6 @@
 //! Execution of decoded YBN scripts.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, TryReserveError};
 use std::fmt;
 use std::io;
@@ -15,22 +16,44 @@ mod control;
 mod file_text;
 mod interaction;
 mod layer;
+mod math3d;
+mod movie;
 mod native;
+mod native_text;
+mod position;
+mod random;
 mod realtime;
+mod saved_tasks;
+mod sound;
 mod storage;
 mod tasks;
 mod text;
 mod value;
+mod ymv;
 use calls::Parameters;
 use control::Blocks;
 use interaction::{Input, Interaction};
-pub use layer::{LayerChange, LayerOperation, VisualCommand, VisualOperand};
+pub use layer::{
+    CgActPlan, LayerChange, LayerOperation, VisualCommand, VisualOperand, cgact_field,
+    cgact_operations,
+};
+pub use movie::{
+    MovieBackend, MovieCompletion, MovieCompletionReason, MovieConfig, MovieEvent, MovieFailure,
+    MovieFile, MovieRect, MovieReply,
+};
 use native::Operands;
-use realtime::Live;
-pub use realtime::{InputFrame, Time};
+pub use native_text::{NativeTextActions, NativeTextState};
+use realtime::{CaptionClock, Live};
+pub use realtime::{INPUT_KEYS, InputFrame, Time};
+pub use sound::{
+    SoundAsset, SoundBuffer, SoundCursor, SoundDriver, SoundFile, SoundOutput, SoundPlayRetry,
+    SoundPosition, SoundReply, SoundRequest, SoundRuntime, SoundSamplePosition, SoundValue,
+};
 use storage::{Declarations, Variable};
 use tasks::{Context, Scheduler, Task, Wake};
+pub use text::normalize_expression;
 use value::{Bytes, Place, Selection, Value};
+pub use ymv::{YmvInfo, YmvOperation, YmvTarget};
 
 /// Instructions a run may execute without printing dialogue or answering a
 /// choice. The longest stretch measured on the nine samples was 24.8 million
@@ -55,7 +78,13 @@ impl Default for Limits {
     }
 }
 const CALL_LIMIT: usize = 64;
+
+/// 247 only has the limit of the whole text stream.
+const TEXT_EXPRESSION_LIMIT: usize = 0x400;
 const FRAME_MS: i64 = 250;
+/// Instructions at one headless time before movie polling moves the clock.
+const MOVIE_POLL_LIMIT: usize = 64 * 1024;
+const MOVIE_POLL_MS: i64 = 16;
 
 pub struct Program<'a> {
     pub scripts: &'a HashMap<u32, Script>,
@@ -87,12 +116,69 @@ pub enum Effect {
 }
 
 pub enum VisualResult {
+    Unchanged,
     Integer(i64),
     Text(Vec<u8>),
+    DialogInput { result: i64, text: Vec<u8> },
 }
 
 pub trait Host {
     fn word(&mut self, site: Site, text: &[u8]) -> io::Result<()>;
+
+    fn movie_config(&mut self, _version: u32) -> MovieConfig {
+        MovieConfig::default()
+    }
+    /// Native window gates only. Playback remains governed by MovieEvent.
+    fn movie_window_state(&mut self, _method: u8, _play: bool, _mci_active: bool) {}
+    fn movie_file(&mut self, _name: &[u8]) -> io::Result<Option<MovieFile>> {
+        Ok(None)
+    }
+    fn movie_event(&mut self, _version: u32, _event: MovieEvent<'_>) -> io::Result<MovieReply> {
+        Ok(MovieReply::Failed(MovieFailure::Unsupported))
+    }
+    fn movie_codec(&mut self, _name: &[u8]) -> io::Result<u8> {
+        Ok(0)
+    }
+    /// A completion belongs to the backend generation that produced it.
+    fn movie_completed(&mut self) -> io::Result<[Option<MovieCompletion>; 2]> {
+        Ok([None; 2])
+    }
+
+    /// Raw native text, including inline display controls.
+    fn text_stream(&mut self, _site: Site, _text: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// Advance the built-in text consumer: ready, frame wait, click wait, or
+    /// no layer to draw on.
+    fn native_text_frame(&mut self, _clock_ms: i64, _clicked: bool, _skip: bool) -> io::Result<u8> {
+        Ok(0)
+    }
+
+    /// Every task waits for text that has no layer to draw on. Headless only.
+    fn text_stuck(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// The script set TIMECOUNT2, 3 or 4, or read @1[2..4]. Called once.
+    fn extended_timers(&mut self) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// Modal caption movement accumulated since the previous sample. The
+    /// script decides whether the game clock stops for it.
+    fn caption_pause_ms(&mut self) -> u32 {
+        0
+    }
+
+    /// 555 PRODUCT 20011/20012 also gates native sound pause during caption moves.
+    fn caption_pause_enabled(&mut self, _enabled: bool) {}
+
+    /// Headless replay uses a repeatable seed. A live host supplies the
+    /// engine's timeGetTime seed before executing the first instruction.
+    fn random_seed(&mut self) -> u32 {
+        1
+    }
 
     fn instruction(&mut self, _site: Site, _command: &Command<'_>) -> io::Result<()> {
         Ok(())
@@ -129,6 +215,11 @@ pub trait Host {
         false
     }
 
+    /// The renderer is following the engine's texture backend.
+    fn uses_texture_backend(&self) -> bool {
+        false
+    }
+
     /// Real-time input uses the scripts' own button checks and callbacks.
     fn real_time(&self) -> bool {
         false
@@ -152,8 +243,11 @@ pub trait Host {
     fn visual_query(
         &mut self,
         _site: Site,
-        _command: VisualCommand<'_>,
+        command: VisualCommand<'_>,
     ) -> io::Result<VisualResult> {
+        if command.name == b"FONTINFO" {
+            return Ok(VisualResult::Unchanged);
+        }
         Err(io::Error::other("no desktop query host"))
     }
 
@@ -166,6 +260,104 @@ pub trait Host {
             io::ErrorKind::Unsupported,
             "no asset source",
         ))
+    }
+
+    /// YMV resource and bitmap lifetime. Version 500 owns one global source;
+    /// 481 and 555 attach it to the selected CG bitmap. No audio device is used.
+    fn ymv(
+        &mut self,
+        _version: u32,
+        _target: Option<YmvTarget<'_>>,
+        _operation: YmvOperation<'_>,
+    ) -> io::Result<Option<YmvInfo>> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "no YMV resource host",
+        ))
+    }
+
+    /// A headless host provides a virtual device. A live host reports whether
+    /// initialization succeeded; the game's configuration can disable either.
+    fn sound_enabled(&self) -> bool {
+        true
+    }
+
+    /// Snapshotted when sound state is created. None keeps the version default.
+    fn sound_play_retry(&self) -> Option<SoundPlayRetry> {
+        None
+    }
+
+    /// A live host can service sound independently of window/VM scheduling.
+    fn sound_driver(&mut self) -> Option<&mut dyn SoundDriver> {
+        None
+    }
+
+    /// Whether this host consumes native buffer operations and owns its cursors.
+    fn sound_output_enabled(&self) -> bool {
+        false
+    }
+
+    /// An ordered operation from the sound worker. No output device is required.
+    fn sound_output(&mut self, _event: SoundOutput<'_>) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// Prepare PCM for a pending ring write. False is a codec failure; an
+    /// I/O error remains a host fault. Successful reads are reused by Write.
+    fn sound_output_read(&mut self, _name: &[u8], _source: u64, _bytes: u64) -> io::Result<bool> {
+        Ok(true)
+    }
+
+    /// Live hosts keep a separate decoder for each buffer, even for one file.
+    fn sound_output_read_buffer(
+        &mut self,
+        _id: &[u8],
+        name: &[u8],
+        source: u64,
+        bytes: u64,
+    ) -> io::Result<bool> {
+        self.sound_output_read(name, source, bytes)
+    }
+
+    /// Reclaim output resources when an object is removed. This is a host
+    /// lifetime notification, independent of the native Stop/Release trace.
+    fn sound_output_dispose(&mut self, _id: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
+
+    /// Physical ring position. Output hosts advance this cursor themselves.
+    fn sound_cursor(&mut self, _id: &[u8]) -> io::Result<Option<SoundCursor>> {
+        Ok(None)
+    }
+
+    /// Resolve the native extension and resource-source order and return its
+    /// duration without opening an output device.
+    fn sound_asset(&mut self, _name: &[u8]) -> io::Result<SoundAsset> {
+        Ok(SoundAsset::Missing)
+    }
+
+    /// Whether the source can fill a new playback buffer. This runs for every
+    /// PLAY, so hosts need not read further than the start of the source.
+    fn sound_prepare(&mut self, _name: &[u8]) -> io::Result<bool> {
+        Ok(true)
+    }
+
+    /// Current logical time and the source mapped to the playback cursor.
+    /// The worker samples time; DATA queries sample the cursor independently.
+    /// Hosts resolve loop, prefetch and padding boundaries. None selects the
+    /// VM's virtual clock and source spans.
+    fn sound_position(&mut self, _id: &[u8]) -> io::Result<Option<SoundPosition>> {
+        Ok(None)
+    }
+
+    /// One source sample normalized to signed 16-bit PCM, before gain/pan.
+    fn sound_sample(
+        &mut self,
+        _name: &[u8],
+        _frame: u64,
+        _channel: u16,
+    ) -> io::Result<Option<i16>> {
+        Ok(None)
     }
 
     fn asset_list(&mut self, _folder: &[u8]) -> io::Result<Vec<Vec<u8>>> {
@@ -297,15 +489,26 @@ struct State<'a> {
     folded_labels: HashMap<Vec<u8>, Option<&'a Label<'a>>>,
     declarations: Declarations<'a>,
     layout: RegisterLayout,
+    precision: crate::x87::Precision,
+    native_float_ops: bool,
+    texture_backend: bool,
     text_files: file_text::TextFiles,
+    sound: sound::Sound,
+    movie: movie::MovieRuntime,
     word_buffer: text::WordBuffer,
-    random: u64,
+    native_text: NativeTextState,
+    text_input_frame: Option<u64>,
+    text_stop: Option<Stop>,
+    random: random::Mt19937,
     shared: HashMap<usize, Variable<'a>>,
     local_defaults: HashMap<(u32, u16), Value<'static>>,
     frame: Frame<'a>,
     clock_ms: i64,
+    caption_clock: CaptionClock,
+    extended_timers: Cell<bool>,
     live: Option<Live>,
-    left_button: Option<(i64, i64)>,
+    /// Key slots a click or a script wrote, with the time of the write.
+    keys: HashMap<u16, (i64, i64)>,
     pending_click: Option<i64>,
     current: Task,
     task_arguments: Parameters<'a>,
@@ -344,6 +547,24 @@ fn register(layout: RegisterLayout, place: &Place) -> Option<(Register, u16, usi
 }
 
 impl<'a> State<'a> {
+    /// Without a live host no key is down except the left button of a click.
+    fn key_count(&self, slot: u16) -> i64 {
+        match self.keys.get(&slot) {
+            Some(&(clock, value)) if clock == self.clock_ms => value,
+            Some(&(clock, value)) => {
+                let elapsed = ((self.clock_ms - clock) / FRAME_MS).max(1);
+                value.min(0).saturating_sub(elapsed)
+            }
+            // The engine has counted a round before the first script runs.
+            None => -(self.clock_ms / FRAME_MS).max(1),
+        }
+    }
+
+    fn press_left_button(&mut self) {
+        self.keys
+            .insert(self.layout.left_button, (self.clock_ms, 1));
+    }
+
     fn registers(&self, register: Register) -> &Parameters<'a> {
         match register {
             Register::Task => &self.task_arguments,
@@ -417,37 +638,59 @@ impl<'a> Program<'a> {
             folded_labels,
             declarations: Declarations::new(self.variables, self.script_index).map_err(entry)?,
             layout,
+            precision: crate::x87::Precision::main_thread(version),
+            native_float_ops: matches!(version, 247 | 481 | 500 | 555),
+            // euphoria 500 at 0x41b06a returns zero even with a device.
+            texture_backend: version != 500 && host.uses_texture_backend(),
             text_files: file_text::TextFiles::default(),
+            sound: sound::Sound::new(version, host.sound_enabled(), host.sound_play_retry())
+                .map_err(entry)?,
+            movie: movie::MovieRuntime::new(version, host.movie_config(version)),
             word_buffer: text::WordBuffer::default(),
-            random: 1,
+            native_text: NativeTextState::for_version(version)
+                .ok_or_else(|| entry(Fault::Invalid("native text layout")))?,
+            text_input_frame: None,
+            text_stop: None,
+            random: random::Mt19937::new(host.random_seed()),
             shared: HashMap::new(),
             local_defaults: scalar_defaults(self.scripts, self.commands).map_err(entry)?,
             frame: Frame::default(),
             clock_ms: 0,
+            caption_clock: CaptionClock::default(),
+            extended_timers: Cell::new(false),
             live: if host.real_time() {
                 Some(Live::new(version, self.commands.trailing).map_err(entry)?)
             } else {
                 None
             },
-            left_button: None,
+            keys: HashMap::new(),
             pending_click: None,
             current: Task {
                 name: Bytes::Borrowed(b"SYSTEM"),
                 enabled: true,
                 active: true,
                 priority: 1,
+                text_line: 0,
+                next_voice: 0,
+                source_line: 0,
+                position_state: [0; 2],
+                text_wait: false,
             },
             task_arguments: Parameters::default(),
             scheduler: Scheduler::default(),
             callers: Vec::new(),
         };
+        state.movie.publish_window(host);
         if let Some(live) = &mut state.live {
-            let Some(input) = host
+            let Some(mut input) = host
                 .next_frame()
                 .map_err(|error| entry(Fault::Host(error)))?
             else {
                 return Ok(Stop::Closed);
             };
+            input.time = state
+                .caption_clock
+                .sample(input.time, host.caption_pause_ms());
             state.clock_ms = input.time.game_ms;
             live.advance(input);
         }
@@ -467,6 +710,7 @@ impl<'a> Program<'a> {
             .map(|script| script.id)
             .collect();
         let mut idle = 0usize;
+        let mut reported_timers = false;
         let mut progress = 0usize;
         let mut round = 0;
         // The instruction that moved the program counter, named when the
@@ -477,6 +721,7 @@ impl<'a> Program<'a> {
             fault,
         };
         let mut presented_at = state.clock_ms;
+        let (mut steady_at, mut steady) = (state.clock_ms, 0usize);
         loop {
             if draws && state.live.is_none() && state.clock_ms > presented_at {
                 if host
@@ -506,6 +751,7 @@ impl<'a> Program<'a> {
                 line: instruction.line,
                 opcode: instruction.opcode,
             };
+            state.current.source_line = instruction.line;
             let command = self.commands.get(instruction.opcode).ok_or_else(|| Error {
                 instruction: Some((site, format!("opcode {}", instruction.opcode))),
                 fault: Fault::Invalid("command table for script"),
@@ -534,6 +780,7 @@ impl<'a> Program<'a> {
                     else {
                         return Ok(Stop::Closed);
                     };
+                    let time = state.caption_clock.sample(time, host.caption_pause_ms());
                     live.time = time;
                     state.clock_ms = time.game_ms;
                 } else if draws && version == 290 && idle.is_multiple_of(1024) {
@@ -541,9 +788,43 @@ impl<'a> Program<'a> {
                     presented_at = state.clock_ms;
                 }
             }
+            // A task can also poll a movie without a WAIT. Only a clock that
+            // has stood still for this long is moved: ordinary scripts run
+            // thousands of instructions at one time, and an extra millisecond
+            // would take their later waits off the frame grid.
+            if state.clock_ms != steady_at {
+                (steady_at, steady) = (state.clock_ms, 0);
+            }
+            steady += 1;
+            if steady >= MOVIE_POLL_LIMIT
+                && steady.is_multiple_of(1024)
+                && state.live.is_none()
+                && state.movie.has_timed_playback()
+            {
+                state.clock_ms = state.clock_ms.saturating_add(MOVIE_POLL_MS);
+                (steady_at, presented_at) = (state.clock_ms, state.clock_ms);
+            }
+            // A read sets this while its instruction is evaluated.
+            if state.extended_timers.get() && !reported_timers {
+                reported_timers = true;
+                host.extended_timers()
+                    .map_err(|error| at(Fault::Host(error)))?;
+            }
+            if idle.is_multiple_of(1024) {
+                sound::work(&mut state);
+            }
+            sound::advance(&mut state, host).map_err(at)?;
+            state.movie.advance(host, state.clock_ms).map_err(at)?;
             host.instruction(site, command)
                 .map_err(|error| at(Fault::Host(error)))?;
             let args = script.arguments(instruction);
+            if command.name == b"SYSTEM"
+                && [b"TIMECOUNT2".as_slice(), b"TIMECOUNT3", b"TIMECOUNT4"]
+                    .into_iter()
+                    .any(|field| named_argument(command, args, field).is_some())
+            {
+                state.extended_timers.set(true);
+            }
             pc.index += 1;
             match command.name {
                 b"WORD" => {
@@ -560,6 +841,8 @@ impl<'a> Program<'a> {
                     if state.layout.word_text.is_some() {
                         state.word_buffer.append(text).map_err(at)?;
                     }
+                    host.text_stream(site, text)
+                        .map_err(|error| at(Fault::Host(error)))?;
                     host.word(site, text)
                         .map_err(|error| at(Fault::Host(error)))?;
                     words += 1;
@@ -567,9 +850,40 @@ impl<'a> Program<'a> {
                         return Ok(Stop::LineLimit);
                     }
                 }
-                b"RETURNCODE" if state.layout.word_text.is_some() => {
+                b"RETURNCODE" => {
                     if definitions.contains(&pc.script) {
                         continue;
+                    }
+                    if let Some(arg) = args.first() {
+                        state.current.text_line = u32::from(arg.id)
+                            | (u32::from(arg.value_type) << 16)
+                            | (u32::from(arg.assignment) << 24);
+                        state.current.next_voice = arg.size;
+                    }
+                    if draws {
+                        host.visual(
+                            site,
+                            VisualCommand {
+                                name: b"RETURNCODE",
+                                operands: Vec::new(),
+                            },
+                        )
+                        .map_err(|error| at(Fault::Host(error)))?;
+                    }
+                    state.current.text_wait = true;
+                    if state.layout.word_text.is_none() {
+                        let wake = state.frame_wait(1);
+                        let Some(next) = state.switch(pc, Some(wake), host).map_err(at)? else {
+                            return Ok(state.stop());
+                        };
+                        pc = next;
+                        continue;
+                    }
+                    for &flag in state.native_text.returncode().controls() {
+                        state.word_buffer.control(flag).map_err(at)?;
+                    }
+                    if state.native_text.output_mode() == 0 {
+                        state.word_buffer.arm_clear();
                     }
                     state
                         .word_buffer
@@ -589,12 +903,21 @@ impl<'a> Program<'a> {
                         .evaluate(
                             &state,
                             pc.script,
+                            arg.value_type,
                             expression_bytes(script, arg).map_err(at)?,
                         )
                         .and_then(Value::string)
                         .map_err(at)?;
-                    if draws && state.layout.word_text.is_some() {
-                        state.word_buffer.append(text.get()).map_err(at)?;
+                    if version != 247 && text.get().len() > TEXT_EXPRESSION_LIMIT {
+                        return Err(at(Fault::Invalid("text expression length")));
+                    }
+                    if draws {
+                        let native = text::normalize_expression(text.get()).map_err(at)?;
+                        if state.layout.word_text.is_some() {
+                            state.word_buffer.append(&native).map_err(at)?;
+                        }
+                        host.text_stream(site, &native)
+                            .map_err(|error| at(Fault::Host(error)))?;
                     }
                     let printable = text::printable(text.get()).map_err(at)?;
                     if !printable.is_empty() {
@@ -613,6 +936,7 @@ impl<'a> Program<'a> {
                         .evaluate(
                             &state,
                             pc.script,
+                            target.value_type,
                             expression_bytes(script, target).map_err(at)?,
                         )
                         .map_err(at)?;
@@ -721,10 +1045,11 @@ impl<'a> Program<'a> {
                         .evaluate(
                             &state,
                             pc.script,
+                            condition.value_type,
                             expression_bytes(script, condition).map_err(at)?,
                         )
                         .map_err(at)?;
-                    if value.int().map_err(at)? == 0 {
+                    if value.int_at(state.precision).map_err(at)? == 0 {
                         pc.index = match alternative.branch_target() {
                             Some(address) => {
                                 instruction_index(script, pc.script, address).map_err(at)?
@@ -749,9 +1074,10 @@ impl<'a> Program<'a> {
                             .evaluate(
                                 &state,
                                 pc.script,
+                                arg.value_type,
                                 expression_bytes(script, arg).map_err(at)?,
                             )
-                            .and_then(|value| value.int())
+                            .and_then(|value| value.int_at(state.precision))
                             .map_err(at)?,
                         None if args.is_empty() => 1,
                         _ => return Err(at(Fault::Invalid("control LV operand"))),
@@ -776,9 +1102,10 @@ impl<'a> Program<'a> {
                             .evaluate(
                                 &state,
                                 pc.script,
+                                arg.value_type,
                                 expression_bytes(script, arg).map_err(at)?,
                             )
-                            .and_then(|value| value.int())
+                            .and_then(|value| value.int_at(state.precision))
                             .map_err(at)?,
                         None => -1,
                     };
@@ -803,6 +1130,7 @@ impl<'a> Program<'a> {
                         .evaluate(
                             &state,
                             pc.script,
+                            value.value_type,
                             expression_bytes(script, value).map_err(at)?,
                         )
                         .map_err(at)?;
@@ -881,7 +1209,7 @@ impl<'a> Program<'a> {
                     if let Some((destination, button)) = click {
                         let mut parameters = Parameters::default();
                         parameters
-                            .put(b"PINT", b"P", state.layout, button)
+                            .put(b"PINT", b"P", state.layout, state.precision, button)
                             .map_err(at)?;
                         state.call(pc, destination, parameters).map_err(at)?;
                         pc = destination;
@@ -907,8 +1235,9 @@ impl<'a> Program<'a> {
                             continue;
                         }
                     }
-                    let request_button =
-                        presentation_wait.is_none() && interaction.requests_button(wait);
+                    let request_button = presentation_wait.is_none()
+                        && interaction.requests_button(wait)
+                        && !(interaction.requests_movie_button(wait) && state.movie.has_playback());
                     if request_button && host.stop_at_click() {
                         return Ok(Stop::ClickWait);
                     }
@@ -945,11 +1274,11 @@ impl<'a> Program<'a> {
                         command,
                         args,
                     };
-                    if let Some(next) = self.task(&mut state, pc, &input, host).map_err(at)? {
-                        pc = next;
-                    } else if state.live.as_ref().is_some_and(|live| live.closed) {
-                        return Ok(Stop::Closed);
-                    }
+                    let next = self.task(&mut state, pc, &input, host).map_err(at)?;
+                    let Some(next) = next else {
+                        return Ok(state.stop());
+                    };
+                    pc = next;
                 }
                 b"TASKEND" => {
                     let input = Operands {
@@ -958,28 +1287,22 @@ impl<'a> Program<'a> {
                         command,
                         args,
                     };
-                    let id = if args.is_empty() {
-                        state.current.name.clone()
-                    } else {
-                        input
-                            .value(self, &state, b"ID")
-                            .and_then(Value::string)
-                            .map_err(at)?
-                    };
+                    let id = self.task_id(&state, &input).map_err(at)?;
+                    if id.get().eq_ignore_ascii_case(b"SYSTEM") {
+                        return Err(at(Fault::Invalid("TASKEND of the system task")));
+                    }
                     if id.get().eq_ignore_ascii_case(state.current.name.get()) {
                         let Some(next) = state.switch(pc, None, host).map_err(at)? else {
                             return Ok(state.stop());
                         };
                         pc = next;
-                    } else {
+                    } else if state.scheduler.get(id.get()).is_some() {
                         state.scheduler.remove(id.get());
+                    } else {
+                        return Err(at(Fault::Invalid("task does not exist")));
                     }
                 }
-                b"TASKINFO"
-                    if [b"SCRIPTPOS".as_slice(), b"TEXTLINE", b"NEXTVOICE"]
-                        .into_iter()
-                        .all(|name| named_argument(command, args, name).is_none()) =>
-                {
+                b"TASKINFO" => {
                     let input = Operands {
                         script,
                         id: pc.script,
@@ -988,23 +1311,24 @@ impl<'a> Program<'a> {
                     };
                     self.task_info(&mut state, pc, &input).map_err(at)?;
                 }
-                b"VARACT" | b"VARINFO" | b"MATH" => {
+                b"VARACT" | b"VARINFO" | b"MATH" | b"MATH3D" => {
                     let input = Operands {
                         script,
                         id: pc.script,
                         command,
                         args,
                     };
-                    if command.name == b"MATH" {
-                        native::math(self, &mut state, &input)
-                    } else {
-                        native::variables(self, &mut state, &input)
+                    match command.name {
+                        b"MATH" => native::math(self, &mut state, &input),
+                        b"MATH3D" => math3d::execute(self, &mut state, &input),
+                        _ => native::variables(self, &mut state, &input),
                     }
                     .map_err(at)?;
                 }
                 b"SYSTEMINFO"
                     if named_argument(command, args, b"SCRIPTNUM").is_some()
-                        || named_argument(command, args, b"SCRIPTFILE").is_some() =>
+                        || named_argument(command, args, b"SCRIPTFILE").is_some()
+                        || named_argument(command, args, b"TEXTNUM").is_some() =>
                 {
                     let input = Operands {
                         script,
@@ -1017,6 +1341,13 @@ impl<'a> Program<'a> {
                         .ok_or_else(|| at(Fault::Invalid("missing script list")))?;
                     let value = if input.argument(b"SCRIPTNUM").is_some() {
                         Value::Integer(index.scripts.len() as i64)
+                    } else if input.argument(b"TEXTNUM").is_some() {
+                        let number = input.int(self, &state, b"NO", 0).map_err(at)?;
+                        let entry = usize::try_from(number)
+                            .ok()
+                            .and_then(|n| n.checked_sub(1))
+                            .and_then(|n| index.scripts.get(n));
+                        Value::Integer(entry.and_then(|entry| entry.texts).map_or(0, i64::from))
                     } else {
                         let number = input.int(self, &state, b"NO", 1).map_err(at)?;
                         let slot = usize::try_from(number).ok().and_then(|n| n.checked_sub(1));
@@ -1072,7 +1403,7 @@ impl<'a> Program<'a> {
                         return Ok(Stop::Choice);
                     };
                     if hit {
-                        state.left_button = Some((state.clock_ms, 1));
+                        state.press_left_button();
                     }
                     let result = match (hit, input.argument(b"ONMOUSE2").is_some()) {
                         (false, _) => -1,
@@ -1137,6 +1468,125 @@ impl<'a> Program<'a> {
                     )
                     .map_err(at)?;
                 }
+                b"TEXT" => {
+                    let input = Operands {
+                        script,
+                        id: pc.script,
+                        command,
+                        args,
+                    };
+                    if input.argument(b"LET").is_some() {
+                        return Err(at(Fault::Unsupported("command or operands")));
+                    }
+                    let visual = layer::visual(self, &state, &input).map_err(at)?;
+                    let actions = if version == 247 {
+                        state.native_text.apply_247(&visual)
+                    } else {
+                        state.native_text.apply(&visual)
+                    };
+                    if state.layout.word_text.is_some() {
+                        for &flag in actions.controls() {
+                            state.word_buffer.control(flag).map_err(at)?;
+                        }
+                        if actions.clear {
+                            if version == 247 {
+                                state.word_buffer.clear_if_armed();
+                            } else {
+                                state.word_buffer.clear();
+                            }
+                        }
+                    }
+                    if draws {
+                        host.visual(site, visual)
+                            .map_err(|error| at(Fault::Host(error)))?;
+                    }
+                    // CLICK yields one frame. It does not wait for the text:
+                    // the engines only return -1 (481 0x45513b, 247 0x42997f).
+                    if actions.suspend {
+                        let wake = state.frame_wait(1);
+                        let Some(next) = state.switch(pc, Some(wake), host).map_err(at)? else {
+                            return Ok(state.stop());
+                        };
+                        pc = next;
+                    }
+                }
+                b"SOUND" | b"SOUNDEND" | b"SOUNDINFO" => {
+                    sound::execute(
+                        self,
+                        &mut state,
+                        &Operands {
+                            script,
+                            id: pc.script,
+                            command,
+                            args,
+                        },
+                        host,
+                    )
+                    .map_err(at)?;
+                }
+                b"YMV" | b"YMVEND" | b"YMVINFO" => {
+                    ymv::execute(
+                        self,
+                        &mut state,
+                        &Operands {
+                            script,
+                            id: pc.script,
+                            command,
+                            args,
+                        },
+                        host,
+                    )
+                    .map_err(at)?;
+                }
+                b"MOVIE" | b"MOVIEEND" | b"MOVIEINFO" => {
+                    let yielded = movie::execute(
+                        self,
+                        &mut state,
+                        &Operands {
+                            script,
+                            id: pc.script,
+                            command,
+                            args,
+                        },
+                        host,
+                    )
+                    .map_err(at)?;
+                    // Opening can take seconds. The media clock starts after it.
+                    if state.movie.take_started()
+                        && let Some(live) = &mut state.live
+                    {
+                        let Some(time) = host.poll_time().map_err(|e| at(Fault::Host(e)))? else {
+                            return Ok(Stop::Closed);
+                        };
+                        let time = state.caption_clock.sample(time, host.caption_pause_ms());
+                        live.time = time;
+                        state
+                            .movie
+                            .delay_start(time.game_ms.saturating_sub(state.clock_ms));
+                        state.clock_ms = time.game_ms;
+                    }
+                    if yielded {
+                        let wake = state.frame_wait(1);
+                        let Some(next) = state.switch(pc, Some(wake), host).map_err(at)? else {
+                            return Ok(state.stop());
+                        };
+                        pc = next;
+                    }
+                }
+                b"DEBUGLIST" => {}
+                b"ERROR" => {
+                    let input = Operands {
+                        script,
+                        id: pc.script,
+                        command,
+                        args,
+                    };
+                    let visual = layer::visual(self, &state, &input).map_err(at)?;
+                    host.visual(site, visual)
+                        .map_err(|error| at(Fault::Host(error)))?;
+                }
+                // Replays use the virtual clock; physical pacing is desktop-only.
+                b"FPS" if state.live.is_none() => {}
                 _ => {
                     let input = Operands {
                         script,
@@ -1144,51 +1594,92 @@ impl<'a> Program<'a> {
                         command,
                         args,
                     };
-                    if state.live.is_some()
-                        && (command.name == b"WINDOWINFO"
-                            || command.name == b"DIALOG"
-                            || command.name == b"CGINFO"
-                                && (input.argument(b"ONMOUSE").is_some()
-                                    || input.argument(b"ONMOUSE2").is_some()))
+                    let font_info = command.name == b"FONTINFO";
+                    let dialog_input =
+                        command.name == b"DIALOG" && input.argument(b"INPUT").is_some();
+                    if font_info
+                        || dialog_input
+                        || draws && command.name == b"CGINFO" && input.argument(b"COLOR").is_some()
+                        || state.live.is_some()
+                            && (command.name == b"WINDOWINFO"
+                                || command.name == b"DIALOG"
+                                || command.name == b"CGINFO"
+                                    && (input.argument(b"ONMOUSE").is_some()
+                                        || input.argument(b"ONMOUSE2").is_some()))
                     {
                         let query = layer::visual(self, &state, &input).map_err(at)?;
-                        let value = match host
+                        let answer = host
                             .visual_query(site, query)
-                            .map_err(|e| at(Fault::Host(e)))?
-                        {
+                            .map_err(|e| at(Fault::Host(e)))?;
+                        if let VisualResult::DialogInput { result, text } = answer {
+                            if input.argument(b"LET").is_some() {
+                                input
+                                    .let_value(self, &mut state, Value::Integer(result))
+                                    .map_err(at)?;
+                            }
+                            if input.argument(b"LETSTR").is_some() {
+                                let place = input.place(self, &state, b"LETSTR").map_err(at)?;
+                                self.store(
+                                    &mut state,
+                                    input.id,
+                                    &place,
+                                    Value::String(Bytes::owned(text).map_err(at)?),
+                                )
+                                .map_err(at)?;
+                            }
+                            continue;
+                        }
+                        let value = match answer {
+                            VisualResult::Unchanged => continue,
                             VisualResult::Integer(value) => Value::Integer(value),
                             VisualResult::Text(bytes) => {
                                 Value::String(Bytes::owned(bytes).map_err(at)?)
                             }
+                            VisualResult::DialogInput { .. } => unreachable!(),
                         };
-                        if input.argument(b"LET").is_some() {
+                        if let Some(output) = input.argument(b"LET") {
+                            if font_info
+                                && !match &value {
+                                    Value::Integer(_) => matches!(output.value_type, 1 | 2),
+                                    Value::String(_) => output.value_type == 3,
+                                    _ => false,
+                                }
+                            {
+                                return Err(at(Fault::Invalid("FONTINFO LET type")));
+                            }
                             input.let_value(self, &mut state, value).map_err(at)?;
                         }
                         continue;
                     }
                     let live_command = state.live.is_some()
-                        && matches!(command.name, b"WINDOWEND" | b"SYSTEM" | b"INPUT" | b"MOUSE");
-                    if live_command
-                        || draws
-                            && matches!(
-                                command.name,
-                                b"CG" | b"CGACT" | b"CGEND" | b"FONT" | b"TEXT" | b"WINDOW"
-                            )
+                        && matches!(
+                            command.name,
+                            b"WINDOWEND" | b"SYSTEM" | b"INPUT" | b"MOUSE" | b"FPS"
+                        );
+                    let set_font = command.name == b"FONT";
+                    if set_font
+                        || command.name == b"CGACT"
+                        || live_command
+                        || draws && matches!(command.name, b"CG" | b"CGACT" | b"CGEND" | b"WINDOW")
+                        || matches!(command.name, b"WINDOW" | b"SYSTEM")
+                            && [b"SX".as_slice(), b"SY"]
+                                .into_iter()
+                                .any(|name| input.argument(name).is_some())
                     {
                         let visual = layer::visual(self, &state, &input).map_err(at)?;
-                        host.visual(site, visual).map_err(|e| at(Fault::Host(e)))?;
-                        if state.live.is_some() && (live_command || command.name == b"WINDOW") {
+                        if command.name == b"CGACT"
+                            && !draws
+                            && input.argument(b"ID").is_some()
+                            && !layer::act_target_exists(self, &state, &input, host).map_err(at)?
+                        {
                             continue;
                         }
-                    }
-                    // TEXT CLEAR=1 empties the 247 WORD buffer. The command
-                    // still goes to the host, which owns its other operands.
-                    if command.name == b"TEXT"
-                        && state.layout.word_text.is_some()
-                        && input.argument(b"CLEAR").is_some()
-                        && input.int(self, &state, b"CLEAR", 0).map_err(at)? == 1
-                    {
-                        state.word_buffer.clear();
+                        host.visual(site, visual).map_err(|e| at(Fault::Host(e)))?;
+                        if set_font
+                            || state.live.is_some() && (live_command || command.name == b"WINDOW")
+                        {
+                            continue;
+                        }
                     }
                     if matches!(command.name, b"CG" | b"CGACT" | b"CGEND" | b"CGINFO")
                         && layer::graphics(self, &mut state, &input, host).map_err(at)?
@@ -1206,6 +1697,17 @@ impl<'a> Program<'a> {
                         input
                             .let_value(self, &mut state, Value::Integer(code))
                             .map_err(at)?;
+                        continue;
+                    }
+                    // 555 0x459ace and 0x459ac2. The titles turn it on for
+                    // the credits, which run in time with the music.
+                    if command.name == b"PRODUCT"
+                        && version == 555
+                        && let com @ (20011 | 20012) =
+                            input.int(self, &state, b"COM", -1).map_err(at)?
+                    {
+                        state.caption_clock.enabled = com == 20011;
+                        host.caption_pause_enabled(com == 20011);
                         continue;
                     }
                     if command.name == b"PRODUCT"
@@ -1226,6 +1728,12 @@ impl<'a> Program<'a> {
                 }
             }
         }
+    }
+
+    /// The version of the script that runs first, which decides the engine's.
+    pub fn version(&self) -> Option<u32> {
+        let script = self.label(b"SYSTEM_START").ok()?.script_id;
+        Some(self.scripts.get(&script.into())?.header.version)
     }
 
     fn label(&self, name: &[u8]) -> Result<&Label<'a>, Fault> {
@@ -1260,10 +1768,23 @@ impl<'a> Program<'a> {
         &self,
         state: &State<'a>,
         script: u32,
+        mode: u8,
         bytes: &'a [u8],
     ) -> Result<Value<'a>, Fault> {
         let read = |place: &Place| self.read(state, script, place);
-        value::evaluate(bytes, read)?.value(read)
+        value::evaluate_mode(
+            state.precision,
+            state.native_float_ops
+                && (state.precision == crate::x87::Precision::Bits24 || mode == 2),
+            if state.precision == crate::x87::Precision::Bits24 {
+                mode
+            } else {
+                0
+            },
+            bytes,
+            read,
+        )?
+        .value(read)
     }
 
     fn read(&self, state: &State<'a>, script: u32, place: &Place) -> Result<Value<'a>, Fault> {
@@ -1319,6 +1840,12 @@ impl<'a> Program<'a> {
         depth: u8,
     ) -> Result<Value<'a>, Fault> {
         let slot = place.slot;
+        if place.prefix == b'$'
+            && place.selection == Selection::Scalar
+            && slot == state.sound.directory_slot()
+        {
+            return Ok(Value::String(Bytes::Borrowed(state.sound.directory())));
+        }
         if let Some(base) = state.layout.word_text
             && place.prefix == b'$'
             && place.selection == Selection::Scalar
@@ -1365,24 +1892,34 @@ impl<'a> Program<'a> {
         {
             return Ok(Value::Integer(value));
         }
+        if state.live.is_none()
+            && place.prefix == b'@'
+            && slot == state.layout.key_table()
+            && let Selection::Cell(index) = &place.selection
+        {
+            // Cells are Win32 virtual keys, and 1 is the left button.
+            return Ok(Value::Integer(match index.as_slice() {
+                [1] => state.key_count(state.layout.left_button),
+                [2..=255] => state.key_count(slot),
+                _ => 0,
+            }));
+        }
         if place.selection == Selection::Scalar && place.prefix == b'@' {
-            if slot == state.layout.left_button {
-                let left_button = match state.left_button {
-                    Some((clock, value)) if clock == state.clock_ms => value,
-                    Some((clock, value)) => {
-                        let elapsed = ((state.clock_ms - clock) / FRAME_MS).max(1);
-                        value.min(0).saturating_sub(elapsed)
-                    }
-                    None => -(state.clock_ms / FRAME_MS),
-                };
-                return Ok(Value::Integer(left_button));
+            if slot == 10 {
+                return Ok(Value::Float(std::f64::consts::PI));
+            }
+            if state.layout.is_key(slot) {
+                return Ok(Value::Integer(state.key_count(slot)));
+            }
+            if Some(slot) == state.layout.texture_backend {
+                return Ok(Value::Integer(i64::from(state.texture_backend)));
             }
             // The engine fills this slot from GetDeviceCaps(BITSPIXEL).
             if Some(slot) == state.layout.color_depth {
                 return Ok(Value::Integer(32));
             }
             if slot == 4 {
-                return Ok(Value::Integer(1));
+                return Ok(Value::Integer(i64::from(state.sound.enabled())));
             }
         }
         if !matches!(place.prefix, b'@' | b'$' | b'#' | b'`') {
@@ -1399,6 +1936,13 @@ impl<'a> Program<'a> {
                 _ => state.clock_ms,
             };
             return Ok(Value::Integer(time));
+        }
+        if slot == 1
+            && place.prefix == b'@'
+            && matches!(&place.selection, Selection::Cell(indices) if matches!(indices.as_slice(), [2..=4]))
+        {
+            state.extended_timers.set(true);
+            return Ok(Value::Integer(0));
         }
         if slot == state.layout.characters && place.prefix == b'$' {
             return storage::character(place);
@@ -1439,9 +1983,12 @@ impl<'a> Program<'a> {
             return value.read(place);
         }
         storage::cell(state.declarations.dimensions(index), place)?;
-        state.declarations.initial(index, |source, place| {
-            self.read_at(state, source, place, depth + 1)
-        })
+        state.declarations.initial(
+            index,
+            state.precision,
+            state.native_float_ops,
+            |source, place| self.read_at(state, source, place, depth + 1),
+        )
     }
 
     fn assign(
@@ -1453,13 +2000,32 @@ impl<'a> Program<'a> {
         command: &[u8],
         assignment: u8,
     ) -> Result<(), Fault> {
-        let place =
-            value::evaluate(destination, |place| self.read(state, script, place))?.place()?;
+        let place = value::evaluate(
+            state.precision,
+            state.native_float_ops,
+            destination,
+            |place| self.read(state, script, place),
+        )?
+        .place()?;
         let slot = place.slot;
+        if command == b"LET"
+            && place.prefix == b'@'
+            && place.selection == Selection::Scalar
+            && slot == 4
+        {
+            return Err(Fault::Invalid("read-only sound device"));
+        }
+        if command == b"LET"
+            && place.prefix == b'$'
+            && place.selection == Selection::Scalar
+            && slot == state.sound.directory_slot()
+        {
+            return Err(Fault::Invalid("read-only sound directory"));
+        }
         let location = (script, slot);
         if command != b"LET" {
             let default = match command {
-                b"INT" => Value::Integer(value.int()?),
+                b"INT" => Value::Integer(value.int_at(state.precision)?),
                 b"FLT" => Value::Float(value.float()?),
                 b"STR" => Value::String(value.string()?),
                 _ => value,
@@ -1477,16 +2043,27 @@ impl<'a> Program<'a> {
             0 => value,
             1..=8 => {
                 let op = ["+", "-", "*", "/", "%", "&", "|", "^"][usize::from(assignment) - 1];
-                value::binary(op, self.read(state, script, &place)?, value)?
+                value::compound(
+                    state.precision,
+                    op,
+                    self.read(state, script, &place)?,
+                    value,
+                )?
             }
             _ => return Err(Fault::Unsupported("assignment operator")),
         };
         if state.live.is_none()
-            && slot == state.layout.left_button
+            && state.layout.is_key(slot)
             && place.prefix == b'@'
             && place.selection == Selection::Scalar
         {
-            state.left_button = Some((state.clock_ms, value.int()?));
+            let value = value.int_at(state.precision)?;
+            // Only the click the host made holds a button down.
+            let value = match state.keys.get(&slot) {
+                Some(&(clock, held)) if clock == state.clock_ms && held > 0 => value.max(0),
+                _ => value.min(0),
+            };
+            state.keys.insert(slot, (state.clock_ms, value));
             return Ok(());
         }
         self.store(state, script, &place, value)
@@ -1501,19 +2078,23 @@ impl<'a> Program<'a> {
         place: &Place,
         value: Value<'a>,
     ) -> Result<(), Fault> {
+        let precision = state.precision;
+        if place.slot == 10 && place.prefix == b'@' && place.selection == Selection::Scalar {
+            return Ok(());
+        }
         if place.prefix == b'@'
             && let Some(live) = &mut state.live
-            && live.write(place.slot, &place.selection, &value)?
+            && live.write(place.slot, &place.selection, precision, &value)?
         {
             return Ok(());
         }
         if let Some((register, field, count)) = register(state.layout, place) {
             return state
                 .registers_mut(register)
-                .set(field, place, count, value);
+                .set(field, place, count, precision, value);
         }
         self.variable_mut(state, script, place.slot)?
-            .write(place, value)
+            .write_at(precision, place, value)
     }
 
     fn variable_mut<'state>(
@@ -1546,9 +2127,12 @@ impl<'a> Program<'a> {
         if !state.shared.contains_key(&index) {
             let var = Variable::new(
                 state.declarations.dimensions(index),
-                state
-                    .declarations
-                    .initial(index, |source, place| self.read_at(state, source, place, 1))?,
+                state.declarations.initial(
+                    index,
+                    state.precision,
+                    state.native_float_ops,
+                    |source, place| self.read_at(state, source, place, 1),
+                )?,
             )?;
             state.shared.try_reserve(1).map_err(Fault::Allocation)?;
             state.shared.insert(index, var);
@@ -1556,92 +2140,147 @@ impl<'a> Program<'a> {
         state.shared.get_mut(&index).ok_or(Fault::Variable(slot))
     }
 
+    /// Every engine applies Z, then the label, E and A, SCRIPTPOS and RESTART
+    /// to one task. An operand the command leaves out keeps the old value.
     fn task(
         &self,
         state: &mut State<'a>,
-        pc: Pc,
+        mut pc: Pc,
         input: &Operands<'a, '_>,
         host: &mut impl Host,
     ) -> Result<Option<Pc>, Fault> {
-        let id = match input.argument(b"ID") {
+        let version = input.script.header.version;
+        let id = self.task_id(state, input)?;
+        let destination = match input.argument(b"#") {
+            Some(_) => {
+                let label = input.value(self, state, b"#")?.string()?;
+                Some(self.label_pc(state.label(label.get())?)?)
+            }
+            None => None,
+        };
+        // The engine stores the low byte.
+        let mut switches = [None; 2];
+        for (name, switch) in [b"E", b"A"].into_iter().zip(&mut switches) {
+            if input.argument(name).is_some() {
+                *switch = Some(input.int(self, state, name, 1)? as u8 != 0);
+            }
+        }
+        let restart = input.int(self, state, b"RESTART", 0)? != 0;
+        let saved = match input.argument(b"SCRIPTPOS") {
+            Some(_) => input.value(self, state, b"SCRIPTPOS")?.string()?,
+            None => Bytes::Borrowed(b""),
+        };
+        let saved = (!saved.get().is_empty())
+            .then(|| self.restore_task(version, saved.get()))
+            .transpose()?;
+        let priority = match input.argument(b"Z") {
+            Some(arg) => {
+                let bytes = destination_bytes(input.script, arg)?;
+                let value = self
+                    .evaluate(state, input.id, arg.value_type, bytes)?
+                    .int_at(state.precision)?;
+                Some((arg.assignment, value))
+            }
+            None => None,
+        };
+        let mut arguments = Parameters::default();
+        for arg in input.args.iter().filter(|_| destination.is_some()) {
+            let name = input
+                .command
+                .arguments
+                .get(usize::from(arg.id))
+                .ok_or(Fault::Invalid("TASK operand ID"))?
+                .name;
+            if [b"TINT".as_slice(), b"TFLT", b"TSTR"]
+                .iter()
+                .any(|prefix| name.starts_with(prefix))
+            {
+                let value = self.evaluate(
+                    state,
+                    input.id,
+                    arg.value_type,
+                    expression_bytes(input.script, arg)?,
+                )?;
+                arguments.put(name, b"T", state.layout, state.precision, value)?;
+            }
+        }
+
+        let own = state.current.name.get().eq_ignore_ascii_case(id.get());
+        let exists = own || state.scheduler.get(id.get()).is_some();
+        match destination {
+            Some(_) if exists && matches!(version, 247 | 290) => {
+                return Err(Fault::Invalid("task already exists"));
+            }
+            Some(destination) if !exists => {
+                let task = Task::new(native::copy(id.get())?);
+                let wake = state.now();
+                let context = Context::fresh(task, destination, Parameters::default(), wake);
+                state.scheduler.start(context)?;
+            }
+            _ => {}
+        }
+        let (task, next, frame, callers, registers) = if own {
+            (
+                &mut state.current,
+                &mut pc,
+                &mut state.frame,
+                &mut state.callers,
+                &mut state.task_arguments,
+            )
+        } else {
+            let context = state.scheduler.get_mut(id.get());
+            let context = context.ok_or(Fault::Invalid("task does not exist"))?;
+            (
+                &mut context.task,
+                &mut context.pc,
+                &mut context.frame,
+                &mut context.callers,
+                &mut context.arguments,
+            )
+        };
+        if let Some((assignment, value)) = priority {
+            if version != 555 {
+                task.assign_priority(assignment, value);
+                // RESTART applies the operand a second time.
+                if restart {
+                    task.assign_priority(assignment, value);
+                }
+            } else if !restart {
+                // With RESTART, 555 takes Z as where the pass starts over.
+                task.assign_priority(assignment, value);
+            }
+        }
+        if let Some(destination) = destination {
+            *next = destination;
+            *registers = arguments;
+        }
+        let [enabled, active] = switches;
+        task.enabled = enabled.unwrap_or(task.enabled);
+        task.active = active.unwrap_or(task.active);
+        if let Some(saved) = saved {
+            *next = saved.apply(task, frame, callers);
+        }
+        if !state.current.enabled
+            || !state.current.active
+            || restart && input.argument(b"#").is_none()
+        {
+            return state.switch(pc, Some(state.now()), host);
+        }
+        Ok(Some(pc))
+    }
+
+    /// The task a command names. 247 and 290 append NO to the ID.
+    fn task_id(&self, state: &State<'a>, input: &Operands<'a, '_>) -> Result<Bytes<'a>, Fault> {
+        let name = match input.argument(b"ID") {
             Some(_) => input.value(self, state, b"ID")?.string()?,
+            None if input.argument(b"NO").is_some() => Bytes::Borrowed(b"".as_slice()),
             None => state.current.name.clone(),
         };
-        let target = input
-            .argument(b"#")
-            .map(|_| input.value(self, state, b"#")?.string())
-            .transpose()?;
-        let enabled = input.int(self, state, b"E", 1)? != 0;
-        let active = input.int(self, state, b"A", 1)? != 0;
-        let priority = input.int(self, state, b"Z", 1)?;
-        let restart = input.int(self, state, b"RESTART", 0)? != 0;
-        if input.argument(b"SCRIPTPOS").is_some() {
-            let value = input.value(self, state, b"SCRIPTPOS")?.string()?;
-            if !value.get().is_empty() {
-                return Err(Fault::Unsupported("saved task position"));
-            }
+        if input.argument(b"NO").is_none() {
+            return Ok(name);
         }
-        if let Some(target) = target {
-            let destination = self.label_pc(state.label(target.get())?)?;
-            let mut arguments = Parameters::default();
-            for arg in input.args {
-                let name = input
-                    .command
-                    .arguments
-                    .get(usize::from(arg.id))
-                    .ok_or(Fault::Invalid("TASK operand ID"))?
-                    .name;
-                if name.starts_with(b"TINT")
-                    || name.starts_with(b"TFLT")
-                    || name.starts_with(b"TSTR")
-                {
-                    let value =
-                        self.evaluate(state, input.id, expression_bytes(input.script, arg)?)?;
-                    arguments.put(name, b"T", state.layout, value)?;
-                }
-            }
-            let task = Task {
-                name: native::copy(id.get())?,
-                enabled,
-                active,
-                priority,
-            };
-            if state.current.name.get().eq_ignore_ascii_case(id.get()) {
-                state.current = task;
-                state.frame = Frame::default();
-                state.callers.clear();
-                state.task_arguments = arguments;
-                return Ok(Some(destination));
-            }
-            let wake = state.now();
-            state
-                .scheduler
-                .start(Context::fresh(task, destination, arguments, wake))?;
-        } else {
-            let task = if state.current.name.get().eq_ignore_ascii_case(id.get()) {
-                Some(&mut state.current)
-            } else {
-                state
-                    .scheduler
-                    .get_mut(id.get())
-                    .map(|context| &mut context.task)
-            };
-            if let Some(task) = task {
-                if input.argument(b"E").is_some() {
-                    task.enabled = enabled;
-                }
-                if input.argument(b"A").is_some() {
-                    task.active = active;
-                }
-                if !restart && input.argument(b"Z").is_some() {
-                    task.priority = priority;
-                }
-            }
-            if !state.current.enabled || !state.current.active || restart {
-                return state.switch(pc, Some(state.now()), host);
-            }
-        }
-        Ok(None)
+        let number = input.int(self, state, b"NO", 0)?;
+        name.join(&Bytes::owned(format!(".{number}").into_bytes())?)
     }
 
     fn task_info(
@@ -1650,24 +2289,77 @@ impl<'a> Program<'a> {
         pc: Pc,
         input: &Operands<'a, '_>,
     ) -> Result<(), Fault> {
-        let id = match input.argument(b"ID") {
-            Some(_) => input.value(self, state, b"ID")?.string()?,
-            None => state.current.name.clone(),
-        };
+        let mut field = [
+            b"EXIST".as_slice(),
+            b"E",
+            b"A",
+            b"Z",
+            b"FILE",
+            b"FILE0",
+            b"LINE",
+            b"LINE0",
+            b"TEXTLINE",
+            b"NEXTVOICE",
+            b"IFNEST",
+            b"GOSUBNEST",
+            b"LOOPNEST",
+            b"FILENO",
+            b"FILENO0",
+            b"SCRIPTPOS",
+        ]
+        .into_iter()
+        .find(|name| input.argument(name).is_some());
+        // FILENO0 falls through to SCRIPTPOS in the 481/555 handler.
+        if field == Some(b"FILENO0")
+            && input.argument(b"SCRIPTPOS").is_some()
+            && input
+                .argument(b"LET")
+                .is_some_and(|arg| arg.value_type == 3)
+        {
+            field = Some(b"SCRIPTPOS");
+        }
+        let id = self.task_id(state, input)?;
         let own = id.get().eq_ignore_ascii_case(state.current.name.get());
         let other = state.scheduler.get(id.get());
         let task = if own {
             Some(&state.current)
+        } else if let Some(other) = other {
+            Some(&other.task)
         } else {
-            other.map(|t| &t.task)
+            // Every query about a missing task empties the destination.
+            let text = input
+                .argument(b"LET")
+                .is_some_and(|arg| arg.value_type == 3);
+            let empty = if text {
+                Value::EMPTY
+            } else {
+                Value::Integer(0)
+            };
+            return input.let_value(self, state, empty);
+        };
+        let Some(field) = field else {
+            return Ok(());
+        };
+        if matches!(field, b"FILE" | b"FILE0" | b"SCRIPTPOS")
+            && input.argument(b"LET").is_none_or(|arg| arg.value_type != 3)
+        {
+            return Ok(());
+        }
+        let asks = |name: &[u8]| field == name;
+        let nest = || {
+            let (frame, callers) = match other {
+                Some(other) if !own => (&other.frame, &other.callers),
+                _ => (&state.frame, &state.callers),
+            };
+            let depths = callers.iter().chain([frame]).map(|f| f.blocks.depths());
+            let (conditions, loops) = depths.fold((0, 0), |a, b| (a.0 + b.0, a.1 + b.1));
+            (conditions, callers.len(), loops)
         };
         // FILE0/FILENO0/LINE0 (481 and 555) read the caller of the outermost
         // GOSUB that has not returned, or the current position without one.
         // Positions are the instruction last fetched: `pc` and saved return
         // addresses point one past it.
-        let outermost = [b"FILE0".as_slice(), b"FILENO0", b"LINE0"]
-            .into_iter()
-            .any(|field| input.argument(field).is_some());
+        let outermost = matches!(field, b"FILE0" | b"FILENO0" | b"LINE0");
         let pos = if own {
             let caller = outermost
                 .then(|| outermost_caller(&state.frame, &state.callers))
@@ -1681,34 +2373,44 @@ impl<'a> Program<'a> {
                 fetched(caller.unwrap_or(t.pc))
             })
         };
-        let value = if input.argument(b"EXIST").is_some() {
+        let value = if asks(b"SCRIPTPOS") {
+            Value::String(if own {
+                self.save_task(pc, &state.current, &state.frame, &state.callers)?
+            } else if let Some(other) = other {
+                self.save_task(other.pc, &other.task, &other.frame, &other.callers)?
+            } else {
+                Bytes::Borrowed(b"")
+            })
+        } else if asks(b"EXIST") {
             Value::Integer(i64::from(task.is_some()))
-        } else if input.argument(b"E").is_some() {
+        } else if asks(b"E") {
             Value::Integer(i64::from(task.is_some_and(|t| t.enabled)))
-        } else if input.argument(b"A").is_some() {
+        } else if asks(b"A") {
             Value::Integer(i64::from(task.is_some_and(|t| t.active)))
-        } else if input.argument(b"Z").is_some() {
+        } else if asks(b"Z") {
             Value::Integer(task.map_or(0, |t| t.priority))
-        } else if input
-            .argument(b"FILENO")
-            .or_else(|| input.argument(b"FILENO0"))
-            .is_some()
-        {
+        } else if asks(b"TEXTLINE") {
+            Value::Integer(task.map_or(0, |t| i64::from(t.text_line as i32)))
+        } else if asks(b"NEXTVOICE") {
+            Value::Integer(task.map_or(0, |t| i64::from(t.next_voice as i32)))
+        } else if asks(b"IFNEST") {
+            Value::Integer(nest().0 as i64)
+        } else if asks(b"GOSUBNEST") {
+            Value::Integer(nest().1 as i64)
+        } else if asks(b"LOOPNEST") {
+            Value::Integer(nest().2 as i64)
+        } else if asks(b"FILENO") || asks(b"FILENO0") {
             Value::Integer(pos.map_or(0, |p| i64::from(p.script)))
-        } else if input
-            .argument(b"LINE")
-            .or_else(|| input.argument(b"LINE0"))
-            .is_some()
-        {
-            Value::Integer(
+        } else if asks(b"LINE") || asks(b"LINE0") {
+            // 247 (0x429221) and 290 (0x438ad9) read the task's last line. The
+            // others look up its position (481 0x453d7c, 500, 555 likewise).
+            Value::Integer(if matches!(input.script.header.version, 247 | 290) {
+                task.map_or(0, |task| i64::from(task.source_line as i32))
+            } else {
                 pos.and_then(|p| self.scripts.get(&p.script)?.instructions().get(p.index))
-                    .map_or(0, |i| i64::from(i.line)),
-            )
-        } else if input
-            .argument(b"FILE")
-            .or_else(|| input.argument(b"FILE0"))
-            .is_some()
-        {
+                    .map_or(0, |i| i64::from(i.line as i32))
+            })
+        } else if asks(b"FILE") || asks(b"FILE0") {
             Value::String(Bytes::Borrowed(
                 pos.and_then(|p| self.script_index?.scripts.iter().find(|e| e.id == p.script))
                     .map_or(b"".as_slice(), |e| e.source_path),
@@ -1738,14 +2440,67 @@ impl<'a> Program<'a> {
             if name == b"#" && !result {
                 continue;
             }
-            let value = self.evaluate(state, script_id, expression_bytes(script, arg)?)?;
-            values.put(name, if result { b"R" } else { b"P" }, state.layout, value)?;
+            let value = self.evaluate(
+                state,
+                script_id,
+                arg.value_type,
+                expression_bytes(script, arg)?,
+            )?;
+            values.put(
+                name,
+                if result { b"R" } else { b"P" },
+                state.layout,
+                state.precision,
+                value,
+            )?;
         }
         Ok(values)
     }
 }
 
 impl<'a> State<'a> {
+    fn advance_native_text(&mut self, host: &mut impl Host) -> Result<(), Fault> {
+        if !self.scheduler.text_wait_due(self.now()) {
+            return Ok(());
+        }
+        let only_text = self.live.is_none() && self.scheduler.only_text_waits();
+        let clicked = if let Some(live) = &self.live {
+            let fresh = self.text_input_frame != Some(live.frame);
+            self.text_input_frame = Some(live.frame);
+            fresh
+                && self.native_text.button_slots().0.into_iter().any(|key| {
+                    live.read(
+                        self.layout.key_table(),
+                        &Selection::Cell(vec![i64::from(key)]),
+                    ) == Some(1)
+                })
+        } else {
+            false
+        };
+        let skip = self.live.as_ref().is_some_and(|live| {
+            self.native_text.button_slots().1.into_iter().any(|key| {
+                live.read(
+                    self.layout.key_table(),
+                    &Selection::Cell(vec![i64::from(key)]),
+                )
+                .is_some_and(|held| held > 0)
+            })
+        });
+        let step = host
+            .native_text_frame(self.clock_ms, clicked, skip)
+            .map_err(Fault::Host)?;
+        if step == 2 && host.stop_at_click() {
+            self.text_stop = Some(Stop::ClickWait);
+        }
+        if step == 0 {
+            self.scheduler.release_text(self.now());
+        }
+        if step == 3 && only_text {
+            host.text_stuck().map_err(Fault::Host)?;
+        }
+        Ok(())
+    }
+
     fn label(&self, name: &[u8]) -> Result<&'a Label<'a>, Fault> {
         let found = self.labels.get(name).copied().or_else(|| {
             if name.is_ascii() {
@@ -1776,7 +2531,9 @@ impl<'a> State<'a> {
     }
 
     fn stop(&self) -> Stop {
-        if self.live.as_ref().is_some_and(|live| live.closed) {
+        if let Some(stop) = self.text_stop {
+            stop
+        } else if self.live.as_ref().is_some_and(|live| live.closed) {
             Stop::Closed
         } else {
             Stop::End
@@ -1841,6 +2598,23 @@ impl<'a> State<'a> {
             })?;
         }
         let next = loop {
+            self.advance_native_text(host)?;
+            if self.text_stop.is_some() {
+                return Ok(None);
+            }
+            if self.live.is_none()
+                && let Some(visit) = self.scheduler.text_visit(self.clock_ms, FRAME_MS)
+            {
+                if host.headless_frame(self.clock_ms).map_err(Fault::Host)? {
+                    self.text_stop = Some(Stop::Frame);
+                    return Ok(None);
+                }
+                self.clock_ms = visit;
+                // A text stop follows without another instruction.
+                sound::advance(self, host)?;
+                self.movie.advance(host, self.clock_ms)?;
+                continue;
+            }
             let ready = self.live.as_ref().map(|_| self.now());
             if let Some(next) = self.scheduler.next(ready) {
                 break next;
@@ -1851,19 +2625,24 @@ impl<'a> State<'a> {
             if !self.scheduler.has_active() {
                 return Ok(None);
             }
-            let Some(input) = host.next_frame().map_err(Fault::Host)? else {
+            let Some(mut input) = host.next_frame().map_err(Fault::Host)? else {
                 live.closed = true;
                 return Ok(None);
             };
+            input.time = self
+                .caption_clock
+                .sample(input.time, host.caption_pause_ms());
             self.clock_ms = input.time.game_ms;
             live.advance(input);
+            sound::advance(self, host)?;
+            self.movie.advance(host, self.clock_ms)?;
         };
         if self.live.is_none() {
             self.clock_ms = self.clock_ms.max(next.wake.millis);
         }
         if self.pending_click.is_some_and(|wake| self.clock_ms >= wake) {
             self.pending_click = None;
-            self.left_button = Some((self.clock_ms, 1));
+            self.press_left_button();
         }
         self.word_buffer.resume(next.task.name.get());
         self.current = next.task;
@@ -1971,6 +2750,189 @@ mod tests {
     use super::*;
 
     #[test]
+    fn caption_compensation_reaches_script_time_from_polling_and_input_rounds() {
+        struct CaptionHost {
+            on_poll: bool,
+            inputs: usize,
+            fired: bool,
+            pause: u32,
+            time: Time,
+            text: Vec<u8>,
+            fps_commands: usize,
+            enabled: Vec<bool>,
+        }
+        impl CaptionHost {
+            fn caption(&mut self) {
+                if !self.fired {
+                    self.time = Time {
+                        elapsed_ms: 100,
+                        game_ms: 90,
+                        system_ms: 501,
+                    };
+                    self.pause = 7;
+                    self.fired = true;
+                }
+            }
+        }
+        impl Host for CaptionHost {
+            fn visual(&mut self, _site: Site, command: VisualCommand<'_>) -> io::Result<()> {
+                assert_eq!(command.name, b"FPS");
+                self.fps_commands += 1;
+                Ok(())
+            }
+
+            fn word(&mut self, _: Site, text: &[u8]) -> io::Result<()> {
+                self.text.extend(text);
+                Ok(())
+            }
+            fn real_time(&self) -> bool {
+                true
+            }
+            fn caption_pause_ms(&mut self) -> u32 {
+                std::mem::take(&mut self.pause)
+            }
+            fn caption_pause_enabled(&mut self, enabled: bool) {
+                self.enabled.push(enabled);
+            }
+            fn effect(&mut self, _: &Command<'_>, _: &Script, _: &[Argument]) -> Effect {
+                Effect::Ignore
+            }
+            fn poll_time(&mut self) -> io::Result<Option<Time>> {
+                if self.on_poll && !self.text.is_empty() {
+                    self.caption();
+                }
+                Ok(Some(self.time))
+            }
+            fn next_frame(&mut self) -> io::Result<Option<InputFrame>> {
+                if self.inputs != 0 {
+                    self.caption();
+                }
+                self.inputs += 1;
+                Ok(Some(InputFrame {
+                    time: self.time,
+                    display_size: (800, 600),
+                    cursors: [(0, 0, false); 4],
+                    keys: [false; INPUT_KEYS],
+                    key_pressed: None,
+                    mouse_pressed: None,
+                    close_requested: false,
+                    maximize_requested: None,
+                    minimize_requested: None,
+                }))
+            }
+        }
+        let mut table = b"YSCM".to_vec();
+        table.extend(555u32.to_le_bytes());
+        table.extend([5, 0, 0, 0, 0, 0, 0, 0]);
+        table.extend(b"WAIT\0\x01FRAME\0\0\0_\0\x01\0\0\0END\0\0FPS\0\0PRODUCT\0\x01COM\0\0\0");
+        table.extend([0; 37 + 256]);
+        let labels = Labels {
+            buckets: [0; 256],
+            labels: vec![Label {
+                name: b"SYSTEM_START",
+                checksum: 0,
+                instruction: 0,
+                script_id: 1,
+                if_depth: 0,
+                loop_depth: 0,
+            }],
+        };
+        let variables = Variables {
+            variables: Vec::new(),
+        };
+        // Only PRODUCT COM=20011 turns the compensation on, and only in 555.
+        let cases = [
+            (555u32, &[][..], b"90"),
+            (555, &[20011i16], b"83"),
+            (555, &[20011, 20012], b"90"),
+            (555, &[20012, 20011], b"83"),
+            (481, &[20011], b"90"),
+            (500, &[20011], b"90"),
+        ];
+        let cases = [true, false]
+            .into_iter()
+            .flat_map(|on_poll| cases.map(|case| (on_poll, case)));
+        for (on_poll, (version, product, expected)) in cases {
+            table[4..8].copy_from_slice(&version.to_le_bytes());
+            let commands = Commands::read(&table).unwrap();
+            let mut code = Vec::new();
+            let mut data = Vec::<u8>::new();
+            let mut args = Vec::new();
+            for number in product {
+                code.extend([4, 1, 0, 0]);
+                args.push((5u32, data.len() as u32));
+                data.extend(b"W\x02\0");
+                data.extend(number.to_le_bytes());
+            }
+            // The text starts another poll, which reports the pause.
+            code.extend([1, 1, 0, 0, 3, 0, 0, 0]);
+            args.push((4, data.len() as u32));
+            data.extend(b"B\x01\0\x01");
+            if !on_poll {
+                code.extend([0, 1, 0, 0]);
+                args.push((4u32, data.len() as u32));
+                data.extend(b"B\x01\0\x01");
+            }
+            code.extend([1, 1, 0, 0, 2, 0, 0, 0]);
+            let timer = b"V\x03\0@\x01\0B\x01\0\x01)\x01\0\0";
+            args.push((timer.len() as u32, data.len() as u32));
+            data.extend(timer);
+            let mut bytes = b"YSTB".to_vec();
+            for value in [
+                version,
+                code.len() as u32 / 4,
+                code.len() as u32,
+                12 * args.len() as u32,
+                data.len() as u32,
+                code.len() as u32,
+                0,
+            ] {
+                bytes.extend(value.to_le_bytes());
+            }
+            bytes.extend(&code);
+            for (size, offset) in args {
+                bytes.extend([0, 0, 1, 0]);
+                bytes.extend(size.to_le_bytes());
+                bytes.extend(offset.to_le_bytes());
+            }
+            bytes.extend(data);
+            bytes.resize(bytes.len() + code.len(), 0);
+            let scripts = HashMap::from([(1, Script::read(bytes, &commands, Some(0)).unwrap())]);
+            let program = Program {
+                scripts: &scripts,
+                commands: &commands,
+                labels: &labels,
+                variables: &variables,
+                script_index: None,
+            };
+            let mut host = CaptionHost {
+                on_poll,
+                inputs: 0,
+                fired: false,
+                pause: 0,
+                time: Time::default(),
+                text: Vec::new(),
+                fps_commands: 0,
+                enabled: Vec::new(),
+            };
+            assert_eq!(
+                program.run(&mut host, Limits::default()).unwrap(),
+                Stop::End
+            );
+            let text = [b"1".as_slice(), expected].concat();
+            assert_eq!(host.text, text, "{on_poll} {version} {product:?}");
+            assert_eq!(host.fps_commands, 1, "FPS reaches the live host");
+            let switches = product.iter().map(|&com| com == 20011);
+            let switches: Vec<_> = switches.filter(|_| version == 555).collect();
+            assert_eq!(host.enabled, switches);
+            assert_eq!(
+                (host.time.elapsed_ms, host.time.game_ms, host.time.system_ms),
+                (100, 90, 501)
+            );
+        }
+    }
+
+    #[test]
     fn bare_wait_stays_in_the_current_input_round() {
         struct RealTimeHost(usize);
 
@@ -1989,7 +2951,7 @@ mod tests {
                     time: Time::default(),
                     display_size: (800, 600),
                     cursors: [(0, 0, false); 4],
-                    keys: [false; 256],
+                    keys: [false; INPUT_KEYS],
                     key_pressed: None,
                     mouse_pressed: None,
                     close_requested: false,
@@ -2038,6 +3000,433 @@ mod tests {
         assert_eq!(host.0, 1, "only the starting input round is needed");
     }
 
+    // Runs a script of operandless commands and records the headless frames.
+    struct Rounds {
+        draws: bool,
+        live: bool,
+        now: i64,
+        rounds: usize,
+        frames: Vec<i64>,
+        goal: usize,
+    }
+
+    impl Host for Rounds {
+        fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+
+        fn draws(&self) -> bool {
+            self.draws
+        }
+
+        fn real_time(&self) -> bool {
+            self.live
+        }
+
+        fn headless_frame(&mut self, clock_ms: i64) -> io::Result<bool> {
+            self.frames.push(clock_ms);
+            Ok(self.frames.len() == self.goal)
+        }
+
+        fn effect(&mut self, _: &Command<'_>, _: &Script, _: &[Argument]) -> Effect {
+            Effect::Ignore
+        }
+
+        fn poll_time(&mut self) -> io::Result<Option<Time>> {
+            self.now += 50;
+            Ok(Some(Time {
+                elapsed_ms: self.now,
+                game_ms: self.now,
+                system_ms: self.now,
+            }))
+        }
+
+        fn next_frame(&mut self) -> io::Result<Option<InputFrame>> {
+            self.rounds += 1;
+            let time = self.poll_time()?.unwrap();
+            Ok(Some(InputFrame {
+                time,
+                display_size: (800, 600),
+                cursors: [(0, 0, false); 4],
+                keys: [false; INPUT_KEYS],
+                key_pressed: None,
+                mouse_pressed: None,
+                close_requested: false,
+                maximize_requested: None,
+                minimize_requested: None,
+            }))
+        }
+    }
+
+    fn rounds(version: u16, code: &[u8], host: &mut impl Host) -> Stop {
+        let mut table = b"YSCM".to_vec();
+        table.extend(u32::from(version).to_le_bytes());
+        table.extend([4, 0, 0, 0, 0, 0, 0, 0]);
+        table.extend(b"WAIT\0\0END\0\0SHAKE\0\0RETURNCODE\0\0");
+        table.extend([0; 37 + 256]);
+        let commands = Commands::read(&table).unwrap();
+        let mut bytes = b"YSTB".to_vec();
+        bytes.extend(u32::from(version).to_le_bytes());
+        if version < 300 {
+            let size = 6 * code.len() as u32;
+            for word in [size, 0, 32 + size] {
+                bytes.extend(word.to_le_bytes());
+            }
+            bytes.resize(32, 0);
+            for &opcode in code {
+                bytes.extend([opcode, 0, 1, 0, 0, 0]);
+            }
+        } else {
+            let count = code.len() as u32;
+            for word in [count, 4 * count, 0, 0, 4 * count, 0] {
+                bytes.extend(word.to_le_bytes());
+            }
+            for &opcode in code {
+                bytes.extend([opcode, 0, 0, 0]);
+            }
+            bytes.resize(bytes.len() + 4 * code.len(), 0);
+        }
+        let scripts = HashMap::from([(1, Script::read(bytes, &commands, Some(0)).unwrap())]);
+        let labels = Labels {
+            buckets: [0; 256],
+            labels: vec![Label {
+                name: b"SYSTEM_START",
+                checksum: 0,
+                instruction: 0,
+                script_id: 1,
+                if_depth: 0,
+                loop_depth: 0,
+            }],
+        };
+        let variables = Variables {
+            variables: Vec::new(),
+        };
+        let program = Program {
+            scripts: &scripts,
+            commands: &commands,
+            labels: &labels,
+            variables: &variables,
+            script_index: None,
+        };
+        program.run(host, Limits::default()).unwrap()
+    }
+
+    #[test]
+    fn a_headless_frame_is_taken_once_for_every_clock_value() {
+        const WAIT: u8 = 0;
+        const END: u8 = 1;
+        const SHAKE: u8 = 2;
+        let host = |draws, live, goal| Rounds {
+            draws,
+            live,
+            now: 0,
+            rounds: 0,
+            frames: Vec::new(),
+            goal,
+        };
+        let code = [SHAKE, WAIT, SHAKE, SHAKE, SHAKE, WAIT, SHAKE, SHAKE, END];
+        for version in [290, 481, 555] {
+            let mut headless = host(true, false, 0);
+            assert_eq!(rounds(version, &code, &mut headless), Stop::End);
+            assert_eq!(headless.frames, [0, FRAME_MS], "{version}");
+            assert_eq!(headless.rounds, 0);
+
+            let mut goal = host(true, false, 2);
+            assert_eq!(rounds(version, &code, &mut goal), Stop::Frame);
+
+            // Text output and the real-time window have no headless frames.
+            let mut text = host(false, false, 1);
+            assert_eq!(rounds(version, &code, &mut text), Stop::End);
+            assert!(text.frames.is_empty());
+        }
+        let mut window = host(true, true, 1);
+        let mut live = vec![SHAKE; 3000];
+        live.push(END);
+        assert_eq!(rounds(481, &live, &mut window), Stop::End);
+        assert!(window.frames.is_empty() && window.now > 50);
+
+        // The clock a busy 290 task advances is not a frame of its own.
+        let mut busy = host(true, false, 1);
+        assert_eq!(rounds(290, &live, &mut busy), Stop::End);
+        assert!(busy.frames.is_empty());
+    }
+
+    #[test]
+    fn live_text_wait_advances_sound_without_another_instruction() {
+        struct TextWait {
+            frames: usize,
+            sound_ms: i64,
+        }
+        impl Host for TextWait {
+            fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
+                Ok(())
+            }
+            fn draws(&self) -> bool {
+                true
+            }
+            fn real_time(&self) -> bool {
+                true
+            }
+            fn native_text_frame(&mut self, _: i64, _: bool, _: bool) -> io::Result<u8> {
+                Ok(1)
+            }
+            fn next_frame(&mut self) -> io::Result<Option<InputFrame>> {
+                self.frames += 1;
+                Ok((self.frames <= 5).then(|| InputFrame {
+                    time: Time {
+                        elapsed_ms: self.frames as i64 * 20,
+                        game_ms: self.frames as i64 * 7,
+                        system_ms: 1000 + self.frames as i64 * 20,
+                    },
+                    display_size: (800, 600),
+                    cursors: [(0, 0, false); 4],
+                    keys: [false; INPUT_KEYS],
+                    key_pressed: None,
+                    mouse_pressed: None,
+                    close_requested: false,
+                    maximize_requested: None,
+                    minimize_requested: None,
+                }))
+            }
+            fn sound_output_enabled(&self) -> bool {
+                true
+            }
+            fn sound_output(&mut self, event: SoundOutput<'_>) -> io::Result<()> {
+                if let SoundOutput::Advance { audio_ms } = event {
+                    self.sound_ms = audio_ms;
+                }
+                Ok(())
+            }
+        }
+        for version in [481, 500, 555] {
+            let mut host = TextWait {
+                frames: 0,
+                sound_ms: 0,
+            };
+            rounds(version, &[3, 1], &mut host);
+            assert_eq!(host.sound_ms, 1100, "version {version}");
+        }
+    }
+
+    #[test]
+    fn sound_follows_the_clock_while_all_tasks_wait_for_text() {
+        struct Text {
+            clock: i64,
+            drawn: usize,
+            frames: usize,
+            frame_goal: usize,
+            click_goal: usize,
+            intervals: Vec<i64>,
+        }
+        impl Host for Text {
+            fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
+                Ok(())
+            }
+            fn draws(&self) -> bool {
+                true
+            }
+            fn visual(&mut self, _: Site, _: VisualCommand<'_>) -> io::Result<()> {
+                Ok(())
+            }
+            fn stop_at_click(&self) -> bool {
+                true
+            }
+            fn headless_frame(&mut self, clock: i64) -> io::Result<bool> {
+                self.clock = clock;
+                self.frames += 1;
+                Ok(self.frames == self.frame_goal)
+            }
+            fn native_text_frame(&mut self, clock: i64, _: bool, _: bool) -> io::Result<u8> {
+                self.clock = clock;
+                self.drawn += 1;
+                Ok(if self.drawn == self.click_goal { 2 } else { 1 })
+            }
+            fn sound_output_enabled(&self) -> bool {
+                true
+            }
+            fn sound_output(&mut self, event: SoundOutput<'_>) -> io::Result<()> {
+                if let SoundOutput::Interval { game_ms, .. } = event {
+                    self.intervals.push(game_ms);
+                }
+                Ok(())
+            }
+        }
+        // RETURNCODE opens a text wait that nothing ends.
+        for version in [481, 500, 555] {
+            for (frame_goal, click_goal, expected) in [(4, 0, Stop::Frame), (0, 6, Stop::ClickWait)]
+            {
+                let mut host = Text {
+                    clock: 0,
+                    drawn: 0,
+                    frames: 0,
+                    frame_goal,
+                    click_goal,
+                    intervals: Vec::new(),
+                };
+                assert_eq!(rounds(version, &[3, 1], &mut host), expected);
+                assert!(host.clock >= 3 * FRAME_MS, "{version}: {}", host.clock);
+                let expected: Vec<i64> =
+                    (0..=host.clock / FRAME_MS).map(|n| n * FRAME_MS).collect();
+                assert_eq!(host.intervals, expected, "{version} {frame_goal}");
+            }
+        }
+    }
+
+    #[test]
+    fn font_query_runs_without_a_renderer_and_can_leave_let_untouched() {
+        struct FontHost {
+            result: Option<VisualResult>,
+            sets: usize,
+            queries: usize,
+        }
+
+        impl Host for FontHost {
+            fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
+                Ok(())
+            }
+
+            fn visual(&mut self, _: Site, command: VisualCommand<'_>) -> io::Result<()> {
+                assert_eq!(command.name, b"FONT");
+                self.sets += 1;
+                Ok(())
+            }
+
+            fn visual_query(
+                &mut self,
+                _: Site,
+                cmd: VisualCommand<'_>,
+            ) -> io::Result<VisualResult> {
+                assert_eq!(cmd.name, b"FONTINFO");
+                self.queries += 1;
+                Ok(self.result.take().unwrap())
+            }
+        }
+
+        let mut table =
+            b"YSCM\xe1\x01\0\0\x03\0\0\0\0\0\0\0FONT\0\0FONTINFO\0\x01LET\0\0\0END\0\0".to_vec();
+        table.extend([0; 37 + 256]);
+        let commands = Commands::read(&table).unwrap();
+        let labels = Labels {
+            buckets: [0; 256],
+            labels: vec![Label {
+                name: b"SYSTEM_START",
+                checksum: 0,
+                instruction: 0,
+                script_id: 1,
+                if_depth: 0,
+                loop_depth: 0,
+            }],
+        };
+        let variables = Variables {
+            variables: Vec::new(),
+        };
+        for (kind, result) in [
+            (0, VisualResult::Unchanged),
+            (1, VisualResult::Text(b"Face".to_vec())),
+            (3, VisualResult::Integer(31)),
+        ] {
+            let mut code = b"YSTB\xe1\x01\0\0".to_vec();
+            for word in [3u32, 12, 12, 6, 12, 0] {
+                code.extend(word.to_le_bytes());
+            }
+            code.extend([0, 0, 0, 0, 1, 1, 0, 0, 2, 0, 0, 0]);
+            code.extend([0, 0, kind, 0, 6, 0, 0, 0, 0, 0, 0, 0]);
+            code.extend(b"H\x03\0@\xe8\x03");
+            code.extend([0; 12]);
+            let scripts = HashMap::from([(1, Script::read(code, &commands, Some(0)).unwrap())]);
+            let program = Program {
+                scripts: &scripts,
+                commands: &commands,
+                labels: &labels,
+                variables: &variables,
+                script_index: None,
+            };
+            let mut host = FontHost {
+                result: Some(result),
+                sets: 0,
+                queries: 0,
+            };
+            let stop = program.run(&mut host, Limits::default());
+            if kind == 0 {
+                assert_eq!(stop.unwrap(), Stop::End);
+            } else {
+                assert!(stop.unwrap_err().to_string().contains("FONTINFO LET type"));
+            }
+            assert_eq!((host.sets, host.queries), (1, 1));
+        }
+    }
+
+    #[test]
+    fn backend_register_is_read_from_the_host() {
+        struct BackendHost(bool, Vec<i64>);
+
+        impl Host for BackendHost {
+            fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
+                Ok(())
+            }
+
+            fn draws(&self) -> bool {
+                true
+            }
+
+            fn uses_texture_backend(&self) -> bool {
+                self.0
+            }
+
+            fn visual(&mut self, _: Site, command: VisualCommand<'_>) -> io::Result<()> {
+                let value = command.operand(b"A").unwrap().integer().unwrap();
+                self.1.push(value);
+                Ok(())
+            }
+        }
+
+        let labels = Labels {
+            buckets: [0; 256],
+            labels: vec![Label {
+                name: b"SYSTEM_START",
+                checksum: 0,
+                instruction: 0,
+                script_id: 1,
+                if_depth: 0,
+                loop_depth: 0,
+            }],
+        };
+        let variables = Variables {
+            variables: Vec::new(),
+        };
+        for (version, slot) in [(481u32, 113), (500, 61), (555, 113)] {
+            let mut table = b"YSCM".to_vec();
+            table.extend(version.to_le_bytes());
+            table.extend(b"\x02\0\0\0\0\0\0\0FONT\0\x01A\0\0\0END\0\0");
+            let commands = Commands::read(&table).unwrap();
+
+            let mut code = b"YSTB".to_vec();
+            for word in [version, 2, 8, 12, 6, 8, 0] {
+                code.extend(word.to_le_bytes());
+            }
+            code.extend([0, 1, 0, 0, 1, 0, 0, 0]);
+            code.extend([0, 0, 3, 0, 6, 0, 0, 0, 0, 0, 0, 0]);
+            code.extend([b'H', 3, 0, b'@', slot, 0]);
+            code.extend([0; 8]);
+            let scripts = HashMap::from([(1, Script::read(code, &commands, Some(0)).unwrap())]);
+            let program = Program {
+                scripts: &scripts,
+                commands: &commands,
+                labels: &labels,
+                variables: &variables,
+                script_index: None,
+            };
+            for enabled in [false, true] {
+                let mut host = BackendHost(enabled, Vec::new());
+                assert_eq!(
+                    program.run(&mut host, Limits::default()).unwrap(),
+                    Stop::End
+                );
+                assert_eq!(host.1, [i64::from(enabled && version != 500)], "{version}");
+            }
+        }
+    }
+
     #[test]
     fn indexes_one_scalar_default_per_script_and_slot() {
         let commands = Commands::read(b"YSCM\xe1\x01\0\0\x02\0\0\0\0\0\0\0INT\0\0STR\0\0").unwrap();
@@ -2061,5 +3450,254 @@ mod tests {
         assert_eq!(defaults.len(), 2);
         assert_eq!(defaults[&(1, 1000)], Value::Integer(0));
         assert_eq!(defaults[&(2, 1000)], Value::EMPTY);
+    }
+    #[test]
+    fn native_text_uses_live_key_counters_and_blocks_the_producer_until_ready() {
+        #[derive(Default)]
+        struct TextInputHost {
+            frames: usize,
+            time: Time,
+            ready: bool,
+            samples: Vec<(usize, i64, bool, bool)>,
+            background: Vec<usize>,
+            words: Vec<(usize, Vec<u8>)>,
+        }
+        impl Host for TextInputHost {
+            fn word(&mut self, _: Site, bytes: &[u8]) -> io::Result<()> {
+                self.words.push((self.frames, bytes.to_vec()));
+                Ok(())
+            }
+            fn instruction(&mut self, _: Site, command: &Command<'_>) -> io::Result<()> {
+                if command.name == b"DEBUGLIST" {
+                    self.background.push(self.frames);
+                }
+                Ok(())
+            }
+            fn draws(&self) -> bool {
+                true
+            }
+            fn real_time(&self) -> bool {
+                true
+            }
+            fn poll_time(&mut self) -> io::Result<Option<Time>> {
+                Ok(Some(self.time))
+            }
+            fn next_frame(&mut self) -> io::Result<Option<InputFrame>> {
+                if self.frames == 6 {
+                    return Ok(None);
+                }
+                self.frames += 1;
+                self.time = Time {
+                    elapsed_ms: self.frames as i64 * 10,
+                    game_ms: self.frames as i64 * 7,
+                    system_ms: 1000 + self.frames as i64,
+                };
+                let mut keys = [false; INPUT_KEYS];
+                // Defaults stay held. Only the configured PAD-range indices
+                // may drive this text wait; all six other bindings are reset.
+                for key in [1, 13, 17] {
+                    keys[key] = true;
+                }
+                keys[387] = matches!(self.frames, 2 | 3 | 5 | 6);
+                keys[959] = matches!(self.frames, 2..=4);
+                Ok(Some(InputFrame {
+                    time: self.time,
+                    display_size: (800, 600),
+                    cursors: [(0, 0, true); 4],
+                    keys,
+                    key_pressed: None,
+                    mouse_pressed: None,
+                    close_requested: false,
+                    maximize_requested: None,
+                    minimize_requested: None,
+                }))
+            }
+            fn native_text_frame(&mut self, clock: i64, click: bool, skip: bool) -> io::Result<u8> {
+                self.samples.push((self.frames, clock, click, skip));
+                if self.frames == 6 {
+                    self.ready = true;
+                    Ok(0)
+                } else {
+                    Ok(1)
+                }
+            }
+        }
+        let definitions: &[(&str, &[&str])] = &[
+            ("TASK", &["ID", "#", "Z"]),
+            (
+                "TEXT",
+                &[
+                    "OUTPUTMODE",
+                    "CLICKBUTTON",
+                    "SKIPBUTTON",
+                    "CLICKBUTTON2",
+                    "CLICKBUTTON3",
+                    "CLICKBUTTON4",
+                    "SKIPBUTTON2",
+                    "SKIPBUTTON3",
+                    "SKIPBUTTON4",
+                    "CLICK",
+                ],
+            ),
+            ("WORD", &[""]),
+            ("TASKEND", &["ID"]),
+            ("END", &[]),
+            ("WAIT", &["FRAME"]),
+            ("DEBUGLIST", &[]),
+            ("RETURNCODE", &[]),
+        ];
+        let integer = |value: i64| [b"L\x08\0".as_slice(), &value.to_le_bytes()].concat();
+        let string = |value: &[u8]| {
+            [
+                vec![b'M'],
+                ((value.len() + 2) as u16).to_le_bytes().to_vec(),
+                vec![b'"'],
+                value.to_vec(),
+                vec![b'"'],
+            ]
+            .concat()
+        };
+        let labels = Labels {
+            buckets: [0; 256],
+            labels: vec![
+                Label {
+                    name: b"SYSTEM_START",
+                    checksum: 0,
+                    instruction: 0,
+                    script_id: 1,
+                    if_depth: 0,
+                    loop_depth: 0,
+                },
+                Label {
+                    name: b"BACKGROUND",
+                    checksum: 0,
+                    instruction: 6,
+                    script_id: 1,
+                    if_depth: 0,
+                    loop_depth: 0,
+                },
+            ],
+        };
+        let variables = Variables {
+            variables: Vec::new(),
+        };
+        for version in [481u32, 500] {
+            let mut table = b"YSCM".to_vec();
+            table.extend(version.to_le_bytes());
+            table.extend((definitions.len() as u32).to_le_bytes());
+            table.extend(0u32.to_le_bytes());
+            for (name, fields) in definitions {
+                table.extend(name.as_bytes());
+                table.extend([0, fields.len() as u8]);
+                for field in *fields {
+                    table.extend(field.as_bytes());
+                    table.extend([0, 0, 0]);
+                }
+            }
+            table.extend([0; 37 + 256]);
+            let commands = Commands::read(&table).unwrap();
+            for use_returncode in [false, true] {
+                let mut code = Vec::new();
+                let mut descriptors = Vec::new();
+                let mut data = Vec::new();
+                let mut emit = |opcode, fields: Vec<(u16, u8, Vec<u8>)>| {
+                    code.extend([opcode, fields.len() as u8, 0, 0]);
+                    for (id, kind, value) in fields {
+                        descriptors.extend(id.to_le_bytes());
+                        descriptors.extend([kind, 0]);
+                        descriptors.extend((value.len() as u32).to_le_bytes());
+                        descriptors.extend((data.len() as u32).to_le_bytes());
+                        data.extend(value);
+                    }
+                };
+                emit(
+                    0,
+                    vec![
+                        (0, 3, string(b"background")),
+                        (1, 3, string(b"BACKGROUND")),
+                        (2, 1, integer(0)),
+                    ],
+                );
+                emit(
+                    1,
+                    [1, 387, 959, 0, 0, 0, 0, 0, 0]
+                        .into_iter()
+                        .enumerate()
+                        .map(|(id, value)| (id as u16, 1, integer(value)))
+                        .collect(),
+                );
+                if use_returncode {
+                    emit(7, Vec::new());
+                } else {
+                    emit(1, vec![(9, 1, integer(1))]);
+                }
+                emit(2, vec![(0, 0, b"released".to_vec())]);
+                emit(3, vec![(0, 3, string(b"background"))]);
+                emit(4, Vec::new());
+                // Background starts at instruction 6. Each WAIT revisits the
+                // suspended producer in the same input frame before yielding.
+                for _ in 0..6 {
+                    emit(6, Vec::new());
+                    emit(5, vec![(0, 1, integer(1))]);
+                }
+                let mut bytes = b"YSTB".to_vec();
+                for word in [
+                    version,
+                    code.len() as u32 / 4,
+                    code.len() as u32,
+                    descriptors.len() as u32,
+                    data.len() as u32,
+                    code.len() as u32,
+                    0,
+                ] {
+                    bytes.extend(word.to_le_bytes());
+                }
+                bytes.extend(&code);
+                bytes.extend(descriptors);
+                bytes.extend(data);
+                bytes.resize(bytes.len() + code.len(), 0);
+                let scripts =
+                    HashMap::from([(1, Script::read(bytes, &commands, Some(0)).unwrap())]);
+                let program = Program {
+                    scripts: &scripts,
+                    commands: &commands,
+                    labels: &labels,
+                    variables: &variables,
+                    script_index: None,
+                };
+                let mut host = TextInputHost::default();
+                assert_eq!(
+                    program.run(&mut host, Limits::default()).unwrap(),
+                    Stop::End
+                );
+                if !use_returncode {
+                    // TEXT CLICK only yields; nothing waits for the text.
+                    assert_eq!(host.background, [1, 2]);
+                    assert_eq!(host.words, [(2, b"released".to_vec())]);
+                    assert!(host.samples.is_empty());
+                    continue;
+                }
+                assert!(host.ready);
+                assert_eq!(host.background, [1, 2, 3, 4, 5, 6]);
+                assert_eq!(host.words, [(6, b"released".to_vec())]);
+                // Click counts are 1,2,-1,1,2 in frames 2..6. Skip counts
+                // are 1,2,3,-1,-2. Freshness only gates click, never skip.
+                assert_eq!(
+                    host.samples,
+                    [
+                        (2, 14, true, true),
+                        (2, 14, false, true),
+                        (3, 21, false, true),
+                        (3, 21, false, true),
+                        (4, 28, false, true),
+                        (4, 28, false, true),
+                        (5, 35, true, false),
+                        (5, 35, false, false),
+                        (6, 42, false, false),
+                    ],
+                    "version={version}"
+                );
+            }
+        }
     }
 }

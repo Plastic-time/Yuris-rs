@@ -1,12 +1,12 @@
 # SACRIFICE VILLAINS
 
-2023 Japanese retail disc. Archive listing, extraction and script disassembly were verified on this build.
+2023 Japanese retail disc. We verified archive listing, extraction and script disassembly on this build.
 
 ## YPF archives
 
-Listed and extracted 7 archives with 24,864 entries. The names, sizes and extracted SHA-256 values for 280 entries match MeguLit.
+All 7 archives, with 24,864 entries in total, can be listed and extracted. The name, size and extracted SHA-256 of 280 entries match MeguLit.
 
-MeguLit returned an empty archive result for `pac/cg.ypf`, `pac/cgsys.ypf`, `pac/se.ypf`, `pac/sn.ypf`, `pac/vo.ypf`, `pac/vof.ypf`. An independent reading of their indexes and payloads matched all 24,584 extracted hashes.
+MeguLit reads `pac/cg.ypf`, `pac/cgsys.ypf`, `pac/se.ypf`, `pac/sn.ypf`, `pac/vo.ypf` and `pac/vof.ypf` as empty. We read their indexes and payloads with a separate implementation, and all 24,584 extracted hashes match.
 
 | Archive | Bytes | SHA-256 | YPF version | Entries |
 | --- | ---: | --- | ---: | ---: |
@@ -18,7 +18,7 @@ MeguLit returned an empty archive result for `pac/cg.ypf`, `pac/cgsys.ypf`, `pac
 | `pac/vo.ypf` | 650287955 | def718d799dd287572eb88e36ee74da74a50058bfefbf0e8c4090c7520066acb | 500 | 7103 |
 | `pac/vof.ypf` | 447544071 | d6951d098821ac40a62956b80b816eeb3c50b402d32066523b65a9c9c41760c6 | 500 | 6816 |
 
-### Other files with a .ypf suffix
+### Other files with a .ypf extension
 
 | File | Bytes | SHA-256 | Type |
 | --- | ---: | --- | --- |
@@ -28,10 +28,10 @@ MeguLit returned an empty archive result for `pac/cg.ypf`, `pac/cgsys.ypf`, `pac
 
 ## YBN scripts
 
-`pac/bn.ypf` contains 273 YSTB version 555 files and seven companion tables. The parser and CLI agree on 117,797 instructions.
-The byte comparison against MeguLit `words` matched 19,512 of 19,512 WORD records.
+`pac/bn.ypf` contains 273 YSTB version 555 files and seven companion tables. The parser and the CLI both find 117,797 instructions.
+All 19,512 WORD records match MeguLit `words` byte for byte.
 
-The following files have an empty argument section. MeguLit returns zero instructions for each. Their headers and the CLI give the counts below.
+The files below have an empty argument section. MeguLit finds no instructions in them, while their headers and the CLI agree on these counts.
 
 | Script | Instructions |
 | --- | ---: |

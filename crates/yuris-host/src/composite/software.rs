@@ -1,0 +1,935 @@
+use std::{cell::Cell, io};
+
+use crate::{Bitmap, Blend, Pixels, Rect};
+
+/// State attached to the software row selected by the engine.
+#[derive(Clone, Copy)]
+pub struct SoftwareBlend {
+    pub version: u32,
+    pub opacity: u16,
+    pub blend: Blend,
+    pub source_alpha: bool,
+    pub target_alpha: bool,
+}
+
+pub fn blit_native(
+    target: &mut Pixels,
+    source: &Pixels,
+    position: (i64, i64),
+    clip: Rect,
+    row: SoftwareBlend,
+) {
+    draw_rows(
+        target,
+        (i64::from(source.width()), i64::from(source.height())),
+        position,
+        clip,
+        row,
+        (None, None),
+        |x, y| source.get_pixel(x, y).0,
+    );
+}
+
+pub(crate) fn blit_native_solid(
+    target: &mut Pixels,
+    color: [u8; 4],
+    size: (i64, i64),
+    position: (i64, i64),
+    clip: Rect,
+    row: SoftwareBlend,
+) {
+    draw_rows(target, size, position, clip, row, (None, None), |_, _| {
+        color
+    });
+}
+
+/// Draws a Four-leaf layer, optionally using another bitmap as inverse alpha.
+/// A mismatched plane returns false, as the engine rejects it before drawing.
+pub(crate) fn blit_four_leaf(
+    target: &mut Pixels,
+    source: &Bitmap,
+    mask: Option<&Bitmap>,
+    position: (i64, i64),
+    clip: Rect,
+    row: SoftwareBlend,
+    history: &Cell<[i32; 2]>,
+) -> bool {
+    let size = source.size();
+    if mask.is_some_and(|mask| size != mask.size()) {
+        return false;
+    }
+    let row = SoftwareBlend {
+        version: 247,
+        source_alpha: mask.is_some() || row.source_alpha,
+        ..row
+    };
+    draw_rows(
+        target,
+        size,
+        position,
+        clip,
+        row,
+        (mask, Some(history)),
+        |x, y| source.pixel((i64::from(x), i64::from(y))).unwrap(),
+    );
+    true
+}
+
+fn draw_rows(
+    target: &mut Pixels,
+    size: (i64, i64),
+    position: (i64, i64),
+    clip: Rect,
+    row: SoftwareBlend,
+    (legacy_mask, history): (Option<&Bitmap>, Option<&Cell<[i32; 2]>>),
+    pixel: impl Fn(u32, u32) -> [u8; 4],
+) {
+    let (x, y) = position;
+    let bounds = Rect::new(x, y, size.0, size.1)
+        .intersect(clip)
+        .intersect(Rect::image(target));
+    if row.opacity == 0 || bounds.left >= bounds.right || bounds.top >= bounds.bottom {
+        return;
+    }
+
+    let width = i64::from(target.width());
+    let mut normal_low = history.map_or([0; 2], Cell::get);
+    let mut legacy_current = [0; 2];
+    // The 247 and 290 targets are DIBs, drawn from their first row in memory,
+    // which is the lowest one.
+    let bottom_up = matches!(row.version, 247 | 290);
+    for index in 0..bounds.bottom - bounds.top {
+        let (dy, memory_row) = if bottom_up {
+            let dy = bounds.bottom - 1 - index;
+            (dy, i64::from(target.height()) - 1 - dy)
+        } else {
+            (bounds.top + index, bounds.top + index)
+        };
+        let mut screen_low = [[0; 2]; 2];
+        let pair_start = bounds.left + ((width * memory_row + bounds.left) & 1);
+        let pair_end = bounds.right - (bounds.right - pair_start) % 2;
+        let screen_end = bounds.right - (bounds.right - bounds.left) % 2;
+        let row_bytes = 3 * (bounds.right - bounds.left);
+        let legacy_end = row_bytes - row_bytes % 4;
+        for dx in bounds.left..bounds.right {
+            let (src_x, src_y) = (dx - x, dy - y);
+            let src = pixel(src_x as u32, src_y as u32);
+            let dst = &mut target.get_pixel_mut(dx as u32, dy as u32).0;
+            if row.version == 247 {
+                let offset = 3 * (dx - bounds.left);
+                let inverse = if let Some(mask) = legacy_mask {
+                    let [r, g, b, _] = mask.pixel((src_x, src_y)).unwrap();
+                    [r, g, b]
+                } else {
+                    [255 - src[3]; 3]
+                };
+                paint_247(
+                    dst,
+                    (src, inverse),
+                    row,
+                    offset,
+                    legacy_end,
+                    &mut normal_low,
+                    &mut legacy_current,
+                );
+            } else {
+                let paired = (pair_start..pair_end).contains(&dx);
+                let screen_pair = if dx < screen_end {
+                    Some(&mut screen_low[((dx - bounds.left) & 1) as usize])
+                } else {
+                    None
+                };
+                paint_bgra(dst, src, row, paired, &mut normal_low, screen_pair);
+            }
+            if !row.target_alpha {
+                dst[3] = 255;
+            }
+        }
+    }
+    if let Some(history) = history {
+        history.set(normal_low);
+    }
+}
+
+fn step(delta: i32, weight: i32) -> i32 {
+    (delta * weight) >> 8
+}
+
+/// The low bytes of the packed multiply can survive into a later pixel in
+/// the same row. The two low words hold blue and green in the original.
+fn packed_low(values: [i32; 4]) -> [i32; 2] {
+    [values[2], values[1]]
+}
+
+fn low_channels([b, g]: [i32; 2]) -> [i32; 4] {
+    [g, 0, b, 0]
+}
+
+fn paint_bgra(
+    target: &mut [u8; 4],
+    source: [u8; 4],
+    row: SoftwareBlend,
+    paired: bool,
+    normal_low: &mut [i32; 2],
+    screen_low: Option<&mut [i32; 2]>,
+) {
+    let dst = target.map(i32::from);
+    let src = source.map(i32::from);
+    let opacity = i32::from(row.opacity.min(256));
+    let alpha = src[3];
+    let weight = if row.source_alpha {
+        step(alpha + 1, opacity)
+    } else {
+        opacity
+    };
+    match row.blend {
+        Blend::Normal if !row.source_alpha => {
+            *target = std::array::from_fn(|i| {
+                let (d, s) = (dst[i], src[i]);
+                if opacity == 128 && paired {
+                    ((d + s + 1) >> 1) as u8
+                } else {
+                    (d + step(s - d, opacity)) as u8
+                }
+            });
+        }
+        Blend::Normal if paired => {
+            let effective = step(alpha, opacity);
+            let mut product = [0; 4];
+            if row.version == 500 {
+                let low = if opacity == 256 { src[0] } else { 0 };
+                let sw = effective * 256 + low;
+                let dw = (255 - effective) * 256 + low;
+                for i in 0..4 {
+                    target[i] = (((src[i] * sw) >> 16) + ((dst[i] * dw) >> 16)) as u8;
+                }
+            } else {
+                let low = if opacity == 256 {
+                    low_channels(*normal_low)
+                } else {
+                    [0; 4]
+                };
+                for i in 0..4 {
+                    product[i] = ((dst[i] * 256 + low[i]) * (256 - effective)) >> 16;
+                    target[i] = (step(src[i], effective + 1) + product[i]).min(255) as u8;
+                }
+                if opacity == 256 {
+                    *normal_low = packed_low(product);
+                }
+            }
+        }
+        Blend::Normal => {
+            // The alpha row's prefix and last pixel each use one signed shift.
+            let weight = step(alpha, opacity) + 1;
+            for i in 0..3 {
+                target[i] = (dst[i] + step(src[i] - dst[i], weight)) as u8;
+            }
+        }
+        Blend::Add if !row.source_alpha => {
+            // Add and Screen both take pairs from the start of the row.
+            // The last Add pixel scales the already saturated difference.
+            *target = if screen_low.is_some() {
+                std::array::from_fn(|i| (dst[i] + step(src[i], opacity)).min(255) as u8)
+            } else {
+                std::array::from_fn(|i| {
+                    let delta = src[i].min(255 - dst[i]);
+                    (dst[i] + step(delta, opacity)) as u8
+                })
+            };
+        }
+        Blend::Add => {
+            let weight = if matches!(row.version, 481 | 555) {
+                step((alpha + 1).min(255), opacity)
+            } else {
+                weight
+            };
+            for i in 0..3 {
+                let delta = src[i].min(255 - dst[i]);
+                target[i] = (dst[i] + step(delta, weight)) as u8;
+            }
+        }
+        Blend::Multiply if !row.source_alpha && opacity == 256 => {
+            *target = std::array::from_fn(|i| step(dst[i], src[i] + 1) as u8);
+        }
+        Blend::Screen if !row.source_alpha && opacity == 256 && screen_low.is_some() => {
+            let low = screen_low.expect("paired Screen row");
+            let previous = low_channels(*low);
+            let mut product = [0; 4];
+            for i in 0..4 {
+                let source_weight = src[i] + i32::from(row.version != 500);
+                product[i] = ((dst[i] * 256 + previous[i]) * source_weight) >> 16;
+                target[i] = (dst[i] + (src[i] - product[i]).max(0)).min(255) as u8;
+            }
+            *low = packed_low(product);
+        }
+        _ => {
+            let channels = if row.source_alpha { 3 } else { 4 };
+            for i in 0..channels {
+                let change = row.blend.channel(src[i] as u32, dst[i] as u32) as i32 - dst[i];
+                let change = if row.blend == Blend::Difference && !row.source_alpha {
+                    change * weight / 256
+                } else {
+                    step(change, weight)
+                };
+                target[i] = (dst[i] + change) as u8;
+            }
+        }
+    }
+}
+
+fn paint_247(
+    target: &mut [u8; 4],
+    (source, inverse_alpha): ([u8; 4], [u8; 3]),
+    row: SoftwareBlend,
+    offset: i64,
+    packed_end: i64,
+    previous: &mut [i32; 2],
+    current: &mut [i32; 2],
+) {
+    let opacity = i32::from(row.opacity.min(256));
+    let complement = 256 - opacity;
+    for i in [2, 1, 0] {
+        let inverse = i32::from(inverse_alpha[i]);
+        let alpha = 255 - inverse;
+        let byte = offset + (2 - i) as i64;
+        let packed = byte < packed_end;
+        let (d, s) = (i32::from(target[i]), i32::from(source[i]));
+        let mixed = row.blend.channel(s as u32, d as u32) as i32;
+        let change = mixed - d;
+        let value = if row.source_alpha {
+            match row.blend {
+                Blend::Normal => {
+                    if opacity == 256 {
+                        let lane = byte as usize % 4;
+                        let low = if packed && lane.is_multiple_of(2) {
+                            previous[lane / 2]
+                        } else {
+                            0
+                        };
+                        let product = ((s * 256 + low) * (alpha + 1)) >> 16;
+                        if packed && lane < 2 {
+                            current[lane] = product;
+                        } else if packed && lane == 3 {
+                            *previous = *current;
+                        }
+                        (step(d, inverse + 1) + product).min(255)
+                    } else if packed {
+                        let weight = step(alpha, opacity);
+                        let lane = byte as usize % 4;
+                        if lane < 2 {
+                            current[lane] = weight + 1;
+                        } else if lane == 3 {
+                            *previous = *current;
+                        }
+                        (step(d, 256 - weight) + step(s, weight + 1)).min(255)
+                    } else {
+                        // The packed prologue replaces the saved complement
+                        // with A. A row shorter than four bytes skips it.
+                        let mix = if packed_end != 0 { opacity } else { complement };
+                        let inverse = inverse + step(alpha, mix);
+                        step(d, inverse + 1) + step(s, 256 - inverse)
+                    }
+                }
+                Blend::Multiply | Blend::Screen => {
+                    let inverse = inverse + step(alpha, complement);
+                    let mixed = if row.blend == Blend::Multiply {
+                        step(s, d)
+                    } else {
+                        255 - step(255 - s, 255 - d)
+                    };
+                    step(d, inverse + 1) + step(mixed, 256 - inverse)
+                }
+                Blend::Difference if opacity == 256 => d + change * alpha / 256,
+                Blend::Difference => d + step(change, alpha) * opacity / 256,
+                _ => d + step(step(change, alpha), opacity),
+            }
+        } else if row.blend == Blend::Normal && opacity == 128 && packed {
+            d + (s >> 1) - (d >> 1)
+        } else if row.blend == Blend::Difference {
+            d + change * opacity / 256
+        } else {
+            d + step(change, opacity)
+        };
+        target[i] = value as u8;
+    }
+}
+
+/// Draws CGACT MERGE or MERGE2 onto the destination bitmap. MERGE2 supplies
+/// the destination's layer opacity before the source is merged.
+pub fn merge_native(
+    target: &mut Bitmap,
+    source: &Bitmap,
+    position: (i64, i64),
+    source_opacity: u16,
+    target_opacity: Option<u16>,
+    version: u32,
+    source_blend: Blend,
+) -> io::Result<()> {
+    let source_opacity = i32::from(source_opacity.min(256));
+    if source_opacity == 0 && (target_opacity.is_none() || version == 247) {
+        return Ok(());
+    }
+    let (width, height) = source.size();
+    let (tw, th) = target.size();
+    let area = Rect::new(position.0, position.1, width, height).intersect(Rect::new(0, 0, tw, th));
+    if version == 247 {
+        let source_alpha = source.has_alpha();
+        let target_alpha = target.has_alpha();
+        let output = target.pixels_mut()?;
+        if target_alpha {
+            for y in area.top..area.bottom {
+                for x in area.left..area.right {
+                    let src = source.pixel((x - position.0, y - position.1)).unwrap();
+                    let dst = &mut output.get_pixel_mut(x as u32, y as u32).0;
+                    merge_247_pixel(dst, src, source_opacity, source_alpha);
+                }
+            }
+            target.mark_alpha();
+        } else {
+            let row = SoftwareBlend {
+                version,
+                opacity: source_opacity as u16,
+                blend: source_blend,
+                source_alpha,
+                target_alpha: false,
+            };
+            draw_rows(
+                output,
+                (width, height),
+                position,
+                area,
+                row,
+                (None, None),
+                |x, y| source.pixel((i64::from(x), i64::from(y))).unwrap(),
+            );
+        }
+        return Ok(());
+    }
+    let output = target.pixels_mut()?;
+    let target_opacity = target_opacity.map(|a| i32::from(a.min(256)));
+    for y in area.top..area.bottom {
+        for x in area.left..area.right {
+            let src = source.pixel((x - position.0, y - position.1)).unwrap();
+            let dst = &mut output.get_pixel_mut(x as u32, y as u32).0;
+            merge_pixel(dst, src, source_opacity, target_opacity, version);
+        }
+    }
+    target.mark_alpha();
+    Ok(())
+}
+
+fn merge_247_pixel(dst: &mut [u8; 4], src: [u8; 4], opacity: i32, source_marked: bool) {
+    let source_alpha = if source_marked {
+        i32::from(src[3])
+    } else {
+        255
+    };
+    let inverse = 255 - i32::from(dst[3]);
+    let inverse = if source_marked && opacity == 256 {
+        step(inverse, 256 - source_alpha)
+    } else {
+        let coverage = if source_marked {
+            step(source_alpha + 1, opacity)
+        } else {
+            opacity
+        };
+        inverse - step(inverse, coverage)
+    };
+    dst[3] = (255 - inverse) as u8;
+    for i in 0..3 {
+        let delta = (i32::from(src[i]) - i32::from(dst[i])) * source_alpha / (256 - inverse);
+        dst[i] = (i32::from(dst[i]) + delta * opacity / 256) as u8;
+    }
+}
+
+fn merge_pixel(dst: &mut [u8; 4], src: [u8; 4], sa: i32, da: Option<i32>, version: u32) {
+    let source_alpha = i32::from(src[3]);
+    let mut target_alpha = i32::from(dst[3]);
+    if let Some(da) = da {
+        target_alpha = step(target_alpha, da);
+    }
+    let merge2_partial = matches!(version, 481 | 555) && da.is_some() && sa != 256;
+    let overlap = if merge2_partial {
+        step(source_alpha + 1, target_alpha)
+    } else {
+        source_alpha * target_alpha / 255
+    };
+    let alpha = target_alpha + step(source_alpha - overlap, sa);
+    dst[3] = alpha as u8;
+    for i in 0..3 {
+        let delta = i32::from(src[i]) - i32::from(dst[i]);
+        let change = if merge2_partial {
+            step(delta, sa) * source_alpha / (alpha + 1)
+        } else if alpha == 0 {
+            0
+        } else {
+            (((source_alpha * 256) / alpha) * sa * delta) >> 16
+        };
+        dst[i] = (i32::from(dst[i]) + change) as u8;
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::surface;
+
+    #[test]
+    fn four_leaf_merge_carries_packed_alpha_products_in_dib_row_order() {
+        for (width, expected) in [
+            (2, 0x0b57_0f64_ebc9_e92c),
+            (6, 0xc816_b87d_f1ab_e3de),
+            (9, 0x5e89_cec6_ccc1_ad29),
+            (33, 0x77f4_d071_8b6f_91cd),
+            (100, 0x6fa2_e1de_26ce_efb5),
+        ] {
+            let mut seed = 0x78b1_36c3u32;
+            let mut byte = || {
+                seed ^= seed << 13;
+                seed ^= seed >> 17;
+                seed ^= seed << 5;
+                seed as u8
+            };
+            let source = Pixels::from_fn(width, 5, |_, _| {
+                crate::Pixel(std::array::from_fn(|_| byte()))
+            });
+            let target = Pixels::from_fn(width, 5, |_, _| {
+                let mut rgba = std::array::from_fn(|_| byte());
+                rgba[3] = 255;
+                crate::Pixel(rgba)
+            });
+            let source = Bitmap::with_native_alpha(source, true);
+            let mut target = Bitmap::with_native_alpha(target, false);
+            merge_native(&mut target, &source, (0, 0), 256, None, 247, Blend::Normal).unwrap();
+            let hash = target
+                .pixels_mut()
+                .unwrap()
+                .as_raw()
+                .iter()
+                .fold(0xcbf2_9ce4_8422_2325u64, |hash, &byte| {
+                    (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
+                });
+            assert_eq!(hash, expected, "width {width}");
+        }
+    }
+
+    fn pixels(
+        width: i64,
+        src: [u8; 4],
+        dst: [u8; 4],
+        version: u32,
+        blend: Blend,
+        opacity: u16,
+        source_alpha: bool,
+    ) -> Vec<[u8; 4]> {
+        let source = surface(width, 1, src).unwrap();
+        let mut target = surface(width, 1, dst).unwrap();
+        let clip = Rect::image(&target);
+        blit_native(
+            &mut target,
+            &source,
+            (0, 0),
+            clip,
+            SoftwareBlend {
+                version,
+                opacity,
+                blend,
+                source_alpha,
+                target_alpha: true,
+            },
+        );
+        target.pixels().map(|p| p.0).collect()
+    }
+
+    #[test]
+    fn unmarked_normal_averages_only_the_aligned_pixel_pairs_at_half_opacity() {
+        let mut target = surface(5, 1, [200, 42, 77, 188]).unwrap();
+        let row = SoftwareBlend {
+            version: 481,
+            opacity: 128,
+            blend: Blend::Normal,
+            source_alpha: false,
+            target_alpha: true,
+        };
+        blit_native_solid(
+            &mut target,
+            [5, 77, 199, 111],
+            (5, 1),
+            (0, 0),
+            Rect::new(1, 0, 3, 1),
+            row,
+        );
+        let old = [200, 42, 77, 188];
+        let scalar = [102, 59, 138, 149];
+        let pair = [103, 60, 138, 150];
+        assert_eq!(
+            target.pixels().map(|p| p.0).collect::<Vec<_>>(),
+            [old, scalar, pair, pair, old]
+        );
+    }
+
+    #[test]
+    fn marked_normal_keeps_native_pair_and_tail_weights_and_alpha() {
+        let src = [199, 57, 117, 95];
+        let dst = [33, 123, 245, 181];
+        for version in [290, 481, 500, 555] {
+            let (full, partial) = if version == 500 {
+                ([94, 98, 196, 148], [73, 105, 211, 158])
+            } else {
+                ([94, 98, 197, 148], [74, 106, 212, 159])
+            };
+            assert_eq!(
+                pixels(3, src, dst, version, Blend::Normal, 256, true),
+                [full, full, [95, 98, 197, 181]],
+                "{version}"
+            );
+            assert_eq!(
+                pixels(3, src, dst, version, Blend::Normal, 173, true),
+                [partial, partial, [75, 106, 212, 181]],
+                "{version}"
+            );
+        }
+    }
+
+    #[test]
+    fn add_scales_the_source_or_the_saturated_change_in_the_selected_row() {
+        let src = [173, 91, 237, 255];
+        let dst = [200, 75, 17, 207];
+        for version in [290, 481, 500, 555] {
+            assert_eq!(
+                pixels(1, src, dst, version, Blend::Add, 173, false),
+                [[237, 136, 177, 239]],
+                "{version}"
+            );
+            assert_eq!(
+                pixels(3, src, dst, version, Blend::Add, 173, false),
+                [
+                    [255, 136, 177, 255],
+                    [255, 136, 177, 255],
+                    [237, 136, 177, 239]
+                ],
+                "{version}"
+            );
+            assert_eq!(
+                pixels(1, src, dst, version, Blend::Add, 256, false),
+                [[255, 166, 254, 255]]
+            );
+            let (full, partial) = if matches!(version, 481 | 555) {
+                ([254, 165, 253, 207], [236, 136, 176, 207])
+            } else {
+                ([255, 166, 254, 207], [237, 136, 177, 207])
+            };
+            assert_eq!(pixels(1, src, dst, version, Blend::Add, 256, true), [full]);
+            assert_eq!(
+                pixels(1, src, dst, version, Blend::Add, 173, true),
+                [partial]
+            );
+        }
+        assert_eq!(
+            pixels(3, src, dst, 247, Blend::Add, 173, false),
+            [[237, 136, 177, 207]; 3]
+        );
+    }
+
+    #[test]
+    fn unmarked_full_multiply_uses_the_packed_worker_in_bgra_builds() {
+        let src = [190, 255, 0, 173];
+        let dst = [173, 47, 199, 211];
+        for version in [290, 481, 500, 555] {
+            assert_eq!(
+                pixels(3, src, dst, version, Blend::Multiply, 256, false),
+                [[129, 47, 0, 143]; 3],
+                "{version}"
+            );
+        }
+        assert_eq!(
+            pixels(1, src, dst, 247, Blend::Multiply, 256, false),
+            [[128, 47, 0, 211]]
+        );
+    }
+
+    #[test]
+    fn unmarked_bgra_workers_blend_the_stored_alpha_byte() {
+        for (blend, opacity, source, target, expected) in [
+            (
+                Blend::Subtract,
+                256,
+                [119, 57, 255, 130],
+                [212, 11, 52, 14],
+                [0, 46, 203, 116],
+            ),
+            (
+                Blend::Multiply,
+                1,
+                [254, 186, 176, 70],
+                [9, 232, 139, 153],
+                [8, 231, 138, 152],
+            ),
+            (
+                Blend::Difference,
+                256,
+                [106, 1, 45, 49],
+                [129, 1, 18, 183],
+                [23, 0, 27, 134],
+            ),
+            (
+                Blend::ColorBurn,
+                1,
+                [176, 163, 1, 160],
+                [128, 254, 129, 168],
+                [127, 254, 128, 167],
+            ),
+        ] {
+            assert_eq!(
+                pixels(1, source, target, 555, blend, opacity, false),
+                [expected],
+                "{blend:?}"
+            );
+        }
+    }
+
+    #[test]
+    fn screen_has_a_packed_full_row_and_distinct_rgba_and_rgb_scalar_rows() {
+        let src = [83, 85, 237, 64];
+        let dst = [177, 192, 17, 191];
+        for version in [290, 481, 500, 555] {
+            let pair = if version == 500 {
+                [203, 214, 239, 208]
+            } else {
+                [202, 213, 239, 207]
+            };
+            assert_eq!(
+                pixels(3, src, dst, version, Blend::Screen, 256, false),
+                [pair, pair, [203, 213, 239, 208]]
+            );
+            assert_eq!(
+                pixels(1, src, dst, version, Blend::Screen, 173, false),
+                [[194, 206, 167, 202]]
+            );
+            assert_eq!(
+                pixels(1, src, dst, version, Blend::Screen, 256, true),
+                [[183, 197, 73, 191]]
+            );
+            assert_eq!(
+                pixels(1, src, dst, version, Blend::Screen, 173, true),
+                [[181, 195, 54, 191]]
+            );
+        }
+    }
+
+    #[test]
+    fn difference_rounds_by_the_source_plane_and_blends_unmarked_alpha() {
+        for version in [290, 481, 500, 555] {
+            let src = [91, 91, 91, 255];
+            let dst = [177, 177, 177, 47];
+            assert_eq!(
+                pixels(1, src, dst, version, Blend::Difference, 128, false),
+                [[132, 132, 132, 127]]
+            );
+            assert_eq!(
+                pixels(1, src, dst, version, Blend::Difference, 128, true),
+                [[131, 131, 131, 47]]
+            );
+            assert_eq!(
+                pixels(1, src, dst, version, Blend::Difference, 511, true),
+                [[86, 86, 86, 47]]
+            );
+        }
+    }
+
+    #[test]
+    fn an_unmarked_display_target_does_not_expose_the_raw_alpha_lane() {
+        let source = surface(2, 1, [91, 91, 91, 91]).unwrap();
+        let mut target = surface(2, 1, [177, 177, 177, 0]).unwrap();
+        blit_native(
+            &mut target,
+            &source,
+            (0, 0),
+            Rect::new(0, 0, 1, 1),
+            SoftwareBlend {
+                version: 481,
+                opacity: 128,
+                blend: Blend::Difference,
+                source_alpha: false,
+                target_alpha: false,
+            },
+        );
+        assert_eq!(target.get_pixel(0, 0).0, [132, 132, 132, 255]);
+        assert_eq!(target.get_pixel(1, 0).0, [177, 177, 177, 0]);
+    }
+
+    #[test]
+    fn merge_selects_each_opacity_row_and_reads_alpha_bytes_despite_source_flag() {
+        let source = Bitmap::with_native_alpha(surface(1, 1, [199, 57, 117, 95]).unwrap(), false);
+        for version in [290, 481, 500, 555] {
+            let partial = if matches!(version, 481 | 555) {
+                [104, 95, 190, 147]
+            } else {
+                [104, 94, 189, 148]
+            };
+            for (src, dst, expected) in [
+                (256, None, [108, 93, 187, 209]),
+                (173, None, [86, 101, 203, 199]),
+                (256, Some(159), [127, 85, 172, 166]),
+                (173, Some(159), partial),
+            ] {
+                let old = [33, 123, 245, 181];
+                let mut target = Bitmap::with_native_alpha(surface(3, 1, old).unwrap(), false);
+                merge_native(
+                    &mut target,
+                    &source,
+                    (1, 0),
+                    src,
+                    dst,
+                    version,
+                    Blend::Lighten,
+                )
+                .unwrap();
+                assert_eq!(target.pixel((0, 0)), Some(old));
+                assert_eq!(target.pixel((1, 0)), Some(expected));
+                assert_eq!(target.pixel((2, 0)), Some(old));
+                assert!(target.has_alpha());
+            }
+        }
+    }
+
+    #[test]
+    fn four_leaf_normal_uses_four_bgr_bytes_and_complements_partial_alpha() {
+        assert_eq!(
+            pixels(
+                2,
+                [40, 142, 108, 255],
+                [201, 43, 137, 181],
+                247,
+                Blend::Normal,
+                128,
+                false,
+            ),
+            [[121, 93, 123, 181], [120, 92, 123, 181]]
+        );
+        let src = [199, 57, 117, 95];
+        let dst = [33, 123, 245, 181];
+        assert_eq!(
+            pixels(2, src, dst, 247, Blend::Normal, 173, true),
+            [[74, 106, 212, 181], [53, 115, 212, 181]]
+        );
+        assert_eq!(
+            pixels(1, src, dst, 247, Blend::Normal, 173, true),
+            [[75, 105, 212, 181]]
+        );
+        let src = [91, 91, 91, 255];
+        let dst = [177, 177, 177, 47];
+        assert_eq!(
+            pixels(1, src, dst, 247, Blend::Difference, 256, true),
+            [[87, 87, 87, 47]]
+        );
+        assert_eq!(
+            pixels(1, src, dst, 247, Blend::Difference, 128, true),
+            [[132, 132, 132, 47]]
+        );
+    }
+
+    #[test]
+    fn four_leaf_mid_reads_each_inverse_color_at_the_clipped_source_position() {
+        let old = [201, 43, 137, 181];
+        let mut target = surface(2, 1, old).unwrap();
+        let source = Bitmap::solid(2, 1, [40, 142, 108, 0]).unwrap();
+        let mut mask = surface(2, 1, [255, 255, 255, 255]).unwrap();
+        mask.get_pixel_mut(1, 0).0 = [17, 121, 239, 0];
+        let row = SoftwareBlend {
+            version: 247,
+            opacity: 173,
+            blend: Blend::Normal,
+            source_alpha: false,
+            target_alpha: true,
+        };
+        assert!(blit_four_leaf(
+            &mut target,
+            &source,
+            Some(&mask.into()),
+            (-1, 0),
+            Rect::new(0, 0, 1, 1),
+            row,
+            &Cell::default(),
+        ));
+        assert_eq!(target.get_pixel(0, 0).0, [99, 78, 136, 181]);
+        assert_eq!(target.get_pixel(1, 0).0, old);
+
+        let wrong_size = Bitmap::solid(1, 1, [17, 121, 239, 0]).unwrap();
+        assert!(!blit_four_leaf(
+            &mut target,
+            &source,
+            Some(&wrong_size),
+            (0, 0),
+            Rect::new(0, 0, 2, 1),
+            row,
+            &Cell::default(),
+        ));
+        assert_eq!(target.get_pixel(0, 0).0, [99, 78, 136, 181]);
+        assert_eq!(target.get_pixel(1, 0).0, old);
+    }
+
+    #[test]
+    fn legacy_merge_uses_mode_only_when_the_destination_has_no_alpha_plane() {
+        let old = [33, 123, 245, 181];
+        for (src_marked, dst_marked, layer_a, expected) in [
+            (true, true, 256, [108, 94, 188, 209]),
+            (true, true, 173, [85, 103, 205, 199]),
+            (false, true, 173, [155, 75, 151, 231]),
+            (false, false, 173, [167, 161, 251, 255]),
+        ] {
+            let source =
+                Bitmap::with_native_alpha(surface(1, 1, [199, 57, 117, 95]).unwrap(), src_marked);
+            let mut target = Bitmap::with_native_alpha(surface(1, 1, old).unwrap(), dst_marked);
+            merge_native(&mut target, &source, (0, 0), layer_a, None, 247, Blend::Add).unwrap();
+            assert_eq!(target.pixel((0, 0)), Some(expected));
+            assert_eq!(target.has_alpha(), dst_marked);
+        }
+    }
+
+    #[test]
+    fn merge2_still_scales_destination_alpha_when_source_layer_opacity_is_zero() {
+        let source = Bitmap::solid(1, 1, [199, 57, 117, 251]).unwrap();
+        let old = [33, 123, 245, 244];
+        for version in [290, 481, 500, 555] {
+            let mut target = Bitmap::with_native_alpha(surface(2, 1, old).unwrap(), false);
+            merge_native(
+                &mut target,
+                &source,
+                (0, 0),
+                0,
+                None,
+                version,
+                Blend::Normal,
+            )
+            .unwrap();
+            assert!(!target.has_alpha());
+            assert_eq!(target.pixel((0, 0)), Some(old));
+
+            merge_native(
+                &mut target,
+                &source,
+                (0, 0),
+                0,
+                Some(173),
+                version,
+                Blend::Normal,
+            )
+            .unwrap();
+            assert_eq!(target.pixel((0, 0)), Some([33, 123, 245, 164]));
+            assert!(target.has_alpha());
+
+            merge_native(
+                &mut target,
+                &source,
+                (1, 0),
+                256,
+                None,
+                version,
+                Blend::Normal,
+            )
+            .unwrap();
+            assert_eq!(target.pixel((1, 0)), Some([195, 58, 119, 255]));
+        }
+    }
+}

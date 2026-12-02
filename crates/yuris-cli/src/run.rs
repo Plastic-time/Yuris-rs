@@ -6,8 +6,8 @@ use std::path::Path;
 
 use encoding_rs::SHIFT_JIS;
 use yuris_core::vm::{
-    Effect, Host, InputFrame, LayerOperation, Limits, Program, Site, Stop, Time, VisualCommand,
-    VisualResult,
+    Effect, Host, InputFrame, LayerOperation, Limits, Program, Site, SoundAsset, Stop, Time,
+    VisualCommand, VisualResult,
 };
 use yuris_core::ybn::{
     Argument, ArgumentKind, Command, Commands, Config, Labels, Script, ScriptIndex, Variables,
@@ -17,11 +17,19 @@ use crate::Result;
 use crate::ybn::source::{COMMANDS, CONFIG, INDEX, LABELS, Source, VARIABLES, script_id};
 mod assets;
 mod layer;
+mod movie;
 #[cfg(windows)]
 mod play;
 mod product;
 pub(crate) mod render;
+mod sound;
+mod text_font;
+mod ymv;
+#[cfg(test)]
+#[path = "../../yuris-host/tests/support/ymv.rs"]
+mod ymv_support;
 use assets::Assets;
+use render::partial::Partial;
 
 #[cfg(windows)]
 pub(crate) use play::play_game;
@@ -90,8 +98,10 @@ fn execute(
     limits: Limits,
     choices: Option<VecDeque<NonZeroUsize>>,
     trace: bool,
-    output: Output,
+    mut output: Output,
 ) -> Result<()> {
+    #[cfg(windows)]
+    let muted = matches!(&output, Output::Desktop(options) if options.muted);
     let pac = game.join("pac");
     let mut bundle = pac.join("bn.ypf");
     if !bundle.exists() {
@@ -109,7 +119,7 @@ fn execute(
     }
 
     let command_bytes = source.required(COMMANDS)?;
-    let commands = Commands::read(&command_bytes)?;
+    let commands = Commands::read_supported(&command_bytes)?;
     let label_bytes = source.required(LABELS)?;
     let labels = Labels::read(&label_bytes)?;
     let variable_bytes = source.required(VARIABLES)?;
@@ -137,16 +147,29 @@ fn execute(
         .as_ref()
         .map(|c| (i64::from(c.width), i64::from(c.height)))
         .unwrap_or_default();
+    let mut sound = sound::SoundHost::new(config_bytes.as_deref());
+    if let Output::Capture(options) = &mut output
+        && let Some(partial) = options.sound.take()
+    {
+        sound.export(partial)?;
+    }
+    let assets = Assets::new(game)?;
+    let behaviors = assets.engine_behaviors(program.version().unwrap_or_default())?;
+    sound.play_retry = behaviors.sound_play_retry;
+    let movie = movie::MovieHost::new(&assets)?;
     let mut host = TextHost {
         stdout: BufWriter::new(io::stdout().lock()),
         stderr: io::stderr().lock(),
         trace,
         choices,
         choices_shown: 0,
-        product_code: None,
-        game,
-        assets: Assets::new(game)?,
+        product_code: behaviors.product_code,
+        assets,
+        fonts: text_font::FontState::new(BTreeMap::new()),
         layers: layer::Layers::default(),
+        sound,
+        ymv: ymv::Global::default(),
+        movie,
         dimensions,
         display: match output {
             Output::Text => None,
@@ -166,10 +189,53 @@ fn execute(
         commands: [false; 256],
         stubs: BTreeMap::new(),
     };
+    if program.version() == Some(555) && behaviors.sound_play_retry.is_none() {
+        host.record_stub(b"SOUND PLAY retry guessed for an unidentified 555 engine");
+    }
+    #[cfg(windows)]
+    if let Some(Display::Desktop(play)) = &host.display
+        && let Some(version) = program.version()
+    {
+        host.sound.start_live(
+            version,
+            config_bytes.as_deref(),
+            game,
+            play.sound_window.clone(),
+            muted,
+        )?;
+        host.movie.live = Some(movie::live::LiveMovies::new(
+            play.sound_window.movies.clone(),
+        ));
+    }
     let result = program.run(&mut host, limits);
+    #[cfg(windows)]
+    let result = if matches!(&host.display, Some(Display::Desktop(play)) if play.movie_cancelled())
+    {
+        Ok(Stop::Closed)
+    } else {
+        result
+    };
+    #[cfg(windows)]
+    {
+        host.movie.live = None;
+        let stopped = host.sound.stop_live();
+        if result.is_ok() {
+            stopped?;
+        }
+    }
     if let Some(display) = host.display {
+        if matches!(display, Display::Capture(_)) {
+            for (name, count) in &host.stubs {
+                writeln!(host.stderr, "stubbed {}: {count}", name.escape_ascii())?;
+            }
+        }
         return match display {
-            Display::Capture(capture) => capture.finish(result?),
+            Display::Capture(capture) => {
+                let stop = result?;
+                let sound = host.sound.finish_output()?;
+                capture.finish(stop)?;
+                sound.map_or(Ok(()), Partial::keep).map_err(Into::into)
+            }
             #[cfg(windows)]
             Display::Desktop(play) => {
                 play.finish(host.words);
@@ -209,16 +275,19 @@ fn execute(
     Ok(())
 }
 
-struct TextHost<'a, O, E> {
+struct TextHost<O, E> {
     stdout: O,
     stderr: E,
     trace: bool,
     choices: Option<VecDeque<NonZeroUsize>>,
     choices_shown: usize,
-    product_code: Option<Option<i64>>,
-    game: &'a Path,
+    product_code: Option<i64>,
     assets: Assets,
+    fonts: text_font::FontState,
     layers: layer::Layers,
+    sound: sound::SoundHost,
+    ymv: ymv::Global,
+    movie: movie::MovieHost,
     dimensions: (i64, i64),
     display: Option<Display>,
     steps: usize,
@@ -227,7 +296,7 @@ struct TextHost<'a, O, E> {
     stubs: BTreeMap<Vec<u8>, usize>,
 }
 
-impl<O, E> TextHost<'_, O, E> {
+impl<O, E> TextHost<O, E> {
     fn record_stub(&mut self, name: &[u8]) {
         if let Some(count) = self.stubs.get_mut(name) {
             *count += 1;
@@ -237,7 +306,107 @@ impl<O, E> TextHost<'_, O, E> {
     }
 }
 
-impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
+impl<O: Write, E: Write> Host for TextHost<O, E> {
+    fn movie_window_state(&mut self, _method: u8, _play: bool, _mci_active: bool) {
+        #[cfg(windows)]
+        if let Some(Display::Desktop(play)) = &mut self.display {
+            play.movie_window_state(_method, _play, _mci_active);
+        }
+    }
+    fn movie_config(&mut self, version: u32) -> yuris_core::vm::MovieConfig {
+        #[cfg(windows)]
+        if let Some(Display::Desktop(play)) = &mut self.display {
+            play.movie_settings(self.movie.settings.as_deref());
+        }
+        yuris_core::vm::MovieConfig::from_user_settings(
+            version,
+            self.dimensions.0 as i32,
+            self.dimensions.1 as i32,
+            self.movie.settings.as_deref(),
+        )
+    }
+    fn movie_file(&mut self, name: &[u8]) -> io::Result<Option<yuris_core::vm::MovieFile>> {
+        // The native preflight only asks whether the file opens. A locked or
+        // unreadable file is a missing one.
+        #[cfg(windows)]
+        if let Some(Display::Desktop(play)) = &mut self.display {
+            let root = self.assets.root().to_path_buf();
+            let name = name.to_vec();
+            return movie::live::background(
+                &self.movie.opening,
+                move || Ok(Assets::new(&root)?.loose_native_file(&name).unwrap_or(None)),
+                || play.movie_wait(),
+            )
+            .map(Option::flatten);
+        }
+        Ok(self.assets.loose_native_file(name).unwrap_or(None))
+    }
+    fn movie_event(
+        &mut self,
+        _version: u32,
+        event: yuris_core::vm::MovieEvent<'_>,
+    ) -> io::Result<yuris_core::vm::MovieReply> {
+        if let yuris_core::vm::MovieEvent::Diagnostic { code, fatal } = event {
+            writeln!(self.stderr, "movie diagnostic {code:#x} (fatal={fatal})")?;
+        }
+        #[cfg(windows)]
+        if let (Some(live), Some(Display::Desktop(play))) =
+            (&mut self.movie.live, &mut self.display)
+        {
+            let (backend, rect) = match event {
+                yuris_core::vm::MovieEvent::Play { backend, rect, .. }
+                | yuris_core::vm::MovieEvent::Prepare { backend, rect, .. } => (backend, rect),
+                _ => (
+                    yuris_core::vm::MovieBackend::DirectShow,
+                    yuris_core::vm::MovieRect::default(),
+                ),
+            };
+            let size = play.movie_target(
+                usize::from(backend == yuris_core::vm::MovieBackend::Mci),
+                rect,
+                true,
+            )?;
+            let reply = live.event(event, size, || play.movie_wait())?;
+            play.movies(live.views())?;
+            return Ok(reply);
+        }
+        self.movie.event(event)
+    }
+    fn movie_completed(&mut self) -> io::Result<[Option<yuris_core::vm::MovieCompletion>; 2]> {
+        #[cfg(any(windows, test))]
+        if let Some(live) = &mut self.movie.live {
+            #[cfg(windows)]
+            if let Some(Display::Desktop(play)) = &mut self.display {
+                // MCI retains the actual final picture when its completion stops
+                // and clears the producer queues.
+                play.present_movies()?;
+            }
+            return Ok(live.completed());
+        }
+        Ok([None, None])
+    }
+    fn movie_codec(&mut self, name: &[u8]) -> io::Result<u8> {
+        #[cfg(windows)]
+        if let Some(Display::Desktop(play)) = &mut self.display {
+            let root = self.assets.root().to_path_buf();
+            let name = name.to_vec();
+            return movie::live::background(
+                &self.movie.opening,
+                move || movie::codec(&Assets::new(&root)?, &name),
+                || play.movie_wait(),
+            )
+            .map(|result| result.unwrap_or(0));
+        }
+        movie::codec(&self.assets, name)
+    }
+    fn random_seed(&mut self) -> u32 {
+        #[cfg(windows)]
+        if matches!(self.display, Some(Display::Desktop(_))) {
+            return yuris_desktop::system_time() as u32;
+        }
+        1
+    }
+
     fn word(&mut self, _site: Site, text: &[u8]) -> io::Result<()> {
         if let Some(display) = &mut self.display {
             match display {
@@ -255,6 +424,63 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
         writeln!(self.stdout, "{text}")?;
         self.words += 1;
         Ok(())
+    }
+
+    fn text_stream(&mut self, _site: Site, text: &[u8]) -> io::Result<()> {
+        let graphics = match &mut self.display {
+            Some(Display::Capture(capture)) => &mut capture.graphics,
+            #[cfg(windows)]
+            Some(Display::Desktop(play)) => &mut play.graphics,
+            None => return Ok(()),
+        };
+        graphics.text_window.word(text, &graphics.fonts)
+    }
+
+    fn native_text_frame(&mut self, clock_ms: i64, clicked: bool, skip: bool) -> io::Result<u8> {
+        match &mut self.display {
+            Some(Display::Capture(capture)) => {
+                let advance = !capture.line_ready() && capture.graphics.text_window.waiting();
+                capture
+                    .graphics
+                    .native_text_frame(clock_ms, advance || clicked, skip)
+            }
+            #[cfg(windows)]
+            Some(Display::Desktop(play)) => play.native_text_frame(clock_ms, clicked, skip),
+            None => Ok(0),
+        }
+    }
+
+    fn text_stuck(&mut self) -> io::Result<()> {
+        match &self.display {
+            Some(Display::Capture(capture)) if !capture.counts_frames() => Err(io::Error::other(
+                "the text window has no layer to draw on, so the target cannot be reached",
+            )),
+            _ => Ok(()),
+        }
+    }
+
+    fn extended_timers(&mut self) -> io::Result<()> {
+        writeln!(
+            self.stderr,
+            "warning: extended timers are not implemented (SYSTEM TIMECOUNT2/3/4, @1[2..4]); settings are ignored and reads return 0"
+        )
+    }
+
+    fn caption_pause_ms(&mut self) -> u32 {
+        match &self.display {
+            #[cfg(windows)]
+            Some(Display::Desktop(play)) => play.take_caption_pause_ms(),
+            _ => 0,
+        }
+    }
+
+    fn caption_pause_enabled(&mut self, enabled: bool) {
+        #[cfg(windows)]
+        if let Some(Display::Desktop(play)) = &self.display {
+            play.caption_pause_enabled(enabled);
+        }
+        #[cfg(not(windows))]
+        let _ = enabled;
     }
 
     fn instruction(&mut self, site: Site, command: &Command<'_>) -> io::Result<()> {
@@ -339,16 +565,79 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
     }
 
     fn script_version(&mut self, version: u32) {
+        self.sound.script_version(version);
         match &mut self.display {
             Some(Display::Capture(capture)) => capture.script_version(version),
             #[cfg(windows)]
             Some(Display::Desktop(play)) => play.script_version(version),
-            None => (),
+            None => self.fonts.script_version(version),
         }
+    }
+
+    fn sound_enabled(&self) -> bool {
+        self.sound.enabled()
+    }
+
+    fn sound_play_retry(&self) -> Option<yuris_core::vm::SoundPlayRetry> {
+        self.sound.play_retry
+    }
+
+    fn sound_driver(&mut self) -> Option<&mut dyn yuris_core::vm::SoundDriver> {
+        #[cfg(windows)]
+        {
+            self.sound.driver()
+        }
+        #[cfg(not(windows))]
+        {
+            None
+        }
+    }
+
+    fn sound_asset(&mut self, name: &[u8]) -> io::Result<SoundAsset> {
+        self.sound.asset(&mut self.assets, name)
+    }
+
+    fn sound_prepare(&mut self, name: &[u8]) -> io::Result<bool> {
+        self.sound.prepare(&mut self.assets, name)
+    }
+
+    fn sound_output_enabled(&self) -> bool {
+        self.sound.output_enabled()
+    }
+
+    fn sound_output(&mut self, event: yuris_core::vm::SoundOutput<'_>) -> io::Result<()> {
+        self.sound.output(event)
+    }
+
+    fn sound_output_dispose(&mut self, id: &[u8]) -> io::Result<()> {
+        self.sound.dispose_output(id);
+        Ok(())
+    }
+
+    fn sound_cursor(&mut self, id: &[u8]) -> io::Result<Option<yuris_core::vm::SoundCursor>> {
+        Ok(self.sound.cursor(id))
+    }
+
+    fn sound_output_read(&mut self, name: &[u8], source: u64, bytes: u64) -> io::Result<bool> {
+        self.sound
+            .output_read(&mut self.assets, name, source, bytes)
+    }
+
+    fn sound_sample(&mut self, name: &[u8], frame: u64, channel: u16) -> io::Result<Option<i16>> {
+        self.sound.sample(&mut self.assets, name, frame, channel)
     }
 
     fn draws(&self) -> bool {
         self.display.is_some()
+    }
+
+    fn uses_texture_backend(&self) -> bool {
+        match &self.display {
+            Some(Display::Capture(capture)) => capture.graphics.uses_texture_backend(),
+            #[cfg(windows)]
+            Some(Display::Desktop(play)) => play.graphics.uses_texture_backend(),
+            None => false,
+        }
     }
 
     fn stop_at_click(&self) -> bool {
@@ -364,6 +653,8 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
     }
 
     fn poll_time(&mut self) -> io::Result<Option<Time>> {
+        #[cfg(windows)]
+        self.sound.check_live()?;
         match &mut self.display {
             #[cfg(windows)]
             Some(Display::Desktop(play)) => play.poll(),
@@ -372,6 +663,8 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
     }
 
     fn next_frame(&mut self) -> io::Result<Option<InputFrame>> {
+        #[cfg(windows)]
+        self.sound.check_live()?;
         match &mut self.display {
             #[cfg(windows)]
             Some(Display::Desktop(play)) => play.next_frame(),
@@ -380,11 +673,31 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
     }
 
     fn visual(&mut self, site: Site, command: VisualCommand<'_>) -> io::Result<()> {
+        if command.name == b"ERROR" {
+            return match &mut self.display {
+                Some(Display::Capture(capture)) => {
+                    capture.graphics.command(site, &command, &mut self.assets)
+                }
+                #[cfg(windows)]
+                Some(Display::Desktop(play)) => {
+                    play.graphics.command(site, &command, &mut self.assets)
+                }
+                None => Ok(()),
+            };
+        }
+        self.dimensions = render::graphics::main_canvas(&command, self.dimensions)?;
         match &mut self.display {
             Some(Display::Capture(capture)) => capture.visual(site, command, &mut self.assets),
             #[cfg(windows)]
             Some(Display::Desktop(play)) => play.visual(site, &command, &mut self.assets),
-            None => Ok(()),
+            None => {
+                if command.name == b"FONT" {
+                    self.fonts.command(&command)?;
+                } else if command.name == b"CGACT" && command.operand(b"ID").is_some() {
+                    self.fonts.cgact_without_drawing(&command)?;
+                }
+                Ok(())
+            }
         }
     }
 
@@ -393,6 +706,36 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
         _site: Site,
         _command: VisualCommand<'_>,
     ) -> io::Result<VisualResult> {
+        if _command.name == b"FONTINFO" {
+            return match &mut self.display {
+                Some(Display::Capture(capture)) => capture.graphics.fonts.query(&_command),
+                #[cfg(windows)]
+                Some(Display::Desktop(play)) => play.graphics.fonts.query(&_command),
+                None => self.fonts.query(&_command),
+            };
+        }
+        if _command.name == b"CGINFO" && _command.operand(b"COLOR").is_some() {
+            let graphics = match &self.display {
+                Some(Display::Capture(capture)) => &capture.graphics,
+                #[cfg(windows)]
+                Some(Display::Desktop(play)) => &play.graphics,
+                None => return Err(io::Error::other("CGINFO COLOR requires image state")),
+            };
+            return graphics.color_query(&_command).map(VisualResult::Integer);
+        }
+        if _command.name == b"DIALOG" && _command.operand(b"INPUT").is_some() {
+            #[cfg(windows)]
+            if let Some(Display::Desktop(play)) = &mut self.display {
+                return play.query(_site, &_command);
+            }
+            // A replay accepts the initial edit text without opening a window.
+            let text = _command
+                .operand(b"DEFSTR")
+                .and_then(|operand| operand.text())
+                .unwrap_or_default()
+                .to_vec();
+            return Ok(VisualResult::DialogInput { result: 1, text });
+        }
         match &mut self.display {
             #[cfg(windows)]
             Some(Display::Desktop(play)) => play.query(_site, &_command),
@@ -408,17 +751,42 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
         self.assets.read(name, limit)
     }
 
+    fn ymv(
+        &mut self,
+        version: u32,
+        target: Option<yuris_core::vm::YmvTarget<'_>>,
+        operation: yuris_core::vm::YmvOperation<'_>,
+    ) -> io::Result<Option<yuris_core::vm::YmvInfo>> {
+        let graphics = match &mut self.display {
+            Some(Display::Capture(capture)) => Some(&mut capture.graphics),
+            #[cfg(windows)]
+            Some(Display::Desktop(play)) => Some(&mut play.graphics),
+            None => None,
+        };
+        let ymv::Outcome {
+            info,
+            frame_drawn: _frame_drawn,
+        } = self.ymv.command(
+            version,
+            target,
+            operation,
+            (&mut self.assets, self.sound.pack_first()),
+            graphics,
+            &mut self.layers,
+        )?;
+        #[cfg(windows)]
+        if _frame_drawn && let Some(Display::Desktop(play)) = &mut self.display {
+            play.invalidate();
+        }
+        Ok(info)
+    }
+
     fn asset_list(&mut self, folder: &[u8]) -> io::Result<Vec<Vec<u8>>> {
         self.assets.list(folder)
     }
 
     fn product_code(&mut self) -> io::Result<Option<i64>> {
-        if let Some(code) = self.product_code {
-            return Ok(code);
-        }
-        let code = product::code(self.game)?;
-        self.product_code = Some(code);
-        Ok(code)
+        Ok(self.product_code)
     }
 
     fn layer(
@@ -438,13 +806,15 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
                         play.graphics.layer_query(id, number, which).map(Some)
                     }
                 },
-                LayerOperation::Change(_) | LayerOperation::Remove => Ok(None),
+                _ => Ok(None),
             };
         }
         match command {
-            LayerOperation::Change(_) => self.record_stub(b"CG drawing"),
-            LayerOperation::Remove => self.record_stub(b"CG drawing"),
-            LayerOperation::Query(_) => {}
+            LayerOperation::Change(_)
+            | LayerOperation::Copy { .. }
+            | LayerOperation::Swap { .. }
+            | LayerOperation::Remove => self.record_stub(b"CG drawing"),
+            LayerOperation::Ensure | LayerOperation::Query(_) => {}
         }
         self.layers.apply(id, number, command, self.dimensions)
     }
@@ -459,12 +829,13 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
             })
         };
         let effect = match command.name {
-            b"ERROR" | b"CG" | b"CGACT" | b"CGEND" | b"WINDOW" | b"WINDOWEND" | b"FONT"
-            | b"SOUND" | b"SOUNDEND" | b"MOVIE" | b"MOVIEEND" | b"YMV" | b"YMVEND" | b"SYSTEM"
-            | b"SAVE" | b"SAVEEND" | b"FILEACT" | b"FPS" | b"DEBUGLIST" | b"INPUT" | b"MOUSE"
-            | b"MENU" | b"MENUACT" | b"MENUEND" | b"MATH3D" => Effect::Ignore,
+            b"ERROR" | b"CG" | b"CGACT" | b"CGEND" | b"WINDOW" | b"WINDOWEND" | b"SOUND"
+            | b"SOUNDEND" | b"YMV" | b"YMVEND" | b"SYSTEM" | b"SAVE" | b"SAVEEND" | b"FILEACT"
+            | b"FPS" | b"DEBUGLIST" | b"INPUT" | b"MOUSE" | b"MENU" | b"MENUACT" | b"MENUEND" => {
+                Effect::Ignore
+            }
             b"DIALOG" if uses(b"LET") => Effect::IntegerResult(1),
-            b"DIALOG" if !uses(b"LETSTR") => Effect::Ignore,
+            b"DIALOG" => Effect::Ignore,
             b"PRODUCT" if uses(b"COM") => {
                 let result = args.iter().find(|arg| {
                     command
@@ -487,8 +858,8 @@ impl<O: Write, E: Write> Host for TextHost<'_, O, E> {
             b"CGINFO" if uses(b"LET") && (uses(b"ONMOUSE") || uses(b"ONMOUSE2")) => {
                 Effect::IntegerResult(-1)
             }
-            b"CGINFO" | b"FONTINFO" | b"SOUNDINFO" | b"MOVIEINFO" | b"YMVINFO" | b"FILEINFO"
-            | b"TEXTINFO" | b"SYSTEMINFO" | b"SAVEINFO" | b"LOAD" | b"MENUINFO"
+            b"CGINFO" | b"SOUNDINFO" | b"YMVINFO" | b"FILEINFO" | b"TEXTINFO" | b"SYSTEMINFO"
+            | b"SAVEINFO" | b"LOAD" | b"MENUINFO"
                 if uses(b"LET") =>
             {
                 if uses(b"MFILE") || uses(b"CAPTION") {

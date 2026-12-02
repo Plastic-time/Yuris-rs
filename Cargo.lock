@@ -376,6 +376,7 @@ name = "yuris-desktop"
 version = "0.1.0"
 dependencies = [
  "windows-sys",
+ "yuris-host",
 ]
 
 [[package]]
@@ -386,6 +387,7 @@ dependencies = [
  "image",
  "ttf-parser",
  "windows-sys",
+ "yuris-core",
 ]
 
 [[package]]

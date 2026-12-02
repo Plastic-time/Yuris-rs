@@ -11,10 +11,12 @@ target/
 *.mys
 *.ogg
 *.wav
+*.ymv
 *.png
 *.bmp
 *.jpg
 *.webp
+!/docs/images/*.webp
 *.iso
 *.mds
 *.rar

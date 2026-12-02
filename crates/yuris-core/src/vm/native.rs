@@ -24,7 +24,12 @@ impl<'a> Operands<'a, '_> {
         let arg = self
             .argument(name)
             .ok_or(Fault::Invalid("missing command operand"))?;
-        program.evaluate(state, self.id, expression_bytes(self.script, arg)?)
+        program.evaluate(
+            state,
+            self.id,
+            arg.value_type,
+            expression_bytes(self.script, arg)?,
+        )
     }
 
     pub(super) fn int(
@@ -35,7 +40,7 @@ impl<'a> Operands<'a, '_> {
         default: i64,
     ) -> Result<i64, Fault> {
         match self.argument(name) {
-            Some(_) => self.value(program, state, name)?.int(),
+            Some(_) => self.value(program, state, name)?.int_at(state.precision),
             None => Ok(default),
         }
     }
@@ -49,9 +54,12 @@ impl<'a> Operands<'a, '_> {
         let arg = self
             .argument(name)
             .ok_or(Fault::Invalid("missing variable operand"))?;
-        value::evaluate(destination_bytes(self.script, arg)?, |p| {
-            program.read(state, self.id, p)
-        })?
+        value::evaluate(
+            state.precision,
+            state.native_float_ops,
+            destination_bytes(self.script, arg)?,
+            |p| program.read(state, self.id, p),
+        )?
         .place()
     }
 
@@ -79,11 +87,38 @@ pub(super) fn variables<'a>(
         .find(|arg| {
             matches!(
                 arg.name,
-                b"TYPE" | b"STRTYPE" | b"LENGTH" | b"DIMNUM" | b"SEARCH" | b"SJISCODE"
+                b"TYPE"
+                    | b"STRTYPE"
+                    | b"LENGTH"
+                    | b"DIMNUM"
+                    | b"SEARCH"
+                    | b"STRFIRST"
+                    | b"SJISCODE"
             ) || arg.name.starts_with(b"DIMSIZE")
         });
     if input.command.name == b"VARINFO" {
         let keyword = selector.ok_or(Fault::Unsupported("VARINFO query"))?.name;
+        if keyword == b"STRFIRST" {
+            let place = input.place(program, state, b"SET")?;
+            if place.selection != Selection::Array {
+                return Err(Fault::Invalid("VARINFO STRFIRST array"));
+            }
+            let start = input.int(program, state, b"NO", 0)?;
+            let end = program
+                .variable_mut(state, input.id, place.slot)?
+                .sizes()
+                .first()
+                .copied()
+                .map_or(0, i64::from);
+            let end = input.int(program, state, b"NO2", end)?;
+            let result = program
+                .variable_mut(state, input.id, place.slot)?
+                .string_first(start, end)?;
+            return match result {
+                Some(index) => input.let_value(program, state, Value::Integer(index)),
+                None => Ok(()),
+            };
+        }
         let value =
             if keyword.starts_with(b"DIMSIZE") || keyword == b"DIMNUM" || keyword == b"SEARCH" {
                 let place = input.place(program, state, b"SET")?;
@@ -150,8 +185,13 @@ pub(super) fn variables<'a>(
             return Err(Fault::Invalid("VARACT DIMSIZE array"));
         }
         let value = program
-            .evaluate(state, input.id, destination_bytes(input.script, arg)?)?
-            .int()?;
+            .evaluate(
+                state,
+                input.id,
+                arg.value_type,
+                destination_bytes(input.script, arg)?,
+            )?
+            .int_at(state.precision)?;
         let variable = program.variable_mut(state, input.id, place.slot)?;
         let &[old] = variable.sizes() else {
             return Err(Fault::Invalid("VARACT DIMSIZE rank"));
@@ -208,6 +248,9 @@ pub(super) fn variables<'a>(
     let value = input.value(program, state, b"SET")?;
     let result = if present(b"TYPE") {
         match value {
+            Value::String(_) if state.precision == crate::x87::Precision::Bits24 => {
+                value.integer_number()
+            }
             Value::String(_) => value.converted_number(),
             _ => Value::String(value.string()?),
         }
@@ -254,11 +297,12 @@ pub(super) fn variables<'a>(
     } else {
         return Err(Fault::Unsupported("VARACT operation"));
     };
+    let precision = state.precision;
     if present(b"CUT") && !present(b"LET") {
         let place = input.place(program, state, b"SET")?;
         program
             .variable_mut(state, input.id, place.slot)?
-            .write(&place, result)
+            .write_at(precision, &place, result)
     } else {
         input.let_value(program, state, result)
     }
@@ -272,25 +316,26 @@ pub(super) fn math<'a>(
     let lhs = input.value(program, state, b"SET")?;
     let has = |name: &[u8]| input.argument(name).is_some();
     if has(b"RND") {
-        let lhs = lhs.int()?;
-        let rhs = input.int(program, state, b"SET2", lhs)?;
-        let (low, high) = (i128::from(lhs.min(rhs)), i128::from(lhs.max(rhs)));
-        state.random ^= state.random << 13;
-        state.random ^= state.random >> 7;
-        state.random ^= state.random << 17;
-        let chosen = low + i128::from(state.random) % (high - low + 1);
-        return input.let_value(program, state, Value::Integer(chosen as i64));
+        let lhs = lhs.int_at(state.precision)?;
+        let rhs = input.int(program, state, b"SET2", 0)?;
+        let (low, high) = (lhs.min(rhs), lhs.max(rhs));
+        let span = high.wrapping_sub(low).wrapping_add(1);
+        if span == 0 {
+            return Err(Fault::Invalid("MATH RND zero divisor"));
+        }
+        let chosen = low.wrapping_add(i64::from(state.random.next()) % span);
+        return input.let_value(program, state, Value::Integer(chosen));
     }
     let lhs = lhs.float()?;
     let rhs = || input.value(program, state, b"SET2")?.float();
     let result = if has(b"POW") {
-        lhs.powf(rhs()?)
+        state.precision.pow(lhs, rhs()?)
     } else if has(b"SIN") {
         lhs.sin()
     } else if has(b"COS") {
         lhs.cos()
     } else if has(b"SQRT") {
-        lhs.sqrt()
+        state.precision.sqrt(lhs)
     } else if has(b"ATAN2") {
         lhs.atan2(rhs()?)
     } else {

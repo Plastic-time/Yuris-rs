@@ -1,0 +1,38 @@
+name: Game report
+description: A YU-RIS game that won't start, stops partway, or looks or sounds wrong
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Please don't attach game files, extracted images or scripts, and don't post download links. Screenshots of yuris-rs are fine as long as they aren't explicit.
+  - type: input
+    id: game
+    attributes:
+      label: Game and edition
+      placeholder: Title, year, disc or download edition, and patch version
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: YSTB version
+      description: Run `yuris ybn info` on any script to see it.
+  - type: input
+    id: commit
+    attributes:
+      label: yuris-rs commit
+    validations:
+      required: true
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: Where in the game it happened, what you expected and what you saw. Let us know if you compared it with the original engine.
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Terminal output
+      description: Please include the list of stubs printed when the program exits.
+      render: text

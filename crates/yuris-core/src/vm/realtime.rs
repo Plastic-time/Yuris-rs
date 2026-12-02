@@ -3,6 +3,8 @@ use super::{
     value::{Selection, Value},
 };
 
+pub const INPUT_KEYS: usize = 1024;
+
 /// Milliseconds sampled by a real-time host.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Time {
@@ -14,6 +16,22 @@ pub struct Time {
     pub system_ms: i64,
 }
 
+#[derive(Default)]
+pub(super) struct CaptionClock {
+    pub(super) enabled: bool,
+    paused_ms: i64,
+}
+
+impl CaptionClock {
+    pub(super) fn sample(&mut self, mut time: Time, caption_ms: u32) -> Time {
+        if self.enabled {
+            self.paused_ms = self.paused_ms.saturating_add(i64::from(caption_ms));
+        }
+        time.game_ms = time.game_ms.saturating_sub(self.paused_ms);
+        time
+    }
+}
+
 /// Device state at the start of one input round. Keys are indexed by Win32
 /// virtual-key code, including mouse buttons. Wheel directions use slots
 /// 0x05 and 0x06 in the engine's input table.
@@ -21,9 +39,9 @@ pub struct InputFrame {
     pub time: Time,
     /// The active desktop display's available width and height.
     pub display_size: (i64, i64),
-    /// Logical X, Y and whether the pointer is inside the canvas, by window.
+    /// Logical X, Y and whether client input is permitted, by window.
     pub cursors: [(i64, i64, bool); 4],
-    pub keys: [bool; 256],
+    pub keys: [bool; INPUT_KEYS],
     pub key_pressed: Option<u8>,
     pub mouse_pressed: Option<u8>,
     pub close_requested: bool,
@@ -37,8 +55,8 @@ pub(super) struct Live {
     pub(super) time: Time,
     pub(super) closed: bool,
     cursors: [(i64, i64, bool); 4],
-    keys: [i64; 256],
-    key_down: [bool; 256],
+    keys: [i64; INPUT_KEYS],
+    key_down: [bool; INPUT_KEYS],
     key_map: [u8; 256],
     fixed: (u16, u16),
     key_codes: (u16, u16),
@@ -80,8 +98,8 @@ impl Live {
             time: Time::default(),
             closed: false,
             cursors: [(0, 0, false); 4],
-            keys: [0; 256],
-            key_down: [false; 256],
+            keys: [0; INPUT_KEYS],
+            key_down: [false; INPUT_KEYS],
             key_map,
             fixed,
             key_codes,
@@ -206,10 +224,11 @@ impl Live {
         &mut self,
         slot: u16,
         selection: &Selection,
+        precision: crate::x87::Precision,
         value: &Value<'_>,
     ) -> Result<bool, Fault> {
         if let Some(key) = self.key_index(slot, selection) {
-            let value = value.int()?;
+            let value = value.int_at(precision)?;
             self.keys[key] = if self.key_down[key] {
                 value.max(0)
             } else {
@@ -235,7 +254,7 @@ impl Live {
         } else {
             return Ok(false);
         };
-        *target = value.int()?;
+        *target = value.int_at(precision)?;
         Ok(true)
     }
 }
@@ -244,8 +263,34 @@ impl Live {
 mod tests {
     use super::*;
 
+    #[test]
+    fn caption_pause_is_removed_once_from_game_time_and_not_from_deadlines() {
+        let mut clock = CaptionClock {
+            enabled: true,
+            paused_ms: 0,
+        };
+        let time = |elapsed, game, system| Time {
+            elapsed_ms: elapsed,
+            game_ms: game,
+            system_ms: system,
+        };
+        let first = clock.sample(time(201, 151, 0xffff_fff0), 45);
+        assert_eq!(
+            (first.elapsed_ms, first.game_ms, first.system_ms),
+            (201, 106, 0xffff_fff0)
+        );
+        let second = clock.sample(time(223, 173, 6), 0);
+        assert_eq!(
+            (second.elapsed_ms, second.game_ms, second.system_ms),
+            (223, 128, 6)
+        );
+        assert_eq!(clock.sample(time(270, 220, 53), 13).game_ms, 162);
+        clock.enabled = false;
+        assert_eq!(clock.sample(time(280, 230, 63), 4).game_ms, 172);
+    }
+
     fn input(held: &[usize], inside: bool) -> InputFrame {
-        let mut keys = [false; 256];
+        let mut keys = [false; INPUT_KEYS];
         for &key in held {
             keys[key] = true;
         }
@@ -268,6 +313,65 @@ mod tests {
     }
 
     #[test]
+    fn c3_pad_indices_keep_the_same_script_writable_counters() {
+        let mut live = Live::new(555, &[0; 37 + 256]).unwrap();
+        for key in [0x180, 0x183, 0x1a3, 1023] {
+            let cell = Selection::Cell(vec![key]);
+            assert!(
+                live.write(
+                    144,
+                    &cell,
+                    crate::x87::Precision::Bits53,
+                    &Value::Integer(-17)
+                )
+                .unwrap()
+            );
+            assert_eq!(live.read(144, &cell), Some(-17), "{key}");
+        }
+        assert_eq!(live.read(144, &Selection::Cell(vec![1024])), Some(0));
+    }
+
+    #[test]
+    fn only_the_later_versions_have_maximize_and_minimize_requests() {
+        let scalar = Selection::Scalar;
+        for version in [247, 290, 481, 500, 555] {
+            let mut live = Live::new(version, &[0; 37 + 256]).unwrap();
+            let later = !matches!(version, 247 | 290);
+            let request = InputFrame {
+                close_requested: true,
+                maximize_requested: Some(2),
+                minimize_requested: Some(3),
+                ..input(&[], false)
+            };
+            live.advance(request);
+            let display = live.display_slot;
+            let read = [2, 3, 4].map(|offset| live.read(display + offset, &scalar));
+            if later {
+                assert_eq!(read, [Some(2), Some(3), Some(1)], "{version}");
+            } else {
+                assert_eq!(read[1], Some(1), "{version}");
+                assert!(![read[0], read[2]].contains(&Some(2)), "{version}");
+            }
+            let zero = Value::Integer(0);
+            let stored = live
+                .write(display + 2, &scalar, crate::x87::Precision::Bits53, &zero)
+                .unwrap();
+            assert_eq!(stored, later, "{version}");
+            if later {
+                assert!(
+                    live.write(display + 3, &scalar, crate::x87::Precision::Bits53, &zero)
+                        .unwrap()
+                );
+                let read = [2, 3, 4].map(|offset| live.read(display + offset, &scalar));
+                assert_eq!(read, [Some(0), Some(0), Some(1)], "{version}");
+            } else {
+                assert_eq!(live.maximize_requested, 2, "{version}");
+                assert_eq!(live.minimize_requested, 3, "{version}");
+            }
+        }
+    }
+
+    #[test]
     fn fixed_aliases_and_indexed_keys_share_a_signed_frame_count() {
         let mut tail = [0; 37 + 256];
         tail[37..41].fill(1);
@@ -282,11 +386,23 @@ mod tests {
         assert_eq!(live.read(144, &left_key), Some(1));
         assert_eq!(live.read(144, &indexed_zero), Some(0));
         assert_eq!(live.read(275, &scalar), Some(1));
-        live.write(144, &left_key, &Value::Integer(7)).unwrap();
+        live.write(
+            144,
+            &left_key,
+            crate::x87::Precision::Bits53,
+            &Value::Integer(7),
+        )
+        .unwrap();
         live.advance(input(&[1], false));
         assert_eq!(live.read(147, &scalar), Some(8));
         assert_eq!(live.read(275, &scalar), Some(-1));
-        live.write(147, &scalar, &Value::Integer(-5)).unwrap();
+        live.write(
+            147,
+            &scalar,
+            crate::x87::Precision::Bits53,
+            &Value::Integer(-5),
+        )
+        .unwrap();
         assert_eq!(live.read(147, &scalar), Some(0));
         live.advance(input(&[], false));
         live.advance(input(&[1], false));
@@ -313,7 +429,13 @@ mod tests {
         assert_eq!(live.read(140, &scalar), Some(8));
         for (slot, value) in [(117, 1), (118, 3), (119, 1), (145, 13), (146, 4)] {
             assert_eq!(live.read(slot, &scalar), Some(value));
-            live.write(slot, &scalar, &Value::Integer(0)).unwrap();
+            live.write(
+                slot,
+                &scalar,
+                crate::x87::Precision::Bits53,
+                &Value::Integer(0),
+            )
+            .unwrap();
             assert_eq!(live.read(slot, &scalar), Some(0));
         }
     }

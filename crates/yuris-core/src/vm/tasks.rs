@@ -16,6 +16,11 @@ pub(super) struct Task {
     pub(super) enabled: bool,
     pub(super) active: bool,
     pub(super) priority: i64,
+    pub(super) text_line: u32,
+    pub(super) next_voice: u32,
+    pub(super) source_line: u32,
+    pub(super) position_state: [u8; 2],
+    pub(super) text_wait: bool,
 }
 
 pub(super) struct Context<'a> {
@@ -69,12 +74,53 @@ impl<'a> Scheduler<'a> {
             .any(|c| c.task.enabled && c.task.active)
     }
 
+    pub(super) fn only_text_waits(&self) -> bool {
+        self.contexts
+            .iter()
+            .all(|c| !c.task.enabled || !c.task.active || c.task.text_wait)
+    }
+
+    /// When the virtual clock next visits a task that waits for text, unless
+    /// another task runs earlier. A task that is due has been visited already
+    /// and is visited again in the next frame.
+    pub(super) fn text_visit(&self, clock: i64, frame: i64) -> Option<i64> {
+        let runnable = |waiting| {
+            self.contexts
+                .iter()
+                .filter(move |c| c.task.enabled && c.task.active && c.task.text_wait == waiting)
+                .map(|c| c.wake.millis)
+        };
+        let visit = runnable(true)
+            .map(|wake| {
+                if wake > clock {
+                    wake
+                } else {
+                    clock.saturating_add(frame)
+                }
+            })
+            .min()?;
+        runnable(false).all(|wake| visit <= wake).then_some(visit)
+    }
+
+    pub(super) fn text_wait_due(&self, now: Wake) -> bool {
+        self.contexts.iter().any(|c| c.text_wait_due(now))
+    }
+
+    /// The text is complete. Only the tasks this frame visits continue.
+    pub(super) fn release_text(&mut self, now: Wake) {
+        for context in &mut self.contexts {
+            if context.text_wait_due(now) {
+                context.task.text_wait = false;
+            }
+        }
+    }
+
     pub(super) fn next(&mut self, round: Option<Wake>) -> Option<Context<'a>> {
         let (index, _) = self
             .contexts
             .iter()
             .enumerate()
-            .filter(|(_, c)| c.task.enabled && c.task.active)
+            .filter(|(_, c)| c.task.enabled && c.task.active && !c.task.text_wait)
             .filter(|(_, c)| {
                 round.is_none_or(|now| c.wake.frame <= now.frame && c.wake.millis <= now.millis)
             })
@@ -87,7 +133,45 @@ impl<'a> Scheduler<'a> {
     }
 }
 
+impl Task {
+    pub(super) fn new(name: Bytes<'static>) -> Self {
+        Self {
+            name,
+            enabled: true,
+            active: true,
+            priority: 1,
+            text_line: 0,
+            next_voice: 0,
+            source_line: 0,
+            position_state: [0; 2],
+            text_wait: false,
+        }
+    }
+
+    /// The operators of TASK Z. Except for addition, a result below 1 is 1.
+    pub(super) fn assign_priority(&mut self, assignment: u8, value: i64) {
+        let old = self.priority;
+        let result = match assignment {
+            0 => value,
+            1 => old.wrapping_add(value),
+            2 => old.wrapping_sub(value).max(1),
+            3 => old.wrapping_mul(value).max(1),
+            4 if value != 0 => old.wrapping_div(value).max(1),
+            _ => old,
+        };
+        self.priority = i64::from(result as i32);
+    }
+}
+
 impl<'a> Context<'a> {
+    fn text_wait_due(&self, now: Wake) -> bool {
+        self.task.enabled
+            && self.task.active
+            && self.task.text_wait
+            && self.wake.frame <= now.frame
+            && self.wake.millis <= now.millis
+    }
+
     pub(super) fn fresh(task: Task, pc: Pc, arguments: Parameters<'a>, wake: Wake) -> Self {
         Self {
             task,
@@ -124,6 +208,11 @@ mod tests {
                         enabled,
                         active: true,
                         priority,
+                        text_line: 0,
+                        next_voice: 0,
+                        source_line: 0,
+                        position_state: [0; 2],
+                        text_wait: false,
                     },
                     pc,
                     Parameters::default(),
@@ -157,6 +246,11 @@ mod tests {
                         enabled: true,
                         active: true,
                         priority,
+                        text_line: 0,
+                        next_voice: 0,
+                        source_line: 0,
+                        position_state: [0; 2],
+                        text_wait: false,
                     },
                     Pc {
                         script: 0,
@@ -182,5 +276,180 @@ mod tests {
         for expected in [b"frames".as_slice(), b"millis"] {
             assert_eq!(scheduler.next(next).unwrap().task.name.get(), expected);
         }
+    }
+
+    #[test]
+    fn the_text_visit_comes_before_every_later_runnable_task() {
+        let visit = |tasks: &[(bool, bool, bool, i64)], clock| {
+            let mut scheduler = Scheduler::default();
+            for (index, &(enabled, active, waiting, millis)) in tasks.iter().enumerate() {
+                let name = [b"a".as_slice(), b"b", b"c"][index];
+                let mut context = text_wait_context(name, index as i64, waiting);
+                context.task.enabled = enabled;
+                context.task.active = active;
+                context.wake.millis = millis;
+                scheduler.start(context).unwrap();
+            }
+            scheduler.text_visit(clock, 16)
+        };
+        let waits = (true, true, true, 50);
+        assert_eq!(visit(&[], 0), None);
+        assert_eq!(visit(&[waits], 49), Some(50));
+        assert_eq!(visit(&[waits], 50), Some(66));
+        assert_eq!(visit(&[waits, (true, true, true, 40)], 30), Some(40));
+        for (millis, expected) in [(49, None), (50, Some(50)), (51, Some(50))] {
+            assert_eq!(visit(&[waits, (true, true, false, millis)], 0), expected);
+        }
+        for (enabled, active) in [(false, true), (true, false)] {
+            assert_eq!(visit(&[(enabled, active, true, 50)], 0), None);
+            let paused = (enabled, active, false, 10);
+            assert_eq!(visit(&[waits, paused], 0), Some(50));
+        }
+    }
+
+    #[test]
+    fn priority_operators_work_in_32_bits() {
+        let mut task = Task::new(Bytes::Borrowed(b""));
+        for (old, operator, value, expected) in [
+            (-5, 4, 1, 1),
+            (-5, 4, 0, -5),
+            (7, 4, 2, 3),
+            (i64::from(i32::MAX), 1, 1, i64::from(i32::MIN)),
+            (0, 0, 0x1_0000_0002, 2),
+        ] {
+            task.priority = old;
+            task.assign_priority(operator, value);
+            assert_eq!(task.priority, expected, "{old} {operator} {value}");
+        }
+    }
+
+    fn text_wait_context(name: &'static [u8], priority: i64, waiting: bool) -> Context<'static> {
+        Context::fresh(
+            Task {
+                name: Bytes::Borrowed(name),
+                enabled: true,
+                active: true,
+                priority,
+                text_line: 0,
+                next_voice: 0,
+                source_line: 0,
+                position_state: [0; 2],
+                text_wait: waiting,
+            },
+            Pc {
+                script: 1,
+                index: 7,
+            },
+            Parameters::default(),
+            Wake {
+                frame: 4,
+                millis: 50,
+            },
+        )
+    }
+
+    #[test]
+    fn text_wait_due_checks_both_inclusive_deadlines_and_runnable_flags() {
+        for (enabled, active, waiting) in [
+            (true, true, true),
+            (false, true, true),
+            (true, false, true),
+            (true, true, false),
+        ] {
+            let mut scheduler = Scheduler::default();
+            let mut context = text_wait_context(b"producer", 0, waiting);
+            context.task.enabled = enabled;
+            context.task.active = active;
+            scheduler.start(context).unwrap();
+            assert!(!scheduler.text_wait_due(Wake {
+                frame: 3,
+                millis: 50
+            }));
+            assert!(!scheduler.text_wait_due(Wake {
+                frame: 4,
+                millis: 49
+            }));
+            let expected = enabled && active && waiting;
+            assert_eq!(
+                scheduler.text_wait_due(Wake {
+                    frame: 4,
+                    millis: 50
+                }),
+                expected
+            );
+            assert_eq!(
+                scheduler.text_wait_due(Wake {
+                    frame: 5,
+                    millis: 61
+                }),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn next_blocks_waiting_producers_until_release_without_changing_their_deadlines() {
+        let mut scheduler = Scheduler::default();
+        scheduler
+            .start(text_wait_context(b"first", 0, true))
+            .unwrap();
+        scheduler
+            .start(text_wait_context(b"second", 1, true))
+            .unwrap();
+        scheduler
+            .start(text_wait_context(b"worker", 7, false))
+            .unwrap();
+        let due = Wake {
+            frame: 4,
+            millis: 50,
+        };
+        let ready = Some(due);
+        assert_eq!(scheduler.next(ready).unwrap().task.name.get(), b"worker");
+        assert!(scheduler.next(ready).is_none());
+        assert!(scheduler.next(None).is_none());
+        for early in [(3, 50), (4, 49)] {
+            scheduler.release_text(Wake {
+                frame: early.0,
+                millis: early.1,
+            });
+            assert!(scheduler.get(b"first").unwrap().task.text_wait);
+        }
+        let mut paused = text_wait_context(b"paused", 0, true);
+        paused.task.active = false;
+        scheduler.start(paused).unwrap();
+        scheduler.release_text(due);
+        assert!(scheduler.get(b"paused").unwrap().task.text_wait);
+        scheduler.remove(b"paused");
+        assert!(!scheduler.get(b"first").unwrap().task.text_wait);
+        assert!(!scheduler.get(b"second").unwrap().task.text_wait);
+        assert!(
+            scheduler
+                .next(Some(Wake {
+                    frame: 3,
+                    millis: 50
+                }))
+                .is_none()
+        );
+        assert!(
+            scheduler
+                .next(Some(Wake {
+                    frame: 4,
+                    millis: 49
+                }))
+                .is_none()
+        );
+        for name in [b"first".as_slice(), b"second"] {
+            let context = scheduler.next(ready).unwrap();
+            assert_eq!(context.task.name.get(), name);
+            assert!(!context.task.text_wait);
+            assert_eq!(
+                context.wake,
+                Wake {
+                    frame: 4,
+                    millis: 50
+                }
+            );
+        }
+        assert!(scheduler.next(ready).is_none());
     }
 }

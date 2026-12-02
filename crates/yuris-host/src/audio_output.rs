@@ -1,0 +1,252 @@
+//! Bounded delivery of a system-clock software mix to an independent device.
+//!
+//! The mix follows the system clock and the device follows its own crystal.
+//! A small rate correction keeps the queue near its target length. Without
+//! it any difference, however small, ends in gaps or in a full queue.
+
+use std::collections::VecDeque;
+use std::io;
+
+mod resample;
+use resample::Resampler;
+
+pub const OUTPUT_RATE: u32 = 44100;
+pub const OUTPUT_LATENCY_MS: u32 = 120;
+pub const OUTPUT_MAX_LATENCY_MS: u32 = 240;
+const PRIME_FRAMES: usize = (OUTPUT_RATE * OUTPUT_LATENCY_MS / 1000) as usize;
+const MAX_FRAMES: usize = (OUTPUT_RATE * OUTPUT_MAX_LATENCY_MS / 1000) as usize;
+const BLOCK_FRAMES: usize = 441;
+/// Queue length is averaged over about this time before it is corrected.
+const LEVEL_MS: f64 = 2000.0;
+/// One millisecond of error changes the rate by 1/10000 (0.17 cent).
+const CORRECTION: f64 = 1e-4;
+const MAX_CORRECTION: f64 = 0.005;
+/// Length of the joins after a gap or a skip: 3 ms.
+const FADE_FRAMES: usize = 132;
+const STALL_MS: i64 = 500;
+/// A device may take longer than that before its first frame moves.
+const START_MS: i64 = 3000;
+const RETRY_MS: i64 = 1000;
+
+#[derive(Clone, Copy, Debug)]
+pub struct AudioDeviceStatus {
+    pub played_frames: u64,
+    pub writable_frames: usize,
+}
+
+/// All methods run on one thread. Position is consumption feedback, never a
+/// source of script time. Writes are at most 10 ms long and may accept any
+/// whole-frame prefix. Full scale is 1 and samples may exceed it. A device that
+/// needs a slot per write must have enough of them for 240 ms of short writes,
+/// or it accepts nothing until one is free.
+pub trait AudioDevice {
+    fn open(&mut self) -> io::Result<()>;
+    fn status(&mut self) -> io::Result<AudioDeviceStatus>;
+    fn write(&mut self, frames: &[[f32; 2]]) -> io::Result<usize>;
+    fn close(&mut self);
+}
+
+pub struct AudioOutput<D: AudioDevice> {
+    device: D,
+    open: bool,
+    retry_ms: i64,
+    submitted: u64,
+    played: u64,
+    opened_ms: i64,
+    polled_ms: i64,
+    progress_ms: i64,
+    /// Averaged distance of the queue from its target, in frames.
+    error: f64,
+    resampler: Resampler,
+    /// Corrected frames the device has not taken yet.
+    pending: VecDeque<[f32; 2]>,
+    dropped_frames: u64,
+}
+
+impl<D: AudioDevice> AudioOutput<D> {
+    pub fn new(device: D) -> Self {
+        Self {
+            device,
+            open: false,
+            retry_ms: 0,
+            submitted: 0,
+            played: 0,
+            opened_ms: 0,
+            polled_ms: 0,
+            progress_ms: 0,
+            error: 0.0,
+            resampler: Resampler::new(),
+            pending: VecDeque::new(),
+            dropped_frames: 0,
+        }
+    }
+    pub fn enabled(&self) -> bool {
+        self.open
+    }
+    pub fn dropped_frames(&self) -> u64 {
+        self.dropped_frames
+    }
+
+    fn queued(&self) -> usize {
+        (self.submitted - self.played) as usize
+    }
+
+    /// Takes the next stretch of the mix. Output made while disconnected is
+    /// dropped, and so is the oldest part of what nobody came to collect.
+    pub fn push(&mut self, pcm: &[[f32; 2]]) {
+        if !self.open {
+            self.dropped_frames += pcm.len() as u64;
+            return;
+        }
+        for block in pcm.chunks(BLOCK_FRAMES) {
+            let pending = &mut self.pending;
+            self.resampler.push(block, |frame| pending.push_back(frame));
+            if self.pending.len() > MAX_FRAMES {
+                self.skip(self.pending.len() - PRIME_FRAMES);
+            }
+        }
+    }
+
+    /// Drops the oldest frames the device does not hold yet. What follows
+    /// fades in over what would have come next.
+    fn skip(&mut self, frames: usize) {
+        let old: Vec<_> = self.pending.iter().take(FADE_FRAMES).copied().collect();
+        self.pending.drain(..frames);
+        self.dropped_frames += frames as u64;
+        fade(&mut self.pending, &old);
+        self.error = 0.0;
+    }
+
+    fn lost(&mut self, now: i64) {
+        // A device that worked may be back at once, under another endpoint.
+        let retry = if self.played != 0 && now - self.opened_ms >= RETRY_MS {
+            0
+        } else {
+            RETRY_MS
+        };
+        self.device.close();
+        self.open = false;
+        self.retry_ms = now.saturating_add(retry);
+        self.submitted = 0;
+        self.played = 0;
+        self.dropped_frames += self.pending.len() as u64;
+        self.pending.clear();
+    }
+
+    /// Failure affects only the physical output. Callers continue advancing
+    /// their sound runtime while this sink retries once a second.
+    pub fn poll(&mut self, now: i64) {
+        self.poll_at(|| now);
+    }
+
+    /// `poll` for devices that block: the clock is read again after opening.
+    pub fn poll_at(&mut self, mut clock: impl FnMut() -> i64) {
+        let mut now = clock();
+        if !self.open {
+            if now < self.retry_ms {
+                return;
+            }
+            let opened = self.device.open();
+            now = clock();
+            if opened.is_err() {
+                self.lost(now);
+                return;
+            }
+            self.open = true;
+            self.opened_ms = now;
+            self.progress_ms = now;
+            // A new device starts at the present, with the silence `restart`
+            // puts in front; never replay disconnected PCM.
+            self.resampler.reset();
+        }
+        let status = match self.device.status() {
+            Ok(status) if status.played_frames >= self.played => status,
+            _ => {
+                self.lost(now);
+                return;
+            }
+        };
+        let elapsed = now.saturating_sub(self.polled_ms);
+        self.polled_ms = now;
+        if status.played_frames != self.played {
+            self.played = status.played_frames;
+            self.progress_ms = now;
+        } else if elapsed > STALL_MS {
+            // Nobody looked in between, so this says nothing about the device.
+            self.progress_ms = now;
+        }
+        // Some drivers count what they played while they had nothing to play.
+        self.submitted = self.submitted.max(self.played);
+        let total = self.queued() + self.pending.len();
+        if self.queued() == 0 {
+            self.restart();
+        } else if total > MAX_FRAMES {
+            self.skip((total - PRIME_FRAMES).min(self.pending.len()));
+        }
+        if !self.write(status.writable_frames) {
+            self.lost(now);
+            return;
+        }
+        let limit = if self.played == 0 { START_MS } else { STALL_MS };
+        if now.saturating_sub(self.progress_ms) > limit {
+            self.lost(now);
+            return;
+        }
+        let level = (self.queued() + self.pending.len()) as f64;
+        let weight = 1.0 - (-(elapsed as f64) / LEVEL_MS).exp();
+        self.error += (level - PRIME_FRAMES as f64 - self.error) * weight;
+        let correction = self.error * 1000.0 / f64::from(OUTPUT_RATE) * CORRECTION;
+        self.resampler
+            .set_correction(correction.clamp(-MAX_CORRECTION, MAX_CORRECTION));
+    }
+
+    /// The device ran dry: rebuild the whole queue once instead of gapping
+    /// again on every later wake-up.
+    fn restart(&mut self) {
+        let excess = self.pending.len().saturating_sub(PRIME_FRAMES);
+        self.pending.drain(..excess);
+        self.dropped_frames += excess as u64;
+        fade(&mut self.pending, &[[0.0; 2]; FADE_FRAMES]);
+        while self.pending.len() < PRIME_FRAMES {
+            self.pending.push_front([0.0; 2]);
+        }
+        self.error = 0.0;
+    }
+
+    /// The device holds at most the target; the rest can still be skipped.
+    fn write(&mut self, writable: usize) -> bool {
+        let mut available = writable.min(PRIME_FRAMES.saturating_sub(self.queued()));
+        while available != 0 && !self.pending.is_empty() {
+            let count = available.min(BLOCK_FRAMES).min(self.pending.len());
+            let frames = &self.pending.make_contiguous()[..count];
+            let written = match self.device.write(frames) {
+                Ok(0) => break,
+                Ok(n) if n <= count => n,
+                _ => return false,
+            };
+            self.pending.drain(..written);
+            self.submitted = self.submitted.saturating_add(written as u64);
+            available -= written;
+        }
+        true
+    }
+}
+
+/// Fades the front of `frames` in, and `old` out, in place.
+fn fade(frames: &mut VecDeque<[f32; 2]>, old: &[[f32; 2]]) {
+    let length = old.len().min(frames.len()) as f32;
+    // The last of them is the new frame itself.
+    for (at, (frame, old)) in (1..).zip(frames.iter_mut().zip(old)) {
+        let new = at as f32 / length;
+        *frame = [0, 1].map(|ch| old[ch] * (1.0 - new) + frame[ch] * new);
+    }
+}
+
+impl<D: AudioDevice> Drop for AudioOutput<D> {
+    fn drop(&mut self) {
+        self.device.close();
+    }
+}
+
+#[cfg(test)]
+mod tests;

@@ -155,8 +155,17 @@ core and decoded as Shift-JIS when displayed.
 | `ysv.ybn`, YSVR | `u16` count. Each entry contains a scope byte (1 global, 2 static, 3 folder), extension byte, `u16` script ID and slot, type byte, `u8` dimension count and `u32` dimensions. Type 0 has no initializer, 1 is `i64`, 2 is `f64` and 3 is a `u16` length plus expression bytes. The extension meaning remains unknown. Erewhon and Maggot baits use folder variables across scripts in the same YSTL source directory (3,401 and 976 references). The 555 sprite scripts also use declarations from an ancestor directory in `sprite/cgload`. Directories are compared as exact Shift-JIS bytes. The CLI shows a scope-qualified name for an unambiguous match, naming the declaring script, and the raw slot otherwise. |
 | `yse.ybn`, YSER | `u32` count and reserved word, then `u32` IDs paired with NUL-terminated error strings. |
 | `yst.ybn`, YSTD | Two `u32` global totals, variables and texts. The complete compiler bookkeeping behind the totals remains inferred. |
-| `yscfg.ybn`, YSCF | Five `u32` words for reserved, compilation, width, height and enable settings. Eight image slot bytes, four sound slot bytes, nine `u32` settings words and a `u16` caption length precede the caption. The trailing eight bytes in later bundles are preserved. The runtime semantics of the settings and the trailer remain inferred. |
+| `yscfg.ybn`, YSCF | Five `u32` words for reserved, compilation, width, height and enable settings. Eight image slot bytes, four sound slot bytes, nine `u32` settings words and a `u16` caption length precede the caption. The trailing eight bytes in later bundles are preserved. Sound lookup uses the first two sound slots, with versioned WAV/Ogg mappings; see [sound](sound.md#files-configuration-and-decoding). Other settings and trailer semantics remain inferred. |
 | `yst_list.ybn`, YSTL | `u32` count, then script ID, path length and path bytes, `u64` modification time and three `u32` counts for variables, labels and texts. Eight of the 426 slots have no corresponding compiled file. |
+
+**Observed.** A version number does not identify a build of the engine. Erewhon
+and Maggot baits are both 481 with 119 commands, and only Erewhon's FILEACT has
+WEBP. The 555 executables of 2017 (Neko-nin) differ from those of 2020 and later
+(Drapri, SACRIFICE VILLAINS) in many command handlers. The tested titles have 85
+commands in 247, 93 in 290, 119 in 481, 99 in 500 and 121 in 555. Running a game
+with another count is refused, because its register numbers are not known; its
+files can still be listed and disassembled. **Open:** a version 500 with 121
+commands has been reported. No sample of it was available.
 
 **Observed (247, 290, 500, 555).** The YSCM command, YSLB label and YSER
 message records keep their shapes. Counts, command numbers and argument

@@ -2,6 +2,7 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 
 use super::Fault;
+use crate::x87::Precision;
 use crate::ybn::{Expression, Token, VariableForm};
 
 pub(super) const MAX_TEXT: usize = 1024 * 1024;
@@ -71,6 +72,16 @@ impl<'a> Value<'a> {
         }
     }
 
+    pub(super) fn int_at(&self, precision: Precision) -> Result<i64, Fault> {
+        if precision == Precision::Bits24
+            && let Self::Float(value) = self
+            && !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(value)
+        {
+            return Ok(i64::MIN);
+        }
+        self.int()
+    }
+
     pub(super) fn float(&self) -> Result<f64, Fault> {
         match self {
             Self::Integer(value) => Ok(*value as f64),
@@ -91,6 +102,31 @@ impl<'a> Value<'a> {
         } else {
             Self::Integer(0)
         }
+    }
+
+    pub(super) fn integer_number(self) -> Self {
+        let Self::String(bytes) = self else {
+            return self;
+        };
+        let mut input = bytes
+            .get()
+            .iter()
+            .copied()
+            .skip_while(|byte| matches!(byte, b' ' | b'\t'..=b'\r'))
+            .peekable();
+        let negative = input.peek() == Some(&b'-');
+        if matches!(input.peek(), Some(b'-' | b'+')) {
+            input.next();
+        }
+        let mut value = 0i64;
+        for byte in input.take_while(u8::is_ascii_digit) {
+            value = value.wrapping_mul(10).wrapping_add(i64::from(byte - b'0'));
+        }
+        Self::Integer(if negative {
+            value.wrapping_neg()
+        } else {
+            value
+        })
     }
 }
 
@@ -151,6 +187,28 @@ impl<'a> Stack<'a> {
 }
 
 impl<'a> Operand<'a> {
+    fn numeric(
+        self,
+        mode: u8,
+        read: impl FnMut(&Place) -> Result<Value<'a>, Fault>,
+    ) -> Result<Value<'a>, Fault> {
+        // @10 is PI only in the system floating getter. Its raw integer
+        // getter returns zero (500: 0x41b33e in the disc build).
+        if mode == 1
+            && matches!(
+                &self,
+                Self::Place(Place {
+                    prefix: b'@',
+                    slot: 10,
+                    selection: Selection::Scalar
+                })
+            )
+        {
+            return Ok(Value::Integer(0));
+        }
+        Ok(numeric_value(mode, self.value(read)?))
+    }
+
     pub(super) fn value(
         self,
         mut read: impl FnMut(&Place) -> Result<Value<'a>, Fault>,
@@ -171,18 +229,46 @@ impl<'a> Operand<'a> {
 }
 
 pub(super) fn evaluate<'a>(
+    precision: Precision,
+    native_float_ops: bool,
+    bytes: &'a [u8],
+    read: impl FnMut(&Place) -> Result<Value<'a>, Fault>,
+) -> Result<Operand<'a>, Fault> {
+    evaluate_mode(
+        precision,
+        native_float_ops && precision == Precision::Bits24,
+        0,
+        bytes,
+        read,
+    )
+}
+
+pub(super) fn evaluate_mode<'a>(
+    precision: Precision,
+    native_float_ops: bool,
+    mode: u8,
     bytes: &'a [u8],
     mut read: impl FnMut(&Place) -> Result<Value<'a>, Fault>,
 ) -> Result<Operand<'a>, Fault> {
     let mut stack = Stack::default();
     let mut tokens = Expression::new(bytes);
+    let mut index_depth = 0;
     while let Some(token) = tokens.next() {
+        let numeric_mode = if index_depth > 0 && precision == Precision::Bits24 {
+            1
+        } else {
+            mode
+        };
+        let convert = |value| numeric_value(numeric_mode, value);
         let operand = match token.map_err(|_| Fault::Invalid("expression framing"))? {
             Token::Integer(value) => Operand::Value(Value::Integer(value)),
             Token::Float(value) => Operand::Value(Value::Float(value)),
             Token::String { bytes, .. } => Operand::Value(Value::String(string_literal(bytes)?)),
             Token::Variable { form, prefix, slot } => match form {
-                VariableForm::IndexBase => Operand::IndexBase(prefix, slot),
+                VariableForm::IndexBase => {
+                    index_depth += 1;
+                    Operand::IndexBase(prefix, slot)
+                }
                 VariableForm::Scalar | VariableForm::Array => Operand::Place(Place {
                     prefix,
                     slot,
@@ -199,6 +285,7 @@ pub(super) fn evaluate<'a>(
                 loop {
                     match stack.pop()? {
                         Operand::IndexBase(prefix, slot) => {
+                            index_depth -= 1;
                             indices.reverse();
                             break Operand::Place(Place {
                                 prefix,
@@ -208,31 +295,46 @@ pub(super) fn evaluate<'a>(
                         }
                         operand => {
                             indices.try_reserve(1).map_err(Fault::Allocation)?;
-                            indices.push(operand.value(&mut read)?.int()?);
+                            indices.push(operand.numeric(numeric_mode, &mut read)?.int()?);
                         }
                     }
                 }
             }
             Token::Operator(op @ ("neg" | "number" | "string")) => {
-                let arg = stack.pop()?.value(&mut read)?;
+                let arg = stack.pop()?.numeric(numeric_mode, &mut read)?;
                 Operand::Value(match op {
                     "neg" => match arg {
                         Value::Integer(value) => Value::Integer(value.wrapping_neg()),
                         _ => Value::Float(-arg.float()?),
                     },
+                    "number" if precision == Precision::Bits24 => arg.integer_number(),
                     "number" => arg.converted_number(),
                     _ => Value::String(arg.string()?),
                 })
             }
             Token::Operator(op) => {
-                let rhs = stack.pop()?.value(&mut read)?;
-                let lhs = stack.pop()?.value(&mut read)?;
-                Operand::Value(binary(op, lhs, rhs)?)
+                let rhs = stack.pop()?.numeric(numeric_mode, &mut read)?;
+                let lhs = stack.pop()?.numeric(numeric_mode, &mut read)?;
+                Operand::Value(binary(
+                    precision,
+                    native_float_ops && (index_depth == 0 || precision == Precision::Bits24),
+                    op,
+                    lhs,
+                    rhs,
+                )?)
             }
             Token::Raw { opcode, .. } => return Err(Fault::Token(opcode)),
         };
+        let operand = match operand {
+            Operand::Value(value) => Operand::Value(convert(value)),
+            operand => operand,
+        };
         if stack.is_empty() && tokens.is_empty() {
-            return Ok(operand);
+            return if matches!(mode, 1 | 2) {
+                Ok(Operand::Value(operand.numeric(mode, &mut read)?))
+            } else {
+                Ok(operand)
+            };
         }
         // An operand needs at least one framed token in the argument.
         stack.push(operand)?;
@@ -242,6 +344,20 @@ pub(super) fn evaluate<'a>(
         return Err(Fault::Invalid("expression result"));
     }
     Ok(result)
+}
+
+fn numeric_value(mode: u8, value: Value<'_>) -> Value<'_> {
+    match (mode, value) {
+        (1, Value::Float(value)) => Value::Integer(
+            if (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&value) {
+                value as i64
+            } else {
+                i64::MIN
+            },
+        ),
+        (2, Value::Integer(value)) => Value::Float(value as f64),
+        (_, value) => value,
+    }
 }
 
 fn string_literal(bytes: &[u8]) -> Result<Bytes<'_>, Fault> {
@@ -269,6 +385,8 @@ fn string_literal(bytes: &[u8]) -> Result<Bytes<'_>, Fault> {
 }
 
 pub(super) fn binary<'a>(
+    precision: Precision,
+    native_float_ops: bool,
     op: &'static str,
     lhs: Value<'a>,
     rhs: Value<'a>,
@@ -331,10 +449,12 @@ pub(super) fn binary<'a>(
                 let a = a.float()?;
                 let b = b.float()?;
                 Ok(Value::Float(match op {
-                    "+" => a + b,
-                    "-" => a - b,
-                    "*" => a * b,
-                    "/" => a / b,
+                    "+" => precision.add(a, b),
+                    "-" => precision.sub(a, b),
+                    "*" => precision.mul(a, b),
+                    "/" if native_float_ops && b == 0.0 => 0.0,
+                    "/" => precision.div(a, b),
+                    _ if native_float_ops => a,
                     _ => a % b,
                 }))
             }
@@ -343,16 +463,244 @@ pub(super) fn binary<'a>(
     }
 }
 
+pub(super) fn compound<'a>(
+    precision: Precision,
+    op: &'static str,
+    lhs: Value<'a>,
+    rhs: Value<'a>,
+) -> Result<Value<'a>, Fault> {
+    if precision == Precision::Bits24
+        && op == "/"
+        && matches!(lhs, Value::Float(_))
+        && rhs.float()? == 0.0
+    {
+        return Ok(lhs);
+    }
+    if precision == Precision::Bits24 && op == "%" && matches!(lhs, Value::Float(_)) {
+        // Unlike expression %, compound %= uses FISTP and integer remainder
+        // (disc 0x41cc74). The native zero check precedes the conversions.
+        let number = rhs.float()?;
+        if number == 0.0 || number.is_nan() {
+            return Ok(lhs);
+        }
+        let divisor = rhs.int_at(precision)?;
+        if divisor == 0 {
+            return Err(Fault::Invalid("compound remainder integer zero divisor"));
+        }
+        return Ok(Value::Float(
+            lhs.int_at(precision)?.wrapping_rem(divisor) as f64
+        ));
+    }
+    binary(
+        precision,
+        precision == Precision::Bits24 && op != "%",
+        op,
+        lhs,
+        rhs,
+    )
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
+    #[test]
+    fn version_500_keeps_the_native_float_division_and_remainder_rules() {
+        for (op, rhs, expected) in [("/", 0.0, 0.0), ("/", -0.0, 0.0), ("%", 2.0, 5.5)] {
+            assert_eq!(
+                binary(
+                    Precision::Bits24,
+                    true,
+                    op,
+                    Value::Float(5.5),
+                    Value::Float(rhs)
+                )
+                .unwrap(),
+                Value::Float(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn version_500_number_reads_a_wrapping_decimal_integer_prefix() {
+        for (text, expected) in [
+            ("1.5", 1),
+            ("  -12.75", -12),
+            ("+12tail", 12),
+            ("\t00123", 123),
+            ("\u{b}12", 12),
+            ("nan", 0),
+            ("1e6", 1),
+            ("", 0),
+            ("9223372036854775808", i64::MIN),
+            ("18446744073709551616", 0),
+            ("-9223372036854775809", i64::MAX),
+        ] {
+            let mut expression = vec![b'M'];
+            expression.extend(((text.len() + 2) as u16).to_le_bytes());
+            expression.push(b'\'');
+            expression.extend(text.as_bytes());
+            expression.push(b'\'');
+            expression.extend(b"i\0\0");
+            let read = |_: &Place| panic!("unexpected variable");
+            assert_eq!(
+                evaluate(Precision::Bits24, true, &expression, read)
+                    .unwrap()
+                    .value(read)
+                    .unwrap(),
+                Value::Integer(expected),
+                "{text}"
+            );
+        }
+    }
+
+    #[test]
+    fn version_500_divide_assign_zero_preserves_the_float_destination() {
+        for zero in [0.0, -0.0] {
+            assert_eq!(
+                compound(
+                    Precision::Bits24,
+                    "/",
+                    Value::Float(5.5),
+                    Value::Float(zero)
+                )
+                .unwrap(),
+                Value::Float(5.5)
+            );
+        }
+    }
+
+    #[test]
+    fn unproved_compound_and_number_rules_keep_their_previous_53_bit_behavior() {
+        assert_eq!(
+            compound(Precision::Bits53, "/", Value::Float(5.5), Value::Float(0.0)).unwrap(),
+            Value::Float(f64::INFINITY)
+        );
+        let read = |_: &Place| panic!("unexpected read");
+        assert_eq!(
+            evaluate(Precision::Bits53, true, b"M\x05\0'1.5'i\0\0", read)
+                .unwrap()
+                .value(read)
+                .unwrap(),
+            Value::Float(1.5)
+        );
+    }
+
+    #[test]
+    fn compound_remainder_reports_the_native_fractional_divisor_exception() {
+        assert_eq!(
+            compound(
+                Precision::Bits24,
+                "%",
+                Value::Float(5.5),
+                Value::Float(f64::NAN)
+            )
+            .unwrap(),
+            Value::Float(5.5)
+        );
+        assert!(matches!(
+            compound(Precision::Bits24, "%", Value::Float(5.5), Value::Float(0.5)),
+            Err(Fault::Invalid("compound remainder integer zero divisor"))
+        ));
+        assert_eq!(
+            compound(Precision::Bits53, "%", Value::Float(5.5), Value::Float(2.0)).unwrap(),
+            Value::Float(1.5)
+        );
+    }
+
+    #[test]
+    fn proved_float_rules_do_not_leak_into_legacy_index_expressions() {
+        let mut expression = b"V\x03\0@\0\x80F\x08\0".to_vec();
+        expression.extend(5.5f64.to_le_bytes());
+        expression.extend(b"F\x08\0");
+        expression.extend(2.0f64.to_le_bytes());
+        expression.extend(b"%\0\0)\x01\0\0");
+        let place = evaluate_mode(Precision::Bits53, true, 0, &expression, |_| {
+            panic!("unexpected read")
+        })
+        .unwrap()
+        .place()
+        .unwrap();
+        assert_eq!(place.selection, Selection::Cell(vec![1]));
+    }
+
     fn value(bytes: &[u8]) -> Value<'_> {
         let no_refs = |_: &Place| panic!("unexpected variable");
-        evaluate(bytes, |_| panic!("unexpected variable"))
+        evaluate(Precision::Bits53, false, bytes, |_| {
+            panic!("unexpected variable")
+        })
+        .unwrap()
+        .value(no_refs)
+        .unwrap()
+    }
+
+    #[test]
+    fn native_numeric_modes_apply_before_each_operation() {
+        let expression =
+            b"L\x08\0\x05\0\0\0\0\0\0\0L\x08\0\x02\0\0\0\0\0\0\0/\0\0F\x08\0\0\0\0\0\0\0\xe0?+\0\0";
+        let read = |_: &Place| panic!("unexpected variable");
+        for (mode, expected) in [(1, Value::Integer(2)), (2, Value::Float(3.0))] {
+            assert_eq!(
+                evaluate_mode(Precision::Bits24, true, mode, expression, read)
+                    .unwrap()
+                    .value(read)
+                    .unwrap(),
+                expected
+            );
+        }
+        let mut expression = b"F\x08\0".to_vec();
+        expression.extend(0.9f64.to_le_bytes());
+        expression.extend_from_within(..);
+        expression.extend(b"+\0\0");
+        assert_eq!(
+            evaluate_mode(Precision::Bits24, true, 1, &expression, read)
+                .unwrap()
+                .value(read)
+                .unwrap(),
+            Value::Integer(0)
+        );
+    }
+
+    #[test]
+    fn only_500_evaluates_array_indices_in_integer_mode() {
+        let mut expression = b"V\x03\0@\0\x80F\x08\0".to_vec();
+        expression.extend(0.9f64.to_le_bytes());
+        expression.extend(b"F\x08\0");
+        expression.extend(0.9f64.to_le_bytes());
+        expression.extend(b"+\0\0)\x01\0\0");
+        for (precision, index) in [(Precision::Bits24, 0), (Precision::Bits53, 1)] {
+            let place = evaluate(
+                precision,
+                precision == Precision::Bits24,
+                &expression,
+                |_| panic!("unexpected read"),
+            )
             .unwrap()
-            .value(no_refs)
-            .unwrap()
+            .place()
+            .unwrap();
+            assert_eq!(place.selection, Selection::Cell(vec![index]));
+        }
+    }
+
+    #[test]
+    fn native_integer_mode_uses_fistp_indefinite_for_invalid_floats() {
+        for number in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            18_446_744_073_709_551_616.0,
+        ] {
+            let read = |_: &Place| panic!("unexpected read");
+            let mut expression = b"F\x08\0".to_vec();
+            expression.extend(number.to_le_bytes());
+            assert_eq!(
+                evaluate_mode(Precision::Bits24, true, 1, &expression, read)
+                    .unwrap()
+                    .value(read)
+                    .unwrap(),
+                Value::Integer(i64::MIN)
+            );
+        }
     }
 
     #[test]
@@ -390,14 +738,24 @@ mod tests {
         let zero = Value::Float(-0.0);
         assert_eq!(half.int().unwrap(), 0);
         assert_eq!(
-            binary("&&", half.clone(), Value::Float(-0.5)).unwrap(),
+            binary(
+                Precision::Bits53,
+                false,
+                "&&",
+                half.clone(),
+                Value::Float(-0.5)
+            )
+            .unwrap(),
             Value::Integer(1)
         );
         assert_eq!(
-            binary("||", zero.clone(), half.clone()).unwrap(),
+            binary(Precision::Bits53, false, "||", zero.clone(), half.clone()).unwrap(),
             Value::Integer(1)
         );
-        assert_eq!(binary("&&", zero, half).unwrap(), Value::Integer(0));
+        assert_eq!(
+            binary(Precision::Bits53, false, "&&", zero, half).unwrap(),
+            Value::Integer(0)
+        );
     }
 
     #[test]

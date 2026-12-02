@@ -11,7 +11,10 @@ use yuris_host::{Transition, save_png};
 use super::{Assets, Output, execute, parse_choices};
 use crate::Result;
 pub(super) mod graphics;
+pub(super) mod partial;
+mod text_window;
 use graphics::Graphics;
+use partial::Partial;
 
 enum Target {
     Title,
@@ -23,6 +26,7 @@ pub(super) struct Options {
     target: Target,
     out: PathBuf,
     substitutes: BTreeMap<String, String>,
+    pub(super) sound: Option<Partial>,
 }
 
 pub(crate) fn render(game: &Path, options: &[OsString]) -> Result<()> {
@@ -30,6 +34,7 @@ pub(crate) fn render(game: &Path, options: &[OsString]) -> Result<()> {
     let mut target = None;
     let mut out = None;
     let mut substitutes = BTreeMap::new();
+    let mut sound = None;
     let mut options = options.iter();
     while let Some(option) = options.next() {
         let value = options
@@ -55,6 +60,7 @@ pub(crate) fn render(game: &Path, options: &[OsString]) -> Result<()> {
                 });
             }
             Some("--out") => out = Some(PathBuf::from(value)),
+            Some("--sound") => sound = Some(PathBuf::from(value)),
             Some("--font-substitute") => add_font_substitute(&mut substitutes, value)?,
             _ => return Err(format!("unknown render option {option:?}").into()),
         }
@@ -65,6 +71,7 @@ pub(crate) fn render(game: &Path, options: &[OsString]) -> Result<()> {
         limits.max_lines = line.checked_add(256).ok_or("line number is too large")?;
     }
     let out = out.ok_or("render requires --out <file.png>")?;
+    let sound = sound.map(|sound| Partial::new(&sound, &out)).transpose()?;
     execute(
         game,
         limits,
@@ -74,6 +81,7 @@ pub(crate) fn render(game: &Path, options: &[OsString]) -> Result<()> {
             target,
             out,
             substitutes,
+            sound,
         }),
     )
 }
@@ -100,7 +108,7 @@ pub(super) struct Capture {
     options: Options,
     reached_title: bool,
     words: usize,
-    graphics: Graphics,
+    pub(super) graphics: Graphics,
     start: Instant,
     title_waits: usize,
     title_layers: Option<Vec<LayerState>>,
@@ -209,6 +217,10 @@ impl Capture {
         true
     }
 
+    pub(super) fn counts_frames(&self) -> bool {
+        matches!(self.options.target, Target::Frame(_))
+    }
+
     pub(super) fn line_ready(&self) -> bool {
         matches!(self.options.target, Target::Line(line) if self.words >= line.get())
     }
@@ -239,7 +251,9 @@ impl Capture {
         let reached = match self.options.target {
             Target::Title => self.reached_title && stop == Stop::Choice,
             Target::Line(_) => self.line_ready() && stop == Stop::ClickWait,
-            Target::Frame(_) => stop == Stop::Frame,
+            Target::Frame(goal) => {
+                stop == Stop::Frame || stop == Stop::End && self.frames + 1 == goal.get()
+            }
         };
         if !reached {
             let wait = match self.options.target {
@@ -257,7 +271,7 @@ impl Capture {
         let frame = self.graphics.draw()?;
         let draw = start.elapsed();
         save_png(&self.options.out, &frame)?;
-        for (requested, installed, source) in self.graphics.resolved_faces {
+        for (requested, installed, source) in self.graphics.fonts.resolved_faces {
             eprintln!("font resolved {requested:?} -> {installed:?} ({source})");
         }
         eprintln!(
@@ -284,6 +298,7 @@ mod tests {
             target: Target::Title,
             out,
             substitutes,
+            sound: None,
         };
         Capture::new(options, (64, 48)).unwrap()
     }
@@ -345,6 +360,27 @@ mod tests {
         layer.transition.progress = 128;
         assert!(!capture.title_input_ready(250).unwrap());
         assert!(capture.title_input_ready(500).unwrap());
+    }
+
+    #[test]
+    fn the_round_in_which_the_script_ends_is_the_last_frame() {
+        let finish = |goal, rounds, stop| {
+            let out = std::env::temp_dir().join(format!("yuris-last-{}.png", std::process::id()));
+            let mut capture = capture_to(out.clone(), BTreeMap::new());
+            capture.options.target = Target::Frame(NonZeroUsize::new(goal).unwrap());
+            for clock in 0..rounds {
+                assert!(!capture.headless_frame(clock));
+            }
+            let reached = capture.finish(stop).is_ok();
+            let _ = std::fs::remove_file(out);
+            reached
+        };
+        assert!(finish(1, 0, Stop::End));
+        assert!(finish(3, 2, Stop::End));
+        assert!(!finish(4, 2, Stop::End));
+        for stop in [Stop::Choice, Stop::LineLimit, Stop::ClickWait, Stop::Closed] {
+            assert!(!finish(3, 2, stop), "{stop:?}");
+        }
     }
 
     #[test]

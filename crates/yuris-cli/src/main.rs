@@ -20,8 +20,8 @@ usage: yuris ypf list <archive.ypf>
        yuris ybn info <file>
        yuris ybn disasm <ysbin-dir-or-ypf> [--script <name>]
        yuris run <game-data-dir> [--choices 1,2,1] [--max-lines N] [--idle-limit N] [--trace]
-       yuris play <game-data-dir> [--font-substitute requested=installed]
-       yuris render <game-data-dir> [--choices 1,2,1] --at title|line:N|frame:N --out <file.png>
+       yuris play <game-data-dir> [--mute] [--font-substitute requested=installed]
+       yuris render <game-data-dir> [--choices 1,2,1] --at title|line:N|frame:N --out <file.png> [--sound <file.wav>]
                     [--font-substitute requested=installed]";
 
 type Result<T> = std::result::Result<T, Box<dyn Error>>;

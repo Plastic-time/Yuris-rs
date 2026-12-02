@@ -78,6 +78,16 @@ current task. `E` and `A` govern whether it runs and `Z` gives its priority.
 `TASKINFO` reports its availability and state. `TASKEND` removes it. `RESTART` requests another scheduler pass without
 resetting the current script position. `nekonin.exe` sets the restart flag
 at `0x450375` and checks it in the scheduler at `0x404231`.
+
+Every engine applies `Z`, then the label, `E` and `A`, then `SCRIPTPOS` and
+`RESTART`. An operand the command leaves out keeps the task's old value.
+`Z` takes assignment operators. Every operator except addition raises a
+result below 1 to 1, and `RESTART` applies the operand a second time. 247
+and 290 reject a label for an existing task and append `NO` to the task
+name. `TASKEND` and a `TASK` without a label need an existing task. `TASKINFO`
+about a missing one clears its destination. A `TASK` that pauses the last
+runnable task stops the program.
+
 `WAIT` advances a virtual clock and schedules the next runnable task.
 `SYSTEMINFO SCRIPTNUM` and `SCRIPTFILE` use the indexed source paths.
 The E-ris scripts read a file index starting at 1.
@@ -88,7 +98,9 @@ euphoria 500 (`0x440c70`), Erewhon 481 (`0x453cb4`) and Drapri 555
 (`0x451838`), read-only REA/Ghidra. `TASKINFO FILE`, `FILENO` and `LINE`
 read the selected task's current script path, script number and source
 line. Without `ID` that is the `TASKINFO` instruction itself. With `ID` it
-is the instruction the task fetched last. Only the 481 and 555 command
+is the instruction the task fetched last. 247 (`0x429221`) and 290
+(`0x438ad9`) keep the last source line with the task, and `SCRIPTPOS`
+restores it. The others look the line up from the position. Only the 481 and 555 command
 tables have `FILE0`, `FILENO0` and `LINE0`. With no `GOSUB` on the task's
 stack they read the same position. Otherwise they read the file and line of
 the outermost `GOSUB` that has not returned. The engine saves those when it
@@ -100,6 +112,32 @@ calls on that stack. REA records: Erewhon
 `ev_6b20c9b4959a185f5dcc391c96d010d2b9e58609bf996c34bb7914a6a219de18`, Drapri
 `ev_39cb64dda86fb71b2ceeb5837074a0f82df87a0fcbc3feeae72284f2b940c081` and
 `ev_a1ccb4557c79c6a44789b5f093adcc01b073465c320a1800ab353388ae6fce66`.
+
+**Observed and derived (247, 290, 481, 500, 555).** `TASKINFO SCRIPTPOS`
+saves the next instruction and the IF, GOSUB and LOOP stacks. The signature
+is the eight raw bytes `01 02 03 04 05 06 07 08`. Numeric fields use
+high-nibble-first characters `a` through `p`. LOOP counters save their low
+32 bits and restore them with sign extension. Call script numbers truncate
+to 16 bits. The 247 and 290 arrays hold 16 records; the later arrays hold 64.
+IF records retain the LOOP depth at entry. LOOP records retain the IF depth.
+Call records retain both depths, so restoration must split the global stacks
+at the saved call boundaries.
+
+The 247 envelope saves source line, inline byte cursor and script number.
+The 290 envelope saves source line, inline byte cursor and raw source path.
+The 500 envelope saves TEXTLINE, split instruction index and source path.
+These three envelopes also save two layout-specific state bytes. The 481
+and 555 envelopes save TEXTLINE, instruction index and source path without
+those bytes. Path readers clamp their byte count to 262 and compare ASCII
+case-insensitively. `TASK SCRIPTPOS` restores position fields without clearing
+existing locals or parameter registers. NEXTVOICE is not serialized.
+Malformed encodings and invalid addresses return a VM fault.
+
+`RETURNCODE` supplies TEXTLINE from its descriptor's first DWORD.
+From 290 onward the second DWORD supplies NEXTVOICE. These are signed
+32-bit query results, not a scan for a later voice command. `SYSTEMINFO
+TEXTNUM` reads the selected YSTL record's compiled text count. NO is a
+one-based table position; absent or out-of-range NO returns zero.
 
 **Inferred.** The terminal advances one frame wait by 250 virtual
 milliseconds. This speeds up animation timers in a text session. The VM
@@ -129,12 +167,14 @@ and `$58` reads the flags through `0x410821` and `0x41080b`.
 the buffers before resuming the producer at `0x402b7c`. Four-leaf's text
 task reads those flags to enter the path that drains its sprite queue.
 
-**Inferred (247).** The text VM gives the renderer task a turn before the
-producer resumes, so the renderer sees the finished buffer once.
-`TEXT CLEAR=1` empties both buffers, then goes to the host like any other
-`TEXT`, which owns its other operands. No native evidence covers `CLEAR`.
-The `_` text expression and script writes to `$57` or `$58` leave the
-buffers alone. No evidence covers those either.
+**Observed and derived (247, 290).** The producer yields after RETURNCODE.
+In script-output mode the text task reads the stream before it resumes.
+In built-in mode the native text consumer advances the stream and waits
+for its controls. Automatic controls precede E in C, R, P order. Explicit
+controls retain their native command order. The 247 CLEAR helper only
+clears an armed stream; the later handler arms it before clearing. `_`
+also writes the legacy stream. Script writes to the read-only text slots
+do not replace that stream.
 
 ### Desktop input and timing
 
@@ -173,6 +213,18 @@ scheduler samples
 input before running a script round. It carries the fractional part of
 the 16.16 frame interval. The installed samples target 60 rounds per
 second. `@1[0]` reads the system tick count. `@1[1]` uses the game clock.
+
+**Observed and derived (481).** Native caption movement records a u32
+`timeGetTime` interval at `0x45bd10` and `0x45bcac` while the byte at
+`0x8092f4` is set. No instruction sets it, and selected 500 (`0x7d236c`) never does
+either. 555 keeps it at `0x8721f4`: `PRODUCT COM=20011` sets it (`0x459ace`)
+and `COM=20012` clears it (`0x459ac2`). Drapri and Neko-nin do so around
+their credits. While it is set, the host subtracts the interval from
+`@1[1]`. Elapsed time and system uptime keep advancing.
+The nine complete script sets use only `@1[0]` and `@1[1]` and contain no
+TIMECOUNT assignments. The extended clocks remain unimplemented:
+TIMECOUNT2/3/4 or an `@1[2..4]` read emits one warning per run. Those
+extended reads return zero as an explicit unsupported-host policy.
 
 **Derived (481 and 555).** The desktop maintains separate round and
 monotonic-millisecond deadlines. Each round samples input once and
@@ -242,7 +294,7 @@ zero. Float operands of `&&` and `||` are compared with zero at their
 original precision. Integer division and remainder by zero write 0 to the
 expression result. Euphoria's zero paths are at `0x41c4ba` and `0x41c56e`.
 
-**Inferred.** Integer arithmetic wraps at 64 bits. Mixed numeric operations
+**Inferred (247, 290, 481, 555).** Integer arithmetic wraps at 64 bits. Mixed numeric operations
 use floating point. Converting a string to a number reads a decimal value
 and yields zero for an unparseable string. The 555 backlog scripts assign an
 empty string to an integer array element when clearing it.
@@ -258,9 +310,167 @@ is visible in its subtree.
 [YU-RIS VARACT](https://yu-ris.net/manual/yu-ris/html/variable/varact.html)
 
 **Inferred.** Before a conditional scalar declaration runs, reads yield
-the type's zero or empty value. The numeric `MATH RND` generator uses a
-fixed seed for replay. Other supported `MATH` variants use standard
-floating-point operations. [YU-RIS MATH](https://yu-ris.net/manual/yu-ris/html/math/math.html)
+the type's zero or empty value. Supported `MATH` variants use host
+floating-point operations with the 500 precision rules below.
+[YU-RIS MATH](https://yu-ris.net/manual/yu-ris/html/math/math.html)
+
+**Observed and derived (all nine executables).** `MATH RND` uses MT19937
+with 624 words, a 397-word twist and the `1812433253` seed recurrence.
+Startup passes the low 32 bits of `timeGetTime`. Desktop execution uses
+that seed. Headless replay uses seed 1 as an explicit replay policy.
+Each RND consumes one unsigned 32-bit word, including equal endpoints.
+SET2 defaults to zero. Signed 64-bit endpoints are sorted, and the result
+is `low + word % (high - low + 1)` with native wrapping arithmetic.
+A zero divisor returns a fault instead of invoking undefined native code.
+
+**Observed and derived (555).** `VARINFO STRFIRST` returns the earliest
+index with the smallest string in the inclusive NO..NO2 range. It compares
+unsigned bytes up to NUL. Reversed ranges return NO. Numeric storage leaves
+the destination unchanged. Absent NO2 uses the first native dimension field;
+an index outside allocated storage returns a fault.
+
+`@10` is the read-only double constant π. The floating getter in each
+tested executable loads the same binary64 value (`0x400921fb54442d18`).
+The separate raw integer getter returns zero for that slot. The VM
+exposes the double to expressions, which can then convert it to an integer.
+In 500 an explicitly integer-mode expression selects the raw integer
+getter and receives zero. A floating-mode expression loads PI unchanged.
+
+| YSTB | Float getter and constant | Raw integer getter's slot-10 return | System `LET` branch |
+| --- | --- | --- | --- |
+| 247 | `0x410708 → 0x4755e8` | `0x410da1` | `0x42327c → 0x42381c → 0x4238e2` |
+| 290 | `0x4118e8 → 0x4a51d8` | `0x411fea` | `0x42f08e–0x42f120` |
+| 481 | `0x44a374 → 0x590e70` | `0x44b194` | `0x4467de–0x446820` |
+| 500 | `0x41acd8 → 0x55e1e8` | `0x41b33e` | `0x437df2–0x437e95` |
+| 555 | `0x447d58 → 0x579c68` | `0x448b00` | `0x443d80–0x443dc2` |
+
+**Observed.** The constant is loaded directly from the executable. A
+floating assignment to the slot returns without a write. **Derived.**
+Subsequent reads of `@10` keep the same double value.
+
+`MATH3D` projects a sprite's position and scale into four cells in its
+`FLT` operand. The VM performs the calculation for all hosts. See [MATH3D](math3d.md).
+
+### Default version 500 precision
+
+**Observed.** The default 500 Direct3D renderer leaves the main thread's
+x87 control word at `0x007f`: 24 significant bits, nearest-even rounding.
+Sound and image workers retain `0x027f` (53 bits). The sampled 247, 290,
+481 and 555 builds also retain 53 bits. Renderer configurations 2 and 3,
+which do not create this device, are outside this implementation.
+Every host uses the VM's single main-thread precision selection.
+
+**Observed and derived (both 500 builds).** Each floating add, subtract,
+multiply and divide rounds after loading the binary64 operands.
+`959.9999997 + 0.0` becomes 960 before integer conversion. Literal loads,
+FILD, negation, comparison and binary64 stores do not themselves narrow
+precision. The shared kernel retains residuals at double-rounding ties
+and keeps an exponent separately when a single operation can escape
+binary64. It does not convert through binary32. Hardware comparisons
+covered 8,991,437 finite arithmetic/root inputs and 8,000,008 signed-integer
+coordinate conversions without a bit difference. This is not exhaustive.
+
+**Observed (updated 500 / disc addresses).** Expression wrappers
+`0x41a670` / `0x41a574` and `0x41a720` / `0x41a624` select integer or
+floating evaluation for the whole postfix stream. Array indices use integer
+evaluation. Thus `5 / 2 + 0.5` is 3 in floating mode; `0.9 + 0.9` is 0
+in integer mode. FISTP truncates and returns integer-indefinite (`i64::MIN`)
+on invalid input. The integer-result wrappers `0x41a6a0` / `0x41a5a4`
+apply that rule even when the expression uses floating evaluation.
+For example, floating-mode `2^62 * 2` becomes `i64::MIN` at an integer
+command operand or destination. This rule also covers integer declarations,
+typed call registers and renderer operands in the 500 implementation.
+Floating `/0` returns zero (`0x41c554` / `0x41c458`); `/=0` keeps the
+destination (`0x41cd10` / `0x41cc14`). Floating `%` discards its right
+operand without calculating a remainder (`0x41c608` / `0x41c50c`).
+The number operator uses a wrapping decimal integer-prefix parser,
+including C whitespace and an optional sign (`0x41bdb8 → 0x456bfe` /
+`0x41bcbc → 0x4569fe`). `"1.5"` and `"1e6"` both give 1.
+These literals and conversion operators do not use decimal strtod.
+
+**Observed and derived.** Floating compound `%=` is a separate handler
+(`0x41cd70` / `0x41cc74`). It truncates both operands with FISTP, computes
+signed integer remainder and stores a double. Thus `5.5 %= 2` gives 1.0.
+An original zero divisor preserves the destination. The zero test precedes
+FISTP; a nonzero divisor between -1 and 1 becomes zero and reaches the
+CRT's integer divide exception. The VM reports a fault for that boundary.
+The static unordered comparison also preserves the destination for NaN.
+The other versions' compound remainder behavior remains unchanged.
+
+**Observed (one manual cross-version round).** The same seven synthetic
+operand pairs matched 500's floating division and remainder behavior in
+the following original handlers. Only those two expression operators change;
+their 53-bit arithmetic precision is retained.
+
+| YSTB | Division | Remainder | Other two conversion/assignment checks |
+| --- | --- | --- | --- |
+| 247 | `0x411e68` | `0x411f14` | Open; previous behavior retained |
+| 290 | Open | Open | Open; all four previous rules retained |
+| 481 | `0x428cf0` | `0x428da4` | Open; previous behavior retained |
+| 555 (Drapri) | `0x422d30` | `0x422de4` | Open; previous behavior retained |
+
+The compound-division and number-operator chains were not closed for
+those builds in that round. The 290 operator anchor was not available
+from the existing notes. No broader cross-version semantic claim is made.
+
+**Observed.** MATH SQRT uses caller-PC FSQRT at `0x4399f6` (disc
+`0x4398fa`). CRT SIN, COS, LOG10 and ordinary ATAN2 select 53 bits.
+The shared return at `0x45d1e7` stores and reloads binary64 before
+restoring the caller control word. The finite formatter uses integer
+digit generation: 136 values under three formats gave identical text
+at both control words on both builds. Its configurable format string
+and exceptional formatting remain Open. WAIT (`0x444c98` / `0x444b9c`)
+uses integer frames or adds integer milliseconds to timeGetTime. Timer
+branches of getter `0x41ae90` also use integer subtraction. Implemented
+YMV frame selection and movie timestamp rationals need no extra narrowing.
+MOVIE DirectShow volume computes log10 at 53 bits before caller-PC
+multiplications by 40 and 100. All raw values 0..256 produced identical
+integer backend volumes under both control words on hardware and both
+executables. Command volume and live initial gain share that conversion.
+Ordinary sound-worker gain and pan calculations retain their existing precision.
+
+**Derived and Open: POW.** The positive CRT path (`0x457389 → 0x45d040`,
+disc `0x457189 → 0x45ce40`) retains caller PC through FYL2X, integer
+splitting, F2XM1 and FSCALE. Normal bases `2^k` with integer powers and
+resulting exponents in [-1022,1022] use an exact power-of-two result;
+all 31,017 nontrivial combinations matched hardware. Other positive bases
+use the existing powf result rounded once to 24 bits. This is an
+approximation, not a claim of bit equality. Negative bases and exceptional
+paths keep the previous behavior. Signaling NaNs and payloads are not modeled.
+
+The positive finite POW measurement used seed `0x487fa5236123`, continued
+between groups, against the hardware instruction sequence:
+
+| Input group | Cases | Different | Rate |
+| --- | ---: | ---: | ---: |
+| Base [1,2), power [-500,500] | 3,000,000 | 123,747 | 4.1249% |
+| Base exponent [-500,500], result exponent [-1000,1000] | 1,000,000 | 41,087 | 4.1087% |
+| Base 1..1,000,000 binary64 ULPs above 1 | 1,000,000 | 41,494 | 4.1494% |
+| Total | 5,000,000 | 206,328 | 4.12656% |
+
+The largest observed difference was one PC24 ULP; this is not a bound for
+other inputs. Base bits `3ff5f85ee96f6fd0` and power bits `c0571aa6a01259a0`
+give hardware `3d4a62d8e0000000` and approximation `3d4a62d900000000`.
+Overflow, underflow and error chains remain Open. Unicorn's transcendental
+instructions are not a hardware oracle: base `3fff58d610000000`, power 1
+also distinguishes their tie direction.
+
+**Observed (static scan).** The nine bundles contain these MATH instructions
+with a POW selector. Counts describe sites, not executions:
+
+| YSTB | Sample | Scripts | POW sites |
+| --- | --- | ---: | ---: |
+| 247 | Four-leaf | 98 | 0 |
+| 290 | Eroge! | 315 | 2 |
+| 481 | Erewhon | 418 | 5 |
+| 481 | Maggot Baits | 334 | 5 |
+| 481 | Fraternite HD | 315 | 5 |
+| 500 | euphoria | 576 | 9 |
+| 555 | NEKO-NIN exHeart | 349 | 2 |
+| 555 | Drapri | 292 | 2 |
+| 555 | Sacrifice Villains | 273 | 5 |
+
+The version totals are 0, 2, 15, 9 and 9 respectively.
 
 ## Call registers and text expressions
 
@@ -325,6 +535,47 @@ file. The terminal emits the argument passed to `es.ScenarioAddText` after
 the callback returns. The lexer has already taken out macro operands and
 record IDs by that point. Speaker names embedded in the dialogue remain.
 
+### Registered resources within version 555
+
+**Observed.** Neko-nin Japanese disc and Steam can register memory resources
+through `FILEACT CGCASH=1..4` (bank = value minus one). `SOUNDCASH=1` uses
+bank 0 with the sound flag. The disc handler calls `0x43e104` at
+`0x43dab9`, `0x43dad0`, `0x43db09` and `0x43db23`. Each bank holds 512
+entries before replacing its oldest entry. A hit already in the selected
+bank moves to the end. The only direct caller of the removal helper
+`0x43e484` is that move path at `0x43e1c5`. It frees the old name and shifts
+entries; it retains the data and count for reinsertion. It is not a separate
+script command that unregisters a resource.
+
+**Observed.** Drapri instead queues `CGCASH` at `0x43dcf2..0x43ddde` when
+its cache-enabled setting is nonzero. The consumer `0x417de8` calls
+`0x417f09`, which caches decoded bitmaps with a 128-entry bank limit.
+Its reorder helper `0x418504` has one direct caller, `0x418064`. The
+declared `SOUNDCASH` argument has no presence read in this handler.
+
+**Observed.** The generic resource reader treats registered kind 4
+differently. Neko-nin's `0x40bbd8` copies the registered byte length into a
+new buffer and succeeds. Drapri's `0x40bc29`, case `0x40bd79`, reports a
+failure and returns -1. The distinction also occurs in the resource dispatch
+used by CSV, CSVINFO, YMV and YSTB loading. A complete TEXT-handler probe
+with explicit resource and variable-writer stand-ins isolates this branch;
+it does not establish equivalence of the file and archive backends.
+
+**Derived; host boundary.** These registrations are script-reachable, but
+`FILEACT` remains a host stub. No synthetic registration API is provided.
+Implementing FILEACT must account for raw versus decoded caches, bank
+selection, eviction, reorder ownership and dependent readers together.
+**Open.** `SOUNDCASH=0`, indirect clearing of banks, shutdown ownership and
+the remaining FILEACT branches have not been established here.
+
+**Open (build comparison).** Matching IF/GOSUB/RETURN handler instructions
+do not establish the entire VM. The additional 555 checks reached the
+argument switches at Drapri `0x42557a` and Neko-nin `0x421baa`; switch bounds,
+variable/address mappings and indirect callbacks remain open. Their YSTB
+loaders are `0x450dfd` and `0x450dc5`. The corresponding 481 loaders are
+Erewhon `0x4531b5`, Maggot Baits `0x452c7d` and Fraternite HD `0x4531b5`.
+Full fetch/scheduler and cross-stack restoration equivalence remains open.
+
 **Observed and inferred (555).** In `nekonin.exe`, `PRODUCT COM=21` branches
 to `0x45a2e4` to normalize a path and enumerate entries. The `COM=23` helper
 at `0x45be34` counts bytes up to NUL and writes each length, including a
@@ -338,20 +589,27 @@ count `@15`. `COM=29` reads the resource-mode flag at `0x459e31`.
 
 ## Native stubs
 
+`MOVIE`, `MOVIEEND` and `MOVIEINFO` have versioned state and duration-based
+completion. See [movie commands](movie.md). The separate 555 MOVIE2 family
+retains its stubs; the twelve-archive census found no uses.
+
 | Command or query | Headless behavior |
 | --- | --- |
 | `CG`, `CGACT`, `CGEND` | Track layer state and skip drawing. |
-| `MATH3D` | Keep the supplied inputs and outputs. |
-| `FONT`, `WINDOW`, `SOUND`, `MOVIE`, `YMV` and their end commands | Skip rendering, sound and window effects. |
+| `FONT`, `WINDOW` and their end commands | Skip rendering and window effects outside the supported host paths. |
+| `YMV`, `YMVEND`, `YMVINFO` | Load and query versioned animation sources. FRAME updates CG dimensions in text mode and draws a JPEG frame in graphical hosts. See [YMV](ymv.md). |
+| `SOUND`, `SOUNDEND`, `SOUNDINFO` | Maintain versioned sound state and query source metadata through the host. Headless playback uses a separate deterministic audio clock. `render --sound` sends ordered buffer requests to an offline mixer. See [sound](sound.md). |
 | `WINDOWINFO` | Use configured width and height and report an active window. |
 | `CGINFO ONMOUSE`, `ONMOUSE2` | Return -1 for a miss. The terminal synthesises a hit for the selected legacy button. |
-| `CGINFO`, `FONTINFO`, `SOUNDINFO`, `MOVIEINFO`, `YMVINFO`, `TEXTINFO` | Return neutral values outside the supported layer queries. |
+| `CGINFO`, `FONTINFO`, `TEXTINFO` | Return neutral values outside the supported layer queries. |
 | `FILEINFO` | Check supported file and folder queries against the game data. Other queries return a neutral result. |
-| `SYSTEMINFO TEXTNUM`, `SAVEINFO`, `LOAD`, `SAVE`, `SAVEEND` | Use empty history and save state. |
-| `TASKINFO SCRIPTPOS`, `TEXTLINE`, `NEXTVOICE` | Return an empty saved position, zero text position and zero pending voice lines. |
-| `DIALOG` | Use the first confirmation result. |
+| `SAVEINFO`, `LOAD`, `SAVE`, `SAVEEND` | Use empty save state. |
+| `DIALOG` | Accept confirmation. INPUT writes DEFSTR to LETSTR and 1 to LET; this is a headless replay policy. |
 | `PRODUCT` | Use zero, an empty string or no effect for private subcommands without a confirmed result. |
-| Other `RETURNCODE` and `TEXT` behaviors, `ERROR`, `FILEACT`, `FPS`, `DEBUGLIST`, `INPUT`, `MOUSE`, `SYSTEM`, `MENU`, `MENUACT`, `MENUEND`, `MENUINFO` | Count unsupported presentation, policy and desktop-menu effects. |
+| `ERROR` | Store the low byte of each COM_* flag. The graphics host applies COM_CG to the confirmed absent-IDNO path. YMV file-load diagnostics bypass COM_YMV in 481, 500 and 555 and stop the scheduler; the host returns an error. See [YMV](ymv.md). Other command-specific diagnostic consumers remain open. |
+| `FPS` | Desktop uses native fixed-point pacing and skip gates. Headless replay retains its virtual clock without physical pacing. |
+| `DEBUGLIST` | Empty native release handler; no effect and no unsupported-command count. |
+| `FILEACT`, `INPUT`, `MOUSE`, `SYSTEM`, `MENU`, `MENUACT`, `MENUEND`, `MENUINFO` | Count unsupported presentation and desktop-menu effects. Desktop input and supported SYSTEM effects use the live host. |
 
 ## Fixed headless answers
 
@@ -361,10 +619,12 @@ devices. The original-engine column describes static evidence where available.
 | Where | Terminal answer | Original engine |
 | --- | --- | --- |
 | `CGINFO ONMOUSE`, `ONMOUSE2` | -1 for a miss, 0 RGB or 255 alpha for a terminal-selected legacy button | A miss is -1. A hit returns RGB or alpha. |
-| `@4` (all versions) | 1 | Sound-device initialisation supplies 0 or 1. |
+| `@4` (all versions) | The host's sound-enabled result; configuration can disable the virtual device | Sound-device initialization supplies the result. The 247/290 getters expose the signed byte; later getters normalize it. See [sound configuration](sound.md#files-configuration-and-decoding). |
 | `@1[0]`, `@1[1]` | The virtual clock in milliseconds | `[0]` reads system uptime and `[1]` uses an engine start baseline. |
+| Texture-backend slot (`@113` in 481 and 555, `@61` in 500) | The host setting that gates texture drawing in 481 and 555. Zero in 500. | Erewhon `0x44a984` and Drapri `0x4482f0` read the device flag. euphoria 500 `0x41b06a` returns zero. |
 | Colour-depth slot (`@52` in 247, `@54` in 290, `@62` in 500, `@114` in 481 and 555) | 32, a common display depth | These slots return `GetDeviceCaps(BITSPIXEL)`. Every sample reads it once, in a `<= 8` guard. The engine reads the DirectX major version through `@3`. |
 | Left button | One press from a recognised wait or a menu hit, then a signed release count | The slot counts consecutive pressed or released frames. |
+| Other keys, by slot and by virtual-key code | Never down, a release count from -1 | The same counters. Eroge draws the message shadow only while `@182` is negative (`yst00131.ybn:0x3cce`). |
 | `PRODUCT COM=21`, `COM=24` in drapri | Write slots 14 and 15 from the host's asset list | COM=21 lists loose names. COM=24 lists archive paths. |
 | `PRODUCT COM=29` | 0 | The resource-mode flag selects an enumeration branch in Drapri `yst00051`. |
 | `DIALOG ... LET` | 1 | Win32 results map to one-based button positions. The native default comes from `DEFBUTTON`. |

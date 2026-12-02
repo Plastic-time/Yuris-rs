@@ -1,14 +1,112 @@
-//! Recover the embedded numeric PRODUCT.COM 1 result from a PE32 engine.
+//! Recognize known engine routines in PE32 code without loading it.
 
 use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::Path;
 
+use yuris_core::vm::SoundPlayRetry;
+
 const MAX_IMAGE_SIZE: u64 = 8 * 1024 * 1024;
 const MAX_IMAGES: usize = 32;
 
-pub(super) fn code(root: &Path) -> io::Result<Option<i64>> {
-    let mut result = None;
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+pub(super) struct Behaviors {
+    pub product_code: Option<i64>,
+    pub blur: Option<BlurVariant>,
+    pub text_cross: Option<bool>,
+    pub sound_play_retry: Option<SoundPlayRetry>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum BlurVariant {
+    ColouredBox,
+    BlackBox,
+    Weighted,
+}
+
+#[cfg(test)]
+fn blur(root: &Path, version: u32) -> io::Result<Option<BlurVariant>> {
+    Ok(read(root, version)?.blur)
+}
+
+fn blur_variant(code: &[u8]) -> Option<BlurVariant> {
+    // These instruction sequences are in the three case-6 workers.
+    // The coloured worker loads three SET2 bytes, the black worker
+    // uses its shorter stack frame, and the weighted worker initializes
+    // a 256-entry table. Relative call addresses are outside the signatures.
+    let signatures = [
+        (b"\x85\xd2\xbb\x01\0\0\0\x7e\x02\x8b\xda\x8b\xc8\xc1\xf9\x10\x0f\xb6\xc9\x89\x8c\x24\x34\x84\0\0".as_slice(), BlurVariant::ColouredBox),
+        (b"\x85\xc0\xbb\x01\0\0\0\x7e\x02\x8b\xd8\x8d\x04\x12\x03\xc0\x89\x84\x24\x14\x84\0\0".as_slice(), BlurVariant::BlackBox),
+        (b"\x8d\x3c\x1b\x33\xc0\xc7\x84\x84\x34\x84\0\0\x01\0\0\0\x40\x3d\0\x01\0\0\x7c\xed".as_slice(), BlurVariant::Weighted),
+    ];
+    let mut hits = signatures.into_iter().filter_map(|(signature, variant)| {
+        code.windows(signature.len())
+            .any(|bytes| bytes == signature)
+            .then_some(variant)
+    });
+    let answer = hits.next()?;
+    hits.next().is_none().then_some(answer)
+}
+
+#[cfg(test)]
+fn text_cross(root: &Path) -> io::Result<Option<bool>> {
+    Ok(read(root, 555)?.text_cross)
+}
+
+fn text_outline(code: &[u8]) -> Option<bool> {
+    // Both 555 outlines use the same worker ABI. In the first stamp the
+    // nine-point version adds radius to X and subtracts it from Y. The
+    // cross version leaves Y unchanged. Older installers also include the
+    // nine-point code. The call after its first offset distinguishes the
+    // 555 glyph worker at this site from the 481 worker.
+    let nine = b"\x8b\xbc\x24\x80\x00\x00\x00\x8b\x44\x24\x7c\x8d\x3c\x38\x89\x7c\x24\x34\x8b\xbc\x24\x84\x00\x00\x00\x2b\xf8\x89\x7c\x24\x38\x0f\xbe\x44\x24\x64\x88\x44\x24\x0c";
+    let cross = b"\x0f\xbe\x44\x24\x60\x88\x44\x24\x0c\x0f\xbe\x44\x24\x64\x88\x44\x24\x10\x8b\x7c\x24\x68\x89\x7c\x24\x14\x8b\x7c\x24\x6c\x89\x7c\x24\x18\x8b\x44\x24\x70\x89\x44\x24\x1c\x8b\x44\x24\x7c\x8b\x7c\x24\x78\x8d\x3c\x07\x89\x7c\x24\x20\x8b\xbc\x24\x80\x00\x00\x00\x89\x7c\x24\x24";
+    let contains = |signature: &[u8]| code.windows(signature.len()).any(|p| p == signature);
+    let has_nine = code
+        .windows(0x76)
+        .any(|stamp| stamp.starts_with(nine) && &stamp[0x71..] == b"\xe8\x2c\x24\x00\x00");
+    match (has_nine, contains(cross)) {
+        (true, false) => Some(false),
+        (false, true) => Some(true),
+        _ => None,
+    }
+}
+
+/// Each field can become unknown without discarding the other fields.
+struct Field<T> {
+    value: Option<T>,
+    conflict: bool,
+}
+
+impl<T: Copy + Eq> Field<T> {
+    fn new() -> Self {
+        Self {
+            value: None,
+            conflict: false,
+        }
+    }
+
+    fn add(&mut self, found: Result<Option<T>, ()>) {
+        match found {
+            Err(()) => self.conflict = true,
+            Ok(Some(value)) => {
+                self.conflict |= self.value.is_some_and(|old| old != value);
+                self.value = Some(value);
+            }
+            Ok(None) => {}
+        }
+    }
+
+    fn get(self) -> Option<T> {
+        (!self.conflict).then_some(self.value).flatten()
+    }
+}
+
+pub(super) fn read(root: &Path, version: u32) -> io::Result<Behaviors> {
+    let mut product_code = Field::new();
+    let mut blur = Field::new();
+    let mut text_cross = Field::new();
+    let mut sound_play_retry = Field::new();
     let mut images = 0;
     for entry in fs::read_dir(root)? {
         let entry = entry?;
@@ -22,23 +120,60 @@ pub(super) fn code(root: &Path) -> io::Result<Option<i64>> {
         }
         images += 1;
         if images > MAX_IMAGES {
-            return Ok(None);
+            return Ok(Behaviors::default());
         }
         let mut data = Vec::new();
-        File::open(entry.path())?
-            .take(MAX_IMAGE_SIZE + 1)
-            .read_to_end(&mut data)?;
-        if data.len() as u64 > MAX_IMAGE_SIZE {
+        // Virus scanners refuse to open some files in game folders. That must
+        // not keep the game from starting.
+        let read = File::open(entry.path())
+            .and_then(|file| file.take(MAX_IMAGE_SIZE + 1).read_to_end(&mut data));
+        if read.is_err() || data.len() as u64 > MAX_IMAGE_SIZE {
             continue;
         }
-        if let Some(value) = program_text(&data).and_then(dispatch_literal) {
-            if result.is_some_and(|old| old != value) {
-                return Ok(None);
+        if let Some(code) = program_text(&data) {
+            let outline = text_outline(code);
+            product_code.add(Ok(dispatch_literal(code)));
+            text_cross.add(Ok(outline));
+            // 555 games come with a 481 installer. Only the game has a 555 outline.
+            if version != 555 || outline.is_some() {
+                blur.add(Ok(blur_variant(code)));
+                sound_play_retry.add(play_retry(code));
             }
-            result = Some(value);
         }
     }
-    Ok(result)
+    Ok(Behaviors {
+        product_code: product_code.get(),
+        blur: blur.get(),
+        text_cross: text_cross.get(),
+        sound_play_retry: sound_play_retry.get(),
+    })
+}
+
+fn play_retry(code: &[u8]) -> Result<Option<SoundPlayRetry>, ()> {
+    let mut found = None;
+    for body in code.windows(33) {
+        // push index; call [operation*4+table]; pop ecx. Address operands
+        // are deliberately outside the comparisons. Then inspect the signed
+        // result branches and the write of ACK=1 to the queued index.
+        if body[..4] != [0x52, 0xff, 0x14, 0x8d] || body[8] != 0x59 {
+            continue;
+        }
+        let (offset, value) = if body[9..15] == [0x85, 0xc0, 0x7c, 0x46, 0x7e, 0x41] {
+            (15, SoundPlayRetry::Retry)
+        } else {
+            (9, SoundPlayRetry::Acknowledge)
+        };
+        if body[offset..offset + 2] != [0x8b, 0x15]
+            || body[offset + 6] != 0xa1
+            || body[offset + 11..offset + 18] != [0xc7, 0x04, 0x90, 1, 0, 0, 0]
+        {
+            continue;
+        }
+        if found.replace(value).is_some() {
+            return Err(());
+        }
+    }
+    Ok(found)
 }
 
 fn program_text(image: &[u8]) -> Option<&[u8]> {
@@ -114,7 +249,249 @@ fn u32_at(bytes: &[u8], start: usize) -> Option<u32> {
 
 #[cfg(test)]
 mod tests {
-    use super::dispatch_literal;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+
+    use super::{BlurVariant, MAX_IMAGE_SIZE, MAX_IMAGES};
+    use super::{blur, blur_variant, dispatch_literal, text_cross, text_outline};
+
+    const CROSS: &[u8] = b"\x0f\xbe\x44\x24\x60\x88\x44\x24\x0c\x0f\xbe\x44\x24\x64\x88\x44\x24\x10\x8b\x7c\x24\x68\x89\x7c\x24\x14\x8b\x7c\x24\x6c\x89\x7c\x24\x18\x8b\x44\x24\x70\x89\x44\x24\x1c\x8b\x44\x24\x7c\x8b\x7c\x24\x78\x8d\x3c\x07\x89\x7c\x24\x20\x8b\xbc\x24\x80\x00\x00\x00\x89\x7c\x24\x24";
+    const BLACK_BLUR: &[u8] =
+        b"\x85\xc0\xbb\x01\0\0\0\x7e\x02\x8b\xd8\x8d\x04\x12\x03\xc0\x89\x84\x24\x14\x84\0\0";
+    const WEIGHTED_BLUR: &[u8] =
+        b"\x8d\x3c\x1b\x33\xc0\xc7\x84\x84\x34\x84\0\0\x01\0\0\0\x40\x3d\0\x01\0\0\x7c\xed";
+
+    fn queue(retry: bool) -> Vec<u8> {
+        let mut code = b"\x52\xff\x14\x8d\x11\x22\x33\x44\x59".to_vec();
+        if retry {
+            code.extend(b"\x85\xc0\x7c\x46\x7e\x41");
+        }
+        code.extend(b"\x8b\x15\x11\x22\x33\x44\xa1\x55\x66\x77\x88\xc7\x04\x90\x01\0\0\0");
+        code.resize(40, 0x90);
+        code
+    }
+
+    #[test]
+    fn behavior_fields_are_independent_and_assets_keep_the_first_snapshot() {
+        use yuris_core::vm::SoundPlayRetry::{Acknowledge, Retry};
+        let code = [CROSS, WEIGHTED_BLUR, &queue(true)].concat();
+        let folder = Folder::new("behaviors", &[("game.exe", &image(&code))]);
+        let assets = crate::run::assets::Assets::new(folder.path()).unwrap();
+        let first = assets.engine_behaviors(555).unwrap();
+        assert_eq!(first.sound_play_retry, Some(Retry));
+        assert_eq!(first.text_cross, Some(true));
+        assert_eq!(first.blur, Some(BlurVariant::Weighted));
+        folder.add("other.exe", &image(&[CROSS, &queue(false)].concat()));
+        let conflict = super::read(folder.path(), 555).unwrap();
+        assert_eq!(conflict.sound_play_retry, None);
+        assert_eq!(conflict.text_cross, first.text_cross);
+        assert_eq!(conflict.blur, first.blur);
+        assert_eq!(assets.engine_behaviors(555).unwrap(), first);
+        folder.add(
+            "game.exe",
+            &image(&[CROSS, &queue(false), &queue(false)].concat()),
+        );
+        assert_eq!(
+            super::read(folder.path(), 555).unwrap().sound_play_retry,
+            None
+        );
+        folder.add("game.exe", &image(&[CROSS, &queue(false)].concat()));
+        assert_eq!(
+            super::read(folder.path(), 555).unwrap().sound_play_retry,
+            Some(Acknowledge)
+        );
+        assert_eq!(assets.engine_behaviors(555).unwrap(), first);
+    }
+
+    #[test]
+    fn the_queue_of_a_bundled_481_installer_does_not_count_in_555() {
+        use yuris_core::vm::SoundPlayRetry::{Acknowledge, Retry};
+        // Sacrifice Villains ships a 481 installer, which retries, next to
+        // a game that does not. Its outline belongs to neither 555 build.
+        let installer = image(&queue(true));
+        for retry in [false, true] {
+            let game = image(&[nine(), queue(retry)].concat());
+            let folder = Folder::new(
+                "installer",
+                &[("inst.exe", &installer), ("game.exe", &game)],
+            );
+            let expected = if retry { Retry } else { Acknowledge };
+            assert_eq!(
+                super::read(folder.path(), 555).unwrap().sound_play_retry,
+                Some(expected)
+            );
+        }
+        let folder = Folder::new("installer", &[("inst.exe", &installer)]);
+        assert_eq!(
+            super::read(folder.path(), 555).unwrap().sound_play_retry,
+            None
+        );
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn an_executable_that_cannot_be_opened_is_skipped() {
+        use std::os::windows::fs::OpenOptionsExt;
+        use yuris_core::vm::SoundPlayRetry::Retry;
+        let folder = Folder::new(
+            "locked",
+            &[
+                ("game.exe", &image(&[CROSS, &queue(true)].concat())),
+                ("other.exe", b"MZ"),
+            ],
+        );
+        let _locked = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(folder.path().join("other.exe"))
+            .unwrap();
+        let found = super::read(folder.path(), 555).unwrap();
+        assert_eq!(found.sound_play_retry, Some(Retry));
+    }
+
+    #[test]
+    fn sound_queue_completion_requires_one_instruction_feature() {
+        use yuris_core::vm::SoundPlayRetry::{Acknowledge, Retry};
+        assert_eq!(super::play_retry(&queue(false)), Ok(Some(Acknowledge)));
+        assert_eq!(super::play_retry(&queue(true)), Ok(Some(Retry)));
+        assert_eq!(super::play_retry(b""), Ok(None));
+        assert_eq!(
+            super::play_retry(&[queue(true), queue(true)].concat()),
+            Err(())
+        );
+        assert_eq!(
+            super::play_retry(&[queue(false), queue(true)].concat()),
+            Err(())
+        );
+        // Addresses are relocation operands, not part of the feature.
+        let mut relocated = queue(true);
+        relocated[4..8].fill(0x99);
+        relocated[17..21].fill(0x99);
+        relocated[22..26].fill(0x99);
+        assert_eq!(super::play_retry(&relocated), Ok(Some(Retry)));
+        // Every structural byte is required, including both signed branches.
+        for at in [
+            0, 1, 2, 3, 8, 9, 10, 11, 12, 13, 14, 15, 16, 21, 26, 27, 28, 29, 30, 31, 32,
+        ] {
+            let mut damaged = queue(true);
+            damaged[at] ^= 0x40;
+            assert_eq!(super::play_retry(&damaged), Ok(None), "byte {at}");
+        }
+    }
+
+    fn nine() -> Vec<u8> {
+        let start = b"\x8b\xbc\x24\x80\x00\x00\x00\x8b\x44\x24\x7c\x8d\x3c\x38\x89\x7c\x24\x34\x8b\xbc\x24\x84\x00\x00\x00\x2b\xf8\x89\x7c\x24\x38\x0f\xbe\x44\x24\x64\x88\x44\x24\x0c";
+        let mut code = start.to_vec();
+        code.resize(0x71, 0);
+        code.extend(b"\xe8\x2c\x24\x00\x00");
+        code
+    }
+
+    /// A PE32 file with nothing but a `.text` section.
+    fn image(code: &[u8]) -> Vec<u8> {
+        let mut data = vec![0; 0x80];
+        data[..2].copy_from_slice(b"MZ");
+        data[0x3c] = 0x40;
+        data[0x40..0x48].copy_from_slice(b"PE\0\0\x4c\x01\x01\0");
+        data[0x58..0x60].copy_from_slice(b".text\0\0\0");
+        data[0x68..0x6c].copy_from_slice(&(code.len() as u32).to_le_bytes());
+        data[0x6c] = 0x80;
+        data.extend(code);
+        data
+    }
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new(name: &str, files: &[(&str, &[u8])]) -> Self {
+            let name = format!("yuris-{name}-{}", std::process::id());
+            let folder = Self(std::env::temp_dir().join(name));
+            fs::create_dir_all(&folder.0).unwrap();
+            for (name, data) in files {
+                folder.add(name, data);
+            }
+            folder
+        }
+
+        fn add(&self, name: &str, data: &[u8]) {
+            fs::write(self.0.join(name), data).unwrap();
+        }
+
+        fn path(&self) -> &Path {
+            &self.0
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    #[test]
+    fn only_programs_in_the_game_folder_that_agree_identify_the_engine() {
+        let nine = image(&nine());
+        let cross = image(CROSS);
+        let folder = Folder::new("engine", &[("game.dat", &nine), ("setup.exe", b"MZ")]);
+        fs::create_dir(folder.path().join("tools.exe")).unwrap();
+        fs::write(folder.path().join("tools.exe").join("game.exe"), &nine).unwrap();
+        assert_eq!(text_cross(folder.path()).unwrap(), None);
+        folder.add("game.EXE", &cross);
+        assert_eq!(text_cross(folder.path()).unwrap(), Some(true));
+        folder.add("copy.exe", &cross);
+        assert_eq!(text_cross(folder.path()).unwrap(), Some(true));
+        folder.add("other.exe", &nine);
+        assert_eq!(text_cross(folder.path()).unwrap(), None);
+    }
+
+    #[test]
+    fn a_large_program_or_a_folder_full_of_programs_is_not_searched() {
+        let mut data = image(CROSS);
+        data.resize(MAX_IMAGE_SIZE as usize, 0);
+        let folder = Folder::new("size", &[("game.exe", &data)]);
+        assert_eq!(text_cross(folder.path()).unwrap(), Some(true));
+        data.push(0);
+        folder.add("game.exe", &data);
+        assert_eq!(text_cross(folder.path()).unwrap(), None);
+
+        let folder = Folder::new("many", &[("game.exe", &image(CROSS))]);
+        for index in 1..MAX_IMAGES {
+            folder.add(&format!("{index}.exe"), b"");
+        }
+        assert_eq!(text_cross(folder.path()).unwrap(), Some(true));
+        folder.add("more.exe", b"");
+        assert_eq!(text_cross(folder.path()).unwrap(), None);
+    }
+
+    #[test]
+    fn a_555_blur_worker_counts_only_next_to_a_555_outline() {
+        let game = image(&[CROSS, WEIGHTED_BLUR].concat());
+        // Neko-nin ships an older installer with the 481 worker.
+        let installer = image(BLACK_BLUR);
+        let folder = Folder::new("blur", &[("game.exe", &game), ("inst.exe", &installer)]);
+        let found = |version| blur(folder.path(), version).unwrap();
+        assert_eq!(found(555), Some(BlurVariant::Weighted));
+        assert_eq!(found(481), None);
+        fs::remove_file(folder.path().join("game.exe")).unwrap();
+        assert_eq!(found(555), None);
+        assert_eq!(found(481), Some(BlurVariant::BlackBox));
+
+        assert_eq!(blur_variant(b""), None);
+        assert_eq!(blur_variant(&[BLACK_BLUR, WEIGHTED_BLUR].concat()), None);
+    }
+
+    #[test]
+    fn recognizes_both_555_outline_workers_and_rejects_conflicting_code() {
+        // Instruction bytes at Sacrifice 0x4292e6 and Neko-nin 0x428c64.
+        let sacrifice = nine();
+        let mut installer = sacrifice.clone();
+        installer[0x72] = 0x24;
+        assert_eq!(text_outline(&sacrifice), Some(false));
+        assert_eq!(text_outline(&installer), None);
+        assert_eq!(text_outline(CROSS), Some(true));
+        assert_eq!(text_outline(&[sacrifice.as_slice(), CROSS].concat()), None);
+        assert_eq!(text_outline(b""), None);
+    }
 
     #[test]
     fn reads_the_result_from_the_dispatch_branch() {

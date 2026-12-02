@@ -1,4 +1,5 @@
 use super::Fault;
+use super::position::{IfRecord, LoopRecord};
 
 const NEST_LIMIT: usize = 64;
 
@@ -6,6 +7,7 @@ const NEST_LIMIT: usize = 64;
 struct Conditional {
     start: usize,
     end: usize,
+    loop_depth: usize,
 }
 
 struct Loop {
@@ -13,6 +15,7 @@ struct Loop {
     end: usize,
     count: i64,
     iteration: i64,
+    if_depth: usize,
 }
 
 #[derive(Default)]
@@ -22,11 +25,23 @@ pub(super) struct Blocks {
 }
 
 impl Blocks {
+    /// The running IFs and LOOPs.
+    pub(super) fn depths(&self) -> (usize, usize) {
+        (self.conditions.len(), self.loops.len())
+    }
+
     pub(super) fn enter_if(&mut self, start: usize, end: usize) -> Result<(), Fault> {
         if start >= end {
             return Err(Fault::Invalid("IF target order"));
         }
-        push(&mut self.conditions, Conditional { start, end })
+        push(
+            &mut self.conditions,
+            Conditional {
+                start,
+                end,
+                loop_depth: self.loops.len(),
+            },
+        )
     }
 
     pub(super) fn if_end(&self) -> Result<usize, Fault> {
@@ -70,6 +85,7 @@ impl Blocks {
                 end,
                 count,
                 iteration: 1,
+                if_depth: self.conditions.len(),
             },
         )?;
         Ok(start + 1)
@@ -81,7 +97,7 @@ impl Blocks {
             .last_mut()
             .filter(|running| running.end == end)
             .ok_or(Fault::Invalid("LOOPEND address"))?;
-        if running.count < 0 || running.iteration < running.count {
+        if running.count == -1 || running.iteration < running.count {
             running.iteration = running
                 .iteration
                 .checked_add(1)
@@ -134,6 +150,88 @@ impl Blocks {
     pub(super) fn loop_counter(&self) -> i64 {
         self.loops.last().map_or(0, |frame| frame.iteration)
     }
+
+    pub(super) fn save(
+        &self,
+        conditions: &mut Vec<IfRecord>,
+        loops: &mut Vec<LoopRecord>,
+        address: impl Fn(usize) -> Result<u32, Fault>,
+    ) -> Result<(), Fault> {
+        let if_base = conditions.len();
+        let loop_base = loops.len();
+        for branch in &self.conditions {
+            conditions.push(IfRecord {
+                state: u8::try_from(loop_base + branch.loop_depth)
+                    .map_err(|_| Fault::Invalid("saved IF loop depth"))?,
+                start: address(branch.start)?,
+                end: address(branch.end)?,
+            });
+        }
+        for running in &self.loops {
+            loops.push(LoopRecord {
+                state: u8::try_from(if_base + running.if_depth)
+                    .map_err(|_| Fault::Invalid("saved LOOP IF depth"))?,
+                start: address(running.start + 1)?,
+                end: address(running.end)?,
+                count: running.count,
+                iteration: running.iteration,
+            });
+        }
+        Ok(())
+    }
+
+    pub(super) fn restore(
+        conditions: &[IfRecord],
+        loops: &[LoopRecord],
+        if_base: usize,
+        loop_base: usize,
+        index: impl Fn(u32) -> Result<usize, Fault>,
+    ) -> Result<Self, Fault> {
+        let mut blocks = Self::default();
+        for branch in conditions {
+            let start = index(branch.start)?;
+            let end = index(branch.end)?;
+            let loop_depth = usize::from(branch.state)
+                .checked_sub(loop_base)
+                .filter(|&depth| depth <= loops.len())
+                .ok_or(Fault::Invalid("saved IF loop depth"))?;
+            if start >= end {
+                return Err(Fault::Invalid("saved IF target order"));
+            }
+            push(
+                &mut blocks.conditions,
+                Conditional {
+                    start,
+                    end,
+                    loop_depth,
+                },
+            )?;
+        }
+        for running in loops {
+            let start = index(running.start)?
+                .checked_sub(1)
+                .ok_or(Fault::Invalid("saved LOOP body address"))?;
+            let end = index(running.end)?;
+            let if_depth = usize::from(running.state)
+                .checked_sub(if_base)
+                .filter(|&depth| depth <= conditions.len())
+                .ok_or(Fault::Invalid("saved LOOP IF depth"))?;
+            if start >= end {
+                return Err(Fault::Invalid("saved LOOP range"));
+            }
+            push(
+                &mut blocks.loops,
+                Loop {
+                    start,
+                    end,
+                    count: running.count,
+                    iteration: running.iteration,
+                    if_depth,
+                },
+            )?;
+        }
+        Ok(blocks)
+    }
 }
 
 fn push<T>(stack: &mut Vec<T>, entry: T) -> Result<(), Fault> {
@@ -159,6 +257,47 @@ fn nesting_index<T>(stack: &[T], level: i64) -> Result<usize, Fault> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn saved_blocks_keep_cross_stack_depths_and_only_minus_one_repeats_forever() {
+        let branch = IfRecord {
+            state: 2,
+            start: 11,
+            end: 19,
+        };
+        let running = LoopRecord {
+            state: 4,
+            start: 13,
+            end: 18,
+            iteration: 2,
+            count: 3,
+        };
+        let index = |address| Ok(address as usize);
+        let mut blocks = Blocks::restore(
+            std::slice::from_ref(&branch),
+            std::slice::from_ref(&running),
+            3,
+            2,
+            index,
+        )
+        .unwrap();
+        assert_eq!(blocks.next_iteration(18).unwrap(), 13);
+        assert_eq!(blocks.loop_counter(), 3);
+        assert_eq!(blocks.next_iteration(18).unwrap(), 19);
+        for count in [-3, 0] {
+            let mut saved = running.clone();
+            saved.count = count;
+            let mut blocks =
+                Blocks::restore(std::slice::from_ref(&branch), &[saved], 3, 2, index).unwrap();
+            assert_eq!(blocks.next_iteration(18).unwrap(), 19);
+        }
+        let mut invalid = branch.clone();
+        invalid.state = 1;
+        assert!(Blocks::restore(&[invalid], std::slice::from_ref(&running), 3, 2, index).is_err());
+        let mut invalid = running;
+        invalid.state = 5;
+        assert!(Blocks::restore(&[branch], &[invalid], 3, 2, index).is_err());
+    }
 
     #[test]
     fn loop_control_advances_a_one_based_counter() {

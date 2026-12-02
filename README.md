@@ -1,112 +1,168 @@
-# yuris-rs
+<h1 align="center">yuris-rs</h1>
 
-A Rust reimplementation of the YU-RIS visual novel engine.
+<p align="center">
+  <a href="https://github.com/Plastic-time/yuris-rs/actions/workflows/ci.yml"><img src="https://github.com/Plastic-time/yuris-rs/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0"></a>
+  <img src="https://img.shields.io/badge/rust-1.90%2B-orange" alt="Rust 1.90+">
+</p>
 
-The text VM runs compiled scripts and accepts terminal choices. See [Milestones](#milestones).
+<p align="center">English | <a href="README.zh-CN.md">简体中文</a></p>
 
-yuris-rs contains engine code only. It ships no game data. To play, point it at
-a copy of the game you own.
+**yuris-rs** is a Rust reimplementation of the YU-RIS visual novel engine. It
+loads a game's original archives and compiled scripts, runs them on its own
+virtual machine, and handles the drawing and sound itself.
+
+<table>
+  <tr>
+    <td align="center" width="50%"><img src="docs/images/neko-nin.webp" alt="猫忍えくすはーと running in yuris-rs" width="100%"><br><sub>猫忍えくすはーと · YSTB 555</sub></td>
+    <td align="center" width="50%"><img src="docs/images/drapri.webp" alt="竜姫ぐーたらいふ running in yuris-rs" width="100%"><br><sub>竜姫ぐーたらいふ · YSTB 555</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><img src="docs/images/erewhon.webp" alt="Erewhon running in yuris-rs" width="100%"><br><sub>Erewhon · YSTB 481</sub></td>
+    <td align="center" width="50%"><img src="docs/images/sacrifice-villains.webp" alt="SACRIFICE VILLAINS running in yuris-rs" width="100%"><br><sub>SACRIFICE VILLAINS · YSTB 555</sub></td>
+  </tr>
+  <tr>
+    <td align="center" width="50%"><img src="docs/images/fraternite-hd.webp" alt="フラテルニテ HDリマスター running in yuris-rs" width="100%"><br><sub>フラテルニテ HDリマスター · YSTB 481</sub></td>
+    <td align="center" width="50%"><img src="docs/images/four-leaf.webp" alt="Four-leaf running in yuris-rs" width="100%"><br><sub>Four-leaf · YSTB 247</sub></td>
+  </tr>
+</table>
+
+<p align="center"><sub>Rendered by yuris-rs. All artwork belongs to its respective owners.</sub></p>
+
+This repository contains only the engine and ships no game data. To use it, you
+need your own copy of a game.
+
+> [!NOTE]
+> yuris-rs is at an early stage. All nine games we test get from the title screen
+> into the story, and sound plays on Windows, though it is still being checked by
+> ear. YMV animations work, and movies play on Windows. Saves don't work yet, so it
+> isn't ready for a full playthrough. It is ready if you want to unpack archives, read scripts,
+> follow along or help out.
+
+## What works
+
+| Area | Status | Notes |
+|---|---|---|
+| YPF archives | Works | Listing and extraction |
+| YBN scripts | Works | Disassembly for YSTB 247, 290, 481, 500 and 555 |
+| Text mode | Works | Plays the story in a terminal; type a number to make a choice |
+| Window | Preview | Windows only, with mouse and keyboard input and 60 Hz pacing |
+| Graphics | Partial | Backgrounds, sprites, transitions, masks, filters, 3D layers, and text with outlines and shadows. A few rarely used operands are still stubs |
+| Sound | Preview | Streams WAV and Ogg Vorbis, covers the sound commands and queries of all five YSTB versions, plays live on Windows and exports WAV with `render --sound`. Volume, fades and resampling match measurements of DirectSound; live playback also has a limiter and softens abrupt cuts. Still being checked by ear |
+| YMV animations | Works | The frame-by-frame animations of YSTB 481, 500 and 555. Only the frames the script shows are decoded |
+| Movies | Preview | Windows plays MPEG-1 and WMV/WMA files with picture and sound, above the game as the original shows them. Text mode and `render` follow the real running time. MPEG-2 is not supported. Not yet checked by ear and eye in the games |
+| Saves, menus, settings | Not yet | |
+| Other platforms | Not yet | Only the preview window is tied to Windows. Archives, scripts, text mode and headless rendering don't depend on it |
+
+Unfinished image operations are counted and listed when the program exits. See
+the [graphics notes](docs/formats/graphics.md#stubs-and-open-checks) for details.
+
+## Tested games
+
+| Game | YSTB | Title | Story |
+|---|---:|:---:|:---:|
+| Four-leaf (2007) | 247 | yes | yes |
+| えろげー！～Hもゲームも開発三昧～ (2010) | 290 | yes | yes |
+| euphoria (2011) | 500 | yes | yes |
+| Erewhon | 481 | yes | yes |
+| Maggot baits (2015) | 481 | yes | yes |
+| フラテルニテ HDリマスター (2019) | 481 | yes | yes |
+| 猫忍えくすはーと (2017) | 555 | yes | yes |
+| 竜姫ぐーたらいふ (2020) | 555 | yes | yes |
+| SACRIFICE VILLAINS (2023) | 555 | yes | yes |
+
+"Story" means that a headless render reaches line 500 when it picks the first
+option at every choice. No game has been played to the end yet. Six title screens
+have been compared pixel by pixel with the original engine: five match exactly,
+and the sixth has three pixels that are off by one level. Story scenes haven't
+been compared that way yet. Some of these games are for adults only. The files and
+hashes of the tested builds are listed in [`docs/games/`](docs/games/).
+
+Builds of YU-RIS can share a YSTB number and still differ. A game whose command
+table has another size than the tested games of its version is refused.
+Two builds of 555 differ in how they play a sound that is still fading out. Keep
+the game's `.exe` in its folder: yuris-rs reads it, without running it, to tell
+which build it is.
+
+The original engine of YSTB 500 switches its main thread to 24-bit floating-point
+precision when it starts its default renderer. yuris-rs rounds the decimals of
+those scripts, coordinates and rotations the same way. Other versions keep 53 bits.
+
+## Quick start
+
+You'll need Rust 1.90 or newer.
+
+```sh
+git clone https://github.com/Plastic-time/yuris-rs
+cd yuris-rs
+cargo build --release
+```
+
+Below, `game-dir` is the folder that contains `pac/bn.ypf` or `pac/ysbin.ypf`.
+
+```sh
+# play in a window (Windows)
+cargo run --release --bin yuris -- play "game-dir"
+
+# play in a window, muted
+cargo run --release --bin yuris -- play "game-dir" --mute
+
+# read the story in a terminal
+cargo run --release --bin yuris -- run "game-dir"
+
+# look inside archives and scripts
+cargo run --release --bin yuris -- ypf list "game-dir/pac/bn.ypf"
+cargo run --release --bin yuris -- ybn disasm "game-dir/pac/bn.ypf"
+
+# render one frame without a window
+cargo run --release --bin yuris -- render "game-dir" --at title --out title.png
+
+# render a frame and save the sound leading up to it as a WAV file
+cargo run --release --bin yuris -- render "game-dir" --at line:30 --out scene.png --sound scene.wav
+```
+
+See [docs/cli.md](docs/cli.md) for every command.
 
 ## Layout
 
 | Crate | Role |
 |---|---|
-| `yuris-core` | YPF archives, YBN scripts, command tables, VM. Standard library only. |
-| `yuris-cli` | Inspect, unpack, disassemble, replay scripts and open the desktop preview. |
-| `yuris-host` | Image decoding, layer composition and font rasterization. |
-| `yuris-desktop` | Windows client windows, presentation and input. |
+| `yuris-core` | Archives, scripts, command tables and the virtual machine. Standard library only, no `unsafe` |
+| `yuris-host` | Image and audio decoding, layer compositing and text rendering |
+| `yuris-desktop` | Windows windowing, presentation and input |
+| `yuris-cli` | The `yuris` command |
 
-## YPF archives
+The formats and the engine's behavior are documented in detail:
+[YPF](docs/formats/ypf.md), [YBN](docs/formats/ybn.md), the
+[virtual machine](docs/formats/vm.md), [graphics](docs/formats/graphics.md),
+[sound](docs/formats/sound.md), [YMV](docs/formats/ymv.md) and
+[MATH3D](docs/formats/math3d.md). Every claim is marked as observed, derived or
+inferred, along with the versions it was checked against.
 
-```sh
-cargo run --bin yuris -- ypf list archive.ypf
-cargo run --bin yuris -- ypf extract archive.ypf output
-cargo run --bin yuris -- ypf extract archive.ypf output --name 'folder\example.bin'
-```
+## Roadmap
 
-List prints tab-separated fields in archive order. Each line contains the
-name, packed size, unpacked size, compressed flag, offset, name checksum and
-entry checksum. Sizes and offsets are in bytes. Checksums are hexadecimal.
-`--name` selects one case-sensitive Shift-JIS name in its original spelling.
-Extraction creates new files and reports unsafe paths or existing destinations.
-If an entry fails, files extracted earlier in the command stay in the output directory.
-See the [YPF format notes](docs/formats/ypf.md) for version coverage.
+- [x] M0 archives
+- [x] M1 scripts
+- [x] M2 text virtual machine
+- [x] M3 graphics and window (implemented; the window still needs hands-on testing)
+- [ ] **M4 sound and movies** (live sound works, and the popping we heard is gone in the one game rechecked by ear; YMV animations work; movies play in the preview window; trying them in the games and listening to the other games are next)
+- [ ] M5 saves, menus, settings
+- [ ] M6 a full playthrough of one game
 
-## YBN scripts
+## Contributing
 
-```sh
-cargo run --bin yuris -- ybn info ysbin/yst00000.ybn
-cargo run --bin yuris -- ybn disasm ysbin --script yst00000.ybn
-cargo run --bin yuris -- ybn disasm bn.ypf
-```
+What helps most is hearing how other games do. If you own a YU-RIS game, try it
+and [open an issue](https://github.com/Plastic-time/yuris-rs/issues/new/choose)
+to tell us how far it gets. Screenshots are welcome as long as they aren't
+explicit. Please don't upload game files or post download links. If you'd like to
+work on the code, see [CONTRIBUTING.md](CONTRIBUTING.md).
 
-Disassembly prints the script filename, instruction byte offset, source
-line, command and arguments as tab-separated fields. The input supplies
-`ysc.ybn` for command names and can supply `ysl.ybn` and `ysv.ybn` for
-symbolic labels and variable slots. The reader decodes YSTB versions
-247, 290, 481, 500 and 555.
-See the [YBN format notes](docs/formats/ybn.md) for field and token coverage.
+If you find this project useful, a star helps others discover it.
 
-## Text mode
+## Disclaimer
 
-```sh
-cargo run --release --bin yuris -- run game-data-dir
-cargo run --release --bin yuris -- run game-data-dir --choices 1,2,1 --max-lines 20
-```
-
-Use the directory containing `pac/bn.ypf` or `pac/ysbin.ypf`.
-Dialogue goes to stdout. Choices, the coverage summary and the stop reason go to stderr.
-Enter the number of an option or pass a comma-separated replay sequence.
-Use `--max-lines` to stop after a fixed number of dialogue records.
-A run fails as stuck after 60 million instructions without dialogue or a
-choice; `--idle-limit N` changes that bound.
-`--trace` also writes each executed instruction to stderr.
-[Current VM coverage](docs/formats/vm.md)
-
-## Windows desktop preview
-
-```powershell
-cargo run --release --bin yuris -- play 'game-data-dir'
-```
-
-Open the directory containing `pac/bn.ypf` or `pac/ysbin.ypf`.
-The preview runs the game's title and dialogue scripts with a real clock,
-mouse and keyboard. `--font-substitute requested=installed` overrides the
-installed font selected for a requested face.
-[Desktop graphics coverage](docs/formats/graphics.md#windows-desktop)
-
-## Headless frames
-
-```sh
-cargo run --release --bin yuris -- render game-data-dir --at title --out title.png
-cargo run --release --bin yuris -- render game-data-dir --at line:1 --out line-1.png
-cargo run --release --bin yuris -- render game-data-dir --at frame:20 --out frame-20.png
-```
-
-Frame numbers start at 1 and count completed virtual scheduling rounds.
-Use `--choices 1,2,1` to replay choices and `--font-substitute requested=installed` to choose a different installed face explicitly. The renderer prints the resolved faces and any stubbed graphics operands to stderr.
-[Graphics coverage](docs/formats/graphics.md)
-
-Set `YURIS_EREWHON` to a local Erewhon data directory. Set `YURIS_SAMPLES`
-to the local root of the eight sample installations. Run
-`cargo test --release --test real_games -- --nocapture` to see the optional
-game regressions or their skip messages.
-
-## Milestones
-
-1. **M0 archives**: read YPF indexes and entries.
-2. **M1 scripts**: decode YSTB, read YSCM command tables, disassemble.
-3. **M2 text VM**: run a script in the terminal, print lines, take choices.
-4. **M3 graphics**: backgrounds, sprites, text window, fonts.
-5. **M4 audio**: music, voice, sound effects.
-6. **M5 saves, menus, settings.**
-7. **M6 a full playthrough** of a tested title, recorded in `docs/games/`.
-
-## Documentation
-
-- [`docs/formats/`](docs/formats/): file formats. Each claim is marked as
-  observed, derived, or inferred.
-- [`docs/games/`](docs/games/): tested titles, file hashes, results.
+This is an unofficial project and is not affiliated with the authors of YU-RIS or
+any game company. YU-RIS and all game titles belong to their respective owners.
 
 ## License
 

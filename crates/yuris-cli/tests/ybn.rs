@@ -5,7 +5,15 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "ybn/c3.rs"]
+mod c3;
 mod common;
+#[path = "ybn/math3d.rs"]
+mod math3d;
+#[path = "ybn/sound.rs"]
+mod sound;
+#[path = "ybn/ymv.rs"]
+mod ymv;
 
 const KEY: u32 = 0x71cc_9320;
 
@@ -185,11 +193,29 @@ fn bundle(
     let mut vars = header(b"YSVR");
     vars.extend(variables);
     vec![
-        ("ysc.ybn", commands),
+        ("ysc.ybn", whole(commands)),
         ("ysl.ybn", labels),
         ("ysv.ybn", vars),
         ("yst00001.ybn", script),
     ]
+}
+
+/// Fills a command table up to the size that its version has in real titles.
+fn whole(mut table: Vec<u8>) -> Vec<u8> {
+    let field = |at: usize| u32::from_le_bytes(table[at..at + 4].try_into().unwrap());
+    let size: u32 = match field(4) {
+        247 => 85,
+        290 => 93,
+        481 => 119,
+        500 => 99,
+        555 => 121,
+        version => panic!("{version}"),
+    };
+    for _ in field(8)..size {
+        table.extend(b"UNUSED\0\0");
+    }
+    table[8..12].copy_from_slice(&size.to_le_bytes());
+    table
 }
 
 fn members() -> [(&'static str, Vec<u8>); 5] {
@@ -493,7 +519,7 @@ fn runs_the_entry_label_branches_calls_and_returns() {
     write_archive(
         &pac.join("bn.ypf"),
         &[
-            ("ysc.ybn", commands),
+            ("ysc.ybn", whole(commands)),
             ("ysl.ybn", labels),
             ("ysv.ybn", vars),
             ("yst00001.ybn", main),
@@ -566,7 +592,7 @@ fn keeps_writes_to_call_registers_in_the_frame() {
     write_archive(
         &pac.join("bn.ypf"),
         &[
-            ("ysc.ybn", commands),
+            ("ysc.ybn", whole(commands)),
             ("ysl.ybn", labels),
             ("ysv.ybn", vars),
             ("yst00001.ybn", main),
@@ -632,7 +658,7 @@ fn answers_a_mouse_hover_query_with_not_over_into_a_call_register() {
     write_archive(
         &pac.join("bn.ypf"),
         &[
-            ("ysc.ybn", commands),
+            ("ysc.ybn", whole(commands)),
             ("ysl.ybn", labels),
             ("ysv.ybn", vars),
             ("yst00001.ybn", main),
@@ -684,7 +710,7 @@ fn loop_bundle(folder: &Path, count: Option<u8>, body: Option<&[u8]>) {
     write_archive(
         &pac.join("bn.ypf"),
         &[
-            ("ysc.ybn", commands),
+            ("ysc.ybn", whole(commands)),
             ("ysl.ybn", labels),
             ("ysv.ybn", vars),
             ("yst00001.ybn", main),
@@ -769,7 +795,7 @@ fn names_the_last_instruction_when_a_script_falls_off_its_end() {
     write_archive(
         &pac.join("bn.ypf"),
         &[
-            ("ysc.ybn", commands),
+            ("ysc.ybn", whole(commands)),
             ("ysl.ybn", labels),
             ("ysv.ybn", vars),
             ("yst00001.ybn", main),
@@ -787,6 +813,43 @@ fn names_the_last_instruction_when_a_script_falls_off_its_end() {
         error.contains("yst00001.ybn:0x20 WORD: invalid fallthrough at end of script"),
         "{error}"
     );
+}
+
+#[test]
+fn refuses_another_build_that_shares_the_version_number() {
+    // A version 500 with the 121 commands of 555 has been reported.
+    for (version, known, other) in [
+        (247u32, 85u32, 84u32),
+        (290, 93, 94),
+        (481, 119, 105),
+        (500, 99, 121),
+        (555, 121, 99),
+    ] {
+        let folder = Temp::new();
+        loop_bundle(&folder.0, None, Some(b"x"));
+        let mut members = bundle(version, 0, b"", &[("SYSTEM_START", 0)], &[0, 0], Vec::new());
+        members[0].1.truncate(16);
+        members[0].1[8..12].copy_from_slice(&other.to_le_bytes());
+        for _ in 0..other {
+            members[0].1.extend(b"UNUSED\0\0");
+        }
+        write_archive(&folder.0.join("pac/bn.ypf"), &members);
+        let output = Command::new(env!("CARGO_BIN_EXE_yuris"))
+            .arg("run")
+            .arg(&folder.0)
+            .output()
+            .unwrap();
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr);
+        let wanted = format!(
+            "unsupported build of version {version}: its command table has {other} entries, the supported one has {known}"
+        );
+        assert!(error.contains(&wanted), "{error}");
+        // The tables and scripts of such a build can still be read.
+        let table = folder.0.join("ysc.ybn");
+        fs::write(&table, &members[0].1).unwrap();
+        assert!(success(run("info", &table, &[])).contains(&format!("version\t{version}")));
+    }
 }
 
 #[test]
@@ -850,7 +913,7 @@ fn submits_terminal_and_replayed_choices_to_the_script_callback() {
     write_archive(
         &pac.join("bn.ypf"),
         &[
-            ("ysc.ybn", commands),
+            ("ysc.ybn", whole(commands)),
             ("ysl.ybn", labels),
             ("ysv.ybn", vars),
             ("yst00001.ybn", main),
@@ -989,7 +1052,7 @@ fn continues_a_cut_in_that_waits_for_the_second_input_mode() {
 #[test]
 fn selects_an_existing_legacy_graphical_button_by_its_original_number() {
     let folder = Temp::new();
-    let table = b"GOSUB\0\x01#\0\x02\0INT\0\x02SET\0\0\0SET\0\0\0CG\0\x03ID\0\0\0NO\0\0\0SX\0\0\0CGINFO\0\x04ID\0\0\0ONMOUSE\0\0\0NO\0\0\0LET\0\0\0IF\0\0WORD\0\x01\0\x03\0IFEND\0\0END\0\0RETURN\0\0";
+    let table = b"GOSUB\0\x01#\0\x02\0INT\0\x02SET\0\0\0SET\0\0\0CG\0\x03ID\0\0\0NO\0\0\0RID\0\0\0CGINFO\0\x04ID\0\0\0ONMOUSE\0\0\0NO\0\0\0LET\0\0\0IF\0\0WORD\0\x01\0\x03\0IFEND\0\0END\0\0RETURN\0\0";
     let code = [
         [0, 1],
         [1, 2],
@@ -1084,7 +1147,7 @@ fn word_buffers_are_visible_to_the_renderer_before_the_producer_resumes() {
     operand(
         0,
         1,
-        b"H\x03\0$\x3a\0M\x05\0\"12E\"=\0\0H\x03\0$\x39\0M\x05\0\"a\x82\xa0\"=\0\0&\0\0",
+        b"H\x03\0$\x3a\0M\x08\0\"12CRPE\"=\0\0H\x03\0$\x39\0M\x05\0\"a\x82\xa0\"=\0\0&\0\0",
     );
     operand(0, 0, b"");
     operand(0, 0, b"");
@@ -1111,7 +1174,7 @@ fn word_buffers_are_visible_to_the_renderer_before_the_producer_resumes() {
 }
 
 /// Prints `a`, runs `TEXT CLEAR=1` (with a `LET` result when `result`
-/// is set), then prints `cleared` if `$57` reads empty.
+/// is set), then prints `cleared` only if `$57` reads empty.
 fn text_clear(result: bool) -> std::process::Output {
     let folder = Temp::new();
     let table = b"WORD\0\x01\0\x03\0TEXT\0\x02CLEAR\0\0\0LET\0\0\0IF\0\0IFEND\0\0END\0\0";
@@ -1194,8 +1257,9 @@ fn reports_a_32_bit_display_in_the_colour_depth_slot() {
 }
 
 #[test]
-fn text_clear_empties_the_word_buffer() {
-    assert_eq!(success(text_clear(false)), "a\ncleared\n");
+fn a_247_text_clear_keeps_an_unarmed_word_stream() {
+    // Four-leaf 0x430998 checks text-object +0x2f before clearing.
+    assert_eq!(success(text_clear(false)), "a\n");
 }
 
 #[test]
@@ -1312,6 +1376,67 @@ fn refuses_a_legacy_menu_whose_enable_flags_it_cannot_read() {
     assert!(
         stderr.contains("unsupported es.SEL.A enable flags in an unrecognised form"),
         "{stderr}"
+    );
+}
+
+#[test]
+fn key_counters_count_released_rounds_without_a_window() {
+    let folder = Temp::new();
+    let table = b"IF\0\0WORD\0\x01\0\x03\0IFEND\0\0LET\0\x01\0\0\0END\0\0";
+    let control: &[u8] = b"H\x03\0@\xf7\0";
+    let cell = |index: u8| [b"V\x03\0@\x90\0B\x01\0".as_slice(), &[index], b")\x01\0\0"].concat();
+    let released = |value: &[u8]| [value, b"B\x01\0\x01R\0\0=\0\0"].concat();
+    let zero = |value: &[u8]| [value, b"B\x01\0\0=\0\0"].concat();
+    let checks = [
+        (released(control), "control"),
+        (released(b"H\x03\0@\x93\0"), "left"),
+        (released(&cell(17)), "cell"),
+        (released(&cell(1)), "left cell"),
+        (zero(&cell(0)), "no key"),
+        (released(b"H\x03\0@\x11\x01"), "last"),
+        (zero(control), "written"),
+    ];
+    let mut code = Vec::new();
+    let mut args: Vec<(u16, u8, u32, u32)> = Vec::new();
+    let mut data = Vec::new();
+    for (index, (condition, word)) in checks.iter().enumerate() {
+        let mut operand = |kind, bytes: &[u8], target: Option<u32>| {
+            let size = target.unwrap_or(bytes.len() as u32);
+            args.push((0, kind, size, data.len() as u32));
+            data.extend(bytes);
+        };
+        if index + 1 == checks.len() {
+            // A script cannot hold a released key down.
+            operand(1, control, None);
+            operand(1, b"B\x01\0\x05", None);
+            code.push([3, 2, 0, 0]);
+        }
+        let end = code.len() as u32 + 2;
+        operand(1, condition, None);
+        operand(0, b"", Some(0));
+        operand(0, b"", Some(end));
+        operand(0, word.as_bytes(), None);
+        code.extend([[0, 3, 0, 0], [1, 1, 0, 0], [2, 0, 0, 0]]);
+    }
+    code.push([4, 0, 0, 0]);
+    let script = script_with_arguments(&code, args.into_iter(), &data);
+    run_bundle(
+        &folder.0,
+        481,
+        5,
+        table,
+        &[("SYSTEM_START", 0)],
+        &[0, 0],
+        script,
+    );
+    let output = Command::new(env!("CARGO_BIN_EXE_yuris"))
+        .arg("run")
+        .arg(&folder.0)
+        .output()
+        .unwrap();
+    assert_eq!(
+        success(output),
+        "control\nleft\ncell\nleft cell\nno key\nlast\nwritten\n"
     );
 }
 
@@ -1534,6 +1659,99 @@ fn render_481_crossfades_into_the_entire_script_sized_bitmap() {
 }
 
 #[test]
+fn canvas_commands_change_the_size_that_windowinfo_reports() {
+    let folder = Temp::new();
+    let table = b"WINDOW\0\x03NO\0\0\0SX\0\0\0SY\0\0\0SYSTEM\0\x01SY\0\0\0WINDOWINFO\0\x04NO\0\0\0SX\0\0\0SY\0\0\0LET\0\0\0IF\0\0IFEND\0\0WORD\0\x01\0\x03\0WAIT\0\x01FRAME\0\0\0END\0\0";
+    // @PINT(1) is register slot 53 in the 481 layout.
+    let register = b"V\x03\0@\x35\0B\x01\0\x01)\x01\0\0".as_slice();
+    let equal = |value| [register, &[b'B', 1, 0, value], b"=\0\0"].concat();
+    let (wide, tall) = (equal(70), equal(50));
+    let number = |value: &'static [u8; 4]| value.as_slice();
+    let zero = number(b"B\x01\0\x00");
+    let one = number(b"B\x01\0\x01");
+    let mut data = Vec::new();
+    let mut args = [
+        (0, 1, zero),
+        (1, 1, number(b"B\x01\0\x46")),
+        (0, 1, number(b"B\x01\0\x32")),
+        (0, 1, zero),
+        (1, 1, one),
+        (3, 1, register),
+        (0, 1, &wide),
+        (0, 0, b""),
+        (0, 0, b""),
+        (0, 0, b"wide"),
+        (0, 1, zero),
+        (1, 1, number(b"B\x01\0\x50")),
+        (0, 1, zero),
+        (2, 1, one),
+        (3, 1, register),
+        (0, 1, &tall),
+        (0, 0, b""),
+        (0, 0, b""),
+        (0, 0, b"tall"),
+        (0, 1, zero),
+        (2, 1, number(b"B\x01\0\x3c")),
+        (0, 1, one),
+    ]
+    .map(|(id, kind, bytes): (u16, u8, &[u8])| {
+        let descriptor = (id, kind, bytes.len() as u32, data.len() as u32);
+        data.extend(bytes);
+        descriptor
+    });
+    // Each IF's second branch operand points at its IFEND.
+    args[8].2 = 6;
+    args[17].2 = 11;
+    let code = [
+        [0, 2, 0, 0],
+        [1, 1, 0, 0],
+        [2, 3, 0, 0],
+        [3, 3, 0, 0],
+        [5, 1, 0, 0],
+        [0, 2, 0, 0],
+        [4, 0, 0, 0],
+        [2, 3, 0, 0],
+        [3, 3, 0, 0],
+        [5, 1, 0, 0],
+        [0, 2, 0, 0],
+        [4, 0, 0, 0],
+        [6, 1, 0, 0],
+        [7, 0, 0, 0],
+    ];
+    let script = script_with_arguments(&code, args.into_iter(), &data);
+    let mut members = bundle(481, 8, table, &[("SYSTEM_START", 0)], &[0, 0], script);
+    let mut config = file(b"YSCF");
+    config.resize(16, 0);
+    config.extend(64u32.to_le_bytes());
+    config.extend(48u32.to_le_bytes());
+    config.resize(78, 0);
+    members.push(("yscfg.ybn", config));
+    let pac = folder.0.join("pac");
+    fs::create_dir(&pac).unwrap();
+    write_archive(&pac.join("bn.ypf"), &members);
+
+    let out = folder.0.join("frame.png");
+    success(
+        Command::new(env!("CARGO_BIN_EXE_yuris"))
+            .arg("render")
+            .arg(&folder.0)
+            .args(["--at", "frame:1", "--out"])
+            .arg(&out)
+            .output()
+            .unwrap(),
+    );
+    let pixels = yuris_host::decode(&fs::read(out).unwrap()).unwrap();
+    assert_eq!(pixels.dimensions(), (80, 60));
+
+    let output = Command::new(env!("CARGO_BIN_EXE_yuris"))
+        .arg("run")
+        .arg(&folder.0)
+        .output()
+        .unwrap();
+    assert_eq!(success(output), "wide\ntall\n");
+}
+
+#[test]
 fn render_refuses_a_line_target_that_never_reaches_a_click_wait() {
     let folder = Temp::new();
     let table = b"WORD\0\x01\0\x03\0END\0\0";
@@ -1567,8 +1785,18 @@ fn render_refuses_a_line_target_that_never_reaches_a_click_wait() {
 #[test]
 fn render_lists_text_and_window_operands_it_does_not_draw() {
     let folder = Temp::new();
-    let table = b"WORD\0\x01\0\x03\0TEXT\0\x01SPEED\0\0\0WINDOW\0\x02NO\0\0\0MOVE\0\0\0END\0\0";
-    let code = [[1, 1], [2, 1], [2, 1], [0, 1], [3, 0]];
+    let table =
+        b"WORD\0\x01\0\x03\0TEXT\0\x01SPEED\0\0\0WINDOW\0\x02NO\0\0\0MOVE\0\0\0END\0\0SOUND\0\0CG\0\x04ID\0\x01\0TEX\0\0\0FID\0\x01\0F\0\0\0";
+    let code = [
+        [1, 1],
+        [2, 1],
+        [2, 1],
+        [4, 0],
+        [4, 0],
+        [5, 4],
+        [0, 1],
+        [3, 0],
+    ];
     let mut data = Vec::new();
     let mut args = Vec::new();
     let mut operand = |id, kind, value: &[u8]| {
@@ -1578,9 +1806,13 @@ fn render_lists_text_and_window_operands_it_does_not_draw() {
     operand(0, 1, b"B\x01\0\x01");
     operand(1, 1, b"B\x01\0\x01");
     operand(0, 1, b"B\x01\0\x01");
+    operand(0, 3, b"M\x03\0\"m\"");
+    operand(1, 1, b"B\x01\0\x01");
+    operand(2, 3, b"M\x03\0\"n\"");
+    operand(3, 1, b"B\x01\0\x05");
     operand(0, 0, b"a");
     let (script, _) = inline_script(247, &code, args, &data);
-    let mut members = bundle(247, 4, table, &[("SYSTEM_START", 0)], &[0, 0], script);
+    let mut members = bundle(247, 6, table, &[("SYSTEM_START", 0)], &[0, 0], script);
     members.push(("yscfg.ybn", config_247()));
     let pac = folder.0.join("pac");
     fs::create_dir(&pac).unwrap();
@@ -1597,9 +1829,13 @@ fn render_lists_text_and_window_operands_it_does_not_draw() {
         "stubbed TEXT SPEED: 1",
         "stubbed WINDOW MOVE: 1",
         "stubbed WINDOW NO other than 0: 1",
+        "stubbed CG TEX: 1",
+        "stubbed CG FID: 1",
+        "stubbed CG F: 1",
     ] {
         assert!(stderr.contains(stub), "{stub}\n{stderr}");
     }
+    assert!(!stderr.contains("stubbed SOUND"), "{stderr}");
 }
 
 #[test]
@@ -1675,7 +1911,7 @@ fn taskinfo_line0_reads_the_outermost_gosub_caller() {
     write_archive(
         &pac.join("bn.ypf"),
         &[
-            ("ysc.ybn", commands),
+            ("ysc.ybn", whole(commands)),
             ("ysl.ybn", labels),
             ("ysv.ybn", vars),
             ("yst00001.ybn", main),

@@ -47,7 +47,7 @@ fn inline_code(version: u32, code: &[u8], resources: &[u8], key: u32) -> Vec<u8>
 }
 
 #[test]
-fn rejects_inline_branches_into_a_record_and_typed_inline_return_codes() {
+fn inline_branches_use_record_boundaries_and_return_codes_keep_raw_metadata() {
     let commands_data = commands();
     let commands = Commands::read(&commands_data).unwrap();
     for version in [247, 290] {
@@ -56,7 +56,8 @@ fn rejects_inline_branches_into_a_record_and_typed_inline_return_codes() {
             code.extend(descriptor(0, 0, 0, 3, 0));
             code.extend([2, 1, 8, 0, 0, 0]);
             code.extend(descriptor(1, 0, 0, target, 3));
-            code.extend([4, 1, 9, 0, 0, 0, 5, 0, return_type, 0]);
+            let upper = if return_type == 0 { 0 } else { 0x89 };
+            code.extend([4, 1, 9, 0, 0, 0, 5, 0, return_type, upper]);
             if version == 290 {
                 code.extend(17u32.to_le_bytes());
             }
@@ -74,10 +75,14 @@ fn rejects_inline_branches_into_a_record_and_typed_inline_return_codes() {
                 Err(Error::Invalid { offset: 50, .. })
             ));
         }
-        assert!(matches!(
-            Script::read(script(36, 1).0, &commands, None),
-            Err(Error::Invalid { .. })
-        ));
+        let decoded = Script::read(script(36, 0xab).0, &commands, None).unwrap();
+        let metadata = &decoded.arguments(&decoded.instructions()[2])[0];
+        assert_eq!(metadata.kind, ArgumentKind::Descriptor);
+        assert_eq!(
+            (metadata.id, metadata.value_type, metadata.assignment),
+            (5, 0xab, 0x89)
+        );
+        assert_eq!(metadata.size, if version == 290 { 17 } else { 0 });
     }
 }
 

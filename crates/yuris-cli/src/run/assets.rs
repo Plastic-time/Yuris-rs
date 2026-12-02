@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fs::{self, File};
 use std::io::{self, Read};
@@ -5,17 +6,33 @@ use std::path::{Path, PathBuf};
 
 use encoding_rs::SHIFT_JIS;
 use yuris_core::ypf::Archive;
-use yuris_host::{Bitmap, MAX_FILE_BYTES, decode, image_extension};
+use yuris_host::{Bitmap, MAX_FILE_BYTES, decode_asset, image_extension};
 
 const MAX_ARCHIVES: usize = 128;
 const MAX_MEMBERS: usize = 250_000;
 const MAX_DIRECTORY_FILES: usize = 1024;
 
+pub(super) struct ResourceData {
+    pub(super) bytes: Vec<u8>,
+    pub(super) archive_type: Option<u8>,
+}
+
+#[derive(Clone, Copy)]
+struct ResourceMember {
+    archive: usize,
+    index: usize,
+    update: u8,
+    base_count: u8,
+    duplicate: bool,
+}
+
 pub(super) struct Assets {
     root: PathBuf,
     packs: Vec<Archive<File>>,
     members: BTreeMap<String, (usize, usize)>,
+    resource_members: BTreeMap<String, ResourceMember>,
     indexed: bool,
+    behaviors: Cell<Option<super::product::Behaviors>>,
 }
 
 impl Assets {
@@ -24,8 +41,63 @@ impl Assets {
             root: root.canonicalize()?,
             packs: Vec::new(),
             members: BTreeMap::new(),
+            resource_members: BTreeMap::new(),
             indexed: false,
+            behaviors: Cell::new(None),
         })
+    }
+
+    #[cfg(windows)]
+    pub(super) fn root(&self) -> &Path {
+        &self.root
+    }
+
+    pub(super) fn engine_behaviors(&self, version: u32) -> io::Result<super::product::Behaviors> {
+        if let Some(behaviors) = self.behaviors.get() {
+            return Ok(behaviors);
+        }
+        let behaviors = super::product::read(&self.root, version)?;
+        self.behaviors.set(Some(behaviors));
+        Ok(behaviors)
+    }
+
+    /// Resolve native FILE bytes once, using the shared sound path rules and
+    /// loose-file lookup. Movie sources never fall through to YPF members.
+    pub(super) fn loose_native_file(
+        &self,
+        raw: &[u8],
+    ) -> io::Result<Option<yuris_core::vm::MovieFile>> {
+        let canonical = canonical_name(raw)?;
+        if canonical.is_empty() {
+            return Ok(None);
+        }
+        let decoded = SHIFT_JIS
+            .decode_without_bom_handling_and_without_replacement(&canonical)
+            .ok_or_else(|| invalid("invalid native resource path"))?;
+        let Some(path) = self.resource_loose_path(decoded.as_ref())? else {
+            return Ok(None);
+        };
+        let file = match File::open(&path) {
+            Ok(file) => file,
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound
+                        | io::ErrorKind::PermissionDenied
+                        | io::ErrorKind::IsADirectory
+                ) =>
+            {
+                return Ok(None);
+            }
+            Err(error) => return Err(error),
+        };
+        if !file.metadata()?.is_file() {
+            return Ok(None);
+        }
+        Ok(Some(yuris_core::vm::MovieFile {
+            name: native_name(&canonical),
+            path,
+        }))
     }
 
     fn index(&mut self) -> io::Result<()> {
@@ -56,6 +128,7 @@ impl Assets {
         }
         paths.sort_unstable();
         for path in paths {
+            let update = resource_update(&path);
             let mut file = File::open(path)?;
             let mut magic = [0; 4];
             if file.read(&mut magic)? != 4 || &magic != b"YPF\0" {
@@ -70,9 +143,29 @@ impl Assets {
             }
             for (index, member) in archive.entries().iter().enumerate() {
                 if let Some(name) = name(member.raw_name()) {
+                    let key = name.to_ascii_lowercase();
                     self.members
-                        .entry(name.to_ascii_lowercase())
+                        .entry(key.clone())
                         .or_insert((self.packs.len(), index));
+                    self.resource_members
+                        .entry(key)
+                        .and_modify(|member| {
+                            member.duplicate = true;
+                            member.base_count =
+                                member.base_count.saturating_add(u8::from(update == 0));
+                            if update != 0 && update >= member.update {
+                                member.archive = self.packs.len();
+                                member.index = index;
+                                member.update = update;
+                            }
+                        })
+                        .or_insert(ResourceMember {
+                            archive: self.packs.len(),
+                            index,
+                            update,
+                            base_count: u8::from(update == 0),
+                            duplicate: false,
+                        });
                 }
             }
             self.packs.push(archive);
@@ -162,7 +255,145 @@ impl Assets {
         Ok(data)
     }
 
-    pub(super) fn image(&mut self, raw: &[u8]) -> io::Result<Bitmap> {
+    // Shared native FILE lookup for SOUND and YMV. This only indexes/reads
+    // resources; it never decodes audio, records playback, or opens a device.
+    pub(super) fn read_native_resource(
+        &mut self,
+        raw: &[u8],
+        limit: usize,
+        version: u32,
+        pack_first: bool,
+    ) -> io::Result<ResourceData> {
+        let path = name(raw).ok_or_else(|| invalid("invalid native resource path"))?;
+        // Registered native resource tables, memory caches and embedded EXE
+        // sources have no registration path in this filesystem host.
+        if pack_first && let Some(data) = self.resource_pack(&path, limit, version)? {
+            return Ok(data);
+        }
+        if let Some(path) = self.resource_loose_path(&path)?
+            && path.is_file()
+        {
+            let mut file = File::open(path)?;
+            if file.metadata()?.len() > limit as u64 {
+                return Err(invalid("native resource exceeds the byte limit"));
+            }
+            let mut bytes = Vec::new();
+            file.by_ref()
+                .take(limit as u64 + 1)
+                .read_to_end(&mut bytes)?;
+            if bytes.len() > limit {
+                return Err(invalid("native resource exceeds the byte limit"));
+            }
+            return Ok(ResourceData {
+                bytes,
+                archive_type: None,
+            });
+        }
+        if !pack_first && let Some(data) = self.resource_pack(&path, limit, version)? {
+            return Ok(data);
+        }
+        Err(io::Error::new(
+            io::ErrorKind::NotFound,
+            "native resource was not found",
+        ))
+    }
+
+    fn resource_pack(
+        &mut self,
+        path: &str,
+        limit: usize,
+        version: u32,
+    ) -> io::Result<Option<ResourceData>> {
+        if !self.indexed && !self.root.join("pac").try_exists()? {
+            return Ok(None);
+        }
+        self.index()?;
+        let Some(member) = self
+            .resource_members
+            .get(&path.to_ascii_lowercase())
+            .copied()
+        else {
+            return Ok(None);
+        };
+        if version == 247 && member.duplicate || member.base_count > 1 {
+            return Err(invalid(
+                "duplicate native resource member in ordinary archives",
+            ));
+        }
+        let archive = &mut self.packs[member.archive];
+        let entry = &archive.entries()[member.index];
+        let archive_type = Some(entry.file_type);
+        let length = entry.unpacked_size as usize;
+        if length > limit {
+            return Err(invalid("native resource exceeds the byte limit"));
+        }
+        let mut bytes = Vec::new();
+        bytes.try_reserve_exact(length).map_err(io::Error::other)?;
+        archive
+            .write_entry(member.index, &mut bytes)
+            .map_err(io::Error::other)?;
+        Ok(Some(ResourceData {
+            bytes,
+            archive_type,
+        }))
+    }
+
+    fn resource_loose_path(&self, path: &str) -> io::Result<Option<PathBuf>> {
+        match self.root.join(path).canonicalize() {
+            Ok(path) if path.starts_with(&self.root) => return Ok(Some(path)),
+            Ok(_) => return Err(invalid("native resource is outside the game directory")),
+            Err(error)
+                if matches!(
+                    error.kind(),
+                    io::ErrorKind::NotFound
+                        | io::ErrorKind::NotADirectory
+                        | io::ErrorKind::InvalidFilename
+                ) => {}
+            Err(error) => return Err(error),
+        }
+        // Match Win32's ASCII case-insensitive lookup on other hosts too.
+        let mut current = self.root.clone();
+        for part in path.split('/') {
+            let mut found = None;
+            let entries = match fs::read_dir(&current) {
+                Ok(entries) => entries,
+                Err(error)
+                    if matches!(
+                        error.kind(),
+                        io::ErrorKind::NotFound
+                            | io::ErrorKind::NotADirectory
+                            | io::ErrorKind::InvalidFilename
+                    ) =>
+                {
+                    return Ok(None);
+                }
+                Err(error) => return Err(error),
+            };
+            for entry in entries {
+                let entry = entry?;
+                if entry
+                    .file_name()
+                    .to_str()
+                    .is_some_and(|name| name.eq_ignore_ascii_case(part))
+                {
+                    if found.is_some() {
+                        return Err(invalid("ambiguous native resource path"));
+                    }
+                    found = Some(entry.path());
+                }
+            }
+            let Some(path) = found else {
+                return Ok(None);
+            };
+            current = path.canonicalize()?;
+            if !current.starts_with(&self.root) {
+                return Err(invalid("native resource is outside the game directory"));
+            }
+        }
+        Ok(Some(current))
+    }
+
+    pub(super) fn image(&mut self, raw: &[u8], version: u32) -> io::Result<Bitmap> {
         let path = name(raw).ok_or_else(|| invalid("invalid image asset path"))?;
         // CG documents this extension order. The WebP extension is used by
         // the newer YPF 500 game even though its script omits the extension.
@@ -177,13 +408,13 @@ impl Assets {
             ] {
                 let candidate = [raw, ext].concat();
                 match self.read(&candidate, MAX_FILE_BYTES) {
-                    Ok(data) => return decode(&data).map(Bitmap::from),
+                    Ok(data) => return decode_asset(&data, version),
                     Err(error) if error.kind() == io::ErrorKind::NotFound => (),
                     Err(error) => return Err(error),
                 }
             }
         }
-        decode(&self.read(raw, MAX_FILE_BYTES)?).map(Bitmap::from)
+        decode_asset(&self.read(raw, MAX_FILE_BYTES)?, version)
     }
 
     pub(super) fn list(&mut self, raw: &[u8]) -> io::Result<Vec<Vec<u8>>> {
@@ -256,6 +487,83 @@ fn name(bytes: &[u8]) -> Option<String> {
     (!path.is_empty()).then_some(path)
 }
 
+fn resource_update(path: &Path) -> u8 {
+    let Some(name) = path.file_name().and_then(|name| name.to_str()) else {
+        return 0;
+    };
+    let name = name.as_bytes();
+    if name.len() == 11
+        && name[..6].eq_ignore_ascii_case(b"update")
+        && (b'1'..=b'9').contains(&name[6])
+        && name[7..].eq_ignore_ascii_case(b".ypf")
+    {
+        name[6] - b'0'
+    } else {
+        0
+    }
+}
+
 fn invalid(message: &'static str) -> io::Error {
     io::Error::new(io::ErrorKind::InvalidData, message)
+}
+
+pub(super) fn canonical_name(raw: &[u8]) -> io::Result<Vec<u8>> {
+    let invalid = || io::Error::new(io::ErrorKind::InvalidInput, "invalid native resource path");
+    if raw.starts_with(b"/")
+        || raw.starts_with(b"\\")
+        || raw.contains(&b':')
+        || raw.contains(&0)
+        || SHIFT_JIS
+            .decode_without_bom_handling_and_without_replacement(raw)
+            .is_none()
+    {
+        return Err(invalid());
+    }
+    // Split only single-byte separators. A CP932 trail byte can be 0x5c.
+    let mut components = Vec::new();
+    let mut start = 0;
+    let mut position = 0;
+    while position <= raw.len() {
+        if position == raw.len() || matches!(raw[position], b'/' | b'\\') {
+            let part = &raw[start..position];
+            if part == b".." {
+                if components.pop().is_none() {
+                    return Err(invalid());
+                }
+            } else if !part.is_empty() && part != b"." {
+                components.push(part);
+            }
+            start = position + 1;
+        } else if matches!(raw[position], 0x81..=0x9f | 0xe0..=0xfc) {
+            position += 1;
+        }
+        position += 1;
+    }
+    let mut name = components.join(&b'/');
+    let mut position = 0;
+    while position < name.len() {
+        if matches!(name[position], 0x81..=0x9f | 0xe0..=0xfc) {
+            position += 2;
+        } else {
+            name[position].make_ascii_lowercase();
+            position += 1;
+        }
+    }
+    Ok(name)
+}
+
+pub(super) fn native_name(name: &[u8]) -> Vec<u8> {
+    let mut name = name.to_vec();
+    let mut position = 0;
+    while position < name.len() {
+        if matches!(name[position], 0x81..=0x9f | 0xe0..=0xfc) {
+            position += 2;
+        } else {
+            if name[position] == b'/' {
+                name[position] = 0x5c;
+            }
+            position += 1;
+        }
+    }
+    name
 }

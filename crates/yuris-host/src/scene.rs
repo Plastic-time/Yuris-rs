@@ -1,20 +1,32 @@
+use std::cell::Cell;
 use std::collections::{BTreeMap, HashSet};
 use std::io;
 use std::sync::Arc;
 
-use crate::composite::paint;
+use crate::bitmap::extent;
+use crate::composite::{blit_four_leaf, blit_native_solid, blit_pixels, paint_row};
+use crate::texture::TextureInput;
 use crate::transition::{Transition, draw_texture, draw_transition};
-use crate::{Blend, Pixel, Pixels, Rect, blit, crop, dimensions, resize, surface};
+use crate::{
+    Blend, Pixel, Pixels, Rect, SoftwareBlend, Texture, TextureDevice, TextureDraw,
+    TextureTransform, blit, blit_native, crop, resize, surface,
+};
 
 #[derive(Clone)]
 pub enum Bitmap {
-    Solid { size: (i64, i64), color: [u8; 4] },
-    Image { pixels: Arc<Pixels>, alpha: bool },
+    Solid {
+        size: (i64, i64),
+        color: [u8; 4],
+    },
+    Image {
+        pixels: Arc<Pixels>,
+        alpha: Option<bool>,
+    },
 }
 
 impl Bitmap {
     pub fn solid(width: i64, height: i64, color: [u8; 4]) -> io::Result<Self> {
-        dimensions(width, height)?;
+        extent(width, height)?;
         Ok(Self::Solid {
             size: (width, height),
             color,
@@ -39,17 +51,45 @@ impl Bitmap {
         })
     }
 
-    pub(crate) fn has_alpha(&self) -> bool {
+    pub fn has_alpha(&self) -> bool {
         match self {
             Self::Solid { color, .. } => color[3] != 255,
-            Self::Image { pixels, alpha } => *alpha || pixels.pixels().any(|pixel| pixel[3] != 255),
+            Self::Image { pixels, alpha } => {
+                alpha.unwrap_or_else(|| pixels.pixels().any(|pixel| pixel[3] != 255))
+            }
         }
     }
 
-    pub(crate) fn mark_alpha(&mut self) {
+    pub fn mark_alpha(&mut self) {
         if let Self::Image { alpha, .. } = self {
-            *alpha = true;
+            *alpha = Some(true);
         }
+    }
+
+    /// A solid bitmap has no flag of its own, so it keeps its color's.
+    pub fn set_alpha(&mut self, flag: bool) {
+        if let Self::Image { alpha, .. } = self {
+            *alpha = Some(flag);
+        }
+    }
+
+    /// Keeps the engine's alpha flag independently of the stored fourth byte.
+    pub fn with_native_alpha(pixels: Pixels, alpha: bool) -> Self {
+        Self::Image {
+            pixels: Arc::new(pixels),
+            alpha: Some(alpha),
+        }
+    }
+
+    /// Gives an opaque bitmap a transparent alpha plane.
+    pub fn open_alpha(&mut self) -> io::Result<()> {
+        if !self.has_alpha() {
+            for pixel in self.pixels_mut()?.pixels_mut() {
+                pixel[3] = 0;
+            }
+            self.mark_alpha();
+        }
+        Ok(())
     }
 
     pub fn pixels_mut(&mut self) -> io::Result<&mut Pixels> {
@@ -98,7 +138,15 @@ impl Bitmap {
             Self::Image { pixels, alpha } => {
                 crop(pixels, rect.left, rect.top, w, h).map(|pixels| Self::Image {
                     pixels: Arc::new(pixels),
-                    alpha: *alpha,
+                    alpha: if rect.left < 0
+                        || rect.top < 0
+                        || rect.right > width
+                        || rect.bottom > height
+                    {
+                        Some(true)
+                    } else {
+                        *alpha
+                    },
                 })
             }
             Self::Solid { .. } => {
@@ -116,6 +164,34 @@ impl Bitmap {
         }
     }
 
+    /// Changes the canvas dimensions and keeps the RGBA bytes in the overlap.
+    pub fn on_canvas(&self, rect: Rect, fill: [u8; 4]) -> io::Result<Self> {
+        let (w, h) = self.size();
+        let bounds = Rect::new(0, 0, w, h);
+        if rect.left >= 0 && rect.top >= 0 && rect.right <= w && rect.bottom <= h {
+            return self.cropped(rect);
+        }
+        let width = rect.right.saturating_sub(rect.left);
+        let height = rect.bottom.saturating_sub(rect.top);
+        if let Self::Solid { color, .. } = self
+            && *color == fill
+        {
+            return Self::solid(width, height, *color);
+        }
+        let mut out = surface(width, height, fill)?;
+        let overlap = rect.intersect(bounds);
+        for y in overlap.top..overlap.bottom {
+            for x in overlap.left..overlap.right {
+                *out.get_pixel_mut((x - rect.left) as u32, (y - rect.top) as u32) =
+                    Pixel(self.pixel((x, y)).unwrap());
+            }
+        }
+        Ok(Self::Image {
+            pixels: Arc::new(out),
+            alpha: Some(self.has_alpha() || fill[3] != 255),
+        })
+    }
+
     pub fn draw(
         &self,
         target: &mut Pixels,
@@ -125,7 +201,9 @@ impl Bitmap {
         blend: Blend,
     ) {
         match self {
-            Self::Image { pixels, .. } => blit(target, pixels, position, clip, opacity, blend),
+            Self::Image { pixels, alpha } => {
+                blit_pixels(target, pixels, position, clip, opacity, blend, *alpha);
+            }
             Self::Solid { size, color } => {
                 if color[3] == 0 || opacity == 0 {
                     return;
@@ -135,11 +213,12 @@ impl Bitmap {
                     .intersect(Rect::image(target));
                 for y in area.top..area.bottom {
                     for x in area.left..area.right {
-                        paint(
+                        paint_row(
                             target.get_pixel_mut(x as u32, y as u32),
                             Pixel(*color),
                             opacity,
                             blend,
+                            color[3] == 255,
                         );
                     }
                 }
@@ -152,7 +231,25 @@ impl From<Pixels> for Bitmap {
     fn from(pixels: Pixels) -> Self {
         Self::Image {
             pixels: Arc::new(pixels),
-            alpha: false,
+            alpha: None,
+        }
+    }
+}
+
+/// Four-leaf's display-time inverse RGB mask.
+#[derive(Clone)]
+pub struct DibMask {
+    pub id: Option<(String, i64)>,
+    pub enabled: bool,
+    pub offset: (i32, i32),
+}
+
+impl Default for DibMask {
+    fn default() -> Self {
+        Self {
+            id: None,
+            enabled: true,
+            offset: (0, 0),
         }
     }
 }
@@ -160,31 +257,112 @@ impl From<Pixels> for Bitmap {
 #[derive(Clone)]
 pub struct Layer {
     pub bitmap: Option<Bitmap>,
+    pub ymv: Option<crate::Ymv>,
     pub position: (i64, i64),
     pub clip: (Option<i64>, Option<i64>),
     pub opacity: u16,
     pub transition: Transition,
+    pub dib_mask: DibMask,
+    pub texture: Option<Texture>,
+    pub transform: TextureTransform,
+    pub texture_saturation: u16,
+    pub texture_modulation: u32,
+    pub texture_quality: i8,
+    pub remalloc: bool,
     pub visible: bool,
     pub z: i64,
     pub blend: Blend,
+    pub texture_mode: Option<i8>,
     pub user_integers: [i64; 2],
     order: u64,
+    /// Four-leaf's sibling position after SWAP2 has put raw Z out of order.
+    inserted_z: Option<i64>,
 }
 
 impl Default for Layer {
     fn default() -> Self {
         Self {
             bitmap: None,
+            ymv: None,
             position: (0, 0),
             clip: (None, None),
             opacity: 256,
             transition: Transition::default(),
+            dib_mask: DibMask::default(),
+            texture: None,
+            transform: TextureTransform::default(),
+            texture_saturation: 128,
+            texture_modulation: 0x80_8080,
+            texture_quality: 0,
+            remalloc: false,
             visible: true,
             z: 0,
             blend: Blend::Normal,
+            texture_mode: None,
             user_integers: [0; 2],
             order: 0,
+            inserted_z: None,
         }
+    }
+}
+
+impl Layer {
+    fn texture_draw(&self, version: u32, origin: (i64, i64), clip: Rect) -> TextureDraw {
+        TextureDraw {
+            version,
+            transform: self.transform,
+            origin,
+            clip,
+            opacity: self.opacity,
+            blend: self.blend,
+            mode: self.texture_mode,
+        }
+    }
+
+    pub fn resize_backing(&self, size: (i64, i64), named_destination: bool) -> Option<&Bitmap> {
+        self.bitmap.as_ref().filter(|bitmap| {
+            let old = bitmap.size();
+            named_destination && (size == old || self.remalloc && size.0 < old.0 && size.1 < old.1)
+        })
+    }
+
+    pub fn set_resized_bitmap(
+        &mut self,
+        mut bitmap: Bitmap,
+        keep_flag: bool,
+        named_destination: bool,
+    ) -> io::Result<()> {
+        let size = bitmap.size();
+        let old = self.resize_backing(size, named_destination);
+        let shrink = old.is_some_and(|old| size != old.size());
+        // These versions copy the flag only when they allocate a new buffer.
+        if let Some(old) = old
+            && keep_flag
+        {
+            let flag = old.has_alpha();
+            if bitmap.has_alpha() != flag {
+                bitmap.pixels_mut()?;
+                bitmap.set_alpha(flag);
+            }
+        }
+        if shrink && let Some(Bitmap::Image { pixels, .. }) = self.bitmap.as_ref() {
+            let alpha = bitmap.has_alpha();
+            let bytes = bitmap.pixels_mut()?.as_raw();
+            let width = size.0 as u32;
+            let height = size.1 as u32;
+            let length = width as usize * height as usize * 4;
+            let mut backing = (**pixels).clone().into_raw();
+            backing
+                .get_mut(..length)
+                .ok_or_else(|| io::Error::other("resize backing is too short"))?
+                .copy_from_slice(&bytes[..length]);
+            let pixels = Pixels::from_raw(width, height, backing)
+                .ok_or_else(|| io::Error::other("resize backing is too short"))?;
+            self.bitmap = Some(Bitmap::with_native_alpha(pixels, alpha));
+        } else {
+            self.bitmap = Some(bitmap);
+        }
+        Ok(())
     }
 }
 
@@ -202,7 +380,11 @@ pub enum Stacking {
 pub struct Scene {
     layers: BTreeMap<(String, i64), Layer>,
     order: u64,
+    texture_device: TextureDevice,
     pub stacking: Stacking,
+    pub version: u32,
+    /// 247 evaluates masked layers per byte of its 24-bit rows.
+    pub byte_masks: bool,
 }
 
 impl Scene {
@@ -213,7 +395,24 @@ impl Scene {
     }
 
     pub fn get(&self, name: &str, number: i64) -> Option<&Layer> {
-        self.layers.get(&(name.to_owned(), number))
+        self.layers.get(&scene_key(name, number))
+    }
+
+    fn bitmap_at(&self, key: &Option<(String, i64)>) -> Option<&Bitmap> {
+        let (name, number) = key.as_ref()?;
+        self.get(name, *number)?.bitmap.as_ref()
+    }
+
+    fn texture_at(&self, key: &Option<(String, i64)>) -> Option<TextureInput<'_>> {
+        let (name, number) = key.as_ref()?;
+        Some(
+            self.get(name, *number)?
+                .texture
+                .as_ref()
+                .map_or(TextureInput::Unbound, |texture| {
+                    TextureInput::Bitmap(texture.bitmap())
+                }),
+        )
     }
 
     pub fn get_mut(
@@ -222,8 +421,17 @@ impl Scene {
         number: i64,
         create: bool,
     ) -> io::Result<Option<&mut Layer>> {
-        let key = (name.to_owned(), number);
-        if create && !self.layers.contains_key(&key) {
+        let key = scene_key(name, number);
+        self.get_key_mut(&key, name, create)
+    }
+
+    fn get_key_mut(
+        &mut self,
+        key: &(String, i64),
+        name: &str,
+        create: bool,
+    ) -> io::Result<Option<&mut Layer>> {
+        if create && !self.layers.contains_key(key) {
             if self.layers.len() >= 16_384 || name.len() > 4096 || name.matches('/').count() > 32 {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
@@ -238,31 +446,149 @@ impl Scene {
                     ..Layer::default()
                 },
             );
+            if self.version == 247 {
+                self.place_four_leaf_sibling(key, 0, false);
+            }
         }
-        Ok(self.layers.get_mut(&key))
+        Ok(self.layers.get_mut(key))
     }
 
     /// Inserts an existing layer again among its equal-Z siblings, as the
     /// engine does when the scripts set its Z.
     pub fn restack(&mut self, name: &str, number: i64) {
-        if let Some(layer) = self.layers.get_mut(&(name.to_owned(), number)) {
+        let key = scene_key(name, number);
+        if let Some(layer) = self.layers.get_mut(&key) {
             self.order = self.order.saturating_add(1);
             layer.order = self.order;
+            let z = layer.z;
+            if self.version == 247 {
+                self.place_four_leaf_sibling(&key, z, false);
+            }
         }
+    }
+
+    fn place_four_leaf_sibling(&mut self, key: &(String, i64), z: i64, force: bool) {
+        let parent = layer_parent(&key.0);
+        let siblings = self
+            .layers
+            .range((parent.to_owned(), i64::MIN)..)
+            .take_while(|((name, _), _)| name.starts_with(parent))
+            .filter(|(other, _)| *other != key && layer_parent(&other.0) == parent);
+        if !force
+            && !siblings
+                .clone()
+                .any(|(_, layer)| layer.inserted_z.is_some())
+        {
+            self.layers.get_mut(key).unwrap().inserted_z = None;
+            return;
+        }
+        let mut siblings: Vec<_> = siblings.collect();
+        siblings.sort_unstable_by_key(|(_, layer)| {
+            (
+                layer.inserted_z.unwrap_or(layer.z),
+                std::cmp::Reverse(layer.order),
+            )
+        });
+        // 0x41903c scans the linked list from the head and compares raw Z.
+        // SWAP2 may have changed those values without moving the nodes.
+        let position = siblings
+            .iter()
+            .position(|(_, layer)| z <= layer.z)
+            .unwrap_or(siblings.len());
+        let mut order: Vec<_> = siblings.into_iter().map(|(key, _)| key.clone()).collect();
+        order.insert(position, key.clone());
+        for (index, key) in order.iter().enumerate() {
+            self.layers.get_mut(key).unwrap().inserted_z = Some(index as i64);
+        }
+    }
+
+    /// Renames both nodes and inserts each at the Z of its new name.
+    /// SWAP2 also restores selected presentation fields to each name.
+    pub fn swap(
+        &mut self,
+        src: (&str, i64),
+        dst: (&str, i64),
+        restore_presentation: bool,
+        version: u32,
+    ) -> io::Result<()> {
+        let src_key = scene_key(src.0, src.1);
+        let dst_key = scene_key(dst.0, dst.1);
+        let invalid_state = || {
+            io::Error::new(
+                io::ErrorKind::InvalidData,
+                "graphics layer state is inconsistent",
+            )
+        };
+        let Some(mut a) = self.layers.get(&src_key).cloned() else {
+            return Ok(());
+        };
+        let Some(mut b) = self.get_key_mut(&dst_key, dst.0, true)?.cloned() else {
+            return Ok(());
+        };
+        std::mem::swap(&mut a, &mut b);
+        std::mem::swap(&mut a.z, &mut b.z);
+        std::mem::swap(&mut a.position, &mut b.position);
+        let ordered_247 = version == 247 && layer_parent(src.0) == layer_parent(dst.0);
+        if ordered_247 && a.z != b.z {
+            self.layers.get_mut(&src_key).ok_or_else(invalid_state)?.z = b.z;
+            self.place_four_leaf_sibling(&src_key, b.z, true);
+            self.layers.get_mut(&dst_key).ok_or_else(invalid_state)?.z = a.z;
+            self.place_four_leaf_sibling(&dst_key, a.z, true);
+            a.inserted_z = self
+                .layers
+                .get(&dst_key)
+                .ok_or_else(invalid_state)?
+                .inserted_z;
+            b.inserted_z = self
+                .layers
+                .get(&src_key)
+                .ok_or_else(invalid_state)?
+                .inserted_z;
+        } else if version != 247 || a.z != b.z {
+            b.order = self.order.saturating_add(1);
+            a.order = self.order.saturating_add(2);
+            self.order = a.order;
+            a.inserted_z = None;
+            b.inserted_z = None;
+        }
+        if restore_presentation {
+            // 247 0x418e8d, 290 0x41e1e9, 481 0x42ee95,
+            // 500 0x42679a and Drapri 0x42bf8d.
+            std::mem::swap(&mut a.visible, &mut b.visible);
+            std::mem::swap(&mut a.opacity, &mut b.opacity);
+            std::mem::swap(&mut a.blend, &mut b.blend);
+            std::mem::swap(&mut a.texture_mode, &mut b.texture_mode);
+            std::mem::swap(&mut a.transition.progress, &mut b.transition.progress);
+            std::mem::swap(&mut a.transition.precision, &mut b.transition.precision);
+            if version == 247 {
+                std::mem::swap(&mut a.dib_mask.enabled, &mut b.dib_mask.enabled);
+                std::mem::swap(&mut a.dib_mask.offset, &mut b.dib_mask.offset);
+            }
+            if version == 247 && a.z != b.z {
+                if !ordered_247 {
+                    a.inserted_z = Some(a.z);
+                    b.inserted_z = Some(b.z);
+                }
+                std::mem::swap(&mut a.z, &mut b.z);
+            }
+        }
+        self.layers.insert(src_key, a);
+        self.layers.insert(dst_key, b);
+        Ok(())
     }
 
     pub fn put(&mut self, name: &str, number: i64, mut layer: Layer) -> io::Result<()> {
         if let Some(old) = self.get_mut(name, number, true)? {
             layer.order = old.order;
+            layer.inserted_z = old.inserted_z;
             *old = layer;
         }
         Ok(())
     }
 
     pub fn remove(&mut self, name: &str, number: Option<i64>) {
-        if let Some(n) = number {
-            self.layers.remove(&(name.to_owned(), n));
-        } else {
+        let key = scene_key(name, number.unwrap_or_default());
+        if number.is_none() && name.ends_with('/') && self.layers.contains_key(&key) {
             let keys: Vec<_> = self
                 .layers
                 .range((name.to_owned(), i64::MIN)..)
@@ -274,21 +600,40 @@ impl Scene {
             for key in keys {
                 self.layers.remove(&key);
             }
+        } else {
+            self.layers.remove(&key);
         }
     }
 
     /// Actual backing pixels. Layers sharing copies are counted once.
     pub fn bitmap_bytes(&self) -> usize {
         let mut seen = HashSet::new();
-        self.layers
+        let mut sources = HashSet::new();
+        let encoded: usize = self
+            .layers
             .values()
-            .filter_map(|layer| match &layer.bitmap {
-                Some(Bitmap::Image { pixels: image, .. }) if seen.insert(Arc::as_ptr(image)) => {
-                    Some(image.as_raw().len())
-                }
-                _ => None,
-            })
-            .sum()
+            .filter_map(|layer| layer.ymv.as_ref())
+            .map(crate::Ymv::encoded_allocation)
+            .filter_map(|(address, bytes)| sources.insert(address).then_some(bytes))
+            .sum();
+        encoded
+            + self
+                .layers
+                .values()
+                .flat_map(|layer| {
+                    layer
+                        .bitmap
+                        .iter()
+                        .chain(layer.texture.iter().map(Texture::bitmap))
+                        .chain(layer.ymv.iter().filter_map(crate::Ymv::cached_bitmap))
+                })
+                .filter_map(|bitmap| match bitmap {
+                    Bitmap::Image { pixels: image, .. } if seen.insert(Arc::as_ptr(image)) => {
+                        Some(image.as_raw().len())
+                    }
+                    _ => None,
+                })
+                .sum::<usize>()
     }
 
     /// Reads a layer's own pixel at a canvas point, using the same parent
@@ -313,12 +658,56 @@ impl Scene {
     }
 
     pub fn frame(&self, group: &str, size: (i64, i64), clear: [u8; 4]) -> io::Result<Pixels> {
+        self.compose(group, size, size, clear, false)
+    }
+
+    pub fn texture_frame(&self, group: &str, size: (i64, i64)) -> io::Result<Pixels> {
+        self.compose(group, size, size, [0; 4], true)
+    }
+
+    pub fn copy_texture(&self, layer: &Layer, size: (i64, i64)) -> io::Result<Pixels> {
+        let selected_layer_capture = self.version == 500;
+        let mut output = surface(
+            size.0,
+            size.1,
+            [0, 0, 0, u8::from(selected_layer_capture) * 255],
+        )?;
+        if let Some(texture) = &layer.texture {
+            // The selected-layer call provides no fade or transition textures.
+            let clip = Rect::image(&output);
+            layer.texture_draw(self.version, (0, 0), clip).readback_on(
+                &mut output,
+                texture.bitmap(),
+                &self.texture_device,
+            );
+        }
+        Ok(output)
+    }
+
+    /// Draws a group with its own origin as (0, 0). Unclipped groups inside
+    /// it still extend over the canvas, not over the copied surface.
+    pub fn copy_group(
+        &self,
+        group: &str,
+        size: (i64, i64),
+        canvas: (i64, i64),
+    ) -> io::Result<Pixels> {
+        self.compose(group, size, canvas, [0; 4], false)
+    }
+
+    fn compose(
+        &self,
+        group: &str,
+        size: (i64, i64),
+        canvas: (i64, i64),
+        clear: [u8; 4],
+        only_textures: bool,
+    ) -> io::Result<Pixels> {
         let mut out = surface(size.0, size.1, clear)?;
         let clip = Rect::image(&out);
         let mut groups: BTreeMap<&str, Vec<(&str, &Layer)>> = BTreeMap::new();
         for ((id, _), layer) in &self.layers {
-            let name = id.trim_end_matches('/');
-            let parent = name.rfind('/').map_or("", |index| &id[..=index]);
+            let parent = layer_parent(id);
             if id.starts_with(":/") && parent == ":/" {
                 continue;
             }
@@ -331,20 +720,47 @@ impl Scene {
                 }
                 Stacking::NewestBelow => {
                     members.sort_unstable_by_key(|(_, layer)| {
-                        (layer.z, std::cmp::Reverse(layer.order))
+                        (
+                            layer.inserted_z.unwrap_or(layer.z),
+                            std::cmp::Reverse(layer.order),
+                        )
                     });
                 }
             }
         }
-        // A group copied to a bitmap uses its own origin as (0, 0).
         GroupDraw {
             scene: self,
             groups: &groups,
-            canvas: size,
+            canvas,
+            only_textures,
+            rendering_mask: Cell::default(),
+            legacy_products: Cell::default(),
         }
-        .draw(group, &mut out, (0, 0), clip, 128 * 1024 * 1024)?;
+        .draw(
+            group,
+            &mut out,
+            (0, 0),
+            clip,
+            128 * 1024 * 1024,
+            clear[3] == 255,
+        )?;
         Ok(out)
     }
+}
+
+fn scene_key(name: &str, number: i64) -> (String, i64) {
+    let (name, number) = crate::layer_key(name.as_bytes(), number);
+    // The shared key only removes an ASCII suffix or appends ASCII digits.
+    (
+        String::from_utf8(name).expect("layer key preserves UTF-8"),
+        number,
+    )
+}
+
+fn layer_parent(id: &str) -> &str {
+    id.trim_end_matches('/')
+        .rfind('/')
+        .map_or("", |index| &id[..=index])
 }
 
 fn local_point(layer: &Layer, point: (i64, i64)) -> Option<(i64, i64)> {
@@ -365,29 +781,117 @@ fn draw_layer(
     out: &mut Pixels,
     origin: (i64, i64),
     bounds: Rect,
+    (readback, native_rows, group_mask, legacy_products): (
+        bool,
+        bool,
+        Option<&Bitmap>,
+        &Cell<[i32; 2]>,
+    ),
 ) -> io::Result<()> {
     let transition = &layer.transition;
-    let mask = transition
-        .mask
-        .as_ref()
-        .and_then(|(name, number)| scene.get(name, *number))
-        .and_then(|layer| layer.bitmap.as_ref());
+    let dib_mask = (scene.version == 247 && layer.dib_mask.enabled)
+        .then(|| scene.bitmap_at(&layer.dib_mask.id))
+        .flatten();
+    let bitmap = layer.texture.as_ref().map_or(bitmap, Texture::bitmap);
     if transition.texture.enabled {
+        let texture_input = |key| {
+            if layer.texture.is_some() {
+                scene.texture_at(key)
+            } else {
+                scene.bitmap_at(key).map(TextureInput::Bitmap)
+            }
+        };
+        let device = (scene.version, readback, &scene.texture_device);
+        let mask = texture_input(&transition.mask);
         if let Some(mask) = mask.filter(|_| transition.precision > 0) {
-            return draw_texture(layer, bitmap, Some(mask), None, out, origin, bounds);
+            return draw_texture(
+                layer,
+                bitmap,
+                (Some(mask), None),
+                out,
+                origin,
+                bounds,
+                device,
+            );
         }
-        if let Some((name, number)) = &transition.texture.target
-            && transition.texture.progress > 0
-            && let Some(other) = scene
-                .get(name, *number)
-                .and_then(|layer| layer.bitmap.as_ref())
+        if transition.texture.progress > 0
+            && let Some(other) = texture_input(&transition.texture.target)
         {
-            return draw_texture(layer, bitmap, None, Some(other), out, origin, bounds);
+            return draw_texture(
+                layer,
+                bitmap,
+                (None, Some(other)),
+                out,
+                origin,
+                bounds,
+                device,
+            );
         }
-    } else if let Some(mask) = mask.filter(|_| transition.progress < 256) {
-        return draw_transition(layer, bitmap, mask, out, origin, bounds);
+    } else if let Some(mask) = group_mask
+        .or_else(|| scene.bitmap_at(&transition.mask))
+        .filter(|_| transition.progress < 256)
+    {
+        // The native rows blend onto an opaque output. A layer set keeps
+        // coverage in its own alpha, as the plain blit does below.
+        let native_rows = native_rows && scene.version != 0 && !scene.byte_masks;
+        let version = if native_rows { scene.version } else { 0 };
+        draw_transition(
+            layer,
+            bitmap,
+            mask,
+            (version, scene.byte_masks, dib_mask),
+            out,
+            origin,
+            bounds,
+        )?;
+        if native_rows {
+            let (width, height) = bitmap.size();
+            let drawn = Rect::new(origin.0, origin.1, width, height).intersect(bounds);
+            for y in drawn.top..drawn.bottom {
+                for x in drawn.left..drawn.right {
+                    out.get_pixel_mut(x as u32, y as u32)[3] = 255;
+                }
+            }
+        }
+        return Ok(());
     }
-    bitmap.draw(out, origin, bounds, layer.opacity, layer.blend);
+    if layer.texture.is_some() {
+        let parent = (
+            origin.0.saturating_sub(layer.position.0),
+            origin.1.saturating_sub(layer.position.1),
+        );
+        let draw = layer.texture_draw(scene.version, parent, bounds);
+        if readback {
+            draw.readback_on(out, bitmap, &scene.texture_device);
+        } else {
+            draw.draw_on(out, bitmap, &scene.texture_device);
+        }
+    } else if native_rows && scene.version != 0 {
+        let row = SoftwareBlend {
+            version: scene.version,
+            opacity: layer.opacity,
+            blend: layer.blend,
+            source_alpha: (!scene.byte_masks || layer.dib_mask.enabled) && bitmap.has_alpha(),
+            target_alpha: false,
+        };
+        if scene.version == 247 {
+            if !blit_four_leaf(out, bitmap, dib_mask, origin, bounds, row, legacy_products) {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "CG MID sizes differ",
+                ));
+            }
+        } else {
+            match bitmap {
+                Bitmap::Image { pixels, .. } => blit_native(out, pixels, origin, bounds, row),
+                Bitmap::Solid { size, color } => {
+                    blit_native_solid(out, *color, *size, origin, bounds, row)
+                }
+            }
+        }
+    } else {
+        bitmap.draw(out, origin, bounds, layer.opacity, layer.blend);
+    }
     Ok(())
 }
 
@@ -397,9 +901,91 @@ struct GroupDraw<'a> {
     scene: &'a Scene,
     groups: &'a Groups<'a>,
     canvas: (i64, i64),
+    only_textures: bool,
+    rendering_mask: Cell<bool>,
+    legacy_products: Cell<[i32; 2]>,
 }
 
 impl GroupDraw<'_> {
+    fn group_mask(&self, layer: &Layer, scratch_bytes: i64) -> io::Result<Option<Bitmap>> {
+        let Some(key) = &layer.transition.mask else {
+            return Ok(None);
+        };
+        if layer.transition.progress >= 256
+            || layer.transition.texture.enabled
+            || !self.groups.contains_key(key.0.as_str())
+            || self.rendering_mask.get()
+        {
+            return Ok(None);
+        }
+        let Some(group) = self.scene.get(&key.0, key.1) else {
+            return Ok(None);
+        };
+        let (width, height) = group.bitmap.as_ref().map_or(self.canvas, Bitmap::size);
+        let width = group.clip.0.unwrap_or(width);
+        let height = group.clip.1.unwrap_or(height);
+        let bytes = width.saturating_mul(height).saturating_mul(4);
+        if bytes > scratch_bytes {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "layer-set mask exceeds the scratch pixel limit",
+            ));
+        }
+        let mut pixels = surface(width, height, [0, 0, 0, 255])?;
+        let area = Rect::image(&pixels);
+        // Mask lookup reads a backing surface. It does not recurse into
+        // another mask lookup while the group is being painted, and leaves
+        // the registers of the layer loop alone.
+        let products = self.legacy_products.get();
+        self.rendering_mask.set(true);
+        let result = self.draw(
+            &key.0,
+            &mut pixels,
+            (0, 0),
+            area,
+            scratch_bytes - bytes,
+            true,
+        );
+        self.rendering_mask.set(false);
+        self.legacy_products.set(products);
+        result?;
+        Ok(Some(Bitmap::with_native_alpha(pixels, false)))
+    }
+
+    /// Whether nothing below a layer of 247 can be seen in `clip`.
+    fn covers(&self, id: &str, layer: &Layer, offset: (i64, i64), clip: Rect) -> bool {
+        let clip_or = |size: (i64, i64)| {
+            (
+                layer.clip.0.unwrap_or(size.0),
+                layer.clip.1.unwrap_or(size.1),
+            )
+        };
+        let (size, alpha) = if id.ends_with('/') && self.groups.contains_key(id) {
+            (clip_or(self.canvas), false)
+        } else if let Some(bitmap) = &layer.bitmap {
+            let (size, clip) = (bitmap.size(), clip_or(bitmap.size()));
+            let size = (size.0.min(clip.0), size.1.min(clip.1));
+            (size, bitmap.has_alpha())
+        } else {
+            return false;
+        };
+        let x = offset.0.saturating_add(layer.position.0);
+        let y = offset.1.saturating_add(layer.position.1);
+        self.scene.version == 247
+            && !self.only_textures
+            && layer.visible
+            && layer.texture.is_none()
+            && layer.blend == Blend::Normal
+            && layer.opacity == 256
+            && layer.dib_mask.id.is_none()
+            && !alpha
+            && (layer.transition.mask.is_none() || layer.transition.progress == 256)
+            && x <= clip.left
+            && y <= clip.top
+            && x.saturating_add(size.0) >= clip.right
+            && y.saturating_add(size.1) >= clip.bottom
+    }
+
     fn draw(
         &self,
         group: &str,
@@ -407,9 +993,16 @@ impl GroupDraw<'_> {
         offset: (i64, i64),
         clip: Rect,
         scratch_bytes: i64,
+        native_rows: bool,
     ) -> io::Result<()> {
         if let Some(members) = self.groups.get(group) {
-            for &(id, member) in members {
+            // 247 starts at the topmost layer that hides everything below it
+            // (0x4042bf-0x404400).
+            let start = members
+                .iter()
+                .rposition(|&(id, member)| native_rows && self.covers(id, member, offset, clip))
+                .unwrap_or(0);
+            for &(id, member) in &members[start..] {
                 if !member.visible || member.opacity == 0 || member.transition.hidden() {
                     continue;
                 }
@@ -429,24 +1022,50 @@ impl GroupDraw<'_> {
                 if bounds.left >= bounds.right || bounds.top >= bounds.bottom {
                     continue;
                 }
+                let group_mask = self.group_mask(member, scratch_bytes)?;
+                let draw_state = (
+                    self.only_textures,
+                    native_rows,
+                    group_mask.as_ref(),
+                    &self.legacy_products,
+                );
+                let scratch_bytes = scratch_bytes
+                    - group_mask.as_ref().map_or(0, |mask| {
+                        let (w, h) = mask.size();
+                        w * h * 4
+                    });
                 if !id.ends_with('/') || !self.groups.contains_key(id) {
-                    if let Some(bitmap) = &member.bitmap {
-                        draw_layer(self.scene, member, bitmap, out, origin, bounds)?;
+                    if let Some(bitmap) = member.texture.as_ref().map(Texture::bitmap).or({
+                        if self.only_textures {
+                            None
+                        } else {
+                            member.bitmap.as_ref()
+                        }
+                    }) {
+                        draw_layer(self.scene, member, bitmap, out, origin, bounds, draw_state)?;
                     }
                     continue;
                 }
                 let effect = &member.transition;
-                let varying_mask = effect.mask.is_some()
-                    && if effect.texture.enabled {
-                        effect.precision > 0
+                let has_input = |key| {
+                    if member.texture.is_some() {
+                        self.scene.texture_at(key).is_some()
                     } else {
-                        effect.progress < 256
-                    };
+                        self.scene.bitmap_at(key).is_some()
+                    }
+                };
+                let varying_mask = if effect.texture.enabled {
+                    has_input(&effect.mask) && effect.precision > 0
+                } else {
+                    (group_mask.is_some() || self.scene.bitmap_at(&effect.mask).is_some())
+                        && effect.progress < 256
+                };
                 let varying_texture = effect.texture.enabled
-                    && effect.texture.target.is_some()
-                    && effect.texture.progress > 0;
+                    && effect.texture.progress > 0
+                    && has_input(&effect.texture.target);
                 // A mask samples the whole group in its original coordinates.
-                let area = if varying_mask || varying_texture {
+                // 247 paints a group into its own bitmap.
+                let area = if varying_mask || varying_texture || self.scene.version == 247 {
                     Rect::new(
                         origin.0,
                         origin.1,
@@ -465,17 +1084,31 @@ impl GroupDraw<'_> {
                         "nested layer sets exceed 128 MiB of scratch pixels",
                     ));
                 }
-                let mut combined = surface(width, height, [0; 4])?;
+                let opaque = !self.only_textures
+                    && (self.scene.byte_masks
+                        || self.scene.version == 481
+                            && member.clip.0.is_some()
+                            && member.clip.1.is_some());
+                let mut combined = surface(width, height, [0, 0, 0, if opaque { 255 } else { 0 }])?;
                 let local = Rect::image(&combined);
                 let relative = (
                     origin.0.saturating_sub(area.left),
                     origin.1.saturating_sub(area.top),
                 );
-                if let Some(bitmap) = &member.bitmap {
+                if let Some(bitmap) = &member.bitmap
+                    && !self.only_textures
+                {
                     bitmap.draw(&mut combined, relative, local, 256, Blend::Normal);
                 }
-                self.draw(id, &mut combined, relative, local, scratch_bytes - bytes)?;
-                if !varying_mask && !varying_texture {
+                self.draw(
+                    id,
+                    &mut combined,
+                    relative,
+                    local,
+                    scratch_bytes - bytes,
+                    opaque,
+                )?;
+                if !varying_mask && !varying_texture && !opaque {
                     blit(
                         out,
                         &combined,
@@ -485,13 +1118,19 @@ impl GroupDraw<'_> {
                         member.blend,
                     );
                 } else {
+                    let bitmap = if opaque {
+                        Bitmap::with_native_alpha(combined, false)
+                    } else {
+                        combined.into()
+                    };
                     draw_layer(
                         self.scene,
                         member,
-                        &combined.into(),
+                        &bitmap,
                         out,
                         (area.left, area.top),
                         bounds,
+                        draw_state,
                     )?;
                 }
             }
@@ -503,6 +1142,422 @@ impl GroupDraw<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn numbered_names_use_exact_decimal_suffixes_and_nested_names() {
+        let mut scene = Scene::default();
+        for (name, number, x) in [
+            ("x", 0, 11),
+            ("x.0", 0, 23),
+            ("x", 2, 37),
+            ("x.00", 0, 41),
+            ("x.0", 2, 53),
+            ("x", i64::MIN, 67),
+        ] {
+            scene
+                .get_mut(name, number, true)
+                .unwrap()
+                .unwrap()
+                .position
+                .0 = x;
+        }
+        for (name, x) in [
+            ("x", 11),
+            ("x.0", 23),
+            ("x.2", 37),
+            ("x.00", 41),
+            ("x.0.2", 53),
+            ("x.-9223372036854775808", 67),
+        ] {
+            assert_eq!(scene.get(name, 0).map(|layer| layer.position.0), Some(x));
+        }
+        for name in ["x.+2", "x.02", "x.-0"] {
+            assert!(scene.get(name, 0).is_none(), "{name}");
+        }
+    }
+
+    #[test]
+    fn ending_an_image_removes_only_the_exact_name_and_groups_need_a_node() {
+        let mut scene = Scene::default();
+        for (name, number) in [("x", 0), ("x", 2), ("x.0", 0), ("g/child", 0)] {
+            scene.get_mut(name, number, true).unwrap();
+        }
+        scene.remove("x", None);
+        assert!(scene.get("x", 0).is_none());
+        assert!(scene.get("x.0", 0).is_some());
+        assert!(scene.get("x", 2).is_some());
+        scene.remove("g/", None);
+        assert!(scene.get("g/child", 0).is_some());
+        scene.get_mut("g/", 0, true).unwrap();
+        scene.get_mut("g/sub/", 0, true).unwrap();
+        scene.get_mut("g/sub/child", 3, true).unwrap();
+        scene.get_mut("g.1", 0, true).unwrap();
+        scene.remove("g/", None);
+        assert!(scene.get("g/", 0).is_none());
+        assert!(scene.get("g/child", 0).is_none());
+        assert!(scene.get("g/sub/child", 3).is_none());
+        assert!(scene.get("g.1", 0).is_some());
+    }
+
+    fn four_leaf(layers: &[(&str, [u8; 4], u16)]) -> Scene {
+        let mut scene = Scene {
+            version: 247,
+            byte_masks: true,
+            ..Scene::default()
+        };
+        for (z, &(name, color, opacity)) in layers.iter().enumerate() {
+            let layer = scene.get_mut(name, 0, true).unwrap().unwrap();
+            if !name.ends_with('/') {
+                let image = Pixels::from_pixel(4, 1, Pixel(color));
+                layer.bitmap = Some(Bitmap::with_native_alpha(image, color[3] != 255));
+            }
+            layer.visible = true;
+            layer.opacity = opacity;
+            layer.dib_mask.enabled = true;
+            layer.z = z as i64;
+        }
+        scene
+    }
+
+    fn red(scene: &Scene) -> Vec<u8> {
+        let frame = scene.frame("", (4, 1), [0, 0, 0, 255]).unwrap();
+        frame.pixels().map(|pixel| pixel[0]).collect()
+    }
+
+    // The expected values are those of the whole layer loop, 0x404280, which
+    // ran with MM3 cleared.
+    const PRODUCER: ([u8; 4], u16) = ([200, 200, 200, 180], 200);
+    const PROBE: ([u8; 4], u16) = ([1, 1, 1, 254], 256);
+    const OPAQUE: ([u8; 4], u16) = ([0, 0, 0, 255], 256);
+
+    #[test]
+    fn four_leaf_starts_at_the_topmost_layer_that_covers_the_frame() {
+        let layers = [
+            ("bottom", OPAQUE.0, OPAQUE.1),
+            ("a", PRODUCER.0, PRODUCER.1),
+            ("b", OPAQUE.0, OPAQUE.1),
+            ("c", PROBE.0, PROBE.1),
+        ];
+        let scene = four_leaf(&layers);
+        assert_eq!(red(&scene), [0; 4]);
+        // Any difference from a plain covering layer lets `a` run first.
+        let changed = |change: fn(&mut Layer)| {
+            let mut scene = four_leaf(&layers);
+            change(scene.get_mut("b", 0, false).unwrap().unwrap());
+            red(&scene)[0]
+        };
+        assert_eq!(changed(|_| {}), 0);
+        assert_ne!(changed(|layer| layer.position.0 = 1), 0);
+        assert_ne!(changed(|layer| layer.position.0 = -1), 0);
+        assert_ne!(changed(|layer| layer.position.1 = -1), 0);
+        assert_ne!(changed(|layer| layer.position.1 = 1), 0);
+        assert_ne!(changed(|layer| layer.clip.0 = Some(3)), 0);
+        assert_ne!(changed(|layer| layer.visible = false), 0);
+        assert_ne!(changed(|layer| layer.blend = Blend::Multiply), 0);
+        assert_ne!(changed(|layer| layer.opacity = 255), 0);
+        // An alpha plane rules it out even while the layer ignores it.
+        let mark = |layer: &mut Layer| {
+            layer.bitmap.as_mut().unwrap().mark_alpha();
+            layer.dib_mask.enabled = false;
+        };
+        assert_ne!(changed(mark), 0);
+        let name_mask = |layer: &mut Layer| layer.dib_mask.id = Some(("none".into(), 0));
+        assert_ne!(changed(name_mask), 0);
+        let fade = |layer: &mut Layer| {
+            layer.transition.mask = Some(("none".into(), 0));
+            layer.transition.progress = 255;
+        };
+        assert_ne!(changed(fade), 0);
+        let faded = |layer: &mut Layer| {
+            layer.transition.mask = Some(("none".into(), 0));
+            layer.transition.progress = 256;
+        };
+        assert_eq!(changed(faded), 0);
+        // A group covers with its own size.
+        let layers = [
+            ("a", PRODUCER.0, PRODUCER.1),
+            ("b/", OPAQUE.0, OPAQUE.1),
+            ("b/x", OPAQUE.0, OPAQUE.1),
+            ("c", PROBE.0, PROBE.1),
+        ];
+        let mut scene = four_leaf(&layers);
+        assert_eq!(red(&scene), [0; 4]);
+        scene.get_mut("b/", 0, false).unwrap().unwrap().clip.0 = Some(3);
+        assert_eq!(red(&scene)[0], 1);
+    }
+
+    #[test]
+    fn four_leaf_groups_share_the_products_with_their_parents() {
+        let scene = four_leaf(&[
+            ("a/", OPAQUE.0, OPAQUE.1),
+            ("a/x", PRODUCER.0, PRODUCER.1),
+            ("b", PROBE.0, PROBE.1),
+        ]);
+        let mut alone = four_leaf(&[("b", PROBE.0, PROBE.1)]);
+        assert_eq!(red(&alone), [0; 4]);
+        assert_ne!(red(&scene)[0], 0);
+        // Painting a group as a mask is not a draw of the layer loop.
+        for (name, color, opacity) in [
+            ("m/", OPAQUE.0, OPAQUE.1),
+            ("m/x", PRODUCER.0, PRODUCER.1),
+            ("a", [9, 9, 9, 3], 256),
+            ("x", OPAQUE.0, OPAQUE.1),
+        ] {
+            let layer = alone.get_mut(name, 0, true).unwrap().unwrap();
+            layer.visible = name != "m/";
+            layer.opacity = opacity;
+            layer.dib_mask.enabled = true;
+            layer.z = -1;
+            if !name.ends_with('/') {
+                let image = Pixels::from_pixel(4, 1, Pixel(color));
+                layer.bitmap = Some(Bitmap::with_native_alpha(image, color[3] != 255));
+            }
+        }
+        let layer = alone.get_mut("x", 0, false).unwrap().unwrap();
+        layer.transition.mask = Some(("m/".into(), 0));
+        layer.transition.progress = 128;
+        layer.transition.precision = 256;
+        assert_eq!(red(&alone), [0; 4]);
+    }
+
+    #[test]
+    fn four_leaf_draws_a_group_that_is_partly_outside_as_a_whole() {
+        // The bytes keep the place in the packed groups that they have in
+        // the group, also when only some of them are visible.
+        for value in 0..=255 {
+            let mut scene = four_leaf(&[
+                ("a/", OPAQUE.0, OPAQUE.1),
+                ("a/x", PRODUCER.0, PRODUCER.1),
+                ("a/y", [value, 0, 0, 180], 200),
+            ]);
+            let whole = red(&scene);
+            let layer = scene.get_mut("a/", 0, false).unwrap().unwrap();
+            layer.position.0 = -2;
+            assert_eq!(red(&scene), [whole[2], whole[3], 0, 0], "{value}");
+        }
+    }
+
+    // The hash is that of the layer loop 0x404280 on the same scenes.
+    #[test]
+    fn four_leaf_carries_mmx_products_between_layers_past_scalar_modes() {
+        let mut seed = 2_026_112_906_u32;
+        let mut hash = 0xcbf29ce484222325_u64;
+        for case in 0..3072 {
+            let width = [1, 2, 3, 4, 5, 6, 7, 8, 9, 33, 100][case % 11];
+            let opacity = [1, 127, 128, 129, 255, 256][case % 6];
+            let mut scene = Scene {
+                version: 247,
+                byte_masks: true,
+                ..Scene::default()
+            };
+            for (n, (mode, opacity)) in [(0, opacity), (1 + case % 18, 173), (0, 256)]
+                .into_iter()
+                .enumerate()
+            {
+                let image = Pixels::from_fn(width, 1, |_, _| {
+                    Pixel(std::array::from_fn(|_| {
+                        seed = seed.wrapping_mul(1664525).wrapping_add(1013904223);
+                        (seed >> 24) as u8
+                    }))
+                });
+                let layer = scene
+                    .get_mut(&format!("layer{n}"), 0, true)
+                    .unwrap()
+                    .unwrap();
+                layer.bitmap = Some(Bitmap::with_native_alpha(image, true));
+                layer.visible = true;
+                layer.opacity = opacity;
+                layer.blend = Blend::from_mode(mode as i64).unwrap();
+                layer.dib_mask.enabled = true;
+                layer.z = n as i64;
+            }
+            for byte in scene
+                .frame("", (width.into(), 1), [19, 41, 73, 255])
+                .unwrap()
+                .as_raw()
+            {
+                hash = (hash ^ u64::from(*byte)).wrapping_mul(0x100000001b3);
+            }
+        }
+        assert_eq!(hash, 0x70627f28f544d0e9);
+    }
+
+    #[test]
+    fn a_solid_put_into_a_kept_buffer_takes_the_target_flag() {
+        let opaque = surface(2, 2, [9, 9, 9, 255]).unwrap();
+        let mut layer = Layer {
+            bitmap: Some(Bitmap::with_native_alpha(opaque, false)),
+            ..Layer::default()
+        };
+        let solid = Bitmap::solid(2, 2, [1, 2, 3, 40]).unwrap();
+        layer.set_resized_bitmap(solid, true, true).unwrap();
+        let bitmap = layer.bitmap.unwrap();
+        assert!(!bitmap.has_alpha());
+        assert_eq!(bitmap.pixel((0, 0)), Some([1, 2, 3, 40]));
+    }
+
+    #[test]
+    fn a_cropped_picture_keeps_its_alpha_mark() {
+        for alpha in [254, 255] {
+            let picture = Bitmap::from(surface(2, 2, [1, 2, 3, alpha]).unwrap());
+            for rect in [Rect::new(0, 0, 1, 1), Rect::new(0, 0, 2, 2)] {
+                let part = picture.cropped(rect).unwrap();
+                assert_eq!(part.has_alpha(), picture.has_alpha(), "{alpha}");
+            }
+            // The mark also outlives a mask whose values are all 255.
+            let mut marked = picture.clone();
+            marked.mark_alpha();
+            assert!(marked.cropped(Rect::new(0, 0, 1, 1)).unwrap().has_alpha());
+            assert!(marked.resized(3, 3, false).unwrap().has_alpha());
+        }
+    }
+
+    #[test]
+    fn c2_coverage_canvas_padding_tracks_the_fill_alpha() {
+        let source = Bitmap::with_native_alpha(surface(2, 1, [53, 13, 179, 41]).unwrap(), false);
+        let rect = Rect::new(-1, 0, 3, 1);
+        let opaque = source.on_canvas(rect, [0, 0, 0, 255]).unwrap();
+        assert!(!opaque.has_alpha());
+        assert_eq!(opaque.pixel((0, 0)), Some([0, 0, 0, 255]));
+        assert_eq!(opaque.pixel((1, 0)), Some([53, 13, 179, 41]));
+        let transparent = source.cropped(rect).unwrap();
+        assert!(transparent.has_alpha());
+        assert_eq!(transparent.pixel((0, 0)), Some([0; 4]));
+        let color = [71, 38, 209, 255];
+        let solid = Bitmap::solid(2, 1, color).unwrap();
+        let expanded = solid.on_canvas(rect, color).unwrap();
+        assert!(matches!(
+            expanded,
+            Bitmap::Solid {
+                size: (3, 1),
+                color: [71, 38, 209, 255]
+            }
+        ));
+    }
+
+    #[test]
+    fn c2_coverage_bitmap_budget_counts_texture_only_storage_and_deduplicates_it() {
+        let mut scene = Scene::default();
+        let image = Bitmap::from(surface(2, 3, [53, 13, 179, 41]).unwrap());
+        let texture = Texture::upload(&image);
+        let layer = scene.get_mut("image", 0, true).unwrap().unwrap();
+        layer.bitmap = Some(image);
+        layer.texture = Some(texture);
+        assert_eq!(scene.bitmap_bytes(), 24);
+        scene.get_mut("image", 0, false).unwrap().unwrap().bitmap = None;
+        assert_eq!(scene.bitmap_bytes(), 24);
+    }
+
+    #[test]
+    fn an_empty_bitmap_draws_nothing_and_accepts_every_bitmap_operation() {
+        for size in [(0, 5), (5, 0), (0, 0)] {
+            assert!(Bitmap::solid(size.0, -1, [0; 4]).is_err());
+            assert!(Bitmap::solid(8193, size.1, [0; 4]).is_err());
+            let mut empty = Bitmap::solid(size.0, size.1, [0, 0, 0, 255]).unwrap();
+            assert_eq!(empty.size(), size);
+            let mut out = surface(2, 2, [9; 4]).unwrap();
+            let clip = Rect::image(&out);
+            empty.draw(&mut out, (0, 0), clip, 256, Blend::Normal);
+            assert!(out.pixels().all(|pixel| pixel.0 == [9; 4]));
+            let grown = empty.cropped(Rect::new(-1, -1, 2, 2)).unwrap();
+            assert_eq!(grown.size(), (2, 2));
+            assert_eq!(grown.pixel((1, 1)), Some([0; 4]));
+            assert_eq!(empty.pixels_mut().unwrap().dimensions().0, size.0 as u32);
+            assert_eq!(empty.size(), size);
+            assert_eq!(empty.resized(3, 3, true).unwrap().size(), (3, 3));
+            let first = Bitmap::solid(1, 1, [1; 4]).unwrap();
+            let fade = crate::BitmapFade::Crossfade(9);
+            let mut target = Bitmap::solid(1, 1, [7; 4]).unwrap();
+            assert!(!target.apply_fade(&first, &empty, (0, 0), fade).unwrap());
+            assert_eq!(target.pixel((0, 0)), Some([7; 4]));
+        }
+    }
+
+    #[test]
+    fn a_group_without_a_mask_bitmap_draws_like_an_ordinary_group() {
+        let mut scene = Scene::default();
+        scene.get_mut("bare", 0, true).unwrap().unwrap();
+        let image = scene.get_mut("set/image", 0, true).unwrap().unwrap();
+        image.bitmap = Some(Bitmap::solid(1, 1, [200, 100, 0, 255]).unwrap());
+        for name in ["absent", "bare"] {
+            for textured in [false, true] {
+                let group = scene.get_mut("set/", 0, true).unwrap().unwrap();
+                // Sampling a mask over this extent would exceed the scratch limit.
+                group.clip = (Some(7000), Some(7000));
+                group.opacity = 128;
+                group.transition.mask = Some((name.to_owned(), 0));
+                group.transition.progress = 128;
+                group.transition.precision = 64;
+                group.transition.texture.enabled = textured;
+                group.transition.texture.target = Some((name.to_owned(), 0));
+                group.transition.texture.progress = 128;
+                let pixels = scene.frame("", (1, 1), [0, 0, 0, 255]).unwrap();
+                assert_eq!(pixels.get_pixel(0, 0).0, [100, 50, 0, 255]);
+            }
+        }
+    }
+
+    #[test]
+    fn a_mask_is_sampled_from_the_same_backend_as_its_layer() {
+        let mut scene = Scene {
+            version: 555,
+            ..Scene::default()
+        };
+        let mask = scene.get_mut("mask", 0, true).unwrap().unwrap();
+        mask.visible = false;
+        mask.bitmap = Some(Bitmap::solid(1, 1, [0, 0, 255, 255]).unwrap());
+        mask.texture = Some(Texture::upload(
+            &Bitmap::solid(1, 1, [255, 0, 0, 255]).unwrap(),
+        ));
+        let color = [197, 103, 61, 255];
+        let layer = scene.get_mut("src", 0, true).unwrap().unwrap();
+        layer.bitmap = Some(Bitmap::solid(1, 1, color).unwrap());
+        layer.transition.mask = Some(("mask".into(), 0));
+        layer.transition.progress = 128;
+        layer.transition.precision = 256;
+        let render = |scene: &Scene| {
+            scene
+                .frame("", (1, 1), [0, 0, 0, 255])
+                .unwrap()
+                .get_pixel(0, 0)
+                .0
+        };
+        assert_eq!(render(&scene), color);
+        let layer = scene.get_mut("src", 0, false).unwrap().unwrap();
+        layer.texture = layer.bitmap.as_ref().map(Texture::upload);
+        layer.transition.texture.enabled = true;
+        assert_eq!(render(&scene), [0, 0, 0, 255]);
+    }
+
+    #[test]
+    fn texture_frame_excludes_group_cpu_backdrops() {
+        let mut scene = Scene {
+            version: 555,
+            ..Scene::default()
+        };
+        let group = scene.get_mut("group/", 0, true).unwrap().unwrap();
+        group.bitmap = Some(Bitmap::solid(10, 1, [19, 83, 189, 255]).unwrap());
+        let child = scene.get_mut("group/child", 0, true).unwrap().unwrap();
+        let child_color = [57, 149, 37, 255];
+        child.texture = Some(Texture::upload(&Bitmap::solid(1, 1, child_color).unwrap()));
+        let frame = scene.texture_frame("", (10, 1)).unwrap();
+        assert_eq!(frame.get_pixel(0, 0).0, child_color);
+        assert_eq!(frame.get_pixel(8, 0).0, [0; 4]);
+
+        let group = scene.get_mut("group/", 0, false).unwrap().unwrap();
+        group.texture = group.bitmap.as_ref().map(Texture::upload);
+        group.transition.mask = Some(("mask".into(), 0));
+        group.transition.progress = 128;
+        group.transition.precision = 128;
+        group.transition.texture.enabled = true;
+        let mask = scene.get_mut("mask", 0, true).unwrap().unwrap();
+        mask.visible = false;
+        mask.texture = Some(Texture::upload(
+            &Bitmap::solid(10, 1, [0, 0, 0, 255]).unwrap(),
+        ));
+        let frame = scene.texture_frame("", (10, 1)).unwrap();
+        assert_eq!(frame.get_pixel(0, 0).0, [19, 83, 189, 255]);
+    }
 
     #[test]
     fn hit_sample_keeps_transparent_pixels_and_respects_ancestor_geometry() {

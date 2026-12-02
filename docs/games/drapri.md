@@ -1,12 +1,12 @@
 # 竜姫ぐーたらいふ
 
-2020 Japanese download release. Archive listing, extraction and script disassembly were verified on this build.
+2020 Japanese download release. We verified archive listing, extraction and script disassembly on this build.
 
 ## YPF archives
 
-Listed and extracted 9 archives with 16,416 entries. The names, sizes and extracted SHA-256 values for 299 entries match MeguLit.
+All 9 archives, with 16,416 entries in total, can be listed and extracted. The name, size and extracted SHA-256 of 299 entries match MeguLit.
 
-MeguLit returned an empty archive result for `pac/bgm.ypf`, `pac/cg.ypf`, `pac/cgsys.ypf`, `pac/sc.ypf`, `pac/se.ypf`, `pac/sse.ypf`, `pac/svo.ypf`, `pac/vo.ypf`. An independent reading of their indexes and payloads matched all 16,117 extracted hashes.
+MeguLit reads `pac/bgm.ypf`, `pac/cg.ypf`, `pac/cgsys.ypf`, `pac/sc.ypf`, `pac/se.ypf`, `pac/sse.ypf`, `pac/svo.ypf` and `pac/vo.ypf` as empty. We read their indexes and payloads with a separate implementation, and all 16,117 extracted hashes match.
 
 | Archive | Bytes | SHA-256 | YPF version | Entries |
 | --- | ---: | --- | ---: | ---: |
@@ -20,7 +20,7 @@ MeguLit returned an empty archive result for `pac/bgm.ypf`, `pac/cg.ypf`, `pac/c
 | `pac/svo.ypf` | 4323041 | f3f737ab423c43b23d4a9396410d84cbf31762318b19d08dbaed8b8f06984c49 | 500 | 216 |
 | `pac/vo.ypf` | 175398545 | ac6ac60944dd5b867c45cf62bb7d83b4f85698ca1af3dd69f942487d7c338184 | 500 | 3573 |
 
-### Other files with a .ypf suffix
+### Other files with a .ypf extension
 
 | File | Bytes | SHA-256 | Type |
 | --- | ---: | --- | --- |
@@ -28,10 +28,10 @@ MeguLit returned an empty archive result for `pac/bgm.ypf`, `pac/cg.ypf`, `pac/c
 
 ## YBN scripts
 
-`pac/bn.ypf` contains 292 YSTB version 555 files and seven companion tables. The parser and CLI agree on 81,105 instructions.
-Both readers found zero raw WORD records in this build.
+`pac/bn.ypf` contains 292 YSTB version 555 files and seven companion tables. The parser and the CLI both find 81,105 instructions.
+Neither reader finds any raw WORD records in this build.
 
-The following files have an empty argument section. MeguLit returns zero instructions for each. Their headers and the CLI give the counts below.
+The files below have an empty argument section. MeguLit finds no instructions in them, while their headers and the CLI agree on these counts.
 
 | Script | Instructions |
 | --- | ---: |

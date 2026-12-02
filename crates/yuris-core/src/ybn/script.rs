@@ -190,21 +190,18 @@ impl Argument {
         let assignment = reader.u8()?;
         let (size, offset) = match (header.layout, command) {
             (ScriptLayout::Inline { return_word }, b"RETURNCODE") => {
-                // The record has no resource offset, so it cannot hold a value.
-                if value_type != 0 {
-                    return Err(invalid("inline RETURNCODE argument has a value type"));
-                }
+                // The first DWORD is raw TEXTLINE, not a typed expression.
                 (if return_word { reader.u32()? } else { 0 }, 0)
             }
             _ => (reader.u32()?, reader.u32()?),
         };
-        // YSCM gives these commands no argument types, so the command decides
-        // what a type-0 descriptor holds. Every other type-0 descriptor seen
-        // so far, including S_INT and S_STR declarations, is an expression.
+        // RETURNCODE reads its first DWORD as raw text-line metadata, including
+        // the bytes that expression descriptors call type and assignment.
+        // Other untyped commands decide what their type-0 descriptor holds.
         let kind = match (value_type, command) {
+            (_, b"RETURNCODE") => ArgumentKind::Descriptor,
             (0, b"WORD") => ArgumentKind::Text,
             (0, b"IF" | b"ELSE" | b"LOOP") => ArgumentKind::Branch,
-            (0, b"RETURNCODE") => ArgumentKind::Descriptor,
             _ => ArgumentKind::Expression,
         };
         match kind {

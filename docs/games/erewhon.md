@@ -9,19 +9,20 @@
 - v1.00 and v1.01 script sets and the v1.01 update. 5 YPF archives and
   1,381 records.
 
-Build labels come from the installation and patch folders. The version
-below is the archive header value. Byte-identical copies share a row.
+Build names come from the installation and patch folders. The version column
+shows the value in the archive header. Byte-identical copies share a row.
 
 ## YPF archives
 
-Each of the 32 copies was listed and extracted with the CLI. All 48,554
-record names, sizes, compression flags, offsets and unpacked SHA-256
-values matched MeguLit `ypfList` and `ypfRead`. This includes 3,392 zlib
-entries and 45,162 stored entries. A separate `--name` run matched the
-SHA-256 of a Shift-JIS named entry and created one file.
+We listed and extracted each of the 32 copies with the CLI. The names, sizes,
+compression flags, offsets and unpacked SHA-256 hashes of all 48,554 records
+match MeguLit's `ypfList` and `ypfRead`: 3,392 zlib entries and 45,162 stored
+ones. A separate run with `--name` extracted a single entry with a Shift-JIS name,
+and its SHA-256 matches too.
 
-Oracle file `services/original-engines/yuris.cjs`, revision `700cc014`.
-Oracle file SHA-256 `73a0de6166dbf809ae38c4e80abf8552a07eb8fa3a48866a794d22b1558527d1`.
+The MeguLit reader used for comparison is `services/original-engines/yuris.cjs` at
+revision `700cc014`, SHA-256
+`73a0de6166dbf809ae38c4e80abf8552a07eb8fa3a48866a794d22b1558527d1`.
 
 | Archive | Bytes | SHA-256 | YPF version | Entries | Copies |
 | --- | ---: | --- | ---: | ---: | ---: |
@@ -40,10 +41,10 @@ Oracle file SHA-256 `73a0de6166dbf809ae38c4e80abf8552a07eb8fa3a48866a794d22b1558
 | `pac/vo.ypf` | 972061090 | d3ce042d8cd417071ae220b61e9378d09ea759eec849b64058967a9dccb29265 | 481 | 9364 | 2 |
 | `pac/vof.ypf` | 538261924 | f5edb953e462fe5cfefcbf08a0c8be2156b8e2dae1962f1b4c5386e3c880867f | 481 | 8530 | 2 |
 
-## MPEG files with a .ypf suffix
+## MPEG files with a .ypf extension
 
-The CLI and oracle rejected all 26 copies. The files begin with an MPEG
-program-stream pack start code (`00 00 01 BA`).
+Both the CLI and MeguLit reject all 26 copies, as the files begin with an MPEG
+program stream pack start code (`00 00 01 BA`).
 
 | File | Bytes | SHA-256 | Copies |
 | --- | ---: | --- | ---: |
@@ -61,8 +62,8 @@ program-stream pack start code (`00 00 01 BA`).
 
 ## YBN scripts
 
-Eight copies of `bn.ypf` hold scripts. Each includes 418 YSTB files and
-seven companion tables, all at version 481.
+Eight copies of `bn.ypf` hold the scripts. Each contains 418 YSTB files and seven
+companion tables, all version 481.
 
 | Build or archive variant | `bn.ypf` SHA-256 prefix | Copies | YSTB version | Scripts per copy | Instructions per copy | WORD records per copy |
 | --- | --- | ---: | ---: | ---: | ---: | ---: |
@@ -72,11 +73,11 @@ seven companion tables, all at version 481.
 | v1.02 download update | `c7fbfb01ef42` | 1 | 481 | 418 | 183656 | 39625 |
 | v1.02 package update and Chinese installation | `b9cfefe07f77` | 2 | 481 | 418 | 183656 | 39625 |
 
-The parser and CLI agree with the headers for all 3,344 script files.
-All 317,008 WORD records (14,781,631 bytes) match the raw bytes returned
-by MeguLit `words` in order. Instruction counts agree with `ystb` for
-3,320 files. Each of the eight archive copies has the same three
-argumentless scripts where the oracle returns an empty list.
+For all 3,344 script files, the parser and the CLI agree with the headers. All
+317,008 WORD records (14,781,631 bytes) match the raw bytes returned by MeguLit
+`words`, in the same order. Instruction counts match `ystb` for 3,320 files. The
+rest are three scripts without arguments, the same ones in each of the eight
+archive copies, for which MeguLit returns an empty list.
 
 | Script | Instructions in archive and CLI | MeguLit `ystb` | Copies |
 | --- | ---: | ---: | ---: |
@@ -90,6 +91,6 @@ argumentless scripts where the oracle returns an empty list.
 | v1.01 to v1.02 package update | 9 | 9 |
 | v1.02 download to v1.02 package update | 418 | 0 |
 
-All ten pairs of distinct bundles produced identical disassembly for
-scripts with byte-identical extracted files. The two v1.02 bundles have
-different XOR masks and the same disassembly.
+Across all ten pairs of distinct bundles, scripts whose extracted files are
+byte-identical also disassemble identically. The two v1.02 bundles use different
+XOR masks but produce the same disassembly.
