@@ -12,7 +12,7 @@ impl<'a> Parameters<'a> {
         name: &[u8],
         prefix: &[u8],
         layout: RegisterLayout,
-        precision: crate::x87::Precision,
+        rules: crate::vm::value::NumericRules,
         value: Value<'a>,
     ) -> Result<(), Fault> {
         let tail = name
@@ -30,7 +30,7 @@ impl<'a> Parameters<'a> {
                 .ok_or(Fault::Invalid("call register index"))?
         };
         let (lane, value) = match kind {
-            b"INT" => (0, Value::Integer(value.int_at(precision)?)),
+            b"INT" => (0, Value::Integer(value.int_at(rules)?)),
             b"FLT" => (1, Value::Float(value.float()?)),
             b"STR" => (2, Value::String(value.string()?)),
             _ => return Err(Fault::Invalid("call register type")),
@@ -55,12 +55,12 @@ impl<'a> Parameters<'a> {
         field: u16,
         place: &Place,
         count: usize,
-        precision: crate::x87::Precision,
+        rules: crate::vm::value::NumericRules,
         value: Value<'a>,
     ) -> Result<(), Fault> {
         let index = cell(place, count)?;
         let (lane, value) = match field {
-            0 => (0, Value::Integer(value.int_at(precision)?)),
+            0 => (0, Value::Integer(value.int_at(rules)?)),
             1 => (1, Value::Float(value.float()?)),
             2 => (2, Value::String(value.string()?)),
             _ => return Err(Fault::Unsupported("write to a call register presence flag")),
@@ -116,37 +116,27 @@ mod tests {
 
     #[test]
     fn version_500_integer_register_arguments_and_writes_use_fistp() {
-        use crate::x87::Precision;
+        use crate::vm::value::NumericRules;
         let layout = registers(500).unwrap();
         let place = Place {
             slot: layout.parameters,
             prefix: b'@',
             selection: Selection::Cell(vec![1]),
         };
-        for (precision, expected) in [(Precision::Bits24, i64::MIN), (Precision::Bits53, i64::MAX)]
-        {
+        for (rules, expected) in [
+            (NumericRules::Version500, i64::MIN),
+            (NumericRules::Legacy, i64::MAX),
+        ] {
             let mut arguments = Parameters::default();
             arguments
-                .put(
-                    b"PINT",
-                    b"P",
-                    layout,
-                    precision,
-                    Value::Float(2f64.powi(63)),
-                )
+                .put(b"PINT", b"P", layout, rules, Value::Float(2f64.powi(63)))
                 .unwrap();
             assert_eq!(
                 arguments.get(0, &place, layout.slots).unwrap(),
                 Value::Integer(expected)
             );
             arguments
-                .set(
-                    0,
-                    &place,
-                    layout.slots,
-                    precision,
-                    Value::Float(f64::INFINITY),
-                )
+                .set(0, &place, layout.slots, rules, Value::Float(f64::INFINITY))
                 .unwrap();
             assert_eq!(
                 arguments.get(0, &place, layout.slots).unwrap(),
@@ -165,7 +155,7 @@ mod tests {
                 b"PINT2",
                 b"P",
                 layout,
-                crate::x87::Precision::Bits53,
+                crate::vm::value::NumericRules::Legacy,
                 Value::Integer(44),
             )
             .unwrap();
@@ -174,7 +164,7 @@ mod tests {
                 b"PSTR2",
                 b"P",
                 layout,
-                crate::x87::Precision::Bits53,
+                crate::vm::value::NumericRules::Legacy,
                 Value::String(super::super::value::Bytes::Borrowed(b"test")),
             )
             .unwrap();

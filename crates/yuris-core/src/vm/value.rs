@@ -7,6 +7,24 @@ use crate::ybn::{Expression, Token, VariableForm};
 
 pub(super) const MAX_TEXT: usize = 1024 * 1024;
 
+/// Evaluator and conversion rules, independent of the thread's x87 precision.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum NumericRules {
+    Legacy,
+    NativeFloat,
+    Version500,
+}
+
+impl NumericRules {
+    pub(super) const fn for_version(version: u32) -> Self {
+        match version {
+            500 => Self::Version500,
+            247 | 481 | 555 => Self::NativeFloat,
+            _ => Self::Legacy,
+        }
+    }
+}
+
 #[derive(Clone, Debug, PartialEq)]
 pub(super) enum Bytes<'a> {
     Borrowed(&'a [u8]),
@@ -72,8 +90,8 @@ impl<'a> Value<'a> {
         }
     }
 
-    pub(super) fn int_at(&self, precision: Precision) -> Result<i64, Fault> {
-        if precision == Precision::Bits24
+    pub(super) fn int_at(&self, rules: NumericRules) -> Result<i64, Fault> {
+        if rules == NumericRules::Version500
             && let Self::Float(value) = self
             && !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(value)
         {
@@ -230,31 +248,28 @@ impl<'a> Operand<'a> {
 
 pub(super) fn evaluate<'a>(
     precision: Precision,
-    native_float_ops: bool,
+    rules: NumericRules,
     bytes: &'a [u8],
     read: impl FnMut(&Place) -> Result<Value<'a>, Fault>,
 ) -> Result<Operand<'a>, Fault> {
-    evaluate_mode(
-        precision,
-        native_float_ops && precision == Precision::Bits24,
-        0,
-        bytes,
-        read,
-    )
+    evaluate_mode(precision, rules, 0, bytes, read)
 }
 
 pub(super) fn evaluate_mode<'a>(
     precision: Precision,
-    native_float_ops: bool,
+    rules: NumericRules,
     mode: u8,
     bytes: &'a [u8],
     mut read: impl FnMut(&Place) -> Result<Value<'a>, Fault>,
 ) -> Result<Operand<'a>, Fault> {
+    let version_500 = rules == NumericRules::Version500;
+    let native_float_ops = version_500 || rules == NumericRules::NativeFloat && mode == 2;
+    let mode = if version_500 { mode } else { 0 };
     let mut stack = Stack::default();
     let mut tokens = Expression::new(bytes);
     let mut index_depth = 0;
     while let Some(token) = tokens.next() {
-        let numeric_mode = if index_depth > 0 && precision == Precision::Bits24 {
+        let numeric_mode = if index_depth > 0 && version_500 {
             1
         } else {
             mode
@@ -307,7 +322,7 @@ pub(super) fn evaluate_mode<'a>(
                         Value::Integer(value) => Value::Integer(value.wrapping_neg()),
                         _ => Value::Float(-arg.float()?),
                     },
-                    "number" if precision == Precision::Bits24 => arg.integer_number(),
+                    "number" if version_500 => arg.integer_number(),
                     "number" => arg.converted_number(),
                     _ => Value::String(arg.string()?),
                 })
@@ -317,7 +332,7 @@ pub(super) fn evaluate_mode<'a>(
                 let lhs = stack.pop()?.numeric(numeric_mode, &mut read)?;
                 Operand::Value(binary(
                     precision,
-                    native_float_ops && (index_depth == 0 || precision == Precision::Bits24),
+                    native_float_ops && (index_depth == 0 || version_500),
                     op,
                     lhs,
                     rhs,
@@ -465,35 +480,34 @@ pub(super) fn binary<'a>(
 
 pub(super) fn compound<'a>(
     precision: Precision,
+    rules: NumericRules,
     op: &'static str,
     lhs: Value<'a>,
     rhs: Value<'a>,
 ) -> Result<Value<'a>, Fault> {
-    if precision == Precision::Bits24
+    if rules == NumericRules::Version500
         && op == "/"
         && matches!(lhs, Value::Float(_))
         && rhs.float()? == 0.0
     {
         return Ok(lhs);
     }
-    if precision == Precision::Bits24 && op == "%" && matches!(lhs, Value::Float(_)) {
+    if rules == NumericRules::Version500 && op == "%" && matches!(lhs, Value::Float(_)) {
         // Unlike expression %, compound %= uses FISTP and integer remainder
         // (disc 0x41cc74). The native zero check precedes the conversions.
         let number = rhs.float()?;
         if number == 0.0 || number.is_nan() {
             return Ok(lhs);
         }
-        let divisor = rhs.int_at(precision)?;
+        let divisor = rhs.int_at(rules)?;
         if divisor == 0 {
             return Err(Fault::Invalid("compound remainder integer zero divisor"));
         }
-        return Ok(Value::Float(
-            lhs.int_at(precision)?.wrapping_rem(divisor) as f64
-        ));
+        return Ok(Value::Float(lhs.int_at(rules)?.wrapping_rem(divisor) as f64));
     }
     binary(
         precision,
-        precision == Precision::Bits24 && op != "%",
+        rules == NumericRules::Version500 && op != "%",
         op,
         lhs,
         rhs,
@@ -503,6 +517,68 @@ pub(super) fn compound<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn number_rules_do_not_follow_arithmetic_precision() {
+        let read = |_: &Place| panic!("unexpected variable");
+        for (precision, version_500, expected) in [
+            (Precision::Bits53, true, Value::Integer(1)),
+            (Precision::Bits24, false, Value::Float(1.5)),
+        ] {
+            assert_eq!(
+                evaluate(
+                    precision,
+                    NumericRules::for_version(if version_500 { 500 } else { 290 }),
+                    b"M\x05\0'1.5'i\0\0",
+                    read
+                )
+                .unwrap()
+                .value(read)
+                .unwrap(),
+                expected
+            );
+        }
+    }
+
+    #[test]
+    fn compound_and_conversion_rules_do_not_select_arithmetic_precision() {
+        for precision in [Precision::Bits24, Precision::Bits53] {
+            for rules in [
+                NumericRules::Legacy,
+                NumericRules::NativeFloat,
+                NumericRules::Version500,
+            ] {
+                let native = rules == NumericRules::Version500;
+                assert_eq!(
+                    compound(precision, rules, "/", Value::Float(5.5), Value::Float(0.0)).unwrap(),
+                    Value::Float(if native { 5.5 } else { f64::INFINITY })
+                );
+                assert_eq!(
+                    compound(precision, rules, "%", Value::Float(5.5), Value::Float(2.0)).unwrap(),
+                    Value::Float(if native { 1.0 } else { 1.5 })
+                );
+                assert_eq!(
+                    Value::Float(f64::INFINITY).int_at(rules).unwrap(),
+                    if native { i64::MIN } else { i64::MAX }
+                );
+                assert_eq!(
+                    compound(
+                        precision,
+                        rules,
+                        "+",
+                        Value::Float(1.0),
+                        Value::Float(2f64.powi(-24))
+                    )
+                    .unwrap(),
+                    Value::Float(if precision == Precision::Bits24 {
+                        1.0
+                    } else {
+                        1.0 + 2f64.powi(-24)
+                    })
+                );
+            }
+        }
+    }
 
     #[test]
     fn version_500_keeps_the_native_float_division_and_remainder_rules() {
@@ -544,10 +620,15 @@ mod tests {
             expression.extend(b"i\0\0");
             let read = |_: &Place| panic!("unexpected variable");
             assert_eq!(
-                evaluate(Precision::Bits24, true, &expression, read)
-                    .unwrap()
-                    .value(read)
-                    .unwrap(),
+                evaluate(
+                    Precision::Bits24,
+                    NumericRules::Version500,
+                    &expression,
+                    read
+                )
+                .unwrap()
+                .value(read)
+                .unwrap(),
                 Value::Integer(expected),
                 "{text}"
             );
@@ -560,6 +641,7 @@ mod tests {
             assert_eq!(
                 compound(
                     Precision::Bits24,
+                    NumericRules::Version500,
                     "/",
                     Value::Float(5.5),
                     Value::Float(zero)
@@ -573,15 +655,27 @@ mod tests {
     #[test]
     fn unproved_compound_and_number_rules_keep_their_previous_53_bit_behavior() {
         assert_eq!(
-            compound(Precision::Bits53, "/", Value::Float(5.5), Value::Float(0.0)).unwrap(),
+            compound(
+                Precision::Bits53,
+                NumericRules::Legacy,
+                "/",
+                Value::Float(5.5),
+                Value::Float(0.0)
+            )
+            .unwrap(),
             Value::Float(f64::INFINITY)
         );
         let read = |_: &Place| panic!("unexpected read");
         assert_eq!(
-            evaluate(Precision::Bits53, true, b"M\x05\0'1.5'i\0\0", read)
-                .unwrap()
-                .value(read)
-                .unwrap(),
+            evaluate(
+                Precision::Bits53,
+                NumericRules::NativeFloat,
+                b"M\x05\0'1.5'i\0\0",
+                read
+            )
+            .unwrap()
+            .value(read)
+            .unwrap(),
             Value::Float(1.5)
         );
     }
@@ -591,6 +685,7 @@ mod tests {
         assert_eq!(
             compound(
                 Precision::Bits24,
+                NumericRules::Version500,
                 "%",
                 Value::Float(5.5),
                 Value::Float(f64::NAN)
@@ -599,11 +694,24 @@ mod tests {
             Value::Float(5.5)
         );
         assert!(matches!(
-            compound(Precision::Bits24, "%", Value::Float(5.5), Value::Float(0.5)),
+            compound(
+                Precision::Bits24,
+                NumericRules::Version500,
+                "%",
+                Value::Float(5.5),
+                Value::Float(0.5)
+            ),
             Err(Fault::Invalid("compound remainder integer zero divisor"))
         ));
         assert_eq!(
-            compound(Precision::Bits53, "%", Value::Float(5.5), Value::Float(2.0)).unwrap(),
+            compound(
+                Precision::Bits53,
+                NumericRules::Legacy,
+                "%",
+                Value::Float(5.5),
+                Value::Float(2.0)
+            )
+            .unwrap(),
             Value::Float(1.5)
         );
     }
@@ -615,9 +723,13 @@ mod tests {
         expression.extend(b"F\x08\0");
         expression.extend(2.0f64.to_le_bytes());
         expression.extend(b"%\0\0)\x01\0\0");
-        let place = evaluate_mode(Precision::Bits53, true, 0, &expression, |_| {
-            panic!("unexpected read")
-        })
+        let place = evaluate_mode(
+            Precision::Bits53,
+            NumericRules::NativeFloat,
+            0,
+            &expression,
+            |_| panic!("unexpected read"),
+        )
         .unwrap()
         .place()
         .unwrap();
@@ -626,7 +738,7 @@ mod tests {
 
     fn value(bytes: &[u8]) -> Value<'_> {
         let no_refs = |_: &Place| panic!("unexpected variable");
-        evaluate(Precision::Bits53, false, bytes, |_| {
+        evaluate(Precision::Bits53, NumericRules::Legacy, bytes, |_| {
             panic!("unexpected variable")
         })
         .unwrap()
@@ -641,10 +753,16 @@ mod tests {
         let read = |_: &Place| panic!("unexpected variable");
         for (mode, expected) in [(1, Value::Integer(2)), (2, Value::Float(3.0))] {
             assert_eq!(
-                evaluate_mode(Precision::Bits24, true, mode, expression, read)
-                    .unwrap()
-                    .value(read)
-                    .unwrap(),
+                evaluate_mode(
+                    Precision::Bits24,
+                    NumericRules::Version500,
+                    mode,
+                    expression,
+                    read
+                )
+                .unwrap()
+                .value(read)
+                .unwrap(),
                 expected
             );
         }
@@ -653,10 +771,16 @@ mod tests {
         expression.extend_from_within(..);
         expression.extend(b"+\0\0");
         assert_eq!(
-            evaluate_mode(Precision::Bits24, true, 1, &expression, read)
-                .unwrap()
-                .value(read)
-                .unwrap(),
+            evaluate_mode(
+                Precision::Bits24,
+                NumericRules::Version500,
+                1,
+                &expression,
+                read
+            )
+            .unwrap()
+            .value(read)
+            .unwrap(),
             Value::Integer(0)
         );
     }
@@ -668,16 +792,14 @@ mod tests {
         expression.extend(b"F\x08\0");
         expression.extend(0.9f64.to_le_bytes());
         expression.extend(b"+\0\0)\x01\0\0");
-        for (precision, index) in [(Precision::Bits24, 0), (Precision::Bits53, 1)] {
-            let place = evaluate(
-                precision,
-                precision == Precision::Bits24,
-                &expression,
-                |_| panic!("unexpected read"),
-            )
-            .unwrap()
-            .place()
-            .unwrap();
+        for (precision, rules, index) in [
+            (Precision::Bits24, NumericRules::Version500, 0),
+            (Precision::Bits53, NumericRules::NativeFloat, 1),
+        ] {
+            let place = evaluate(precision, rules, &expression, |_| panic!("unexpected read"))
+                .unwrap()
+                .place()
+                .unwrap();
             assert_eq!(place.selection, Selection::Cell(vec![index]));
         }
     }
@@ -694,10 +816,16 @@ mod tests {
             let mut expression = b"F\x08\0".to_vec();
             expression.extend(number.to_le_bytes());
             assert_eq!(
-                evaluate_mode(Precision::Bits24, true, 1, &expression, read)
-                    .unwrap()
-                    .value(read)
-                    .unwrap(),
+                evaluate_mode(
+                    Precision::Bits24,
+                    NumericRules::Version500,
+                    1,
+                    &expression,
+                    read
+                )
+                .unwrap()
+                .value(read)
+                .unwrap(),
                 Value::Integer(i64::MIN)
             );
         }

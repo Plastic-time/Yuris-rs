@@ -164,7 +164,7 @@ pub(in crate::vm) fn state<'a>(program: &Program<'a>, version: u32) -> State<'a>
         declarations: crate::vm::storage::Declarations::new(program.variables, None).unwrap(),
         layout: crate::ybn::registers(version).unwrap(),
         precision: crate::x87::Precision::main_thread(version),
-        native_float_ops: matches!(version, 247 | 481 | 500 | 555),
+        rules: crate::vm::value::NumericRules::for_version(version),
         texture_backend: version != 500,
         text_files: Default::default(),
         sound: crate::vm::sound::Sound::new(version, true, None).unwrap(),

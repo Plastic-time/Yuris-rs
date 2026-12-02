@@ -431,7 +431,7 @@ impl<'a> Interaction<'a> {
                     b"PINT",
                     b"P",
                     layout,
-                    crate::x87::Precision::Bits53,
+                    crate::vm::value::NumericRules::Legacy,
                     Value::Integer(1),
                 )?;
                 frame.clicked = true;

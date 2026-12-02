@@ -40,7 +40,7 @@ impl<'a> Operands<'a, '_> {
         default: i64,
     ) -> Result<i64, Fault> {
         match self.argument(name) {
-            Some(_) => self.value(program, state, name)?.int_at(state.precision),
+            Some(_) => self.value(program, state, name)?.int_at(state.rules),
             None => Ok(default),
         }
     }
@@ -56,7 +56,7 @@ impl<'a> Operands<'a, '_> {
             .ok_or(Fault::Invalid("missing variable operand"))?;
         value::evaluate(
             state.precision,
-            state.native_float_ops,
+            state.rules,
             destination_bytes(self.script, arg)?,
             |p| program.read(state, self.id, p),
         )?
@@ -191,7 +191,7 @@ pub(super) fn variables<'a>(
                 arg.value_type,
                 destination_bytes(input.script, arg)?,
             )?
-            .int_at(state.precision)?;
+            .int_at(state.rules)?;
         let variable = program.variable_mut(state, input.id, place.slot)?;
         let &[old] = variable.sizes() else {
             return Err(Fault::Invalid("VARACT DIMSIZE rank"));
@@ -248,7 +248,7 @@ pub(super) fn variables<'a>(
     let value = input.value(program, state, b"SET")?;
     let result = if present(b"TYPE") {
         match value {
-            Value::String(_) if state.precision == crate::x87::Precision::Bits24 => {
+            Value::String(_) if state.rules == super::value::NumericRules::Version500 => {
                 value.integer_number()
             }
             Value::String(_) => value.converted_number(),
@@ -297,12 +297,12 @@ pub(super) fn variables<'a>(
     } else {
         return Err(Fault::Unsupported("VARACT operation"));
     };
-    let precision = state.precision;
+    let rules = state.rules;
     if present(b"CUT") && !present(b"LET") {
         let place = input.place(program, state, b"SET")?;
         program
             .variable_mut(state, input.id, place.slot)?
-            .write_at(precision, &place, result)
+            .write_at(rules, &place, result)
     } else {
         input.let_value(program, state, result)
     }
@@ -316,7 +316,7 @@ pub(super) fn math<'a>(
     let lhs = input.value(program, state, b"SET")?;
     let has = |name: &[u8]| input.argument(name).is_some();
     if has(b"RND") {
-        let lhs = lhs.int_at(state.precision)?;
+        let lhs = lhs.int_at(state.rules)?;
         let rhs = input.int(program, state, b"SET2", 0)?;
         let (low, high) = (lhs.min(rhs), lhs.max(rhs));
         let span = high.wrapping_sub(low).wrapping_add(1);

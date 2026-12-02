@@ -45,7 +45,7 @@ pub struct VisualOperand<'a> {
     pub name: &'a [u8],
     pub assignment: u8,
     value: Option<Value<'a>>,
-    precision: crate::x87::Precision,
+    rules: crate::vm::value::NumericRules,
 }
 
 impl<'a> VisualOperand<'a> {
@@ -53,7 +53,7 @@ impl<'a> VisualOperand<'a> {
         Self {
             name,
             assignment: 0,
-            precision: crate::x87::Precision::Bits53,
+            rules: crate::vm::value::NumericRules::Legacy,
             value: match value {
                 VisualResult::Unchanged => None,
                 VisualResult::Integer(value) => Some(Value::Integer(value)),
@@ -64,7 +64,7 @@ impl<'a> VisualOperand<'a> {
     }
 
     pub fn integer(&self) -> Option<i64> {
-        self.value.as_ref()?.int_at(self.precision).ok()
+        self.value.as_ref()?.int_at(self.rules).ok()
     }
 
     pub fn text(&self) -> Option<&[u8]> {
@@ -127,7 +127,7 @@ pub(super) fn visual<'a>(
             name,
             assignment: arg.assignment,
             value,
-            precision: state.precision,
+            rules: state.rules,
         });
     }
     Ok(VisualCommand {
@@ -407,15 +407,15 @@ mod tests {
 
     #[test]
     fn visual_operands_keep_the_evaluating_versions_integer_conversion() {
-        for (precision, expected) in [
-            (crate::x87::Precision::Bits24, i64::MIN),
-            (crate::x87::Precision::Bits53, i64::MAX),
+        for (rules, expected) in [
+            (crate::vm::value::NumericRules::Version500, i64::MIN),
+            (crate::vm::value::NumericRules::Legacy, i64::MAX),
         ] {
             let operand = VisualOperand {
                 name: b"X",
                 assignment: 0,
                 value: Some(Value::Float(2f64.powi(63))),
-                precision,
+                rules,
             };
             assert_eq!(operand.integer(), Some(expected));
         }

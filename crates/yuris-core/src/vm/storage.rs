@@ -105,7 +105,7 @@ impl<'a> Declarations<'a> {
         &self,
         index: usize,
         precision: crate::x87::Precision,
-        native_float_ops: bool,
+        rules: crate::vm::value::NumericRules,
         read: impl Fn(u32, &Place) -> Result<Value<'a>, Fault>,
     ) -> Result<Value<'a>, Fault> {
         let variable = &self.variables.variables[index];
@@ -116,7 +116,7 @@ impl<'a> Declarations<'a> {
             VariableInitial::StringExpression(bytes) => {
                 let read = |place: &Place| read(u32::from(variable.script_id), place);
                 Ok(Value::String(
-                    value::evaluate(precision, native_float_ops, bytes, read)?
+                    value::evaluate(precision, rules, bytes, read)?
                         .value(read)?
                         .string()?,
                 ))
@@ -288,12 +288,12 @@ impl<'a> Variable<'a> {
 
     pub(super) fn write_at(
         &mut self,
-        precision: crate::x87::Precision,
+        rules: crate::vm::value::NumericRules,
         place: &Place,
         value: Value<'a>,
     ) -> Result<(), Fault> {
         let value = if matches!(self.default, Value::Integer(_)) {
-            Value::Integer(value.converted_number().int_at(precision)?)
+            Value::Integer(value.converted_number().int_at(rules)?)
         } else {
             value
         };

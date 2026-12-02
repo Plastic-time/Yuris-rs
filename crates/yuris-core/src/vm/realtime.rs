@@ -224,11 +224,11 @@ impl Live {
         &mut self,
         slot: u16,
         selection: &Selection,
-        precision: crate::x87::Precision,
+        rules: crate::vm::value::NumericRules,
         value: &Value<'_>,
     ) -> Result<bool, Fault> {
         if let Some(key) = self.key_index(slot, selection) {
-            let value = value.int_at(precision)?;
+            let value = value.int_at(rules)?;
             self.keys[key] = if self.key_down[key] {
                 value.max(0)
             } else {
@@ -254,7 +254,7 @@ impl Live {
         } else {
             return Ok(false);
         };
-        *target = value.int_at(precision)?;
+        *target = value.int_at(rules)?;
         Ok(true)
     }
 }
@@ -321,7 +321,7 @@ mod tests {
                 live.write(
                     144,
                     &cell,
-                    crate::x87::Precision::Bits53,
+                    crate::vm::value::NumericRules::Legacy,
                     &Value::Integer(-17)
                 )
                 .unwrap()
@@ -354,13 +354,23 @@ mod tests {
             }
             let zero = Value::Integer(0);
             let stored = live
-                .write(display + 2, &scalar, crate::x87::Precision::Bits53, &zero)
+                .write(
+                    display + 2,
+                    &scalar,
+                    crate::vm::value::NumericRules::Legacy,
+                    &zero,
+                )
                 .unwrap();
             assert_eq!(stored, later, "{version}");
             if later {
                 assert!(
-                    live.write(display + 3, &scalar, crate::x87::Precision::Bits53, &zero)
-                        .unwrap()
+                    live.write(
+                        display + 3,
+                        &scalar,
+                        crate::vm::value::NumericRules::Legacy,
+                        &zero
+                    )
+                    .unwrap()
                 );
                 let read = [2, 3, 4].map(|offset| live.read(display + offset, &scalar));
                 assert_eq!(read, [Some(0), Some(0), Some(1)], "{version}");
@@ -389,7 +399,7 @@ mod tests {
         live.write(
             144,
             &left_key,
-            crate::x87::Precision::Bits53,
+            crate::vm::value::NumericRules::Legacy,
             &Value::Integer(7),
         )
         .unwrap();
@@ -399,7 +409,7 @@ mod tests {
         live.write(
             147,
             &scalar,
-            crate::x87::Precision::Bits53,
+            crate::vm::value::NumericRules::Legacy,
             &Value::Integer(-5),
         )
         .unwrap();
@@ -432,7 +442,7 @@ mod tests {
             live.write(
                 slot,
                 &scalar,
-                crate::x87::Precision::Bits53,
+                crate::vm::value::NumericRules::Legacy,
                 &Value::Integer(0),
             )
             .unwrap();

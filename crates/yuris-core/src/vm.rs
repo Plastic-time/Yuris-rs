@@ -490,7 +490,7 @@ struct State<'a> {
     declarations: Declarations<'a>,
     layout: RegisterLayout,
     precision: crate::x87::Precision,
-    native_float_ops: bool,
+    rules: value::NumericRules,
     texture_backend: bool,
     text_files: file_text::TextFiles,
     sound: sound::Sound,
@@ -639,7 +639,7 @@ impl<'a> Program<'a> {
             declarations: Declarations::new(self.variables, self.script_index).map_err(entry)?,
             layout,
             precision: crate::x87::Precision::main_thread(version),
-            native_float_ops: matches!(version, 247 | 481 | 500 | 555),
+            rules: crate::vm::value::NumericRules::for_version(version),
             // euphoria 500 at 0x41b06a returns zero even with a device.
             texture_backend: version != 500 && host.uses_texture_backend(),
             text_files: file_text::TextFiles::default(),
@@ -1049,7 +1049,7 @@ impl<'a> Program<'a> {
                             expression_bytes(script, condition).map_err(at)?,
                         )
                         .map_err(at)?;
-                    if value.int_at(state.precision).map_err(at)? == 0 {
+                    if value.int_at(state.rules).map_err(at)? == 0 {
                         pc.index = match alternative.branch_target() {
                             Some(address) => {
                                 instruction_index(script, pc.script, address).map_err(at)?
@@ -1077,7 +1077,7 @@ impl<'a> Program<'a> {
                                 arg.value_type,
                                 expression_bytes(script, arg).map_err(at)?,
                             )
-                            .and_then(|value| value.int_at(state.precision))
+                            .and_then(|value| value.int_at(state.rules))
                             .map_err(at)?,
                         None if args.is_empty() => 1,
                         _ => return Err(at(Fault::Invalid("control LV operand"))),
@@ -1105,7 +1105,7 @@ impl<'a> Program<'a> {
                                 arg.value_type,
                                 expression_bytes(script, arg).map_err(at)?,
                             )
-                            .and_then(|value| value.int_at(state.precision))
+                            .and_then(|value| value.int_at(state.rules))
                             .map_err(at)?,
                         None => -1,
                     };
@@ -1209,7 +1209,7 @@ impl<'a> Program<'a> {
                     if let Some((destination, button)) = click {
                         let mut parameters = Parameters::default();
                         parameters
-                            .put(b"PINT", b"P", state.layout, state.precision, button)
+                            .put(b"PINT", b"P", state.layout, state.rules, button)
                             .map_err(at)?;
                         state.call(pc, destination, parameters).map_err(at)?;
                         pc = destination;
@@ -1772,19 +1772,7 @@ impl<'a> Program<'a> {
         bytes: &'a [u8],
     ) -> Result<Value<'a>, Fault> {
         let read = |place: &Place| self.read(state, script, place);
-        value::evaluate_mode(
-            state.precision,
-            state.native_float_ops
-                && (state.precision == crate::x87::Precision::Bits24 || mode == 2),
-            if state.precision == crate::x87::Precision::Bits24 {
-                mode
-            } else {
-                0
-            },
-            bytes,
-            read,
-        )?
-        .value(read)
+        value::evaluate_mode(state.precision, state.rules, mode, bytes, read)?.value(read)
     }
 
     fn read(&self, state: &State<'a>, script: u32, place: &Place) -> Result<Value<'a>, Fault> {
@@ -1983,12 +1971,11 @@ impl<'a> Program<'a> {
             return value.read(place);
         }
         storage::cell(state.declarations.dimensions(index), place)?;
-        state.declarations.initial(
-            index,
-            state.precision,
-            state.native_float_ops,
-            |source, place| self.read_at(state, source, place, depth + 1),
-        )
+        state
+            .declarations
+            .initial(index, state.precision, state.rules, |source, place| {
+                self.read_at(state, source, place, depth + 1)
+            })
     }
 
     fn assign(
@@ -2000,12 +1987,9 @@ impl<'a> Program<'a> {
         command: &[u8],
         assignment: u8,
     ) -> Result<(), Fault> {
-        let place = value::evaluate(
-            state.precision,
-            state.native_float_ops,
-            destination,
-            |place| self.read(state, script, place),
-        )?
+        let place = value::evaluate(state.precision, state.rules, destination, |place| {
+            self.read(state, script, place)
+        })?
         .place()?;
         let slot = place.slot;
         if command == b"LET"
@@ -2025,7 +2009,7 @@ impl<'a> Program<'a> {
         let location = (script, slot);
         if command != b"LET" {
             let default = match command {
-                b"INT" => Value::Integer(value.int_at(state.precision)?),
+                b"INT" => Value::Integer(value.int_at(state.rules)?),
                 b"FLT" => Value::Float(value.float()?),
                 b"STR" => Value::String(value.string()?),
                 _ => value,
@@ -2045,6 +2029,7 @@ impl<'a> Program<'a> {
                 let op = ["+", "-", "*", "/", "%", "&", "|", "^"][usize::from(assignment) - 1];
                 value::compound(
                     state.precision,
+                    state.rules,
                     op,
                     self.read(state, script, &place)?,
                     value,
@@ -2057,7 +2042,7 @@ impl<'a> Program<'a> {
             && place.prefix == b'@'
             && place.selection == Selection::Scalar
         {
-            let value = value.int_at(state.precision)?;
+            let value = value.int_at(state.rules)?;
             // Only the click the host made holds a button down.
             let value = match state.keys.get(&slot) {
                 Some(&(clock, held)) if clock == state.clock_ms && held > 0 => value.max(0),
@@ -2078,23 +2063,23 @@ impl<'a> Program<'a> {
         place: &Place,
         value: Value<'a>,
     ) -> Result<(), Fault> {
-        let precision = state.precision;
+        let rules = state.rules;
         if place.slot == 10 && place.prefix == b'@' && place.selection == Selection::Scalar {
             return Ok(());
         }
         if place.prefix == b'@'
             && let Some(live) = &mut state.live
-            && live.write(place.slot, &place.selection, precision, &value)?
+            && live.write(place.slot, &place.selection, rules, &value)?
         {
             return Ok(());
         }
         if let Some((register, field, count)) = register(state.layout, place) {
             return state
                 .registers_mut(register)
-                .set(field, place, count, precision, value);
+                .set(field, place, count, rules, value);
         }
         self.variable_mut(state, script, place.slot)?
-            .write_at(precision, place, value)
+            .write_at(rules, place, value)
     }
 
     fn variable_mut<'state>(
@@ -2130,7 +2115,7 @@ impl<'a> Program<'a> {
                 state.declarations.initial(
                     index,
                     state.precision,
-                    state.native_float_ops,
+                    state.rules,
                     |source, place| self.read_at(state, source, place, 1),
                 )?,
             )?;
@@ -2178,7 +2163,7 @@ impl<'a> Program<'a> {
                 let bytes = destination_bytes(input.script, arg)?;
                 let value = self
                     .evaluate(state, input.id, arg.value_type, bytes)?
-                    .int_at(state.precision)?;
+                    .int_at(state.rules)?;
                 Some((arg.assignment, value))
             }
             None => None,
@@ -2201,7 +2186,7 @@ impl<'a> Program<'a> {
                     arg.value_type,
                     expression_bytes(input.script, arg)?,
                 )?;
-                arguments.put(name, b"T", state.layout, state.precision, value)?;
+                arguments.put(name, b"T", state.layout, state.rules, value)?;
             }
         }
 
@@ -2450,7 +2435,7 @@ impl<'a> Program<'a> {
                 name,
                 if result { b"R" } else { b"P" },
                 state.layout,
-                state.precision,
+                state.rules,
                 value,
             )?;
         }
@@ -2748,6 +2733,108 @@ fn outermost_caller(frame: &Frame<'_>, callers: &[Frame<'_>]) -> Option<Pc> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_numeric_rules_survive_an_independent_precision_choice() {
+        use crate::x87::Precision;
+        use crate::ybn::{VariableInitial, VariableScope};
+        let scripts = HashMap::new();
+        let commands = Commands {
+            reserved: 0,
+            commands: vec![],
+            trailing: &[],
+        };
+        let labels = Labels {
+            buckets: [0; 256],
+            labels: vec![],
+        };
+        let variables = Variables {
+            variables: vec![crate::ybn::Variable {
+                scope: VariableScope::Global,
+                extension: 0,
+                script_id: 1,
+                slot: 0x8000,
+                dimensions: vec![4],
+                initial: VariableInitial::Integer(0),
+            }],
+        };
+        let program = Program {
+            scripts: &scripts,
+            commands: &commands,
+            labels: &labels,
+            variables: &variables,
+            script_index: None,
+        };
+        let mut index = b"V\x03\0@\0\x80F\x08\0".to_vec();
+        index.extend(0.9f64.to_le_bytes());
+        index.extend(b"F\x08\0");
+        index.extend(0.9f64.to_le_bytes());
+        index.extend(b"+\0\0)\x01\0\0");
+        let mut sum = b"F\x08\0".to_vec();
+        sum.extend(1.5f64.to_le_bytes());
+        sum.extend_from_within(..);
+        sum.extend(b"+\0\0");
+        for version in [247, 290, 481, 500, 555] {
+            for precision in [Precision::Bits24, Precision::Bits53] {
+                let mut state = ymv::tests::state(&program, version);
+                state.precision = precision;
+                let expected = if version == 500 {
+                    Value::Integer(1)
+                } else {
+                    Value::Float(1.5)
+                };
+                assert_eq!(
+                    program
+                        .evaluate(&state, 1, 3, b"M\x05\0'1.5'i\0\0")
+                        .unwrap(),
+                    expected,
+                    "number: {version} {precision:?}"
+                );
+                let expected = if version == 500 {
+                    Value::Integer(2)
+                } else {
+                    Value::Float(3.0)
+                };
+                assert_eq!(
+                    program.evaluate(&state, 1, 1, &sum).unwrap(),
+                    expected,
+                    "mode: {version} {precision:?}"
+                );
+                for (cell, value) in [(0, 11), (1, 17)] {
+                    let place = Place {
+                        slot: 0x8000,
+                        prefix: b'@',
+                        selection: Selection::Cell(vec![cell]),
+                    };
+                    program
+                        .store(&mut state, 1, &place, Value::Integer(value))
+                        .unwrap();
+                }
+                assert_eq!(
+                    program.evaluate(&state, 1, 2, &index).unwrap(),
+                    if version == 500 {
+                        Value::Float(11.0)
+                    } else {
+                        Value::Integer(17)
+                    },
+                    "index: {version} {precision:?}"
+                );
+                let place = Place {
+                    slot: 0x8000,
+                    prefix: b'@',
+                    selection: Selection::Cell(vec![2]),
+                };
+                program
+                    .store(&mut state, 1, &place, Value::Float(f64::INFINITY))
+                    .unwrap();
+                assert_eq!(
+                    program.read(&state, 1, &place).unwrap(),
+                    Value::Integer(if version == 500 { i64::MIN } else { i64::MAX }),
+                    "conversion: {version} {precision:?}"
+                );
+            }
+        }
+    }
 
     #[test]
     fn caption_compensation_reaches_script_time_from_polling_and_input_rounds() {
