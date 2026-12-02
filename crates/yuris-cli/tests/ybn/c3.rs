@@ -209,25 +209,59 @@ fn string_bytes(value: &[u8]) -> Vec<u8> {
 }
 
 #[test]
-fn extended_timers_warn_once_instead_of_silently_reusing_the_game_clock() {
-    let mut vm = Fixture::default();
-    vm.emit(
-        "SYSTEM",
-        &[("TIMECOUNT2", integer(0)), ("TIMECOUNT3", integer(1))],
-    );
-    for index in [2, 3, 4] {
-        vm.emit("_", &[("", cell(b'@', 1, index))]);
+fn timers_follow_native_pause_resume_and_version_gates() {
+    for version in [247, 290, 500, 481, 555] {
+        let mut vm = Fixture::default();
+        vm.emit("WAIT", &[("TIME", integer(250))]);
+        for index in 1..=4 {
+            vm.emit("_", &[("", cell(b'@', 1, index))]);
+        }
+        vm.emit("SYSTEM", &[("TIMECOUNT2", integer(0)), ("TIMECOUNT3", integer(0))]);
+        vm.emit("WAIT", &[("TIME", integer(250))]);
+        for index in 1..=4 {
+            vm.emit("_", &[("", cell(b'@', 1, index))]);
+        }
+        // Presence is processed in native field order, even with reversed operands.
+        vm.emit("SYSTEM", &[("TIMECOUNT3", integer(1)), ("TIMECOUNT2", integer(1))]);
+        vm.emit("WAIT", &[("TIME", integer(250))]);
+        for index in 1..=4 {
+            vm.emit("_", &[("", cell(b'@', 1, index))]);
+        }
+        let (output, _) = vm.execute_version(version, false);
+        let stderr = String::from_utf8_lossy(&output.stderr).into_owned();
+        let expected = if matches!(version, 247 | 290) {
+            "250\n0\n0\n0\n500\n0\n0\n0\n750\n0\n0\n0\n"
+        } else {
+            "250\n250\n250\n250\n500\n250\n250\n500\n250\n750\n750\n750\n"
+        };
+        assert_eq!(success(output), expected, "{version}");
+        assert!(!stderr.contains("extended timers"), "{version}: {stderr}");
     }
-    let (output, _) = vm.execute_version(555, false);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert_eq!(
-        stderr
-            .matches("warning: extended timers are not implemented")
-            .count(),
-        1,
-        "{stderr}"
-    );
-    assert_eq!(success(output), "0\n0\n0\n");
+}
+
+#[test]
+fn timer_operands_are_captured_before_any_counter_changes() {
+    for version in [500, 481, 555] {
+        let mut vm = Fixture::default();
+        vm.emit("WAIT", &[("TIME", integer(1))]);
+        vm.emit("SYSTEM", &[("TIMECOUNT2", integer(0)), ("TIMECOUNT3", integer(0))]);
+        vm.emit("WAIT", &[("TIME", integer(1))]);
+        vm.emit("SYSTEM", &[("TIMECOUNT2", integer(1)), ("TIMECOUNT3", cell(b'@', 1, 1))]);
+        for index in 1..=4 {
+            vm.emit("_", &[("", cell(b'@', 1, index))]);
+        }
+        assert_eq!(vm.run_version(version, false).0, "1\n2\n1\n2\n", "{version}");
+    }
+}
+
+#[test]
+fn timer_reads_wrap_as_unsigned_32_bit_values() {
+    for version in [247, 290, 500, 481, 555] {
+        let mut vm = Fixture::default();
+        vm.emit("WAIT", &[("TIME", integer(0x1_0000_0001))]);
+        vm.emit("_", &[("", cell(b'@', 1, 1))]);
+        assert_eq!(vm.run_version(version, false).0, "1\n", "{version}");
+    }
 }
 
 #[test]
@@ -1625,15 +1659,6 @@ fn restart_without_a_label_lets_the_other_tasks_run_first() {
             assert_eq!(text, expected, "{version} {label:?}");
         }
     }
-}
-
-#[test]
-fn reading_an_extended_timer_warns() {
-    let mut vm = Fixture::default();
-    vm.emit("_", &[("", cell(b'@', 1, 3))]);
-    let (output, _) = vm.execute_version(555, false);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("extended timers"), "{stderr}");
 }
 
 #[test]
