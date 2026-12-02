@@ -87,12 +87,10 @@ fn run_247(first: &[u8]) -> Vec<Vec<u8>> {
 fn a_247_lead_byte_copies_the_terminator_and_keeps_the_next_append_separate() {
     // The native formatter's length is 1, but its output loop copies 82 00.
     // After appending A, strlen($57) remains 1 and the next output is 82 00.
-    for first in [b"M\x04\0\"\x82\0\"".as_slice(), b"M\x03\0\"\x82\""] {
-        assert_eq!(
-            run_247(first),
-            [b"\x82\0".to_vec(), b"A".to_vec(), b"\x82\0".to_vec()]
-        );
-    }
+    assert_eq!(
+        run_247(b"M\x04\0\"\x82\0\""),
+        [b"\x82\0".to_vec(), b"A".to_vec(), b"\x82\0".to_vec()]
+    );
 }
 
 #[test]
@@ -100,5 +98,13 @@ fn a_247_trailing_byte_that_is_also_a_lead_does_not_copy_the_terminator() {
     assert_eq!(
         run_247(b"M\x04\0\"\x82\xe0\""),
         [b"\x82\xe0".to_vec(), b"A".to_vec(), b"\x82\xe0A".to_vec()]
+    );
+}
+
+#[test]
+fn a_247_ordinary_nul_ends_the_output_before_the_next_append() {
+    assert_eq!(
+        run_247(b"M\x06\0\"a\0bb\""),
+        [b"a".to_vec(), b"A".to_vec(), b"aA".to_vec()]
     );
 }

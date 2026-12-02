@@ -241,7 +241,7 @@ full text-consumer state machine.
 **Observed (247).** The string-expression formatter at `0x428b90` calls
 the string reader at `0x410018`. Its `strlen` call at `0x4100a9` stops at
 the first NUL. Both length checks use that prefix. An empty expression can
-therefore follow 8189 text bytes. The output loop at `0x42a9f1` copies a
+therefore follow 8189 text bytes. The output loop at `0x42aadb/0x42aade` copies a
 CP932 lead byte together with the following byte, even when that byte is
 the formatter's terminating NUL. For a formatted source `82 00`, length is
 1 but the stored cursor advances by 2. Appending `41` then stores
