@@ -70,6 +70,7 @@ proved power-of-two domain remain as described in [VM precision](vm.md#default-v
 
 **Open.** NaN payloads, signaling NaNs, domain and pole errors, errno and
 the complete CRT error-return chain are not established by this host.
-Some special inputs reached unavailable CRT initialization and were
-excluded rather than treated as original numerical results. The ordinary
+Some special inputs failed in this host, whose CRT startup and error
+context were not initialized. Those failures were excluded rather than
+treated as original numerical results. Their exact cause remains open. The ordinary
 host transcendental operations do not establish bit equality with x87.
