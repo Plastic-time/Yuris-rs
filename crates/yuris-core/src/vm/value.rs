@@ -476,7 +476,28 @@ pub(super) fn compound<'a>(
     {
         return Ok(lhs);
     }
-    binary(precision, precision == Precision::Bits24, op, lhs, rhs)
+    if precision == Precision::Bits24 && op == "%" && matches!(lhs, Value::Float(_)) {
+        // Unlike expression %, compound %= uses FISTP and integer remainder
+        // (disc 0x41cc74). The native zero check precedes the conversions.
+        let number = rhs.float()?;
+        if number == 0.0 || number.is_nan() {
+            return Ok(lhs);
+        }
+        let divisor = rhs.int_at(precision)?;
+        if divisor == 0 {
+            return Err(Fault::Invalid("compound remainder integer zero divisor"));
+        }
+        return Ok(Value::Float(
+            lhs.int_at(precision)?.wrapping_rem(divisor) as f64
+        ));
+    }
+    binary(
+        precision,
+        precision == Precision::Bits24 && op != "%",
+        op,
+        lhs,
+        rhs,
+    )
 }
 
 #[cfg(test)]
@@ -563,6 +584,44 @@ mod tests {
                 .unwrap(),
             Value::Float(1.5)
         );
+    }
+
+    #[test]
+    fn compound_remainder_reports_the_native_fractional_divisor_exception() {
+        assert_eq!(
+            compound(
+                Precision::Bits24,
+                "%",
+                Value::Float(5.5),
+                Value::Float(f64::NAN)
+            )
+            .unwrap(),
+            Value::Float(5.5)
+        );
+        assert!(matches!(
+            compound(Precision::Bits24, "%", Value::Float(5.5), Value::Float(0.5)),
+            Err(Fault::Invalid("compound remainder integer zero divisor"))
+        ));
+        assert_eq!(
+            compound(Precision::Bits53, "%", Value::Float(5.5), Value::Float(2.0)).unwrap(),
+            Value::Float(1.5)
+        );
+    }
+
+    #[test]
+    fn proved_float_rules_do_not_leak_into_legacy_index_expressions() {
+        let mut expression = b"V\x03\0@\0\x80F\x08\0".to_vec();
+        expression.extend(5.5f64.to_le_bytes());
+        expression.extend(b"F\x08\0");
+        expression.extend(2.0f64.to_le_bytes());
+        expression.extend(b"%\0\0)\x01\0\0");
+        let place = evaluate_mode(Precision::Bits53, true, 0, &expression, |_| {
+            panic!("unexpected read")
+        })
+        .unwrap()
+        .place()
+        .unwrap();
+        assert_eq!(place.selection, Selection::Cell(vec![1]));
     }
 
     fn value(bytes: &[u8]) -> Value<'_> {

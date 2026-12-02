@@ -66,6 +66,7 @@ fn coordinate_after(
             b"*=" => 3,
             b"INT*=" => 3,
             b"/=" => 4,
+            b"%=" => 5,
             _ => 0,
         };
         commands.commands.push(Command {
@@ -370,6 +371,25 @@ fn version_500_integer_declarations_and_writes_use_fistp() {
                 i64::MAX
             );
         }
+    }
+}
+
+#[test]
+fn version_500_compound_remainder_converts_operands_and_preserves_zero_division() {
+    let mut twice = b"H\x03\0@\0\x80".to_vec();
+    twice.extend(floating(2.0));
+    twice.extend(b"*\0\0");
+    for (lhs, rhs, expected) in [
+        (5.5, 2.0, 2),
+        (-5.5, 2.0, -2),
+        (5.5, 0.0, 11),
+        (2f64.powi(63), 2.0, 0),
+        (5.5, 2f64.powi(63), 10),
+    ] {
+        assert_eq!(
+            coordinate_after(500, 2, twice.clone(), Some((b"%=", lhs, rhs))),
+            expected
+        );
     }
 }
 
