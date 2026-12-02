@@ -546,6 +546,20 @@ fn register(layout: RegisterLayout, place: &Place) -> Option<(Register, u16, usi
     })
 }
 
+fn task_expression_register(layout: RegisterLayout, place: &Place) -> Option<(u16, usize)> {
+    if layout.task_parameters != Some(67)
+        || !matches!(place.prefix, b'@' | b'$' | b'#')
+        || place.prefix == b'#'
+            && matches!(&place.selection, Selection::Cell(indices) if indices.as_slice() == [0])
+    {
+        return None;
+    }
+    match register(layout, place)? {
+        (Register::Task, field, count) => Some((field, count)),
+        _ => None,
+    }
+}
+
 impl<'a> State<'a> {
     /// Without a live host no key is down except the left button of a click.
     fn key_count(&self, slot: u16) -> i64 {
@@ -1771,8 +1785,14 @@ impl<'a> Program<'a> {
         mode: u8,
         bytes: &'a [u8],
     ) -> Result<Value<'a>, Fault> {
-        let read = |place: &Place| self.read(state, script, place);
-        value::evaluate_mode(
+        let consumed_task = Cell::new(false);
+        let read = |place: &Place| {
+            if task_expression_register(state.layout, place).is_some() {
+                consumed_task.set(true);
+            }
+            self.read(state, script, place)
+        };
+        let operand = value::evaluate_mode(
             state.precision,
             state.native_float_ops
                 && (state.precision == crate::x87::Precision::Bits24 || mode == 2),
@@ -1783,8 +1803,31 @@ impl<'a> Program<'a> {
             },
             bytes,
             read,
-        )?
-        .value(read)
+        );
+        if consumed_task.get() {
+            return Err(Fault::Unsupported("compound task parameter expression"));
+        }
+        let operand = operand?;
+        if let value::Operand::Place(place) = &operand
+            && let Some((field, count)) = task_expression_register(state.layout, place)
+        {
+            let value = state.task_arguments.get(field, place, count)?;
+            let value = if place.prefix == b'#' {
+                Value::Integer(0)
+            } else {
+                value
+            };
+            return match (mode, value) {
+                (1 | 2, Value::String(_)) => {
+                    Err(Fault::Unsupported("numeric task string expression"))
+                }
+                (1 | 2, value) => Ok(value::numeric_value(mode, value)),
+                (3, Value::String(value)) => Ok(Value::String(value)),
+                (3, _) => Ok(Value::EMPTY),
+                _ => Err(Fault::Unsupported("task parameter expression mode")),
+            };
+        }
+        operand.value(read)
     }
 
     fn read(&self, state: &State<'a>, script: u32, place: &Place) -> Result<Value<'a>, Fault> {

@@ -514,6 +514,32 @@ By contrast, integer slot 50 at `0x448800` interprets a variable handle and read
 the variable descriptor table at `0x8723c8`. Sharing the task's address space
 does not make that handle reader a task parameter register.
 
+**Observed and bounded (481, 555).** A direct one-dimensional task read also
+depends on its consumer mode. Both `@` and `$` select ordinary access; the
+descriptor selects the stored type. Integer mode truncates a floating task
+value, floating mode keeps it, and string mode emits an empty result for a
+numeric task value. A nonzero-index `#` read of these reserved task slots gives
+numeric zero or an empty string without reading the task lane. A task string
+read by a string consumer keeps its bytes.
+
+Twenty-three direct index-1 cases were checked in each of the seven pinned
+481/555 builds using the real expression initializer, evaluator and string
+wrapper. They used valid synthetic descriptors and task storage. The string
+wrapper's byte-copy import had an explicit memory-copy stand-in. Script argument
+mode 3 uses native wrapper mode byte 4; numeric modes use bytes 1 and 2.
+Integer consumption follows FISTP truncation, including `i64::MIN` for invalid
+or out-of-range conversion. NaN, both infinities and the representable values at
+and beside both signed 64-bit limits were checked for both ordinary prefixes in
+all seven builds.
+
+The implementation applies this projection only to a final direct task place.
+Expressions that already consumed a modern task value, including arithmetic,
+explicit conversions and task-valued indices, report Unsupported. Numeric
+consumption of a task string also reports Unsupported. Their complete native
+semantics remain open. `#` at index zero and backtick access retain their previous
+paths and remain open. This change does not extend the 500 implementation or
+establish scalar, whole-array, multidimensional, invalid-index or write behavior.
+
 **Derived (290, 481, 500, 555).** `_` evaluates its operand and inserts the
 result as text. In the sampled bytecode the implementation of line controls
 uses a two-byte sequence assembled from the 256-entry character table.
