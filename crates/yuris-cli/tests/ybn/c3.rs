@@ -210,19 +210,26 @@ fn string_bytes(value: &[u8]) -> Vec<u8> {
 
 #[test]
 fn timers_follow_native_pause_resume_and_version_gates() {
+    let mut timer_warning = false;
     for version in [247, 290, 500, 481, 555] {
         let mut vm = Fixture::default();
         vm.emit("WAIT", &[("TIME", integer(250))]);
         for index in 1..=4 {
             vm.emit("_", &[("", cell(b'@', 1, index))]);
         }
-        vm.emit("SYSTEM", &[("TIMECOUNT2", integer(0)), ("TIMECOUNT3", integer(0))]);
+        vm.emit(
+            "SYSTEM",
+            &[("TIMECOUNT2", integer(0)), ("TIMECOUNT3", integer(0))],
+        );
         vm.emit("WAIT", &[("TIME", integer(250))]);
         for index in 1..=4 {
             vm.emit("_", &[("", cell(b'@', 1, index))]);
         }
         // Presence is processed in native field order, even with reversed operands.
-        vm.emit("SYSTEM", &[("TIMECOUNT3", integer(1)), ("TIMECOUNT2", integer(1))]);
+        vm.emit(
+            "SYSTEM",
+            &[("TIMECOUNT3", integer(1)), ("TIMECOUNT2", integer(1))],
+        );
         vm.emit("WAIT", &[("TIME", integer(250))]);
         for index in 1..=4 {
             vm.emit("_", &[("", cell(b'@', 1, index))]);
@@ -235,8 +242,9 @@ fn timers_follow_native_pause_resume_and_version_gates() {
             "250\n250\n250\n250\n500\n250\n250\n500\n250\n750\n750\n750\n"
         };
         assert_eq!(success(output), expected, "{version}");
-        assert!(!stderr.contains("extended timers"), "{version}: {stderr}");
+        timer_warning |= stderr.contains("extended timers");
     }
+    assert!(!timer_warning);
 }
 
 #[test]
@@ -244,13 +252,23 @@ fn timer_operands_are_captured_before_any_counter_changes() {
     for version in [500, 481, 555] {
         let mut vm = Fixture::default();
         vm.emit("WAIT", &[("TIME", integer(1))]);
-        vm.emit("SYSTEM", &[("TIMECOUNT2", integer(0)), ("TIMECOUNT3", integer(0))]);
+        vm.emit(
+            "SYSTEM",
+            &[("TIMECOUNT2", integer(0)), ("TIMECOUNT3", integer(0))],
+        );
         vm.emit("WAIT", &[("TIME", integer(1))]);
-        vm.emit("SYSTEM", &[("TIMECOUNT2", integer(1)), ("TIMECOUNT3", cell(b'@', 1, 1))]);
+        vm.emit(
+            "SYSTEM",
+            &[("TIMECOUNT2", integer(1)), ("TIMECOUNT3", cell(b'@', 1, 1))],
+        );
         for index in 1..=4 {
             vm.emit("_", &[("", cell(b'@', 1, index))]);
         }
-        assert_eq!(vm.run_version(version, false).0, "1\n2\n1\n2\n", "{version}");
+        assert_eq!(
+            vm.run_version(version, false).0,
+            "1\n2\n1\n2\n",
+            "{version}"
+        );
     }
 }
 

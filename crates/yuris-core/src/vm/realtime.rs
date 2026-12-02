@@ -16,22 +16,6 @@ pub struct Time {
     pub system_ms: i64,
 }
 
-#[derive(Default)]
-pub(super) struct CaptionClock {
-    pub(super) enabled: bool,
-    paused_ms: i64,
-}
-
-impl CaptionClock {
-    pub(super) fn sample(&mut self, mut time: Time, caption_ms: u32) -> Time {
-        if self.enabled {
-            self.paused_ms = self.paused_ms.saturating_add(i64::from(caption_ms));
-        }
-        time.game_ms = time.game_ms.saturating_sub(self.paused_ms);
-        time
-    }
-}
-
 /// Device state at the start of one input round. Keys are indexed by Win32
 /// virtual-key code, including mouse buttons. Wheel directions use slots
 /// 0x05 and 0x06 in the engine's input table.
@@ -262,32 +246,6 @@ impl Live {
 #[cfg(test)]
 mod tests {
     use super::*;
-
-    #[test]
-    fn caption_pause_is_removed_once_from_game_time_and_not_from_deadlines() {
-        let mut clock = CaptionClock {
-            enabled: true,
-            paused_ms: 0,
-        };
-        let time = |elapsed, game, system| Time {
-            elapsed_ms: elapsed,
-            game_ms: game,
-            system_ms: system,
-        };
-        let first = clock.sample(time(201, 151, 0xffff_fff0), 45);
-        assert_eq!(
-            (first.elapsed_ms, first.game_ms, first.system_ms),
-            (201, 106, 0xffff_fff0)
-        );
-        let second = clock.sample(time(223, 173, 6), 0);
-        assert_eq!(
-            (second.elapsed_ms, second.game_ms, second.system_ms),
-            (223, 128, 6)
-        );
-        assert_eq!(clock.sample(time(270, 220, 53), 13).game_ms, 162);
-        clock.enabled = false;
-        assert_eq!(clock.sample(time(280, 230, 63), 4).game_ms, 172);
-    }
 
     fn input(held: &[usize], inside: bool) -> InputFrame {
         let mut keys = [false; INPUT_KEYS];
