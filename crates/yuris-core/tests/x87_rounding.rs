@@ -183,6 +183,26 @@ fn coordinate_division_retains_large_integer_low_bits_at_53_bit_precision() {
             0xc330_0000_0000_0000,
             0xc330_0000_0000_0002,
         ),
+        (
+            450_359_962_737_050_050,
+            0x4330_0000_0000_0000,
+            0x4330_0000_0000_0004,
+        ),
+        (
+            450_359_962_737_050_150,
+            0x4330_0000_0000_0000,
+            0x4330_0000_0000_0006,
+        ),
+        (
+            -450_359_962_737_050_050,
+            0xc330_0000_0000_0000,
+            0xc330_0000_0000_0004,
+        ),
+        (
+            -450_359_962_737_050_150,
+            0xc330_0000_0000_0000,
+            0xc330_0000_0000_0006,
+        ),
     ] {
         assert_eq!(Precision::Bits24.coordinate(integer).to_bits(), single);
         assert_eq!(Precision::Bits53.coordinate(integer).to_bits(), double);
