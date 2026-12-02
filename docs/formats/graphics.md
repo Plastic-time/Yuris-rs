@@ -342,7 +342,10 @@ filtered; other system-key and system-menu messages retain default
 handling. Native movement can enter the OS modal loop. WM_SIZING maintains
 the main canvas aspect ratio. The CRT sets the x87 to 53 bits (Drapri
 `0x473fce`, Erewhon `0x46ff8e`), so the host computes in f64. Secondary
-windows are unconstrained (Erewhon `0x45d910`). The game clock ignores
+windows are unconstrained (Erewhon `0x45d910`). This 481/555 observation
+does not apply to the default 500 renderer, whose main thread is PC24;
+see [the VM precision rules](vm.md#default-version-500-precision).
+The game clock ignores
 caption movement unless a 555 script asks for it (`PRODUCT COM=20011`).
 While the lock screen or a UAC prompt has the input, Windows denies the
 cursor position. No version tests the result of `GetCursorPos` (`0x42537b`
@@ -846,6 +849,30 @@ the bilinear worker at `0x43751c`. The rotated neighbor positions use the
 absolute fixed sine and cosine steps. Named rotation destinations can
 reuse equal-area storage. Unwritten mode-2 spans retain that storage.
 
+**Observed and derived (default 500).** The selected CGACT table has
+ROTATION but no ROTATION2 field. The two ordinary rotation routines at
+`0x42e37c` and `0x42d538` (disc `0x42e280` and `0x42d43c`) prepare
+their angle, 16.16 steps and corners on the main thread at PC24. All 360
+integer-degree step pairs matched hardware x87 on both executables.
+For the seeded 800-input matrix, both executables matched all 637 bounded
+nearest cases and all 800 linear cases byte for byte. The remaining 163
+nearest cases reach a clear past the logical bitmap. Tests check only
+the host's own no-panic and size invariants for that group. They do not
+give those inputs a native hash. The generic bilinear host API retains
+its previous model; no 500 script dispatch to it is claimed.
+The separate narrow nearest-rotation group for 500 also checks only
+the host's allocation invariants.
+
+**Observed (500).** SIZE2's PC-sensitive-looking instructions at
+`0x40c062–0x40c10b` construct sharpening tables, not coordinate grids.
+Both complete 256-entry tables are identical at PC24 and PC53. The
+513-entry cubic table is also identical. For SIZE5, all 1,280 one-axis
+phase weights from `0x42aebc` and `0x424194` (disc `0x42adc0` and
+`0x424098`) have identical integer results at both precisions. Hardware
+SIN with the native binary64 return boundary confirmed those weights.
+The existing integer kernels therefore remain unchanged. Image workers
+retain 53 bits; no PC24 or FMA operation was added to their pixel loops.
+
 **Observed and derived.** `CG REMALLOC` is a 0–1 state in 481, 500 and 555.
 The native resize branch can retain the destination backing when both
 dimensions shrink. Erewhon compares dimensions at `0x437481–0x4374ab`.
@@ -892,6 +919,21 @@ sprites do not read them. The 481 kind-2 sprite path passes
 `(FMD << 8) | 255` to ordinal `0xe2` of YSEmote.dll, obtained at
 `0x4687ff` and called at `0x4141d1`. The sample has no separate copy of
 that module, so the effect inside the library remains open.
+
+**Observed and derived (default 500, unrotated texture readback).** The
+main thread divides signed FILD coordinates by 100, subtracts the half-pixel,
+and prepares each tile edge as `(span * (scale / 100)) / 100` followed by
+an edge addition. Each arithmetic instruction uses PC24. The XY vertex
+stores are binary32; these bounded PC24 intermediates store exactly.
+The full first-quad path `0x40832c–0x4086cc` and vertex helper `0x40a4a4`
+matched 4,101 synthetic inputs on both 500 builds. For example, FY=-33
+gives -0.8300000429153442 after the half-pixel correction. The native 500
+UVs lack the later quarter-texel correction. The host prepares these
+vertices before its pixel loop and leaves GPU interpolation at its
+existing precision. Tile advancement at `0x408a35` also matched signed
+scales and a 3×3 tile layout. Parent-call chains and the complete
+rotated/D3DX matrix chain remain Open;
+the existing nonzero-rotation model is retained.
 
 **Observed and derived.** The CPU rasterizer follows the fixed-function
 blend states for modes 0, 1, 2, 3, 5, 6, 7 and 9. euphoria's subtract state

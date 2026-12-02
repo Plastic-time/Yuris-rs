@@ -294,7 +294,7 @@ zero. Float operands of `&&` and `||` are compared with zero at their
 original precision. Integer division and remainder by zero write 0 to the
 expression result. Euphoria's zero paths are at `0x41c4ba` and `0x41c56e`.
 
-**Inferred.** Integer arithmetic wraps at 64 bits. Mixed numeric operations
+**Inferred (247, 290, 481, 555).** Integer arithmetic wraps at 64 bits. Mixed numeric operations
 use floating point. Converting a string to a number reads a decimal value
 and yields zero for an unparseable string. The 555 backlog scripts assign an
 empty string to an integer array element when clearing it.
@@ -310,8 +310,8 @@ is visible in its subtree.
 [YU-RIS VARACT](https://yu-ris.net/manual/yu-ris/html/variable/varact.html)
 
 **Inferred.** Before a conditional scalar declaration runs, reads yield
-the type's zero or empty value. Other supported `MATH` variants use
-standard floating-point operations.
+the type's zero or empty value. Supported `MATH` variants use host
+floating-point operations with the 500 precision rules below.
 [YU-RIS MATH](https://yu-ris.net/manual/yu-ris/html/math/math.html)
 
 **Observed and derived (all nine executables).** `MATH RND` uses MT19937
@@ -333,6 +333,8 @@ an index outside allocated storage returns a fault.
 tested executable loads the same binary64 value (`0x400921fb54442d18`).
 The separate raw integer getter returns zero for that slot. The VM
 exposes the double to expressions, which can then convert it to an integer.
+In 500 an explicitly integer-mode expression selects the raw integer
+getter and receives zero. A floating-mode expression loads PI unchanged.
 
 | YSTB | Float getter and constant | Raw integer getter's slot-10 return | System `LET` branch |
 | --- | --- | --- | --- |
@@ -348,6 +350,127 @@ Subsequent reads of `@10` keep the same double value.
 
 `MATH3D` projects a sprite's position and scale into four cells in its
 `FLT` operand. The VM performs the calculation for all hosts. See [MATH3D](math3d.md).
+
+### Default version 500 precision
+
+**Observed.** The default 500 Direct3D renderer leaves the main thread's
+x87 control word at `0x007f`: 24 significant bits, nearest-even rounding.
+Sound and image workers retain `0x027f` (53 bits). The sampled 247, 290,
+481 and 555 builds also retain 53 bits. Renderer configurations 2 and 3,
+which do not create this device, are outside this implementation.
+Every host uses the VM's single main-thread precision selection.
+
+**Observed and derived (both 500 builds).** Each floating add, subtract,
+multiply and divide rounds after loading the binary64 operands.
+`959.9999997 + 0.0` becomes 960 before integer conversion. Literal loads,
+FILD, negation, comparison and binary64 stores do not themselves narrow
+precision. The shared kernel retains residuals at double-rounding ties
+and keeps an exponent separately when a single operation can escape
+binary64. It does not convert through binary32. Hardware comparisons
+covered 8,991,437 finite arithmetic/root inputs and 8,000,008 signed-integer
+coordinate conversions without a bit difference. This is not exhaustive.
+
+**Observed (updated 500 / disc addresses).** Expression wrappers
+`0x41a670` / `0x41a574` and `0x41a720` / `0x41a624` select integer or
+floating evaluation for the whole postfix stream. Array indices use integer
+evaluation. Thus `5 / 2 + 0.5` is 3 in floating mode; `0.9 + 0.9` is 0
+in integer mode. FISTP truncates and returns integer-indefinite (`i64::MIN`)
+on invalid input. The integer-result wrappers `0x41a6a0` / `0x41a5a4`
+apply that rule even when the expression uses floating evaluation.
+For example, floating-mode `2^62 * 2` becomes `i64::MIN` at an integer
+command operand or destination. This rule also covers integer declarations,
+typed call registers and renderer operands in the 500 implementation.
+Floating `/0` returns zero (`0x41c554` / `0x41c458`); `/=0` keeps the
+destination (`0x41cd10` / `0x41cc14`). Floating `%` discards its right
+operand without calculating a remainder (`0x41c608` / `0x41c50c`).
+The number operator uses a wrapping decimal integer-prefix parser,
+including C whitespace and an optional sign (`0x41bdb8 → 0x456bfe` /
+`0x41bcbc → 0x4569fe`). `"1.5"` and `"1e6"` both give 1.
+These literals and conversion operators do not use decimal strtod.
+
+**Observed and derived.** Floating compound `%=` is a separate handler
+(`0x41cd70` / `0x41cc74`). It truncates both operands with FISTP, computes
+signed integer remainder and stores a double. Thus `5.5 %= 2` gives 1.0.
+An original zero divisor preserves the destination. The zero test precedes
+FISTP; a nonzero divisor between -1 and 1 becomes zero and reaches the
+CRT's integer divide exception. The VM reports a fault for that boundary.
+The static unordered comparison also preserves the destination for NaN.
+The other versions' compound remainder behavior remains unchanged.
+
+**Observed (one manual cross-version round).** The same seven synthetic
+operand pairs matched 500's floating division and remainder behavior in
+the following original handlers. Only those two expression operators change;
+their 53-bit arithmetic precision is retained.
+
+| YSTB | Division | Remainder | Other two conversion/assignment checks |
+| --- | --- | --- | --- |
+| 247 | `0x411e68` | `0x411f14` | Open; previous behavior retained |
+| 290 | Open | Open | Open; all four previous rules retained |
+| 481 | `0x428cf0` | `0x428da4` | Open; previous behavior retained |
+| 555 (Drapri) | `0x422d30` | `0x422de4` | Open; previous behavior retained |
+
+The compound-division and number-operator chains were not closed for
+those builds in that round. The 290 operator anchor was not available
+from the existing notes. No broader cross-version semantic claim is made.
+
+**Observed.** MATH SQRT uses caller-PC FSQRT at `0x4399f6` (disc
+`0x4398fa`). CRT SIN, COS, LOG10 and ordinary ATAN2 select 53 bits.
+The shared return at `0x45d1e7` stores and reloads binary64 before
+restoring the caller control word. The finite formatter uses integer
+digit generation: 136 values under three formats gave identical text
+at both control words on both builds. Its configurable format string
+and exceptional formatting remain Open. WAIT (`0x444c98` / `0x444b9c`)
+uses integer frames or adds integer milliseconds to timeGetTime. Timer
+branches of getter `0x41ae90` also use integer subtraction. Implemented
+YMV frame selection and movie timestamp rationals need no extra narrowing.
+MOVIE DirectShow volume computes log10 at 53 bits before caller-PC
+multiplications by 40 and 100. All raw values 0..256 produced identical
+integer backend volumes under both control words on hardware and both
+executables. Command volume and live initial gain share that conversion.
+Ordinary sound-worker gain and pan calculations retain their existing precision.
+
+**Derived and Open: POW.** The positive CRT path (`0x457389 → 0x45d040`,
+disc `0x457189 → 0x45ce40`) retains caller PC through FYL2X, integer
+splitting, F2XM1 and FSCALE. Normal bases `2^k` with integer powers and
+resulting exponents in [-1022,1022] use an exact power-of-two result;
+all 31,017 nontrivial combinations matched hardware. Other positive bases
+use the existing powf result rounded once to 24 bits. This is an
+approximation, not a claim of bit equality. Negative bases and exceptional
+paths keep the previous behavior. Signaling NaNs and payloads are not modeled.
+
+The positive finite POW measurement used seed `0x487fa5236123`, continued
+between groups, against the hardware instruction sequence:
+
+| Input group | Cases | Different | Rate |
+| --- | ---: | ---: | ---: |
+| Base [1,2), power [-500,500] | 3,000,000 | 123,747 | 4.1249% |
+| Base exponent [-500,500], result exponent [-1000,1000] | 1,000,000 | 41,087 | 4.1087% |
+| Base 1..1,000,000 binary64 ULPs above 1 | 1,000,000 | 41,494 | 4.1494% |
+| Total | 5,000,000 | 206,328 | 4.12656% |
+
+The largest observed difference was one PC24 ULP; this is not a bound for
+other inputs. Base bits `3ff5f85ee96f6fd0` and power bits `c0571aa6a01259a0`
+give hardware `3d4a62d8e0000000` and approximation `3d4a62d900000000`.
+Overflow, underflow and error chains remain Open. Unicorn's transcendental
+instructions are not a hardware oracle: base `3fff58d610000000`, power 1
+also distinguishes their tie direction.
+
+**Observed (static scan).** The nine bundles contain these MATH instructions
+with a POW selector. Counts describe sites, not executions:
+
+| YSTB | Sample | Scripts | POW sites |
+| --- | --- | ---: | ---: |
+| 247 | Four-leaf | 98 | 0 |
+| 290 | Eroge! | 315 | 2 |
+| 481 | Erewhon | 418 | 5 |
+| 481 | Maggot Baits | 334 | 5 |
+| 481 | Fraternite HD | 315 | 5 |
+| 500 | euphoria | 576 | 9 |
+| 555 | NEKO-NIN exHeart | 349 | 2 |
+| 555 | Drapri | 292 | 2 |
+| 555 | Sacrifice Villains | 273 | 5 |
+
+The version totals are 0, 2, 15, 9 and 9 respectively.
 
 ## Call registers and text expressions
 

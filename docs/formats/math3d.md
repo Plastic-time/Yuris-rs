@@ -92,7 +92,7 @@ literal 100, including when the canvas or any scale is zero. In 555 the
 internal helper also accepts `ECX=1` to clear the four X/Y camera
 translations. The command wrapper supplies zero.
 
-**Observed.** The arithmetic uses x87 with doubles in storage and uses
+**Observed (481 and 555).** The arithmetic uses x87 with doubles in storage and uses
 `FILD` on the signed 64-bit canvas dimensions. The normal CRT x87
 control word is `0x027f` (53-bit precision, nearest). For a type-2 output,
 the setter stores a double. The native output setter also has a type-1
@@ -106,3 +106,7 @@ an invalid storage type when such an input would be read.
 **Derived.** The portable VM uses `f64` and `exp2`. Exact powers of two
 are covered by the arithmetic tests. Last-bit agreement with the original
 x87 CRT near extreme exponents remains unverified.
+
+**Observed (500).** Its selected 99-command table has no MATH3D entry.
+The default main-thread 24-bit exception therefore does not change this
+481/555 projection. See [the VM precision rules](vm.md#default-version-500-precision).
