@@ -196,7 +196,7 @@ RETURN/PAGE before CLICK. The other three layouts process CLICK first.
 CLICK in a nonzero mode yields one frame before later controls or automatic
 settings in that command are applied. It does not wait for the text
 (481 `0x45513b`, 247 `0x42997f`). An expression above 1024 bytes is an error
-outside 247. Text with no bound CG never finishes; a frame replay reports
+in all five inspected versions. Text with no bound CG never finishes; a frame replay reports
 that instead of waiting.
 
 **Observed.** Each character saves its dimensions and colours. The
@@ -225,8 +225,18 @@ Ordinary clicks therefore enable fast output after that parser pass.
 Legacy `TEXT NO` binding retains a diagnostic. None of the nine complete
 script sets uses it. Exact producer-resume behavior for other nonzero
 output modes remains open; the sample scripts select 0 and the old
-startup mode is 1. Native numeric expression formatting and the
-per-expression 1024-byte formatting limit remain open as well.
+startup mode is 1. Native numeric expression formatting remains open.
+
+**Observed (247, 290, 481, 500 disc, 555 Drapri).** `_` rejects a source
+longer than `0x400` bytes. It also rejects a text write cursor plus source
+length of `0x1ffe` or more, before checking the source limit. The checks
+are at `0x42aa97/0x42aab3`, `0x43b837/0x43b843`,
+`0x4580be/0x4580ca`, `0x444989/0x444995` and
+`0x455c3a/0x455c46`, respectively. The native instruction slices agree on
+35 boundary inputs, including simultaneous violations and an empty source
+at the buffer limit. `WORD` retains its separate inclusive `0x1ffe` limit.
+These checks do not establish equivalence of expression formatting or the
+full text-consumer state machine.
 
 ## Windows desktop
 

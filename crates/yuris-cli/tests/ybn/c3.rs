@@ -1339,10 +1339,11 @@ fn ending_a_missing_or_the_system_task_is_an_error() {
 }
 
 #[test]
-fn a_text_expression_holds_at_most_1024_bytes_except_in_247() {
-    // 290 0x43b843, 500 0x444a91, 481 0x4580ca, 555 0x455c46.
+fn a_text_expression_holds_at_most_1024_bytes_in_every_version() {
+    // 247 0x42aab3, 290 0x43b843, 500 disc 0x444995,
+    // 481 0x4580ca, 555 0x455c46.
     for version in [247, 290, 500, 481, 555] {
-        for (length, accepted) in [(1024, true), (1025, version == 247)] {
+        for (length, accepted) in [(1024, true), (1025, false)] {
             let text = "a".repeat(length);
             let mut vm = Fixture::default();
             vm.emit("_", &[("", string(&text))]);
@@ -1350,6 +1351,41 @@ fn a_text_expression_holds_at_most_1024_bytes_except_in_247() {
             assert_eq!(output.status.success(), accepted, "{version} {length}");
             if accepted {
                 assert_eq!(success(output), text + "\n");
+            } else {
+                assert!(String::from_utf8_lossy(&output.stderr).contains("text expression length"));
+            }
+        }
+    }
+}
+
+#[test]
+fn expression_output_reserves_one_more_byte_than_word_output() {
+    for version in [247, 290, 500, 481, 555] {
+        for (length, accepted) in [(8189, true), (8190, false)] {
+            let mut vm = Fixture::default();
+            if version == 247 {
+                vm.packed.push(("yscfg.ybn", super::config_247()));
+            } else if version == 290 {
+                let mut config = file(b"YSCF");
+                config[4..8].copy_from_slice(&290u32.to_le_bytes());
+                config.resize(66, 0);
+                config[16..20].copy_from_slice(&17u32.to_le_bytes());
+                config[20..24].copy_from_slice(&11u32.to_le_bytes());
+                vm.packed.push(("yscfg.ybn", config));
+            }
+            for _ in 0..7 {
+                vm.emit("_", &[("", string(&"a".repeat(1024)))]);
+            }
+            vm.emit("_", &[("", string(&"b".repeat(length - 7 * 1024)))]);
+            let (output, _) = vm.execute_version(version, true);
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert_eq!(
+                output.status.success(),
+                accepted,
+                "{version} {length}: {stderr}"
+            );
+            if !accepted {
+                assert!(stderr.contains("text expression buffer limit"), "{stderr}");
             }
         }
     }

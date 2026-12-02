@@ -79,7 +79,7 @@ impl Default for Limits {
 }
 const CALL_LIMIT: usize = 64;
 
-/// 247 only has the limit of the whole text stream.
+/// Every inspected engine checks the formatted expression's byte length.
 const TEXT_EXPRESSION_LIMIT: usize = 0x400;
 const FRAME_MS: i64 = 250;
 /// Instructions at one headless time before movie polling moves the clock.
@@ -908,13 +908,13 @@ impl<'a> Program<'a> {
                         )
                         .and_then(Value::string)
                         .map_err(at)?;
-                    if version != 247 && text.get().len() > TEXT_EXPRESSION_LIMIT {
+                    if text.get().len() > TEXT_EXPRESSION_LIMIT {
                         return Err(at(Fault::Invalid("text expression length")));
                     }
                     if draws {
                         let native = text::normalize_expression(text.get()).map_err(at)?;
                         if state.layout.word_text.is_some() {
-                            state.word_buffer.append(&native).map_err(at)?;
+                            state.word_buffer.append_expression(&native).map_err(at)?;
                         }
                         host.text_stream(site, &native)
                             .map_err(|error| at(Fault::Host(error)))?;
