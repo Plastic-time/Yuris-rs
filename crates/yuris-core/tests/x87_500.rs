@@ -22,7 +22,16 @@ fn coordinate(version: u32, expression: Vec<u8>) -> i64 {
 }
 
 fn coordinate_kind(version: u32, kind: u8, expression: Vec<u8>) -> i64 {
-    let commands = Commands {
+    coordinate_after(version, kind, expression, None)
+}
+
+fn coordinate_after(
+    version: u32,
+    kind: u8,
+    expression: Vec<u8>,
+    math: Option<(&'static [u8], f64, f64)>,
+) -> i64 {
+    let mut commands = Commands {
         reserved: 0,
         commands: vec![
             Command {
@@ -47,39 +56,127 @@ fn coordinate_kind(version: u32, kind: u8, expression: Vec<u8>) -> i64 {
         ],
         trailing: &[],
     };
-    let mut data = b"M\x03\0'x'".to_vec();
-    let expression_offset = data.len() as u32;
-    let expression_length = expression.len() as u32;
-    data.extend(expression);
+    let mut steps = Vec::new();
+    let mut assignment = 0;
+    let variable = b"H\x03\0@\0\x80".to_vec();
+    if let Some((operation, lhs, rhs)) = math {
+        assignment = match operation {
+            b"+=" => 1,
+            b"-=" => 2,
+            b"*=" => 3,
+            b"/=" => 4,
+            _ => 0,
+        };
+        commands.commands.push(Command {
+            name: b"FLT",
+            arguments: [b"LET".as_slice(), b"SET"]
+                .map(|name| CommandArgument {
+                    name,
+                    type_code: 0,
+                    flags: 0,
+                })
+                .into_iter()
+                .collect(),
+        });
+        commands.commands.push(Command {
+            name: if assignment == 0 { b"MATH" } else { b"LET" },
+            arguments: if assignment == 0 {
+                vec![b"LET".as_slice(), b"SET", b"SET2", operation]
+            } else {
+                vec![b"LET".as_slice(), b"SET"]
+            }
+            .into_iter()
+            .map(|name| CommandArgument {
+                name,
+                type_code: 0,
+                flags: 0,
+            })
+            .collect(),
+        });
+        steps.push((
+            2,
+            vec![
+                (0, 2, variable.clone()),
+                (1, 2, floating(if assignment == 0 { 0.0 } else { lhs })),
+            ],
+        ));
+        let mut fields = vec![
+            (0, 2, variable),
+            (1, 2, floating(if assignment == 0 { lhs } else { rhs })),
+        ];
+        if assignment == 0 {
+            fields.extend([(2, 2, floating(rhs)), (3, 1, floating(0.0))]);
+        }
+        steps.push((3, fields));
+    }
+    steps.push((
+        0,
+        vec![(0, 3, b"M\x03\0'x'".to_vec()), (1, kind, expression)],
+    ));
+    steps.push((1, vec![]));
+    let instruction_count = steps.len() as u32;
+    let mut data = Vec::new();
     let mut arguments = Vec::new();
-    for (id, kind, size, offset) in [
-        (0u16, 3, expression_offset, 0),
-        (1, kind, expression_length, expression_offset),
-    ] {
-        arguments.extend(id.to_le_bytes());
-        arguments.extend([kind, 0]);
-        arguments.extend(size.to_le_bytes());
-        arguments.extend(offset.to_le_bytes());
+    let mut code = Vec::new();
+    for (line, (command, fields)) in steps.into_iter().enumerate() {
+        code.extend([command, fields.len() as u8]);
+        if version < 300 {
+            code.extend((line as u32 + 1).to_le_bytes());
+        } else {
+            code.extend([0, 0]);
+        }
+        for (id, value_type, value) in fields {
+            let mut descriptor = (id as u16).to_le_bytes().to_vec();
+            descriptor.extend([
+                value_type,
+                if command == 3 && id == 0 {
+                    assignment
+                } else {
+                    0
+                },
+            ]);
+            descriptor.extend((value.len() as u32).to_le_bytes());
+            descriptor.extend((data.len() as u32).to_le_bytes());
+            if version < 300 {
+                code.extend(descriptor);
+            } else {
+                arguments.extend(descriptor);
+            }
+            data.extend(value);
+        }
     }
     let mut bytes = b"YSTB".to_vec();
     bytes.extend(version.to_le_bytes());
     if version < 300 {
-        let code_size = 12 + arguments.len() as u32;
-        for word in [code_size, data.len() as u32, 32 + code_size, 0, 0, 0] {
+        for word in [
+            code.len() as u32,
+            data.len() as u32,
+            32 + code.len() as u32,
+            0,
+            0,
+            0,
+        ] {
             bytes.extend(word.to_le_bytes());
         }
-        bytes.extend([0, 2, 1, 0, 0, 0]);
-        bytes.extend(arguments);
-        bytes.extend([1, 0, 2, 0, 0, 0]);
+        bytes.extend(code);
         bytes.extend(data);
     } else {
-        for word in [2, 8, arguments.len() as u32, data.len() as u32, 8, 0] {
+        for word in [
+            instruction_count,
+            code.len() as u32,
+            arguments.len() as u32,
+            data.len() as u32,
+            4 * instruction_count,
+            0,
+        ] {
             bytes.extend(word.to_le_bytes());
         }
-        bytes.extend([0, 2, 0, 0, 1, 0, 0, 0]);
+        bytes.extend(code);
         bytes.extend(arguments);
         bytes.extend(data);
-        bytes.extend([1u32, 2].into_iter().flat_map(u32::to_le_bytes));
+        for line in 1..=instruction_count {
+            bytes.extend(line.to_le_bytes());
+        }
     }
     let scripts = HashMap::from([(1, Script::read(bytes, &commands, Some(0)).unwrap())]);
     let labels = Labels {
@@ -171,4 +268,56 @@ fn version_500_uses_the_descriptor_mode_for_the_whole_expression() {
     expression.extend(floating(0.5));
     expression.extend(b"+\0\0");
     assert_eq!(coordinate(500, expression), 3);
+}
+
+#[test]
+fn version_500_math_uses_the_native_precision_at_its_dispatch() {
+    let reference = b"H\x03\0@\0\x80".to_vec();
+    for (operation, a, b) in [
+        (b"SQRT".as_slice(), 921599.999424, 0.0),
+        (b"POW", 959.9999997, 1.0),
+    ] {
+        assert_eq!(
+            coordinate_after(500, 2, reference.clone(), Some((operation, a, b))),
+            960
+        );
+        for version in [247, 290, 481, 555] {
+            assert_eq!(
+                coordinate_after(version, 2, reference.clone(), Some((operation, a, b))),
+                959
+            );
+        }
+    }
+}
+
+#[test]
+fn compound_float_assignments_use_main_thread_precision_and_keep_divide_zero() {
+    let variable = b"H\x03\0@\0\x80".to_vec();
+    for (op, rhs) in [
+        (b"+=".as_slice(), 0.0),
+        (b"-=", 0.0),
+        (b"*=", 1.0),
+        (b"/=", 1.0),
+    ] {
+        assert_eq!(
+            coordinate_after(500, 2, variable.clone(), Some((op, 959.9999997, rhs))),
+            960
+        );
+        for version in [247, 290, 481, 555] {
+            assert_eq!(
+                coordinate_after(version, 2, variable.clone(), Some((op, 959.9999997, rhs))),
+                959
+            );
+        }
+    }
+    assert_eq!(
+        coordinate_after(500, 2, variable, Some((b"/=", 5.5, 0.0))),
+        5
+    );
+}
+
+#[test]
+fn version_500_uses_the_system_integer_getter_for_pi_in_integer_mode() {
+    assert_eq!(coordinate_kind(500, 1, b"H\x03\0@\x0a\0".to_vec()), 0);
+    assert_eq!(coordinate_kind(500, 2, b"H\x03\0@\x0a\0".to_vec()), 3);
 }

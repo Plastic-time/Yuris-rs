@@ -325,13 +325,13 @@ pub(super) fn math<'a>(
     let lhs = lhs.float()?;
     let rhs = || input.value(program, state, b"SET2")?.float();
     let result = if has(b"POW") {
-        lhs.powf(rhs()?)
+        state.precision.pow(lhs, rhs()?)
     } else if has(b"SIN") {
         lhs.sin()
     } else if has(b"COS") {
         lhs.cos()
     } else if has(b"SQRT") {
-        lhs.sqrt()
+        state.precision.sqrt(lhs)
     } else if has(b"ATAN2") {
         lhs.atan2(rhs()?)
     } else {

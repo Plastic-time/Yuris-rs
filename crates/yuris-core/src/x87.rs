@@ -83,6 +83,43 @@ impl Precision {
         let error = (-root).mul_add(root, mantissa);
         scale(rounded(root, error), exponent / 2)
     }
+
+    /// FILD m64 followed by division by the native coordinate unit (100).
+    pub fn coordinate(self, value: i64) -> f64 {
+        let high = value as f64;
+        if self == Self::Bits53 {
+            return high / 100.0;
+        }
+        // FILD retains all 64 integer bits. The lost low part is at most
+        // 512; division by 100 cannot overflow or underflow binary64.
+        let low = (i128::from(value) - high as i128) as f64;
+        let quotient = high / 100.0;
+        rounded(quotient, (-quotient).mul_add(100.0, high) + low)
+    }
+
+    /// Positive powers use a PC24 store approximation outside the proved
+    /// power-of-two integer domain. See the VM notes for its measured error.
+    pub fn pow(self, base: f64, power: f64) -> f64 {
+        if self == Self::Bits53 || base <= 0.0 {
+            return base.powf(power);
+        }
+        let bits = base.to_bits();
+        let exponent = ((bits >> 52) as i32 - 1023) as f64 * power;
+        if bits & 0x000f_ffff_ffff_ffff == 0
+            && base.is_normal()
+            && power.is_finite()
+            && power.fract() == 0.0
+            && (-1022.0..=1022.0).contains(&exponent)
+        {
+            return scale(1.0, exponent as i32);
+        }
+        let value = base.powf(power);
+        if value.is_finite() {
+            rounded(value, 0.0)
+        } else {
+            value
+        }
+    }
 }
 
 // The residual is needed only at an exact PC24 midpoint. Its sign tells which

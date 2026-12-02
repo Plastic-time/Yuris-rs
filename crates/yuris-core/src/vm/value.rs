@@ -102,7 +102,7 @@ impl<'a> Value<'a> {
             .get()
             .iter()
             .copied()
-            .skip_while(u8::is_ascii_whitespace)
+            .skip_while(|byte| matches!(byte, b' ' | b'\t'..=b'\r'))
             .peekable();
         let negative = input.peek() == Some(&b'-');
         if matches!(input.peek(), Some(b'-' | b'+')) {
@@ -177,6 +177,28 @@ impl<'a> Stack<'a> {
 }
 
 impl<'a> Operand<'a> {
+    fn numeric(
+        self,
+        mode: u8,
+        read: impl FnMut(&Place) -> Result<Value<'a>, Fault>,
+    ) -> Result<Value<'a>, Fault> {
+        // @10 is PI only in the system floating getter. Its raw integer
+        // getter returns zero (500: 0x41b33e in the disc build).
+        if mode == 1
+            && matches!(
+                &self,
+                Self::Place(Place {
+                    prefix: b'@',
+                    slot: 10,
+                    selection: Selection::Scalar
+                })
+            )
+        {
+            return Ok(Value::Integer(0));
+        }
+        Ok(numeric_value(mode, self.value(read)?))
+    }
+
     pub(super) fn value(
         self,
         mut read: impl FnMut(&Place) -> Result<Value<'a>, Fault>,
@@ -214,7 +236,11 @@ pub(super) fn evaluate_mode<'a>(
     let mut tokens = Expression::new(bytes);
     let mut index_depth = 0;
     while let Some(token) = tokens.next() {
-        let numeric_mode = if index_depth > 0 { 1 } else { mode };
+        let numeric_mode = if index_depth > 0 && precision == Precision::Bits24 {
+            1
+        } else {
+            mode
+        };
         let convert = |value| numeric_value(numeric_mode, value);
         let operand = match token.map_err(|_| Fault::Invalid("expression framing"))? {
             Token::Integer(value) => Operand::Value(Value::Integer(value)),
@@ -251,13 +277,13 @@ pub(super) fn evaluate_mode<'a>(
                         }
                         operand => {
                             indices.try_reserve(1).map_err(Fault::Allocation)?;
-                            indices.push(operand.value(&mut read)?.int()?);
+                            indices.push(operand.numeric(numeric_mode, &mut read)?.int()?);
                         }
                     }
                 }
             }
             Token::Operator(op @ ("neg" | "number" | "string")) => {
-                let arg = convert(stack.pop()?.value(&mut read)?);
+                let arg = stack.pop()?.numeric(numeric_mode, &mut read)?;
                 Operand::Value(match op {
                     "neg" => match arg {
                         Value::Integer(value) => Value::Integer(value.wrapping_neg()),
@@ -269,8 +295,8 @@ pub(super) fn evaluate_mode<'a>(
                 })
             }
             Token::Operator(op) => {
-                let rhs = convert(stack.pop()?.value(&mut read)?);
-                let lhs = convert(stack.pop()?.value(&mut read)?);
+                let rhs = stack.pop()?.numeric(numeric_mode, &mut read)?;
+                let lhs = stack.pop()?.numeric(numeric_mode, &mut read)?;
                 Operand::Value(binary(precision, op, lhs, rhs)?)
             }
             Token::Raw { opcode, .. } => return Err(Fault::Token(opcode)),
@@ -281,10 +307,7 @@ pub(super) fn evaluate_mode<'a>(
         };
         if stack.is_empty() && tokens.is_empty() {
             return if matches!(mode, 1 | 2) {
-                Ok(Operand::Value(numeric_value(
-                    mode,
-                    operand.value(&mut read)?,
-                )))
+                Ok(Operand::Value(operand.numeric(mode, &mut read)?))
             } else {
                 Ok(operand)
             };
@@ -301,7 +324,13 @@ pub(super) fn evaluate_mode<'a>(
 
 fn numeric_value(mode: u8, value: Value<'_>) -> Value<'_> {
     match (mode, value) {
-        (1, Value::Float(value)) => Value::Integer(value as i64),
+        (1, Value::Float(value)) => Value::Integer(
+            if (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&value) {
+                value as i64
+            } else {
+                i64::MIN
+            },
+        ),
         (2, Value::Integer(value)) => Value::Float(value as f64),
         (_, value) => value,
     }
@@ -446,6 +475,7 @@ mod tests {
             ("  -12.75", -12),
             ("+12tail", 12),
             ("\t00123", 123),
+            ("\u{b}12", 12),
             ("nan", 0),
             ("1e6", 1),
             ("", 0),
@@ -520,6 +550,43 @@ mod tests {
                 .unwrap(),
             Value::Integer(0)
         );
+    }
+
+    #[test]
+    fn only_500_evaluates_array_indices_in_integer_mode() {
+        let mut expression = b"V\x03\0@\0\x80F\x08\0".to_vec();
+        expression.extend(0.9f64.to_le_bytes());
+        expression.extend(b"F\x08\0");
+        expression.extend(0.9f64.to_le_bytes());
+        expression.extend(b"+\0\0)\x01\0\0");
+        for (precision, index) in [(Precision::Bits24, 0), (Precision::Bits53, 1)] {
+            let place = evaluate(precision, &expression, |_| panic!("unexpected read"))
+                .unwrap()
+                .place()
+                .unwrap();
+            assert_eq!(place.selection, Selection::Cell(vec![index]));
+        }
+    }
+
+    #[test]
+    fn native_integer_mode_uses_fistp_indefinite_for_invalid_floats() {
+        for number in [
+            f64::NAN,
+            f64::INFINITY,
+            f64::NEG_INFINITY,
+            18_446_744_073_709_551_616.0,
+        ] {
+            let read = |_: &Place| panic!("unexpected read");
+            let mut expression = b"F\x08\0".to_vec();
+            expression.extend(number.to_le_bytes());
+            assert_eq!(
+                evaluate_mode(Precision::Bits24, 1, &expression, read)
+                    .unwrap()
+                    .value(read)
+                    .unwrap(),
+                Value::Integer(i64::MIN)
+            );
+        }
     }
 
     #[test]

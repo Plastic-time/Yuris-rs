@@ -252,6 +252,11 @@ fn system_pi_is_a_read_only_double_in_every_supported_version() {
         vm.emit(2, &[(0, &PI)]);
         vm.emit(0, &[(0, &PI), (0, &integer(0))]);
         vm.emit(2, &[(0, &PI)]);
+        // These operands request the floating getter, including the ignored
+        // floating assignment. Type 1 selects the distinct integer getter.
+        for argument in &mut vm.args {
+            argument.1 = 2;
+        }
         assert_eq!(
             vm.run(version, &[0, 0]),
             "3.141592653589793\n3.141592653589793\n",
