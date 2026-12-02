@@ -228,7 +228,7 @@ output modes remains open; the sample scripts select 0 and the old
 startup mode is 1. Native numeric expression formatting remains open.
 
 **Observed (247, 290, 481, 500 disc, 555 Drapri).** `_` rejects a source
-longer than `0x400` bytes before its first NUL. It also rejects a text write
+longer than `0x400` bytes. It also rejects a text write
 cursor plus source length of `0x1ffe` or more, before checking the source limit. The checks
 are at `0x42aa97/0x42aab3`, `0x43b837/0x43b843`,
 `0x4580be/0x4580ca`, `0x444989/0x444995` and
