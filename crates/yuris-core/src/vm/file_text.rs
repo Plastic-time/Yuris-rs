@@ -205,6 +205,7 @@ fn label_tokens(line: &[u8]) -> Vec<(i64, &[u8])> {
     let prefix = &line[..first];
     let line = &line[first..];
     let (kind, line) = match line {
+        [b'#', b'=', rest @ ..] => (57, rest),
         [b'#', rest @ ..] => (57, rest),
         [b'\\', rest @ ..] => (51, rest),
         _ => return Vec::new(),
@@ -245,6 +246,22 @@ mod tests {
             [(32, b" ".as_slice()), (51, b""), (0, b"SEL")]
         );
         assert!(label_tokens(b"// #HIDDEN").is_empty());
+    }
+
+    #[test]
+    fn label_scanner_consumes_the_whole_hash_assignment_marker() {
+        assert_eq!(
+            label_tokens(b"#=START"),
+            [(57, b"".as_slice()), (0, b"START")]
+        );
+        assert_eq!(
+            label_tokens(b" #=NEXT(x)"),
+            [(32, b" ".as_slice()), (57, b""), (0, b"NEXT")]
+        );
+        assert_eq!(
+            label_tokens(b"\\=MACRO"),
+            [(51, b"".as_slice()), (0, b"=MACRO")]
+        );
     }
 
     #[test]

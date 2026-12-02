@@ -587,6 +587,12 @@ The remaining native token categories are inferred. In `drapri.exe`,
 archive index through `0x45bc00`. Both populate the name array `$14` and
 count `@15`. `COM=29` reads the resource-mode flag at `0x459e31`.
 
+**Observed (555 Drapri).** The tokenizer treats `#=` as one marker of type
+`0x39`, with the marker text `#`. The branch at `0x45b260` writes the same
+marker as `#` and advances the source cursor by two at `0x45b2e1`.
+The VM's partial label scanner consumes both bytes before reading the label.
+This does not implement the remaining native tokenizer categories.
+
 ## Native stubs
 
 `MOVIE`, `MOVIEEND` and `MOVIEINFO` have versioned state and duration-based
