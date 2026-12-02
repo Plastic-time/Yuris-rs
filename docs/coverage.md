@@ -1,434 +1,656 @@
 # Coverage table
 
-Generated from commit `1d718f6` and the scripts of the nine samples. The counts come from a full disassembly of every `YSTB` file. Statuses were assigned by reading the code that `yuris play` runs. `yuris run` and `yuris render` differ.
+Handling was read at source commit `38f16c740ccf1d5c2f1c4d20fc1357e1667fb31c`. Static counts reuse the nine-sample disassembly archived at `1d718f6ba27270862edba04fcdfcff62b448c8b2`. This update does not rerun the corpus or the original games. `yuris play`, `yuris run` and `yuris render` have different host behavior.
 
-**What this table does not show.** No row has been compared with the original engine at run time. The frame hashes and text replays in the test suite compare this project with its own earlier output. `READ` says that code reads the operand, not that the result is right. Counts are static: they include scripts a playthrough may never reach.
+Handling and native evidence are independent. `READ` records an implementation path, not correctness. Own-output frame hashes, text replays, decoder-library references and synthetic host tests do not establish a native comparison. Static counts include scripts and declarations a playthrough may never reach. No overall completion percentage is reported.
 
 | Status | Meaning in `yuris play` |
 |---|---|
-| READ | Code reads the operand or runs the command. Correctness is a separate question. |
-| PART | Handled with a known limit, named in the Where column. |
-| FIXED | The script receives a constant (0, 1 or an empty string). |
-| SKIP | No effect. Counted in the stub list printed at exit. |
-| DROP | No effect, and nothing is reported. |
-| STOP | The run ends with an error if a script reaches it. |
+| READ | Reads the operand or executes the command; correctness is separate. |
+| PART | Implemented with the stated branch or domain limit. |
+| FIXED | Returns a constant or empty state. |
+| SKIP | The host omits the effect and records a diagnostic. |
+| DROP | Omits the effect without a diagnostic. |
+| STOP | Stops with an unsupported-command error if executed. |
+| NOOP | Confirmed empty release handler; no unsupported-command count. |
 
-## What a player would see broken
+| Native evidence | What the entry establishes |
+|---|---|
+| Not inspected | No scoped evidence entry has been audited into this ledger. It does not assert that nobody has ever read the command. |
+| Disassembly only | A native instruction or data path was inspected. Partial Unicorn slices and hardware instruction-sequence checks remain explicitly scoped here. |
+| Function comparison | Selected original functions or workers were executed on bounded inputs and compared. Replaced callees, devices, writers and unmodeled branches remain outside the claim. |
+| Original output comparison | A paired original-game picture or audio capture at a verified point. No command or operand is assigned this tier here. |
 
-Measured or read at commit `1d718f6`. Rows are ordered by how much of the game they remove. "Seen" means a rendered frame was looked at. "Read" means script and Rust code were read. "Unchecked" means nobody has tested the claim.
+A command entry describes only its linked scope. An operand has its own entry and never inherits a command-level comparison. Neither tier proves full command, scene, sound-device or playthrough equivalence. Native tiers inventory the existing linked evidence; those probes were not rerun for this ledger update. The Docs column is only a text-search navigation hint.
 
-| # | What is wrong | Samples | Cause or place | Basis | M |
-|---:|---|---|---|---|---|
-| 1 | No background or character picture in the story. Non-black share of the `line:30` frame: erewhon 2.5%, maggot 3.0%, fraternite 2.6%, sacrifice 2.5%. Only the window chrome remains in neko-nin (23.0%) and drapri (26.0%). | the six 481 and 555 samples | `MATH3D` is a stub, so its output arrays stay 0. With a trial formula in an otherwise identical build, five of the six show pictures (51.7%, 97.7%, 99.9%, 100.0%, 92.2%). The formula came from euphoria's script and has not been checked against a 481 or 555 executable. | Seen, with the stub on and off | M3 |
-| 2 | drapri stops before line 30 once `MATH3D` returns values. | drapri | `yst00172:0x338`, `CGACT` rejects bitmaps whose sizes differ. Hidden behind row 1. | Seen | M3 |
-| 3 | Six `line:1` golden frames hold almost no picture (0.7% to 26.3% non-black), so they cannot guard one. They must be recorded again after row 1. | the six 481 and 555 samples | the stage A frames kept beside the samples | Seen | M3 |
-| 4 | No sound, voice or music. | all nine | `SOUND`, `SOUNDEND`, `SOUNDINFO` | Read | M4 |
-| 5 | No movies. | samples that use `MOVIE` or `YMV` | `MOVIE`, `YMV` and their queries | Read | M4 |
-| 6 | Saving and loading do nothing. `LOAD` with `LET` stores 0 in its destination, including array destinations (euphoria `yst00011:0x30`, `0x44`, `0x48`). | all samples that use them | `run.rs` `effect()` | Read. A zero-byte save file changes the fraternite `line:3` frame. No genuine save file has been tried. | M5 |
-| 7 | Menus, configuration and file operations do nothing. | samples that use them | `MENU`, `MENUINFO`, `FILEACT` | Read | M5 |
-| 8 | Expressions that use `@10` see 0 (57 references, every sample has one). The uses look like pi (sacrifice `yst00027:0x184`, `*@10*180/`). The meaning is inferred and needs native evidence. | all nine | engine slot 10 is not supplied | Read | M3 |
-| 9 | Colour filters, blur, mosaic, gradation and rotation are not drawn. | see the appendix | `CGACT` operands marked SKIP | Read | M3 |
-| 10 | Textured layers ignore scale and transform operands. `CG TEX` is accepted and then ignored in 500, with no report. | see the appendix | `CG` `TSX`, `TSY`, `FRX` and others; `graphics.rs` applies `TEX` only for 481 and 555 | Read | M3 |
-| 11 | Story text has no outline or shadow and is hard to read over pictures (seen in maggot and fraternite at `line:30` once row 1 is fixed; eroge is hard to read too and reaches none of these stubs, so its cause is unknown). | the six 481 and 555 samples, eroge | `CGACT TEXT SET`, `CGACT BLUR5` and `FONT BNO` are skipped (maggot to `line:30`: 4794, 1598 and 15990 times) | Seen. That these three draw the outline is inferred from the scripts. | M3 |
-| 12 | Ruby is not drawn. | unknown | `WORD` inline controls are not inventoried | Read | M3 |
-| 13 | Random choices follow one fixed sequence on every start. | samples that use `MATH RND` | `vm.rs` sets the generator state to 1 | Read | M3 |
-| 14 | Cost after row 1 is fixed. The `line:30` render takes 17.0 s instead of 4.8 s in fraternite. | fraternite, others less | software compositing | Measured once | M3 |
-| 15 | `yuris render` prints the graphics stubs and leaves out the VM stubs such as `MATH3D`, so row 1 left no trace in its output. | tool | `run.rs`, `Display::Capture` returns before `host.stubs` is printed | Seen | M3 |
+## Remaining player-visible work
 
-The next sections are the appendix. They count scripts and say nothing about what reaches the screen.
+Read at source commit `38f16c740ccf1d5c2f1c4d20fc1357e1667fb31c`. This is a gap ledger, not a fresh play test. Graphics, projection, sound, movies, YMV, font effects and desktop input now have implementation paths. The former M3-only list does not describe this source.
 
-## Appendix: totals
+| Area | Current gap | Native evidence | M |
+|---|---|---|---|
+| Saves and loads | SAVE/SAVEEND do not persist state. LOAD with LET still writes 0. Native read-back of a save produced by this host has not been performed. | Not inspected (complete save format and flow) | M5 |
+| Menus and configuration | MENU/MENUINFO remain stubbed. Nonempty native menu trees, configuration UI and exclusive display-mode switching are not exposed. | Disassembly only for selected window branches; complete menu/configuration flow open | M5 |
+| File and registered resources | FILEACT remains a stub. Selected native registration/cache branches are documented; registration, eviction, ownership and dependent readers must be implemented together. | Disassembly only; selected TEXT-handler comparison uses resource/writer stand-ins | M5 |
+| Extended timers | SYSTEM TIMECOUNT2/3/4 and reads of @1[2..4] retain a warning and zero/ignored behavior. | Not inspected (complete four-timer contract) | M5 |
+| Text and private commands | PRODUCT COM=22 implements only part of the tokenizer. Legacy native text binding, invalid controls and unobserved private COM paths remain limited. | Disassembly only and selected 555 TEXT-handler comparison; full tokenizer/consumer open | M2/M3 |
+| Numerical and rendering fidelity | 500 POW is approximate outside the documented exact domain. Extreme MATH3D CRT last bits, cross-job packed-register state, GPU edges and the full rotated texture chain remain open. | Bounded function comparisons and static/hardware instruction evidence; no universal pixel/numeric equivalence | M3 |
+| Sound and movie fidelity | Live/native scheduling, first device cursor, failure paths, decoder packet reads and several backend boundaries remain open. Offline policies and system decoder references have their own scopes. | Selected original handler/worker functions; no paired end-to-end original audio timeline recorded here | M4 |
+| Full game flow | Paired original checkpoints, all routes, endings, menus, saves, transitions and audiovisual output remain unverified as a whole. | No full-playthrough equivalence claim | M6 |
 
-- Commands: 127 declared in the five `YSCM` tables, 77 used by the samples.
-- Command and operand pairs: 1222 declared, 462 used (excluding unnamed operands).
-- Used commands by the worst status of any instruction: READ 27, PART 12, FIXED 10, SKIP 19, DROP 2, STOP 7.
-- Used pairs by status: READ 264, PART 25, FIXED 49, SKIP 109, DROP 2, STOP 13.
-- Instructions, 1077570 in all: READ 1054104, PART 15590, FIXED 3651, SKIP 4151, DROP 5, STOP 69. Most are text, calls and assignments, so this share says little about pictures, sound or saves.
+## Verification dimensions
 
-| Sample | YSTB | READ | PART | FIXED | SKIP | DROP | STOP |
-|---|---:|---:|---:|---:|---:|---:|---:|
-| four-leaf | 247 | 19946 | 1127 | 147 | 252 | 0 | 2 |
-| eroge | 290 | 140890 | 1576 | 220 | 372 | 0 | 7 |
-| euphoria | 500 | 164288 | 1324 | 247 | 463 | 1 | 10 |
-| erewhon | 481 | 180921 | 1696 | 506 | 458 | 0 | 9 |
-| maggot | 481 | 130373 | 1661 | 496 | 448 | 0 | 9 |
-| fraternite | 481 | 126344 | 1628 | 466 | 430 | 0 | 9 |
-| neko-nin | 555 | 98444 | 2668 | 512 | 709 | 2 | 7 |
-| drapri | 555 | 77772 | 2211 | 551 | 562 | 2 | 7 |
-| sacrifice | 555 | 115126 | 1699 | 506 | 457 | 0 | 9 |
+| Dimension | Recorded scope | Result for complete equivalence |
+|---|---|---|
+| Functions | Selected bounded original functions/workers; some callees or devices replaced; static-only rows remain visible below. | incomplete |
+| States | Selected native worker fields and synthetic VM sequences; no paired original-game stop-point run in the local follow-up. | incomplete |
+| Pictures | Bounded pixel-worker comparisons and own-output regression frames; full native presentation order and GPU behavior remain open. | incomplete |
+| Sound | Selected state/call records, decoder and offline mixer checks; no complete paired original-device timeline in this ledger. | incomplete |
+| Playthrough | No claim that every route, ending, save/menu operation and output matches an original build. | incomplete |
+
+## Local follow-up evidence after the source commit
+
+These local audits are not merged into the source counted above. They add no original-game output tier.
+
+| Audit | Source | Native scope | State checkpoints | Original picture/audio | Result |
+|---|---|---|---|---|---|
+| Text boundaries and 555 labels | `bfe855f3be9735a7aef2e852fa3262d91d78f6ab` | Static producer/consumer/label paths and bounded Unicorn instruction slices. NUL formatter scope is 247; other full formatter chains remain open. | No original game started | None from this audit | incomplete |
+| Stop-point observer | `38f16c740ccf1d5c2f1c4d20fc1357e1667fb31c` | Read-only memory tool tested on its own process; equal samples do not prove an atomic or stopped state. | 0 paired original checkpoints; the planned 200-point run was not performed | None | incomplete |
+| Clock and DirectSound observer | `38f16c740ccf1d5c2f1c4d20fc1357e1667fb31c` | Its own zero-audio host and hook ABI tests. No original hook identity, unchanged-result control, native device-cursor model or concurrent publication proof. | No original game started; stop-point comparison not rerun | None | incomplete |
+| Numerical rules and precision split | `bd6b4b346d545d185c7a3d4a93b2dda859dbf1e1` | Measured numerical domain: pass. Coordinate FILD/divide/store instruction host and independent direct x87 checks. The 28,230 default-profile results compare old and new implementations, not the original engine. | No paired original-game checkpoints | None | incomplete |
+
+## Static corpus totals
+
+- Commands: 127 declared, 77 used, 50 declared but unused.
+- Command/operand pairs: 1222 declared, 462 used, excluding unnamed operands.
+- Instructions: 1,077,570. These are site counts, not runtime coverage.
+
+| Sample | YSTB | Instructions | Used commands |
+|---|---:|---:|---:|
+| four-leaf | 247 | 21474 | 60 |
+| eroge | 290 | 143065 | 65 |
+| euphoria | 500 | 166333 | 68 |
+| erewhon | 481 | 183590 | 72 |
+| maggot | 481 | 132987 | 72 |
+| fraternite | 481 | 128877 | 72 |
+| neko-nin | 555 | 102342 | 70 |
+| drapri | 555 | 81105 | 70 |
+| sacrifice | 555 | 117797 | 72 |
 
 ## Commands
 
-An instruction takes the worst status of its operands. The Docs column is the first paragraph that names the command, found by text search.
+The default handling applies unless an operand override is listed below. A row may contain both implemented and omitted operations. Counts are independent of handling and evidence.
 
-| Command | M | Samples | Instructions | READ | PART | FIXED | SKIP | DROP | STOP | Where | Docs |
-|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---|
-| `CG` | M3 | 9 | 10758 | 10322 | 328 |  | 107 | 1 |  | render/graphics.rs change(); unknown MODE values are skipped; TEX is ignored in 500 | graphics.md:163 observed |
-| `CGACT` | M3 | 9 | 4184 | 3792 | 46 |  | 346 |  |  | render/graphics.rs act() | graphics.md:200 observed |
-| `CGEND` | M3 | 9 | 2736 | 2736 |  |  |  |  |  | render/graphics.rs | vm.md:341 unlabelled |
-| `CGINFO` | M3 | 9 | 1341 | 1275 |  | 66 |  |  |  | play.rs hit(), vm/layer.rs, graphics.rs layer_query() | graphics.md:144 observed |
-| `CLIPACT` | M5 | 7 | 8 |  |  |  |  |  | 8 | no handler | none |
-| `DEBUGLIST` | M3 | 2 | 47 |  |  |  | 47 |  |  | run.rs effect() | vm.md:341 unlabelled |
-| `DIALOG` | M3 | 9 | 185 | 176 |  |  |  |  | 9 | play.rs dialog(); text entry stops the run | vm.md:341 unlabelled |
-| `ELSE` | M2 | 9 | 14047 | 14047 |  |  |  |  |  | core vm.rs | none |
-| `END` | M2 | 9 | 3772 | 3764 | 8 |  |  |  |  | vm.rs; RESTART=0 ends, any other value stops the run | vm.md:210 unlabelled |
-| `ERROR` | M3 | 9 | 9 |  |  |  | 9 |  |  | run.rs effect() | vm.md:341 unlabelled |
-| `FILEACT` | M5 | 9 | 299 |  |  |  | 299 |  |  | run.rs effect() | vm.md:341 unlabelled |
-| `FILEINFO` | M2 | 9 | 199 | 190 |  | 9 |  |  |  | vm.rs; RELATION is answered 0 | vm.md:341 unlabelled |
-| `FLASH` | M4 | 8 | 8 |  |  |  |  |  | 8 | no handler | none |
-| `FLASHEND` | M4 | 8 | 8 |  |  |  |  |  | 8 | no handler | none |
-| `FLASHINFO` | M4 | 8 | 8 |  |  |  |  |  | 8 | no handler | none |
-| `FLT` | M2 | 9 | 1503 | 1503 |  |  |  |  |  | core vm.rs | none |
-| `FONT` | M3 | 9 | 639 | 456 |  |  | 183 |  |  | render/graphics.rs font() | graphics.md:45 observed |
-| `FONTINFO` | M3 | 9 | 70 |  |  | 70 |  |  |  | run.rs effect() | vm.md:341 unlabelled |
-| `FPS` | M3 | 9 | 18 |  |  |  | 18 |  |  | run.rs effect() | vm.md:341 unlabelled |
-| `F_FLT` | M2 | 2 | 263 |  | 263 |  |  |  |  | no dispatch arm, so executing one would stop the run; YSVR supplies initial values. Not executed in short traces of three samples | none |
-| `F_INT` | M2 | 6 | 2193 |  | 2193 |  |  |  |  | no dispatch arm, so executing one would stop the run; YSVR supplies initial values. Not executed in short traces of three samples | none |
-| `F_STR` | M2 | 6 | 321 |  | 321 |  |  |  |  | no dispatch arm, so executing one would stop the run; YSVR supplies initial values. Not executed in short traces of three samples | none |
-| `GO` | M2 | 9 | 7285 | 7285 |  |  |  |  |  | core vm.rs | vm.md:31 observed |
-| `GOSUB` | M2 | 9 | 354570 | 354570 |  |  |  |  |  | core vm.rs | vm.md:86 observed |
-| `G_INT` | M2 | 1 | 91 |  | 91 |  |  |  |  | no dispatch arm, so executing one would stop the run; YSVR supplies initial values. Not executed in short traces of three samples | none |
-| `G_STR` | M2 | 1 | 25 |  | 25 |  |  |  |  | no dispatch arm, so executing one would stop the run; YSVR supplies initial values. Not executed in short traces of three samples | none |
-| `IF` | M2 | 9 | 57595 | 57595 |  |  |  |  |  | core vm.rs | vm.md:240 observed |
-| `IFBLEND` | M2 | 9 | 14047 | 14047 |  |  |  |  |  | core vm.rs | vm.md:287 derived |
-| `IFBREAK` | M2 | 9 | 64 | 64 |  |  |  |  |  | core vm.rs | none |
-| `IFCONTINUE` | M2 | 3 | 7 | 7 |  |  |  |  |  | core vm.rs | none |
-| `IFEND` | M2 | 9 | 57595 | 57595 |  |  |  |  |  | core vm.rs | vm.md:287 derived |
-| `INPUT` | M3 | 9 | 17 |  | 17 |  |  |  |  | play.rs; PAD=1 is skipped | vm.md:341 unlabelled |
-| `INT` | M2 | 9 | 17376 | 17376 |  |  |  |  |  | core vm.rs | none |
-| `LABELINFO` | M2 | 9 | 9 | 9 |  |  |  |  |  | core vm.rs | none |
-| `LET` | M2 | 9 | 122888 | 122888 |  |  |  |  |  | core vm.rs | vm.md:308 observed |
-| `LOAD` | M5 | 9 | 3189 |  |  | 3189 |  |  |  | run.rs effect(); LET receives 0, includes LOAD MEM | vm.md:341 unlabelled |
-| `LOOP` | M2 | 9 | 6165 | 6165 |  |  |  |  |  | core vm.rs | vm.md:293 observed |
-| `LOOPBREAK` | M2 | 9 | 2086 | 2086 |  |  |  |  |  | core vm.rs | none |
-| `LOOPCONTINUE` | M2 | 9 | 642 | 642 |  |  |  |  |  | core vm.rs | vm.md:293 observed |
-| `LOOPEND` | M2 | 9 | 6165 | 6165 |  |  |  |  |  | core vm.rs | vm.md:293 observed |
-| `MATH` | M2 | 9 | 228 | 199 | 29 |  |  |  |  | vm/native.rs math(); RND uses its own generator | vm.md:260 inferred |
-| `MATH3D` | M3 | 6 | 6 |  |  |  | 6 |  |  | run.rs effect(); outputs keep their old values | vm.md:341 unlabelled |
-| `MENU` | M5 | 9 | 167 |  |  |  | 167 |  |  | run.rs effect() | vm.md:341 unlabelled |
-| `MENUINFO` | M5 | 9 | 9 |  |  | 9 |  |  |  | run.rs effect() | vm.md:341 unlabelled |
-| `MOUSE` | M3 | 9 | 34 | 28 |  |  | 6 |  |  | play.rs mouse() | graphics.md:144 observed |
-| `MOVIE` | M4 | 9 | 138 |  |  |  | 138 |  |  | run.rs effect() | vm.md:341 unlabelled |
-| `MOVIEEND` | M4 | 9 | 31 |  |  |  | 31 |  |  | run.rs effect() | none |
-| `MOVIEINFO` | M4 | 9 | 50 |  |  | 50 |  |  |  | run.rs effect() | vm.md:341 unlabelled |
-| `PRODUCT` | M2 | 7 | 116 |  | 116 |  |  |  |  | vm.rs, vm/file_text.rs; other COM values answer 0 or an empty string | vm.md:328 observed |
-| `RETURN` | M2 | 9 | 21048 | 21048 |  |  |  |  |  | core vm.rs | vm.md:204 unlabelled |
-| `RETURNCODE` | M3 | 7 | 156215 | 156215 |  |  |  |  |  | vm.rs when the sample has a text buffer; neko-nin and drapri reach run.rs effect(), which ignores it | vm.md:125 observed |
-| `SAVE` | M5 | 9 | 2055 |  |  |  | 2055 |  |  | run.rs effect(); includes SAVE MEM | vm.md:341 unlabelled |
-| `SAVEEND` | M5 | 9 | 51 |  |  |  | 51 |  |  | run.rs effect(); includes SAVE MEM | vm.md:341 unlabelled |
-| `SOUND` | M4 | 9 | 596 |  |  |  | 596 |  |  | run.rs effect() | vm.md:341 unlabelled |
-| `SOUNDEND` | M4 | 9 | 46 |  |  |  | 46 |  |  | run.rs effect() | none |
-| `SOUNDINFO` | M4 | 9 | 164 |  |  | 164 |  |  |  | run.rs effect() | vm.md:341 unlabelled |
-| `STR` | M2 | 9 | 4488 | 4488 |  |  |  |  |  | core vm.rs | vm.md:39 derived |
-| `SYSTEM` | M3 | 8 | 54 | 54 |  |  |  |  |  | play.rs | graphics.md:120 observed |
-| `SYSTEMINFO` | M2 | 4 | 27 | 16 |  | 11 |  |  |  | core vm.rs | vm.md:341 unlabelled |
-| `S_FLT` | M2 | 9 | 564 |  | 564 |  |  |  |  | no dispatch arm, so executing one would stop the run; YSVR supplies initial values. Not executed in short traces of three samples | none |
-| `S_INT` | M2 | 9 | 9770 |  | 9770 |  |  |  |  | no dispatch arm, so executing one would stop the run; YSVR supplies initial values. Not executed in short traces of three samples | none |
-| `S_STR` | M2 | 9 | 1748 |  | 1748 |  |  |  |  | no dispatch arm, so executing one would stop the run; YSVR supplies initial values. Not executed in short traces of three samples | none |
-| `TASK` | M2 | 9 | 76 |  | 64 |  |  |  | 12 | vm.rs task(); a nonempty SCRIPTPOS stops the run | vm.md:75 derived |
-| `TASKEND` | M2 | 9 | 20 | 20 |  |  |  |  |  | core vm.rs | vm.md:75 derived |
-| `TASKINFO` | M2 | 9 | 154 | 99 |  | 55 |  |  |  | vm.rs task_info() | vm.md:86 observed |
-| `TEXT` | M3 | 9 | 20 | 4 | 7 |  | 9 |  |  | vm.rs; FILE in 555, CLEAR=1 where the sample has a text buffer | graphics.md:45 observed |
-| `TRAY` | M5 | 8 | 16 |  |  |  |  |  | 16 | no handler | none |
-| `VARACT` | M2 | 9 | 2249 | 2249 |  |  |  |  |  | vm/native.rs variables() | vm.md:250 derived |
-| `VARINFO` | M2 | 9 | 897 | 893 |  |  |  | 4 |  | vm/native.rs variables() | vm.md:250 derived |
-| `WAIT` | M3 | 9 | 2459 | 2459 |  |  |  |  |  | vm.rs, vm/realtime.rs | graphics.md:169 observed |
-| `WINDOW` | M3 | 9 | 325 | 323 |  |  | 2 |  |  | play.rs window() | graphics.md:27 observed |
-| `WINDOWINFO` | M3 | 9 | 282 | 282 |  |  |  |  |  | play.rs window_info() | graphics.md:144 observed |
-| `WORD` | M2 | 7 | 168234 | 168234 |  |  |  |  |  | core vm.rs | graphics.md:66 observed |
-| `YMV` | M4 | 7 | 25 |  |  |  | 25 |  |  | run.rs effect() | vm.md:341 unlabelled |
-| `YMVEND` | M4 | 7 | 10 |  |  |  | 10 |  |  | run.rs effect() | none |
-| `YMVINFO` | M4 | 7 | 28 |  |  | 28 |  |  |  | run.rs effect() | vm.md:341 unlabelled |
-| `_` | M2 | 6 | 12738 | 12738 |  |  |  |  |  | core vm.rs | graphics.md:51 observed |
+| Command | M | Samples | Instructions | Default | Where or limit | Native evidence | Docs |
+|---|---|---:|---:|---|---|---|---|
+| `CG` | M3 | 9 | 10758 | READ | run/render/graphics.rs change(); bitmap/texture paths implemented; GPU edges and full matrix chain remain open | Function comparison: [bounded software blend workers; GPU and whole-frame ordering open](formats/graphics.md#software-fades-and-masks) | graphics.md:23 |
+| `CGACT` | M3 | 9 | 4184 | READ | run/render/graphics.rs act(); native selector order; unsupported resize variants retain diagnostics | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | graphics.md:101 |
+| `CGEND` | M3 | 9 | 2736 | READ | vm/layer.rs and run/render/graphics.rs | Disassembly only: [layer/property handlers and hit-query branches](formats/graphics.md#layers-and-composition) | graphics.md:387 |
+| `CGINFO` | M3 | 9 | 1341 | READ | vm/layer.rs and live/graphics host; includes COLOR and hit queries | Disassembly only: [layer/property handlers and hit-query branches](formats/graphics.md#layers-and-composition) | graphics.md:39 |
+| `CLIPACT` | M5 | 7 | 8 | STOP | no handler | Not inspected (no scoped entry in this ledger) | none |
+| `DEBUGLIST` | M3 | 2 | 47 | NOOP | vm.rs; empty native release handler, no stub count | Disassembly only: [release no-op and selected diagnostic flags/consumers](formats/vm.md#native-stubs) | vm.md:596 |
+| `DIALOG` | M3 | 9 | 185 | READ | run/play.rs; confirmation and INPUT; cancellation text for INPUT remains unestablished | Disassembly only: [documented desktop/input branches; host behavior is a separate boundary](formats/graphics.md#windows-desktop) | graphics.md:379 |
+| `ELSE` | M2 | 9 | 14047 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Not inspected (no scoped entry in this ledger) | ybn.md:32 |
+| `END` | M2 | 9 | 3772 | READ | vm.rs; RESTART=0 ends, other values are unsupported | Not inspected (no scoped entry in this ledger) | movie.md:178 |
+| `ERROR` | M3 | 9 | 9 | PART | vm.rs stores COM flags; COM_CG has a confirmed consumer; other diagnostic consumers remain open | Disassembly only: [release no-op and selected diagnostic flags/consumers](formats/vm.md#native-stubs) | graphics.md:90 |
+| `FILEACT` | M5 | 9 | 299 | SKIP | run.rs effect(); resource registration, file operations and native menu tree are not implemented | Disassembly only: [selected COM/resource registration branches; remaining branches open](formats/vm.md#product-commands-and-external-text) | vm.md:540 |
+| `FILEINFO` | M2 | 9 | 199 | READ | vm.rs; file existence/size queries; RELATION still receives 0 | Not inspected (no scoped entry in this ledger) | vm.md:596 |
+| `FLASH` | M4 | 8 | 8 | STOP | no handler | Not inspected (no scoped entry in this ledger) | none |
+| `FLASHEND` | M4 | 8 | 8 | STOP | no handler | Not inspected (no scoped entry in this ledger) | none |
+| `FLASHINFO` | M4 | 8 | 8 | STOP | no handler | Not inspected (no scoped entry in this ledger) | none |
+| `FLT` | M2 | 9 | 1503 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | math3d.md:19 |
+| `FONT` | M3 | 9 | 639 | READ | run/text_font.rs and run/render/graphics.rs; Windows GDI glyph path; other platforms have reduced effects | Disassembly only: [font fields, query priorities and glyph paths; no full text-frame comparison claimed](formats/graphics.md#text-and-windows-font-selection) | graphics.md:101 |
+| `FONTINFO` | M3 | 9 | 70 | READ | run/text_font.rs and run/render/graphics.rs; Windows GDI glyph path; other platforms have reduced effects | Disassembly only: [font fields, query priorities and glyph paths; no full text-frame comparison claimed](formats/graphics.md#text-and-windows-font-selection) | graphics.md:109 |
+| `FPS` | M3 | 9 | 18 | READ | run/play.rs; live fixed-point pacing and skip gates; virtual replay does not pace | Disassembly only: [documented desktop/input branches; host behavior is a separate boundary](formats/graphics.md#windows-desktop) | graphics.md:379 |
+| `F_FLT` | M2 | 2 | 263 | STOP | no execution arm; YSVR declarations still supply initial storage | Not inspected (no scoped entry in this ledger) | none |
+| `F_INT` | M2 | 6 | 2193 | STOP | no execution arm; YSVR declarations still supply initial storage | Not inspected (no scoped entry in this ledger) | ybn.md:109 |
+| `F_STR` | M2 | 6 | 321 | STOP | no execution arm; YSVR declarations still supply initial storage | Not inspected (no scoped entry in this ledger) | ybn.md:109 |
+| `GO` | M2 | 9 | 7285 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Disassembly only: [inspected handlers and saved-position layouts; full fetch/scheduler chain open](formats/vm.md#entry-and-input) | vm.md:31 |
+| `GOSUB` | M2 | 9 | 354570 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Disassembly only: [inspected handlers and saved-position layouts; full fetch/scheduler chain open](formats/vm.md#entry-and-input) | vm.md:48 |
+| `G_INT` | M2 | 1 | 91 | STOP | no execution arm; YSVR declarations still supply initial storage | Not inspected (no scoped entry in this ledger) | none |
+| `G_STR` | M2 | 1 | 25 | STOP | no execution arm; YSVR declarations still supply initial storage | Not inspected (no scoped entry in this ledger) | none |
+| `IF` | M2 | 9 | 57595 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Not inspected (no scoped entry in this ledger) | vm.md:39 |
+| `IFBLEND` | M2 | 9 | 14047 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Not inspected (no scoped entry in this ledger) | vm.md:497 |
+| `IFBREAK` | M2 | 9 | 64 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Not inspected (no scoped entry in this ledger) | none |
+| `IFCONTINUE` | M2 | 3 | 7 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Not inspected (no scoped entry in this ledger) | none |
+| `IFEND` | M2 | 9 | 57595 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Not inspected (no scoped entry in this ledger) | vm.md:39 |
+| `INPUT` | M3 | 9 | 17 | READ | run/play.rs; keyboard, mouse and WinMM pad input | Disassembly only: [documented desktop/input branches; host behavior is a separate boundary](formats/graphics.md#windows-desktop) | graphics.md:372 |
+| `INT` | M2 | 9 | 17376 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | math3d.md:19 |
+| `LABELINFO` | M2 | 9 | 9 | READ | vm.rs; supported EXIST query | Not inspected (no scoped entry in this ledger) | none |
+| `LET` | M2 | 9 | 122888 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | graphics.md:366 |
+| `LOAD` | M5 | 9 | 3189 | FIXED | run.rs effect(); LET receives 0, including MEM | Not inspected (no scoped entry in this ledger) | vm.md:596 |
+| `LOOP` | M2 | 9 | 6165 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Not inspected (no scoped entry in this ledger) | sound.md:25 |
+| `LOOPBREAK` | M2 | 9 | 2086 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Not inspected (no scoped entry in this ledger) | none |
+| `LOOPCONTINUE` | M2 | 9 | 642 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Not inspected (no scoped entry in this ledger) | vm.md:503 |
+| `LOOPEND` | M2 | 9 | 6165 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Not inspected (no scoped entry in this ledger) | vm.md:256 |
+| `MATH` | M2 | 9 | 228 | READ | vm/native.rs and vm/random.rs; live seed comes from host time; POW is approximate outside its documented exact domain | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | vm.md:312 |
+| `MATH3D` | M3 | 6 | 6 | READ | vm/math3d.rs; x87 CRT last bits near extreme exponents remain unverified | Disassembly only: [481/555 command and calculator; extreme CRT last bits open](formats/math3d.md#original-handlers) | math3d.md:1 |
+| `MENU` | M5 | 9 | 167 | SKIP | run.rs effect(); resource registration, file operations and native menu tree are not implemented | Not inspected (no scoped entry in this ledger) | vm.md:596 |
+| `MENUINFO` | M5 | 9 | 9 | FIXED | run.rs effect(); LET receives 0 | Not inspected (no scoped entry in this ledger) | vm.md:596 |
+| `MOUSE` | M3 | 9 | 34 | READ | run/play.rs mouse(); includes custom-cursor hotspot HX/HY | Disassembly only: [documented desktop/input branches; host behavior is a separate boundary](formats/graphics.md#windows-desktop) | graphics.md:303 |
+| `MOVIE` | M4 | 9 | 138 | READ | vm/movie.rs and run/movie; versioned state, metadata, Windows playback and offline decode; see movie.md | Disassembly only: [versioned command and backend call chains; end-to-end original playback open](formats/movie.md#playback-window) | movie.md:170 |
+| `MOVIEEND` | M4 | 9 | 31 | READ | vm/movie.rs and run/movie; versioned state, metadata, Windows playback and offline decode; see movie.md | Disassembly only: [versioned command and backend call chains; end-to-end original playback open](formats/movie.md#playback-window) | movie.md:170 |
+| `MOVIEINFO` | M4 | 9 | 50 | READ | vm/movie.rs and run/movie; versioned state, metadata, Windows playback and offline decode; see movie.md | Disassembly only: [versioned command and backend call chains; end-to-end original playback open](formats/movie.md#playback-window) | movie.md:15 |
+| `PRODUCT` | M2 | 7 | 116 | PART | vm/file_text.rs and run/product.rs; private COM values may return neutral answers; tokenizer is partial | Disassembly only: [selected COM/resource registration branches; remaining branches open](formats/vm.md#product-commands-and-external-text) | graphics.md:339 |
+| `RETURN` | M2 | 9 | 21048 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Disassembly only: [inspected handlers and saved-position layouts; full fetch/scheduler chain open](formats/vm.md#entry-and-input) | graphics.md:181 |
+| `RETURNCODE` | M3 | 7 | 156215 | READ | vm.rs and native text producer; descriptor-only fallback is ignored without a native text buffer | Disassembly only: [producer/consumer instructions; local boundary slices are not complete command calls](formats/graphics.md#native-text-output) | graphics.md:149 |
+| `SAVE` | M5 | 9 | 2055 | SKIP | run.rs effect(); no persistent save implementation | Not inspected (no scoped entry in this ledger) | vm.md:596 |
+| `SAVEEND` | M5 | 9 | 51 | SKIP | run.rs effect(); no persistent save implementation | Not inspected (no scoped entry in this ledger) | vm.md:596 |
+| `SOUND` | M4 | 9 | 596 | READ | vm/sound and run/sound; versioned state, live output and offline mixing; native scheduling/device failures remain open | Function comparison: [recorded original handler/worker fields and queue consumers; codec/device stand-ins, no live audio comparison](formats/sound.md#queue-completion-within-555) | movie.md:251 |
+| `SOUNDEND` | M4 | 9 | 46 | READ | vm/sound and run/sound; versioned state, live output and offline mixing; native scheduling/device failures remain open | Function comparison: [recorded original handler/worker fields and queue consumers; codec/device stand-ins, no live audio comparison](formats/sound.md#queue-completion-within-555) | sound.md:15 |
+| `SOUNDINFO` | M4 | 9 | 164 | READ | vm/sound and run/sound; versioned state, live output and offline mixing; native scheduling/device failures remain open | Function comparison: [recorded original handler/worker fields and queue consumers; codec/device stand-ins, no live audio comparison](formats/sound.md#queue-completion-within-555) | sound.md:15 |
+| `STR` | M2 | 9 | 4488 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | vm.md:39 |
+| `SYSTEM` | M3 | 8 | 54 | READ | run/play.rs; extended timers are not implemented | Disassembly only: [documented desktop/input branches; host behavior is a separate boundary](formats/graphics.md#windows-desktop) | graphics.md:3 |
+| `SYSTEMINFO` | M2 | 4 | 27 | READ | vm.rs; SCRIPTNUM, SCRIPTFILE and TEXTNUM use the script index; other queries use host answers | Not inspected (no scoped entry in this ledger) | vm.md:91 |
+| `S_FLT` | M2 | 9 | 564 | STOP | no execution arm; YSVR declarations still supply initial storage | Not inspected (no scoped entry in this ledger) | none |
+| `S_INT` | M2 | 9 | 9770 | STOP | no execution arm; YSVR declarations still supply initial storage | Not inspected (no scoped entry in this ledger) | ybn.md:109 |
+| `S_STR` | M2 | 9 | 1748 | STOP | no execution arm; YSVR declarations still supply initial storage | Not inspected (no scoped entry in this ledger) | ybn.md:109 |
+| `TASK` | M2 | 9 | 76 | READ | vm.rs, vm/tasks.rs, vm/saved_tasks.rs and vm/position.rs; SCRIPTPOS is implemented | Disassembly only: [inspected handlers and saved-position layouts; full fetch/scheduler chain open](formats/vm.md#entry-and-input) | vm.md:75 |
+| `TASKEND` | M2 | 9 | 20 | READ | vm.rs, vm/tasks.rs, vm/saved_tasks.rs and vm/position.rs; SCRIPTPOS is implemented | Disassembly only: [inspected handlers and saved-position layouts; full fetch/scheduler chain open](formats/vm.md#entry-and-input) | vm.md:75 |
+| `TASKINFO` | M2 | 9 | 154 | READ | vm.rs, vm/tasks.rs, vm/saved_tasks.rs and vm/position.rs; SCRIPTPOS is implemented | Disassembly only: [inspected handlers and saved-position layouts; full fetch/scheduler chain open](formats/vm.md#entry-and-input) | sound.md:751 |
+| `TEXT` | M3 | 9 | 20 | READ | vm/native_text.rs and run/render/text_window.rs; FILE/LET uses the 555 external-text path | Function comparison: [555 TEXT handler with resource/variable-writer stand-ins; file/archive backends not established](formats/vm.md#registered-resources-within-version-555) | graphics.md:101 |
+| `TRAY` | M5 | 8 | 16 | STOP | no handler | Not inspected (no scoped entry in this ledger) | none |
+| `VARACT` | M2 | 9 | 2249 | READ | vm/native.rs; includes STRFIRST and NO2 | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | vm.md:302 |
+| `VARINFO` | M2 | 9 | 897 | READ | vm/native.rs; includes STRFIRST and NO2 | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | vm.md:302 |
+| `WAIT` | M3 | 9 | 2459 | READ | vm.rs and vm/realtime.rs; virtual replay and live clocks differ | Not inspected (no scoped entry in this ledger) | graphics.md:149 |
+| `WINDOW` | M3 | 9 | 325 | READ | run/play.rs; nonempty native menu trees and exclusive display-mode switching remain open | Disassembly only: [documented desktop/input branches; host behavior is a separate boundary](formats/graphics.md#windows-desktop) | graphics.md:3 |
+| `WINDOWINFO` | M3 | 9 | 282 | READ | run/play.rs window_info(); live window queries | Disassembly only: [documented desktop/input branches; host behavior is a separate boundary](formats/graphics.md#windows-desktop) | graphics.md:270 |
+| `WORD` | M2 | 7 | 168234 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Disassembly only: [producer/consumer instructions; local boundary slices are not complete command calls](formats/graphics.md#native-text-output) | graphics.md:149 |
+| `YMV` | M4 | 7 | 25 | READ | vm/ymv.rs, run/ymv.rs and host/ymv.rs; versioned state and JPEG-frame decode | Disassembly only: [command/container/JPEG-wrapper branches; Pillow corpus hashes are not native-engine output](formats/ymv.md#bounds-and-verification) | vm.md:416 |
+| `YMVEND` | M4 | 7 | 10 | READ | vm/ymv.rs, run/ymv.rs and host/ymv.rs; versioned state and JPEG-frame decode | Disassembly only: [command/container/JPEG-wrapper branches; Pillow corpus hashes are not native-engine output](formats/ymv.md#bounds-and-verification) | vm.md:596 |
+| `YMVINFO` | M4 | 7 | 28 | READ | vm/ymv.rs, run/ymv.rs and host/ymv.rs; versioned state and JPEG-frame decode | Disassembly only: [command/container/JPEG-wrapper branches; Pillow corpus hashes are not native-engine output](formats/ymv.md#bounds-and-verification) | vm.md:596 |
+| `_` | M2 | 6 | 12738 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Disassembly only: [producer/consumer instructions; local boundary slices are not complete command calls](formats/graphics.md#native-text-output) | graphics.md:29 |
 
-## Stubs reached in text replays
+## Used operands
 
-3,000 lines per sample in `yuris run` at this commit, always taking choice 1. `play` draws, so its set differs. A command that is missing here may still be reached on another route.
+Each row has a separate native-evidence entry. Missing entries are work to audit, even when the implementation reads the operand. An operation can intentionally ignore another field because of version or selector precedence; this table does not infer execution from mere presence.
 
-| Stub | Samples | Calls |
-|---|---:|---:|
-| `CG drawing` | 9 | 17575736 |
-| `CGINFO` | 7 | 3430308 |
-| `DEBUGLIST` | 2 | 92042 |
-| `ERROR` | 9 | 9 |
-| `FILEACT` | 9 | 6645 |
-| `FONT` | 9 | 2221628 |
-| `FONTINFO` | 9 | 1450022 |
-| `FPS` | 9 | 9 |
-| `INPUT` | 9 | 9 |
-| `MATH3D` | 6 | 57665 |
-| `MENU` | 2 | 143 |
-| `MOUSE` | 9 | 26 |
-| `MOVIE` | 2 | 6 |
-| `MOVIEEND` | 2 | 2 |
-| `MOVIEINFO` | 2 | 2 |
-| `PRODUCT` | 4 | 216 |
-| `RETURNCODE` | 6 | 17533 |
-| `SAVE` | 9 | 1155892 |
-| `SAVEEND` | 9 | 6885 |
-| `SOUND` | 9 | 1097948 |
-| `SOUNDEND` | 9 | 81835 |
-| `SOUNDINFO` | 8 | 101136 |
-| `SYSTEM` | 8 | 460 |
-| `SYSTEMINFO` | 1 | 73629 |
-| `TASKINFO` | 7 | 23492 |
-| `TEXT` | 6 | 13 |
-| `WINDOW` | 9 | 281 |
-| `WINDOWINFO` | 9 | 907376 |
-| `YMV` | 2 | 68 |
-| `YMVEND` | 2 | 33 |
-| `YMVINFO` | 2 | 136 |
+| Command | Operand | Handling | Uses | Samples | Native evidence | Docs |
+|---|---|---|---:|---|---|---|
+| `CG` | `A` | READ | 3532 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:23 |
+| `CG` | `DXBUF` | READ | 4 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | none |
+| `CG` | `DXDRAW` | READ | 4 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | none |
+| `CG` | `E` | READ | 4705 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:23 |
+| `CG` | `F` | READ | 12 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `CG` | `FBX` | READ | 12 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | graphics.md:907 |
+| `CG` | `FBY` | READ | 12 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | graphics.md:907 |
+| `CG` | `FCX` | READ | 34 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | none |
+| `CG` | `FCY` | READ | 34 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | none |
+| `CG` | `FID` | READ | 12 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | graphics.md:717 |
+| `CG` | `FILE` | READ | 4184 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:23 |
+| `CG` | `FMD` | READ | 6 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | graphics.md:907 |
+| `CG` | `FQU` | READ | 2 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | graphics.md:907 |
+| `CG` | `FRX` | READ | 12 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | graphics.md:907 |
+| `CG` | `FRY` | READ | 12 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | graphics.md:907 |
+| `CG` | `FRZ` | READ | 12 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | graphics.md:907 |
+| `CG` | `FSD` | READ | 6 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | graphics.md:907 |
+| `CG` | `FX` | READ | 70 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | graphics.md:907 |
+| `CG` | `FY` | READ | 70 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | graphics.md:907 |
+| `CG` | `ID` | READ | 10758 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `CG` | `IDNO` | READ | 481 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `CG` | `LINT` | READ | 22 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `CG` | `LINT2` | READ | 32 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `CG` | `MIPMAP` | READ | 11 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:907 |
+| `CG` | `MODE` | PART | 328 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [bounded software blend workers; GPU and whole-frame ordering open](formats/graphics.md#software-fades-and-masks) | none |
+| `CG` | `NO` | READ | 1746 | four-leaf, eroge | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `CG` | `REMALLOC` | READ | 7 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:876 |
+| `CG` | `SX` | READ | 497 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `CG` | `SY` | READ | 474 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `CG` | `T` | READ | 100 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [bounded software blend workers; GPU and whole-frame ordering open](formats/graphics.md#software-fades-and-masks) | graphics.md:23 |
+| `CG` | `TA` | READ | 34 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:717 |
+| `CG` | `TEX` | READ | 45 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:717 |
+| `CG` | `TID` | READ | 78 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [bounded software blend workers; GPU and whole-frame ordering open](formats/graphics.md#software-fades-and-masks) | graphics.md:539 |
+| `CG` | `TNO` | READ | 10 | four-leaf, eroge | Not inspected (no scoped entry in this ledger) | none |
+| `CG` | `TSX` | READ | 3 | euphoria, neko-nin, drapri | Not inspected (no scoped entry in this ledger) | graphics.md:907 |
+| `CG` | `TSY` | READ | 3 | euphoria, neko-nin, drapri | Not inspected (no scoped entry in this ledger) | graphics.md:907 |
+| `CG` | `X` | READ | 3931 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `CG` | `Y` | READ | 3969 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `CG` | `Z` | READ | 4452 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `CGACT` | `AKARUSA` | READ | 49 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | none |
+| `CGACT` | `BLUR5` | READ | 10 | erewhon, maggot, fraternite, sacrifice | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | none |
+| `CGACT` | `BLUR6` | READ | 4 | erewhon, maggot, fraternite, sacrifice | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | none |
+| `CGACT` | `BNO` | READ | 93 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:630 |
+| `CGACT` | `BOTTOM` | READ | 5 | eroge, euphoria | Not inspected (no scoped entry in this ledger) | none |
+| `CGACT` | `COPY` | READ | 4 | four-leaf, eroge | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | graphics.md:630 |
+| `CGACT` | `COPY2` | READ | 1031 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | graphics.md:643 |
+| `CGACT` | `FSX` | READ | 14 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `CGACT` | `FSY` | READ | 14 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `CGACT` | `FX` | READ | 14 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `CGACT` | `FX2` | READ | 14 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `CGACT` | `FY` | READ | 14 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `CGACT` | `FY2` | READ | 14 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `CGACT` | `GRADATION` | READ | 2 | neko-nin, drapri | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | none |
+| `CGACT` | `ID` | READ | 4184 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:643 |
+| `CGACT` | `ID2` | READ | 1582 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:643 |
+| `CGACT` | `ID3` | READ | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:643 |
+| `CGACT` | `IDNO` | READ | 1 | drapri | Not inspected (no scoped entry in this ledger) | vm.md:596 |
+| `CGACT` | `LEFT` | READ | 5 | eroge, euphoria | Not inspected (no scoped entry in this ledger) | none |
+| `CGACT` | `MEIDO` | READ | 94 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | none |
+| `CGACT` | `MERGE` | READ | 56 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | graphics.md:630 |
+| `CGACT` | `MERGE2` | READ | 236 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | none |
+| `CGACT` | `MOSAIC` | READ | 4 | four-leaf, eroge | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | graphics.md:742 |
+| `CGACT` | `NO` | READ | 205 | four-leaf, eroge | Not inspected (no scoped entry in this ledger) | ymv.md:130 |
+| `CGACT` | `NO2` | READ | 69 | four-leaf, eroge | Not inspected (no scoped entry in this ledger) | ymv.md:130 |
+| `CGACT` | `NO3` | READ | 1 | eroge | Not inspected (no scoped entry in this ledger) | ymv.md:130 |
+| `CGACT` | `RECTPAINT` | READ | 51 | four-leaf, eroge, neko-nin | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | graphics.md:837 |
+| `CGACT` | `RECTPAINT2` | READ | 560 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | none |
+| `CGACT` | `RECTPAINT3` | READ | 838 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | none |
+| `CGACT` | `RESIZE` | READ | 168 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | graphics.md:630 |
+| `CGACT` | `REVERSE` | READ | 42 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | graphics.md:742 |
+| `CGACT` | `RIGHT` | READ | 5 | eroge, euphoria | Not inspected (no scoped entry in this ledger) | none |
+| `CGACT` | `ROTATION` | READ | 10 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | graphics.md:742 |
+| `CGACT` | `SAIDO` | READ | 60 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | none |
+| `CGACT` | `SET` | READ | 1822 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:101 |
+| `CGACT` | `SET2` | READ | 2 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | graphics.md:658 |
+| `CGACT` | `SETSTR` | READ | 446 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:643 |
+| `CGACT` | `SIZE` | READ | 352 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | graphics.md:113 |
+| `CGACT` | `SIZE2` | READ | 104 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | none |
+| `CGACT` | `SIZE3` | PART | 2 | four-leaf, eroge | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | none |
+| `CGACT` | `SIZE4` | PART | 29 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | none |
+| `CGACT` | `SIZE5` | PART | 15 | fraternite, neko-nin, drapri | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | none |
+| `CGACT` | `SWAP` | READ | 1 | four-leaf | Not inspected (no scoped entry in this ledger) | graphics.md:630 |
+| `CGACT` | `SWAP2` | READ | 2 | four-leaf, eroge | Not inspected (no scoped entry in this ledger) | graphics.md:643 |
+| `CGACT` | `SX` | READ | 488 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:151 |
+| `CGACT` | `SY` | READ | 488 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:151 |
+| `CGACT` | `TEXCOPY` | READ | 4 | neko-nin, drapri | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | none |
+| `CGACT` | `TEXSSCOPY` | READ | 2 | neko-nin, drapri | Function comparison: [bounded bitmap/effect/resize workers; selector-pair fixture is static evidence](formats/graphics.md#bitmap-effects-and-texture-readback) | none |
+| `CGACT` | `TEXT` | READ | 446 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:101 |
+| `CGACT` | `TOP` | READ | 5 | eroge, euphoria | Not inspected (no scoped entry in this ledger) | none |
+| `CGACT` | `TRANSITION` | READ | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:630 |
+| `CGACT` | `X` | READ | 1130 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:151 |
+| `CGACT` | `X2` | READ | 436 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `CGACT` | `Y` | READ | 1388 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:658 |
+| `CGACT` | `Y2` | READ | 672 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `CGEND` | `ID` | READ | 2736 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [layer/property handlers and hit-query branches](formats/graphics.md#layers-and-composition) | none |
+| `CGEND` | `IDNO` | READ | 200 | neko-nin, drapri | Disassembly only: [layer/property handlers and hit-query branches](formats/graphics.md#layers-and-composition) | vm.md:596 |
+| `CGEND` | `NO` | READ | 264 | four-leaf, eroge | Disassembly only: [layer/property handlers and hit-query branches](formats/graphics.md#layers-and-composition) | none |
+| `CGINFO` | `A` | READ | 1 | eroge | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `CGINFO` | `COLOR` | READ | 66 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [layer/property handlers and hit-query branches](formats/graphics.md#layers-and-composition) | graphics.md:83 |
+| `CGINFO` | `E` | READ | 1 | eroge | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `CGINFO` | `EXIST` | READ | 168 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:81 |
+| `CGINFO` | `ID` | READ | 1341 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [layer/property handlers and hit-query branches](formats/graphics.md#layers-and-composition) | graphics.md:39 |
+| `CGINFO` | `IDNO` | READ | 2 | neko-nin, drapri | Disassembly only: [layer/property handlers and hit-query branches](formats/graphics.md#layers-and-composition) | graphics.md:39 |
+| `CGINFO` | `LET` | READ | 1341 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:596 |
+| `CGINFO` | `LINT` | READ | 7 | neko-nin | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `CGINFO` | `LINT2` | READ | 6 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `CGINFO` | `NO` | READ | 103 | four-leaf, eroge | Disassembly only: [layer/property handlers and hit-query branches](formats/graphics.md#layers-and-composition) | graphics.md:39 |
+| `CGINFO` | `ONMOUSE` | READ | 64 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [layer/property handlers and hit-query branches](formats/graphics.md#layers-and-composition) | graphics.md:355 |
+| `CGINFO` | `ONMOUSE2` | READ | 116 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [layer/property handlers and hit-query branches](formats/graphics.md#layers-and-composition) | graphics.md:355 |
+| `CGINFO` | `SET` | READ | 66 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:83 |
+| `CGINFO` | `SET2` | READ | 66 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:83 |
+| `CGINFO` | `SX` | READ | 423 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `CGINFO` | `SY` | READ | 461 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `CGINFO` | `X` | READ | 8 | eroge, neko-nin, drapri | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `CGINFO` | `Y` | READ | 20 | eroge, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `CLIPACT` | `SET` | STOP | 8 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `CLIPACT` | `TEXT` | STOP | 8 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `DEBUGLIST` | `ADD` | NOOP | 47 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | none |
+| `DEBUGLIST` | `STR` | NOOP | 47 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | none |
+| `DIALOG` | `CAPTION` | READ | 185 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `DIALOG` | `DEFBUTTON` | READ | 27 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:619 |
+| `DIALOG` | `DEFSTR` | READ | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented desktop/input branches; host behavior is a separate boundary](formats/graphics.md#windows-desktop) | graphics.md:379 |
+| `DIALOG` | `INPUT` | PART | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented desktop/input branches; host behavior is a separate boundary](formats/graphics.md#windows-desktop) | graphics.md:379 |
+| `DIALOG` | `LET` | READ | 158 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:379 |
+| `DIALOG` | `LETSTR` | READ | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented desktop/input branches; host behavior is a separate boundary](formats/graphics.md#windows-desktop) | graphics.md:379 |
+| `DIALOG` | `OKCANCEL` | READ | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `DIALOG` | `STR` | READ | 185 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `DIALOG` | `YESNO` | READ | 140 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `DIALOG` | `YESNOCANCEL` | READ | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `END` | `RESTART` | PART | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | sound.md:25 |
+| `ERROR` | `COM_CG` | PART | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [release no-op and selected diagnostic flags/consumers](formats/vm.md#native-stubs) | graphics.md:90 |
+| `FILEACT` | `BMP` | SKIP | 2 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | none |
+| `FILEACT` | `CGCASH` | SKIP | 43 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [selected COM/resource registration branches; remaining branches open](formats/vm.md#product-commands-and-external-text) | vm.md:540 |
+| `FILEACT` | `COPY` | SKIP | 14 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `FILEACT` | `CREATE` | SKIP | 18 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `FILEACT` | `DELETE` | SKIP | 141 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `FILEACT` | `EXEC` | SKIP | 34 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `FILEACT` | `FILE` | SKIP | 281 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `FILEACT` | `FILE2` | SKIP | 14 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `FILEACT` | `FOLDER` | SKIP | 18 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `FILEACT` | `ID` | SKIP | 19 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `FILEACT` | `JPG` | SKIP | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `FILEACT` | `NO` | SKIP | 1 | eroge | Not inspected (no scoped entry in this ledger) | none |
+| `FILEACT` | `PARAM` | SKIP | 24 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `FILEACT` | `PNG` | SKIP | 9 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `FILEACT` | `SOUNDCASH` | SKIP | 30 | euphoria, erewhon, maggot, fraternite, sacrifice | Disassembly only: [selected COM/resource registration branches; remaining branches open](formats/vm.md#product-commands-and-external-text) | vm.md:540 |
+| `FILEINFO` | `CGFILE` | READ | 10 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | none |
+| `FILEINFO` | `EXIST` | READ | 190 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `FILEINFO` | `FILE` | READ | 189 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `FILEINFO` | `LET` | READ | 199 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:596 |
+| `FILEINFO` | `RELATION` | FIXED | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `FLASH` | `FILE` | STOP | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `FLASH` | `PLAY` | STOP | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `FLASHINFO` | `LET` | STOP | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `FLASHINFO` | `PLAY` | STOP | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `FLT` | `SET` | READ | 2968 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | none |
+| `FONT` | `ANTIALIASING` | READ | 42 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `FONT` | `BNO` | READ | 171 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [font fields, query priorities and glyph paths; no full text-frame comparison claimed](formats/graphics.md#text-and-windows-font-selection) | graphics.md:127 |
+| `FONT` | `BOLD` | READ | 97 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `FONT` | `COLOR` | READ | 329 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [font fields, query priorities and glyph paths; no full text-frame comparison claimed](formats/graphics.md#text-and-windows-font-selection) | graphics.md:127 |
+| `FONT` | `COLOR2` | READ | 311 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [font fields, query priorities and glyph paths; no full text-frame comparison claimed](formats/graphics.md#text-and-windows-font-selection) | graphics.md:127 |
+| `FONT` | `DRAWMODE` | READ | 108 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `FONT` | `GRADATION` | READ | 62 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `FONT` | `NAME` | READ | 107 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [font fields, query priorities and glyph paths; no full text-frame comparison claimed](formats/graphics.md#text-and-windows-font-selection) | graphics.md:127 |
+| `FONT` | `ROTATION` | READ | 12 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [font fields, query priorities and glyph paths; no full text-frame comparison claimed](formats/graphics.md#text-and-windows-font-selection) | none |
+| `FONT` | `SIZE` | READ | 3 | four-leaf | Not inspected (no scoped entry in this ledger) | graphics.md:630 |
+| `FONT` | `SX` | READ | 145 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:107 |
+| `FONT` | `SY` | READ | 145 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:111 |
+| `FONTINFO` | `COLOR` | READ | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [font fields, query priorities and glyph paths; no full text-frame comparison claimed](formats/graphics.md#text-and-windows-font-selection) | graphics.md:127 |
+| `FONTINFO` | `COLOR2` | READ | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [font fields, query priorities and glyph paths; no full text-frame comparison claimed](formats/graphics.md#text-and-windows-font-selection) | graphics.md:127 |
+| `FONTINFO` | `LANG` | READ | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [font fields, query priorities and glyph paths; no full text-frame comparison claimed](formats/graphics.md#text-and-windows-font-selection) | graphics.md:127 |
+| `FONTINFO` | `LET` | READ | 70 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:596 |
+| `FONTINFO` | `NAME` | READ | 18 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [font fields, query priorities and glyph paths; no full text-frame comparison claimed](formats/graphics.md#text-and-windows-font-selection) | graphics.md:127 |
+| `FONTINFO` | `NO` | READ | 18 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:109 |
+| `FONTINFO` | `NUM` | READ | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:127 |
+| `FONTINFO` | `SIZE` | READ | 1 | four-leaf | Not inspected (no scoped entry in this ledger) | none |
+| `FONTINFO` | `SX` | READ | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:129 |
+| `FONTINFO` | `SY` | READ | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:129 |
+| `FPS` | `SET` | READ | 18 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented desktop/input branches; host behavior is a separate boundary](formats/graphics.md#windows-desktop) | none |
+| `FPS` | `SKIP` | READ | 18 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented desktop/input branches; host behavior is a separate boundary](formats/graphics.md#windows-desktop) | graphics.md:379 |
+| `GO` | `#` | READ | 7285 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | ybn.md:151 |
+| `GOSUB` | `#` | READ | 354570 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | ybn.md:151 |
+| `GOSUB` | `PFLT` | READ | 21257 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PFLT2` | READ | 33158 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PFLT3` | READ | 1909 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PFLT4` | READ | 1789 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PFLT5` | READ | 1664 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PFLT6` | READ | 1668 | four-leaf, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PFLT7` | READ | 232 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PFLT8` | READ | 232 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PFLT9` | READ | 232 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PINT` | READ | 171306 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PINT10` | READ | 37 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PINT11` | READ | 5 | erewhon, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PINT16` | READ | 2 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PINT2` | READ | 110527 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PINT3` | READ | 192526 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PINT4` | READ | 151741 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PINT5` | READ | 136456 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PINT6` | READ | 92255 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PINT7` | READ | 17115 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PINT8` | READ | 10084 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PINT9` | READ | 8194 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PSTR` | READ | 142315 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PSTR10` | READ | 151 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PSTR12` | READ | 2 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PSTR2` | READ | 136507 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PSTR3` | READ | 35176 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PSTR4` | READ | 36876 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PSTR5` | READ | 12796 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PSTR6` | READ | 4101 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PSTR7` | READ | 3486 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PSTR8` | READ | 4030 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `GOSUB` | `PSTR9` | READ | 1173 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `IFBREAK` | `LV` | READ | 64 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `IFCONTINUE` | `LV` | READ | 4 | four-leaf | Not inspected (no scoped entry in this ledger) | none |
+| `INPUT` | `KEY` | READ | 17 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `INPUT` | `MOUSE` | READ | 17 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:596 |
+| `INPUT` | `PAD` | READ | 17 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented desktop/input branches; host behavior is a separate boundary](formats/graphics.md#windows-desktop) | graphics.md:372 |
+| `INT` | `SET` | READ | 33192 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | none |
+| `LABELINFO` | `#` | READ | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `LABELINFO` | `EXIST` | READ | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `LABELINFO` | `LET` | READ | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `LOAD` | `DNO` | FIXED | 3189 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `LOAD` | `FILE` | FIXED | 2041 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `LOAD` | `G_FLT2` | FIXED | 3 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `LOAD` | `G_FLT3` | FIXED | 6 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `LOAD` | `G_INT2` | FIXED | 3 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `LOAD` | `G_INT3` | FIXED | 6 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `LOAD` | `G_STR2` | FIXED | 3 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `LOAD` | `G_STR3` | FIXED | 6 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `LOAD` | `ID` | FIXED | 23 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `LOAD` | `LET` | FIXED | 3139 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:596 |
+| `LOAD` | `MEM` | FIXED | 1148 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `LOAD` | `NO` | FIXED | 2 | four-leaf, eroge | Not inspected (no scoped entry in this ledger) | none |
+| `LOOP` | `SET` | READ | 12330 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:245 |
+| `LOOPBREAK` | `LV` | READ | 38 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `LOOPCONTINUE` | `LV` | READ | 2 | four-leaf, eroge | Not inspected (no scoped entry in this ledger) | vm.md:503 |
+| `MATH` | `ATAN2` | READ | 9 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:416 |
+| `MATH` | `COS` | READ | 65 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:416 |
+| `MATH` | `LET` | READ | 228 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | none |
+| `MATH` | `POW` | PART | 35 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | vm.md:458 |
+| `MATH` | `RND` | READ | 29 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:317 |
+| `MATH` | `SET` | READ | 228 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | none |
+| `MATH` | `SET2` | READ | 73 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:317 |
+| `MATH` | `SIN` | READ | 61 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:416 |
+| `MATH` | `SQRT` | READ | 29 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:416 |
+| `MATH3D` | `FLT` | READ | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [481/555 command and calculator; extreme CRT last bits open](formats/math3d.md#original-handlers) | vm.md:351 |
+| `MATH3D` | `INT` | READ | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [481/555 command and calculator; extreme CRT last bits open](formats/math3d.md#original-handlers) | none |
+| `MENU` | `A` | SKIP | 98 | four-leaf, eroge | Not inspected (no scoped entry in this ledger) | vm.md:596 |
+| `MENU` | `CODE` | SKIP | 40 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `MENU` | `ID` | SKIP | 167 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `MENU` | `NAME` | SKIP | 69 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `MENU` | `Z` | SKIP | 62 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `MENUINFO` | `A` | FIXED | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:596 |
+| `MENUINFO` | `ID` | FIXED | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `MENUINFO` | `LET` | FIXED | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:596 |
+| `MOUSE` | `CLICK` | READ | 17 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:355 |
+| `MOUSE` | `CURSOR` | READ | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `MOUSE` | `HX` | READ | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented desktop/input branches; host behavior is a separate boundary](formats/graphics.md#windows-desktop) | none |
+| `MOUSE` | `HY` | READ | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented desktop/input branches; host behavior is a separate boundary](formats/graphics.md#windows-desktop) | none |
+| `MOUSE` | `ID` | SKIP | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `MOUSE` | `MODE` | READ | 18 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:355 |
+| `MOUSE` | `TIME` | READ | 15 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:355 |
+| `MOUSE` | `WHEEL` | READ | 17 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:355 |
+| `MOVIE` | `FILE` | READ | 31 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [versioned command and backend call chains; end-to-end original playback open](formats/movie.md#playback-window) | movie.md:178 |
+| `MOVIE` | `PLAY` | READ | 31 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [versioned command and backend call chains; end-to-end original playback open](formats/movie.md#playback-window) | movie.md:178 |
+| `MOVIE` | `SX` | READ | 25 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [versioned command and backend call chains; end-to-end original playback open](formats/movie.md#playback-window) | movie.md:178 |
+| `MOVIE` | `SY` | READ | 25 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [versioned command and backend call chains; end-to-end original playback open](formats/movie.md#playback-window) | movie.md:178 |
+| `MOVIE` | `VOLUME` | READ | 31 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [versioned command and backend call chains; end-to-end original playback open](formats/movie.md#playback-window) | movie.md:178 |
+| `MOVIE` | `X` | READ | 21 | erewhon, maggot, fraternite, neko-nin, sacrifice | Disassembly only: [versioned command and backend call chains; end-to-end original playback open](formats/movie.md#playback-window) | movie.md:178 |
+| `MOVIE` | `Y` | READ | 21 | erewhon, maggot, fraternite, neko-nin, sacrifice | Disassembly only: [versioned command and backend call chains; end-to-end original playback open](formats/movie.md#playback-window) | movie.md:178 |
+| `MOVIEINFO` | `CODEC` | READ | 19 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [versioned command and backend call chains; end-to-end original playback open](formats/movie.md#playback-window) | movie.md:15 |
+| `MOVIEINFO` | `LET` | READ | 50 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [versioned command and backend call chains; end-to-end original playback open](formats/movie.md#playback-window) | none |
+| `MOVIEINFO` | `PLAY` | READ | 31 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [versioned command and backend call chains; end-to-end original playback open](formats/movie.md#playback-window) | none |
+| `PRODUCT` | `COM` | PART | 116 | eroge, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [selected COM/resource registration branches; remaining branches open](formats/vm.md#product-commands-and-external-text) | graphics.md:339 |
+| `PRODUCT` | `LET` | PART | 45 | eroge, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:596 |
+| `PRODUCT` | `PINT` | PART | 25 | eroge, erewhon, maggot, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `PRODUCT` | `PINT2` | PART | 23 | eroge, erewhon, maggot, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `PRODUCT` | `PINT3` | PART | 2 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | none |
+| `PRODUCT` | `PSTR` | PART | 44 | eroge, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `PRODUCT` | `PSTR2` | PART | 6 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RFLT` | READ | 125 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RFLT2` | READ | 80 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RFLT3` | READ | 74 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RFLT4` | READ | 58 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RFLT5` | READ | 58 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RFLT6` | READ | 14 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RFLT7` | READ | 58 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RFLT8` | READ | 14 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RFLT9` | READ | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RINT` | READ | 1594 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RINT2` | READ | 325 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RINT3` | READ | 104 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RINT4` | READ | 65 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RINT5` | READ | 48 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RINT6` | READ | 70 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RINT7` | READ | 25 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RINT8` | READ | 15 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RINT9` | READ | 4 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RSTR` | READ | 442 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RSTR10` | READ | 19 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RSTR2` | READ | 67 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RSTR3` | READ | 66 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RSTR4` | READ | 40 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RSTR5` | READ | 27 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RSTR6` | READ | 27 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RSTR7` | READ | 27 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RSTR8` | READ | 34 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `RETURN` | `RSTR9` | READ | 19 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `SAVE` | `DNO` | SKIP | 1978 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `SAVE` | `FILE` | SKIP | 66 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `SAVE` | `G_FLT2` | SKIP | 3 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `SAVE` | `G_FLT3` | SKIP | 3 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `SAVE` | `G_INT2` | SKIP | 3 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `SAVE` | `G_INT3` | SKIP | 3 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `SAVE` | `G_STR2` | SKIP | 3 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `SAVE` | `G_STR3` | SKIP | 3 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `SAVE` | `ID` | SKIP | 11 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `SAVE` | `MEM` | SKIP | 12 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `SAVE` | `SET` | SKIP | 1949 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `SOUND` | `E` | READ | 7 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [recorded original handler/worker fields and queue consumers; codec/device stand-ins, no live audio comparison](formats/sound.md#queue-completion-within-555) | sound.md:44 |
+| `SOUND` | `END` | READ | 15 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [recorded original handler/worker fields and queue consumers; codec/device stand-ins, no live audio comparison](formats/sound.md#queue-completion-within-555) | none |
+| `SOUND` | `FADE` | READ | 121 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [recorded original handler/worker fields and queue consumers; codec/device stand-ins, no live audio comparison](formats/sound.md#queue-completion-within-555) | none |
+| `SOUND` | `FILE` | READ | 149 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [recorded original handler/worker fields and queue consumers; codec/device stand-ins, no live audio comparison](formats/sound.md#queue-completion-within-555) | sound.md:37 |
+| `SOUND` | `ID` | READ | 596 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [recorded original handler/worker fields and queue consumers; codec/device stand-ins, no live audio comparison](formats/sound.md#queue-completion-within-555) | sound.md:37 |
+| `SOUND` | `LOOP` | READ | 79 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [recorded original handler/worker fields and queue consumers; codec/device stand-ins, no live audio comparison](formats/sound.md#queue-completion-within-555) | none |
+| `SOUND` | `NO` | READ | 65 | four-leaf, eroge | Function comparison: [recorded original handler/worker fields and queue consumers; codec/device stand-ins, no live audio comparison](formats/sound.md#queue-completion-within-555) | none |
+| `SOUND` | `PAN` | READ | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [recorded original handler/worker fields and queue consumers; codec/device stand-ins, no live audio comparison](formats/sound.md#queue-completion-within-555) | none |
+| `SOUND` | `PAUSE` | READ | 26 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [recorded original handler/worker fields and queue consumers; codec/device stand-ins, no live audio comparison](formats/sound.md#queue-completion-within-555) | sound.md:512 |
+| `SOUND` | `PITCH` | READ | 11 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [recorded original handler/worker fields and queue consumers; codec/device stand-ins, no live audio comparison](formats/sound.md#queue-completion-within-555) | none |
+| `SOUND` | `PLAY` | READ | 238 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [recorded original handler/worker fields and queue consumers; codec/device stand-ins, no live audio comparison](formats/sound.md#queue-completion-within-555) | sound.md:231 |
+| `SOUND` | `RESTART` | READ | 13 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [recorded original handler/worker fields and queue consumers; codec/device stand-ins, no live audio comparison](formats/sound.md#queue-completion-within-555) | none |
+| `SOUND` | `START` | READ | 18 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [recorded original handler/worker fields and queue consumers; codec/device stand-ins, no live audio comparison](formats/sound.md#queue-completion-within-555) | none |
+| `SOUND` | `VOLUME` | READ | 234 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [recorded original handler/worker fields and queue consumers; codec/device stand-ins, no live audio comparison](formats/sound.md#queue-completion-within-555) | none |
+| `SOUNDEND` | `ID` | READ | 46 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [recorded original handler/worker fields and queue consumers; codec/device stand-ins, no live audio comparison](formats/sound.md#queue-completion-within-555) | sound.md:29 |
+| `SOUNDEND` | `NO` | READ | 5 | four-leaf, eroge | Function comparison: [recorded original handler/worker fields and queue consumers; codec/device stand-ins, no live audio comparison](formats/sound.md#queue-completion-within-555) | sound.md:29 |
+| `SOUNDINFO` | `CODEC` | READ | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `SOUNDINFO` | `DATALEFT` | READ | 12 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `SOUNDINFO` | `DATARIGHT` | READ | 12 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `SOUNDINFO` | `ID` | READ | 164 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [recorded original handler/worker fields and queue consumers; codec/device stand-ins, no live audio comparison](formats/sound.md#queue-completion-within-555) | sound.md:29 |
+| `SOUNDINFO` | `LET` | READ | 164 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | sound.md:252 |
+| `SOUNDINFO` | `NO` | READ | 9 | four-leaf, eroge | Function comparison: [recorded original handler/worker fields and queue consumers; codec/device stand-ins, no live audio comparison](formats/sound.md#queue-completion-within-555) | sound.md:29 |
+| `SOUNDINFO` | `PLAY` | READ | 81 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [recorded original handler/worker fields and queue consumers; codec/device stand-ins, no live audio comparison](formats/sound.md#queue-completion-within-555) | sound.md:174 |
+| `SOUNDINFO` | `TIME` | READ | 30 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [recorded original handler/worker fields and queue consumers; codec/device stand-ins, no live audio comparison](formats/sound.md#queue-completion-within-555) | none |
+| `SOUNDINFO` | `TOTALTIME` | READ | 23 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [recorded original handler/worker fields and queue consumers; codec/device stand-ins, no live audio comparison](formats/sound.md#queue-completion-within-555) | none |
+| `STR` | `SET` | READ | 8714 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | none |
+| `SYSTEM` | `BACKGROUNDEXEC` | READ | 40 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:281 |
+| `SYSTEM` | `SCREENSAVER` | READ | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `SYSTEM` | `SX` | READ | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:3 |
+| `SYSTEM` | `SY` | READ | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:3 |
+| `SYSTEMINFO` | `LET` | READ | 27 | erewhon, maggot, fraternite, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `SYSTEMINFO` | `NO` | READ | 18 | erewhon, maggot, fraternite, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:136 |
+| `SYSTEMINFO` | `SCRIPTFILE` | READ | 7 | erewhon, maggot, fraternite, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:91 |
+| `SYSTEMINFO` | `SCRIPTNUM` | READ | 9 | erewhon, maggot, fraternite, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:91 |
+| `SYSTEMINFO` | `TEXTNUM` | READ | 11 | erewhon, maggot, fraternite, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:136 |
+| `TASK` | `#` | READ | 17 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `TASK` | `E` | READ | 36 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [inspected handlers and saved-position layouts; full fetch/scheduler chain open](formats/vm.md#entry-and-input) | vm.md:75 |
+| `TASK` | `ID` | READ | 47 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [inspected handlers and saved-position layouts; full fetch/scheduler chain open](formats/vm.md#entry-and-input) | vm.md:75 |
+| `TASK` | `RESTART` | READ | 11 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [inspected handlers and saved-position layouts; full fetch/scheduler chain open](formats/vm.md#entry-and-input) | vm.md:75 |
+| `TASK` | `SCRIPTPOS` | READ | 12 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, sacrifice | Disassembly only: [inspected handlers and saved-position layouts; full fetch/scheduler chain open](formats/vm.md#entry-and-input) | vm.md:82 |
+| `TASK` | `TINT` | READ | 13 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `TASK` | `TINT2` | READ | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `TASK` | `TINT3` | READ | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `TASK` | `TINT4` | READ | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `TASK` | `Z` | READ | 21 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [inspected handlers and saved-position layouts; full fetch/scheduler chain open](formats/vm.md#entry-and-input) | vm.md:75 |
+| `TASKEND` | `ID` | READ | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [inspected handlers and saved-position layouts; full fetch/scheduler chain open](formats/vm.md#entry-and-input) | vm.md:75 |
+| `TASKINFO` | `EXIST` | READ | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `TASKINFO` | `FILE` | READ | 18 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:96 |
+| `TASKINFO` | `FILE0` | READ | 12 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:96 |
+| `TASKINFO` | `FILENO` | READ | 18 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:96 |
+| `TASKINFO` | `FILENO0` | READ | 12 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:96 |
+| `TASKINFO` | `ID` | READ | 92 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [inspected handlers and saved-position layouts; full fetch/scheduler chain open](formats/vm.md#entry-and-input) | vm.md:75 |
+| `TASKINFO` | `LET` | READ | 154 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `TASKINFO` | `LINE` | READ | 18 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:96 |
+| `TASKINFO` | `LINE0` | READ | 12 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:96 |
+| `TASKINFO` | `NEXTVOICE` | READ | 16 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [inspected handlers and saved-position layouts; full fetch/scheduler chain open](formats/vm.md#entry-and-input) | sound.md:751 |
+| `TASKINFO` | `SCRIPTPOS` | READ | 21 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, sacrifice | Disassembly only: [inspected handlers and saved-position layouts; full fetch/scheduler chain open](formats/vm.md#entry-and-input) | vm.md:82 |
+| `TASKINFO` | `TEXTLINE` | READ | 18 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [inspected handlers and saved-position layouts; full fetch/scheduler chain open](formats/vm.md#entry-and-input) | none |
+| `TEXT` | `CLEAR` | READ | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:191 |
+| `TEXT` | `FILE` | PART | 4 | neko-nin, drapri | Function comparison: [555 TEXT handler with resource/variable-writer stand-ins; file/archive backends not established](formats/vm.md#registered-resources-within-version-555) | vm.md:518 |
+| `TEXT` | `LET` | PART | 4 | neko-nin, drapri | Function comparison: [555 TEXT handler with resource/variable-writer stand-ins; file/archive backends not established](formats/vm.md#registered-resources-within-version-555) | vm.md:518 |
+| `TEXT` | `OUTPUTMODE` | READ | 6 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite | Not inspected (no scoped entry in this ledger) | graphics.md:166 |
+| `TEXT` | `RETURN` | READ | 1 | four-leaf | Not inspected (no scoped entry in this ledger) | graphics.md:191 |
+| `TRAY` | `E` | STOP | 16 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `TRAY` | `ID` | STOP | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `TRAY` | `MENUID` | STOP | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `TRAY` | `NAME` | STOP | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `VARACT` | `COPY` | READ | 119 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:302 |
+| `VARACT` | `CUT` | READ | 56 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:302 |
+| `VARACT` | `G_FLT3` | READ | 3 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `VARACT` | `G_INT3` | READ | 3 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `VARACT` | `G_STR3` | READ | 3 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `VARACT` | `INIT` | READ | 3 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `VARACT` | `LENGTH` | READ | 175 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `VARACT` | `LET` | READ | 149 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | none |
+| `VARACT` | `LOWER` | READ | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `VARACT` | `LOWER2` | READ | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `VARACT` | `POP` | READ | 681 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:302 |
+| `VARACT` | `POS` | READ | 175 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `VARACT` | `PUSH` | READ | 624 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:302 |
+| `VARACT` | `SET` | READ | 2246 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | none |
+| `VARACT` | `UPPER` | READ | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `VARACT` | `UPPER2` | READ | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `VARINFO` | `DIMSIZE` | READ | 736 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:302 |
+| `VARINFO` | `LENGTH` | READ | 118 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `VARINFO` | `LET` | READ | 897 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | none |
+| `VARINFO` | `NO` | READ | 18 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:326 |
+| `VARINFO` | `NO2` | READ | 4 | neko-nin, drapri | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | vm.md:326 |
+| `VARINFO` | `SEARCH` | READ | 14 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `VARINFO` | `SET` | READ | 897 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | none |
+| `VARINFO` | `SJISCODE` | READ | 12 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | none |
+| `VARINFO` | `STR` | READ | 14 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `VARINFO` | `STRFIRST` | READ | 4 | neko-nin, drapri | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | vm.md:326 |
+| `VARINFO` | `STRTYPE` | READ | 13 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:302 |
+| `WAIT` | `FRAME` | READ | 2261 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:160 |
+| `WAIT` | `TIME` | READ | 198 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:206 |
+| `WINDOW` | `ACTIVE` | READ | 18 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:366 |
+| `WINDOW` | `CAPTION` | READ | 63 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `WINDOW` | `CGID` | READ | 27 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `WINDOW` | `CLOSEMODE` | READ | 36 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `WINDOW` | `E` | READ | 1 | euphoria | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `WINDOW` | `FLASH` | READ | 12 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `WINDOW` | `FLASHTIME` | READ | 12 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `WINDOW` | `FULLSCREEN` | READ | 63 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:270 |
+| `WINDOW` | `MAXIMIZE` | READ | 20 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:260 |
+| `WINDOW` | `MENUID` | PART | 2 | four-leaf, eroge | Disassembly only: [documented desktop/input branches; host behavior is a separate boundary](formats/graphics.md#windows-desktop) | none |
+| `WINDOW` | `MINIMIZE` | READ | 24 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:260 |
+| `WINDOW` | `MINMODE` | READ | 4 | erewhon, maggot, fraternite, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `WINDOW` | `NO` | READ | 325 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `WINDOW` | `RESIZE` | READ | 8 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `WINDOW` | `SX` | READ | 33 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:3 |
+| `WINDOW` | `SY` | READ | 33 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:3 |
+| `WINDOW` | `WSX` | READ | 38 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:233 |
+| `WINDOW` | `WSY` | READ | 38 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:233 |
+| `WINDOW` | `X` | READ | 41 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `WINDOW` | `Y` | READ | 41 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `WINDOW` | `Z` | READ | 43 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:39 |
+| `WINDOWINFO` | `ACTIVE` | READ | 12 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:366 |
+| `WINDOWINFO` | `CAPTION` | READ | 97 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `WINDOWINFO` | `DISPLAYNO` | READ | 7 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `WINDOWINFO` | `EXIST` | READ | 14 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `WINDOWINFO` | `FULLSCREEN` | READ | 24 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:270 |
+| `WINDOWINFO` | `FULLSCREEN2` | READ | 26 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `WINDOWINFO` | `LET` | READ | 282 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:366 |
+| `WINDOWINFO` | `NO` | READ | 282 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:270 |
+| `WINDOWINFO` | `SX` | READ | 17 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:270 |
+| `WINDOWINFO` | `SY` | READ | 17 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:270 |
+| `WINDOWINFO` | `WSX` | READ | 13 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `WINDOWINFO` | `WSY` | READ | 13 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `WINDOWINFO` | `X` | READ | 21 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:303 |
+| `WINDOWINFO` | `Y` | READ | 21 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | graphics.md:303 |
+| `YMV` | `FILE` | READ | 9 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [command/container/JPEG-wrapper branches; Pillow corpus hashes are not native-engine output](formats/ymv.md#bounds-and-verification) | ymv.md:26 |
+| `YMV` | `FRAME` | READ | 16 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [command/container/JPEG-wrapper branches; Pillow corpus hashes are not native-engine output](formats/ymv.md#bounds-and-verification) | vm.md:596 |
+| `YMV` | `ID` | READ | 25 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [command/container/JPEG-wrapper branches; Pillow corpus hashes are not native-engine output](formats/ymv.md#bounds-and-verification) | ymv.md:26 |
+| `YMVEND` | `ID` | READ | 8 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [command/container/JPEG-wrapper branches; Pillow corpus hashes are not native-engine output](formats/ymv.md#bounds-and-verification) | ymv.md:26 |
+| `YMVINFO` | `FPS` | READ | 7 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [command/container/JPEG-wrapper branches; Pillow corpus hashes are not native-engine output](formats/ymv.md#bounds-and-verification) | vm.md:596 |
+| `YMVINFO` | `ID` | READ | 24 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [command/container/JPEG-wrapper branches; Pillow corpus hashes are not native-engine output](formats/ymv.md#bounds-and-verification) | ymv.md:26 |
+| `YMVINFO` | `LET` | READ | 28 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [command/container/JPEG-wrapper branches; Pillow corpus hashes are not native-engine output](formats/ymv.md#bounds-and-verification) | vm.md:596 |
+| `YMVINFO` | `NUM` | READ | 7 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [command/container/JPEG-wrapper branches; Pillow corpus hashes are not native-engine output](formats/ymv.md#bounds-and-verification) | ymv.md:26 |
+| `YMVINFO` | `SX` | READ | 7 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [command/container/JPEG-wrapper branches; Pillow corpus hashes are not native-engine output](formats/ymv.md#bounds-and-verification) | ymv.md:26 |
+| `YMVINFO` | `SY` | READ | 7 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [command/container/JPEG-wrapper branches; Pillow corpus hashes are not native-engine output](formats/ymv.md#bounds-and-verification) | ymv.md:26 |
 
-## Operands that are not READ
+## Historical text replay
 
-| Command | Operand | Status | Uses | Samples | Docs |
-|---|---|---|---:|---|---|
-| `CG` | `DXBUF` | SKIP | 4 | neko-nin, drapri | graphics.md:216 observed |
-| `CG` | `DXDRAW` | SKIP | 4 | neko-nin, drapri | graphics.md:216 observed |
-| `CG` | `FBX` | SKIP | 12 | neko-nin, drapri | none |
-| `CG` | `FBY` | SKIP | 12 | neko-nin, drapri | none |
-| `CG` | `FCX` | SKIP | 34 | neko-nin, drapri | none |
-| `CG` | `FCY` | SKIP | 34 | neko-nin, drapri | none |
-| `CG` | `FMD` | SKIP | 6 | neko-nin, drapri | none |
-| `CG` | `FQU` | SKIP | 2 | neko-nin, drapri | none |
-| `CG` | `FRX` | SKIP | 12 | neko-nin, drapri | none |
-| `CG` | `FRY` | SKIP | 12 | neko-nin, drapri | none |
-| `CG` | `FRZ` | SKIP | 12 | neko-nin, drapri | none |
-| `CG` | `FSD` | SKIP | 6 | neko-nin, drapri | none |
-| `CG` | `FX` | SKIP | 70 | neko-nin, drapri | none |
-| `CG` | `FY` | SKIP | 70 | neko-nin, drapri | none |
-| `CG` | `MIPMAP` | SKIP | 11 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `CG` | `MODE` | PART | 328 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | graphics.md:27 observed |
-| `CG` | `REMALLOC` | SKIP | 7 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `CG` | `TEX` | PART | 45 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | graphics.md:216 observed |
-| `CG` | `TSX` | SKIP | 3 | euphoria, neko-nin, drapri | none |
-| `CG` | `TSY` | SKIP | 3 | euphoria, neko-nin, drapri | none |
-| `CGACT` | `AKARUSA` | SKIP | 49 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `CGACT` | `BLUR5` | SKIP | 10 | erewhon, maggot, fraternite, sacrifice | graphics.md:234 unlabelled |
-| `CGACT` | `BLUR6` | SKIP | 4 | erewhon, maggot, fraternite, sacrifice | none |
-| `CGACT` | `BNO` | SKIP | 93 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | graphics.md:234 unlabelled |
-| `CGACT` | `FSX` | SKIP | 14 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `CGACT` | `FSY` | SKIP | 14 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `CGACT` | `FX` | SKIP | 14 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `CGACT` | `FX2` | SKIP | 14 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `CGACT` | `FY` | SKIP | 14 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `CGACT` | `FY2` | SKIP | 14 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `CGACT` | `GRADATION` | SKIP | 2 | neko-nin, drapri | graphics.md:234 unlabelled |
-| `CGACT` | `MEIDO` | SKIP | 94 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | graphics.md:234 unlabelled |
-| `CGACT` | `MOSAIC` | SKIP | 4 | four-leaf, eroge | none |
-| `CGACT` | `ROTATION` | SKIP | 10 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `CGACT` | `SAIDO` | SKIP | 60 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | graphics.md:234 unlabelled |
-| `CGACT` | `SIZE3` | PART | 2 | four-leaf, eroge | graphics.md:234 unlabelled |
-| `CGACT` | `SIZE4` | PART | 29 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `CGACT` | `SIZE5` | PART | 15 | fraternite, neko-nin, drapri | none |
-| `CGACT` | `TEXCOPY` | SKIP | 4 | neko-nin, drapri | none |
-| `CGACT` | `TEXSSCOPY` | SKIP | 2 | neko-nin, drapri | none |
-| `CGINFO` | `COLOR` | FIXED | 66 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `CLIPACT` | `SET` | STOP | 8 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `CLIPACT` | `TEXT` | STOP | 8 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `DEBUGLIST` | `ADD` | SKIP | 47 | neko-nin, drapri | none |
-| `DEBUGLIST` | `STR` | SKIP | 47 | neko-nin, drapri | none |
-| `DIALOG` | `DEFSTR` | SKIP | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `DIALOG` | `INPUT` | STOP | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | vm.md:341 unlabelled |
-| `DIALOG` | `LETSTR` | STOP | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `END` | `RESTART` | PART | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `ERROR` | `COM_CG` | SKIP | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FILEACT` | `BMP` | SKIP | 2 | neko-nin, drapri | none |
-| `FILEACT` | `CGCASH` | SKIP | 43 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FILEACT` | `COPY` | SKIP | 14 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FILEACT` | `CREATE` | SKIP | 18 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FILEACT` | `DELETE` | SKIP | 141 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FILEACT` | `EXEC` | SKIP | 34 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FILEACT` | `FILE` | SKIP | 281 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FILEACT` | `FILE2` | SKIP | 14 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FILEACT` | `FOLDER` | SKIP | 18 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FILEACT` | `ID` | SKIP | 19 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FILEACT` | `JPG` | SKIP | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FILEACT` | `NO` | SKIP | 1 | eroge | none |
-| `FILEACT` | `PARAM` | SKIP | 24 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FILEACT` | `PNG` | SKIP | 9 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FILEACT` | `SOUNDCASH` | SKIP | 30 | euphoria, erewhon, maggot, fraternite, sacrifice | none |
-| `FILEINFO` | `RELATION` | FIXED | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FLASH` | `FILE` | STOP | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FLASH` | `PLAY` | STOP | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FLASHINFO` | `LET` | STOP | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FLASHINFO` | `PLAY` | STOP | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FONT` | `BNO` | SKIP | 171 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FONT` | `ROTATION` | SKIP | 12 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FONTINFO` | `COLOR` | FIXED | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FONTINFO` | `COLOR2` | FIXED | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FONTINFO` | `LANG` | FIXED | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FONTINFO` | `LET` | FIXED | 70 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FONTINFO` | `NAME` | FIXED | 18 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FONTINFO` | `NO` | FIXED | 18 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FONTINFO` | `NUM` | FIXED | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FONTINFO` | `SIZE` | FIXED | 1 | four-leaf | none |
-| `FONTINFO` | `SX` | FIXED | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FONTINFO` | `SY` | FIXED | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FPS` | `SET` | SKIP | 18 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `FPS` | `SKIP` | SKIP | 18 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `INPUT` | `PAD` | PART | 17 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `LOAD` | `DNO` | FIXED | 3189 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `LOAD` | `FILE` | FIXED | 2041 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `LOAD` | `G_FLT2` | FIXED | 3 | erewhon, maggot, sacrifice | none |
-| `LOAD` | `G_FLT3` | FIXED | 6 | erewhon, maggot, sacrifice | none |
-| `LOAD` | `G_INT2` | FIXED | 3 | erewhon, maggot, sacrifice | none |
-| `LOAD` | `G_INT3` | FIXED | 6 | erewhon, maggot, sacrifice | none |
-| `LOAD` | `G_STR2` | FIXED | 3 | erewhon, maggot, sacrifice | none |
-| `LOAD` | `G_STR3` | FIXED | 6 | erewhon, maggot, sacrifice | none |
-| `LOAD` | `ID` | FIXED | 23 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `LOAD` | `LET` | FIXED | 3139 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `LOAD` | `MEM` | FIXED | 1148 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `LOAD` | `NO` | FIXED | 2 | four-leaf, eroge | none |
-| `MATH` | `RND` | PART | 29 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | vm.md:260 inferred |
-| `MATH3D` | `FLT` | SKIP | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `MATH3D` | `INT` | SKIP | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `MENU` | `A` | SKIP | 98 | four-leaf, eroge | none |
-| `MENU` | `CODE` | SKIP | 40 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `MENU` | `ID` | SKIP | 167 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `MENU` | `NAME` | SKIP | 69 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `MENU` | `Z` | SKIP | 62 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `MENUINFO` | `A` | FIXED | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `MENUINFO` | `ID` | FIXED | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `MENUINFO` | `LET` | FIXED | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `MOUSE` | `HX` | SKIP | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `MOUSE` | `HY` | SKIP | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `MOUSE` | `ID` | SKIP | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `MOVIE` | `FILE` | SKIP | 31 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `MOVIE` | `PLAY` | SKIP | 31 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `MOVIE` | `SX` | SKIP | 25 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `MOVIE` | `SY` | SKIP | 25 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `MOVIE` | `VOLUME` | SKIP | 31 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `MOVIE` | `X` | SKIP | 21 | erewhon, maggot, fraternite, neko-nin, sacrifice | none |
-| `MOVIE` | `Y` | SKIP | 21 | erewhon, maggot, fraternite, neko-nin, sacrifice | none |
-| `MOVIEINFO` | `CODEC` | FIXED | 19 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `MOVIEINFO` | `LET` | FIXED | 50 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `MOVIEINFO` | `PLAY` | FIXED | 31 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `PRODUCT` | `COM` | PART | 116 | eroge, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | vm.md:328 observed |
-| `PRODUCT` | `LET` | PART | 45 | eroge, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | vm.md:361 unlabelled |
-| `PRODUCT` | `PINT` | PART | 25 | eroge, erewhon, maggot, neko-nin, drapri, sacrifice | none |
-| `PRODUCT` | `PINT2` | PART | 23 | eroge, erewhon, maggot, neko-nin, drapri, sacrifice | none |
-| `PRODUCT` | `PINT3` | PART | 2 | neko-nin, drapri | none |
-| `PRODUCT` | `PSTR` | PART | 44 | eroge, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `PRODUCT` | `PSTR2` | PART | 6 | neko-nin, drapri | none |
-| `SAVE` | `DNO` | SKIP | 1978 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SAVE` | `FILE` | SKIP | 66 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SAVE` | `G_FLT2` | SKIP | 3 | erewhon, maggot, sacrifice | none |
-| `SAVE` | `G_FLT3` | SKIP | 3 | erewhon, maggot, sacrifice | none |
-| `SAVE` | `G_INT2` | SKIP | 3 | erewhon, maggot, sacrifice | none |
-| `SAVE` | `G_INT3` | SKIP | 3 | erewhon, maggot, sacrifice | none |
-| `SAVE` | `G_STR2` | SKIP | 3 | erewhon, maggot, sacrifice | none |
-| `SAVE` | `G_STR3` | SKIP | 3 | erewhon, maggot, sacrifice | none |
-| `SAVE` | `ID` | SKIP | 11 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SAVE` | `MEM` | SKIP | 12 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SAVE` | `SET` | SKIP | 1949 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SOUND` | `E` | SKIP | 7 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SOUND` | `END` | SKIP | 15 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SOUND` | `FADE` | SKIP | 121 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SOUND` | `FILE` | SKIP | 149 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SOUND` | `ID` | SKIP | 596 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SOUND` | `LOOP` | SKIP | 79 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SOUND` | `NO` | SKIP | 65 | four-leaf, eroge | none |
-| `SOUND` | `PAN` | SKIP | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SOUND` | `PAUSE` | SKIP | 26 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SOUND` | `PITCH` | SKIP | 11 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SOUND` | `PLAY` | SKIP | 238 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SOUND` | `RESTART` | SKIP | 13 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SOUND` | `START` | SKIP | 18 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SOUND` | `VOLUME` | SKIP | 234 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SOUNDEND` | `ID` | SKIP | 46 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SOUNDEND` | `NO` | SKIP | 5 | four-leaf, eroge | none |
-| `SOUNDINFO` | `CODEC` | FIXED | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SOUNDINFO` | `DATALEFT` | FIXED | 12 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SOUNDINFO` | `DATARIGHT` | FIXED | 12 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SOUNDINFO` | `ID` | FIXED | 164 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SOUNDINFO` | `LET` | FIXED | 164 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SOUNDINFO` | `NO` | FIXED | 9 | four-leaf, eroge | none |
-| `SOUNDINFO` | `PLAY` | FIXED | 81 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SOUNDINFO` | `TIME` | FIXED | 30 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SOUNDINFO` | `TOTALTIME` | FIXED | 23 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `SYSTEMINFO` | `TEXTNUM` | FIXED | 11 | erewhon, maggot, fraternite, sacrifice | vm.md:341 unlabelled |
-| `TASK` | `#` | PART | 17 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `TASK` | `E` | PART | 36 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | vm.md:75 derived |
-| `TASK` | `ID` | PART | 47 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | vm.md:75 derived |
-| `TASK` | `RESTART` | PART | 11 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | vm.md:75 derived |
-| `TASK` | `SCRIPTPOS` | STOP | 12 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, sacrifice | none |
-| `TASK` | `TINT` | PART | 13 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `TASK` | `TINT2` | PART | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `TASK` | `TINT3` | PART | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `TASK` | `TINT4` | PART | 6 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `TASK` | `Z` | PART | 21 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | vm.md:75 derived |
-| `TASKINFO` | `NEXTVOICE` | FIXED | 16 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | vm.md:341 unlabelled |
-| `TASKINFO` | `SCRIPTPOS` | FIXED | 21 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, sacrifice | vm.md:341 unlabelled |
-| `TASKINFO` | `TEXTLINE` | FIXED | 18 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | vm.md:341 unlabelled |
-| `TEXT` | `CLEAR` | PART | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | graphics.md:234 unlabelled |
-| `TEXT` | `OUTPUTMODE` | SKIP | 6 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite | graphics.md:234 unlabelled |
-| `TEXT` | `RETURN` | SKIP | 1 | four-leaf | none |
-| `TRAY` | `E` | STOP | 16 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `TRAY` | `ID` | STOP | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `TRAY` | `MENUID` | STOP | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `TRAY` | `NAME` | STOP | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `VARINFO` | `NO2` | DROP | 4 | neko-nin, drapri | none |
-| `VARINFO` | `STRFIRST` | DROP | 4 | neko-nin, drapri | none |
-| `WINDOW` | `MENUID` | SKIP | 2 | four-leaf, eroge | none |
-| `YMV` | `FILE` | SKIP | 9 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `YMV` | `FRAME` | SKIP | 16 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `YMV` | `ID` | SKIP | 25 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `YMVEND` | `ID` | SKIP | 8 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `YMVINFO` | `FPS` | FIXED | 7 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | vm.md:341 unlabelled |
-| `YMVINFO` | `ID` | FIXED | 24 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `YMVINFO` | `LET` | FIXED | 28 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `YMVINFO` | `NUM` | FIXED | 7 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `YMVINFO` | `SX` | FIXED | 7 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
-| `YMVINFO` | `SY` | FIXED | 7 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | none |
+The archived 3,000-line, choice-1 `yuris run` replay belongs to `1d718f6ba27270862edba04fcdfcff62b448c8b2`. It was not rerun for `38f16c740ccf1d5c2f1c4d20fc1357e1667fb31c` and cannot describe current stubs or original behavior. Its previous reached-stub list is intentionally not used as a current coverage measurement.
 
-## READ operands without a documentation paragraph
+## Referenced global slots
 
-No paragraph in `docs/formats` names both the command and the operand, so the rule the code follows has no recorded basis there. Call registers (`PINT`, `RSTR` and so on) are omitted.
+This static inventory treats global slots below 1000 as possible engine variables; the cutoff is inferred. Prefixes remain distinct. A numerical output is not evidence that a slot is supplied correctly. A current per-slot ownership and native-value audit remains incomplete; the old supplied/not-supplied heuristic is not reused.
 
-- `CG`: `TNO`
-- `CGACT`: `BOTTOM`, `COPY`, `COPY2`, `IDNO`, `LEFT`, `MERGE`, `MERGE2`, `NO2`, `NO3`, `RECTPAINT`, `RECTPAINT2`, `RECTPAINT3`, `RESIZE`, `REVERSE`, `RIGHT`, `SETSTR`, `SIZE`, `SIZE2`, `SWAP`, `SWAP2`, `TOP`, `X2`, `Y2`
-- `CGEND`: `ID`, `IDNO`, `NO`
-- `DIALOG`: `CAPTION`, `OKCANCEL`, `STR`, `YESNO`, `YESNOCANCEL`
-- `FILEINFO`: `CGFILE`, `EXIST`, `FILE`, `LET`
-- `FLT`: `SET`
-- `FONT`: `ANTIALIASING`, `BOLD`, `COLOR`, `COLOR2`, `DRAWMODE`, `GRADATION`, `NAME`, `SIZE`, `SX`, `SY`
-- `GO`: `#`
-- `IFBREAK`: `LV`
-- `IFCONTINUE`: `LV`
-- `INPUT`: `KEY`
-- `INT`: `SET`
-- `LABELINFO`: `#`, `EXIST`, `LET`
-- `LOOPBREAK`: `LV`
-- `MATH`: `ATAN2`, `COS`, `LET`, `POW`, `SET`, `SET2`, `SIN`, `SQRT`
-- `MOUSE`: `CURSOR`
-- `STR`: `SET`
-- `SYSTEM`: `SCREENSAVER`
-- `SYSTEMINFO`: `LET`, `NO`
-- `TASKINFO`: `EXIST`, `LET`
-- `VARACT`: `G_FLT3`, `G_INT3`, `G_STR3`, `INIT`, `LENGTH`, `LET`, `LOWER`, `LOWER2`, `POS`, `SET`, `UPPER`, `UPPER2`
-- `VARINFO`: `LENGTH`, `LET`, `NO`, `SEARCH`, `SET`, `SJISCODE`, `STR`
-- `WINDOW`: `ACTIVE`, `CAPTION`, `CLOSEMODE`, `FLASH`, `FLASHTIME`, `MINMODE`
-- `WINDOWINFO`: `ACTIVE`, `CAPTION`, `DISPLAYNO`, `EXIST`, `FULLSCREEN2`, `LET`, `WSX`, `WSY`, `X`, `Y`
-
-## Engine variables
-
-This section treats global slots below 1000 as engine variables. That boundary is inferred, not traced. A slot is supplied when the VM or the desktop host computes it. The others keep their `YSVR` value or whatever a script stored, and nothing is reported.
-
-| YSTB | Slots referenced | Supplied | Not supplied | Not supplied: slot (references) |
+| YSTB | Distinct slot numbers | Distinct prefix/slot pairs | References | Native evidence |
 |---:|---:|---:|---:|---|
-| 247 | 155 | 149 | 6 | @0 (5) @9 (1) @10 (1) @11 (3) @59 (1) @67 (65) |
-| 290 | 176 | 167 | 9 | @0 (14) @9 (1) @10 (3) @11 (22) $50 (1) $51 (1) $52 (20) @61 (1) @69 (95) |
-| 481 | 177 | 161 | 16 | @0 (42) @9 (3) @10 (23) @11 (230) @49 (3) @67 (3) @70 (6) $104 (3) $105 (3) $106 (3) $107 (6) @112 (9) @113 (84) @120 (6) @121 (6) @132 (24) |
-| 500 | 160 | 148 | 12 | @0 (14) @9 (1) @10 (7) @11 (57) @42 (1) $56 (1) $57 (123) @61 (19) @68 (2) @69 (1) @72 (1) @80 (8) |
-| 555 | 192 | 170 | 22 | @0 (42) @9 (3) @10 (23) @11 (334) @49 (1) @67 (3) @70 (3) $103 (14) $104 (7) $105 (3) $106 (3) $107 (6) @112 (9) @113 (138) @120 (6) @121 (6) @132 (24) @276 (1) @277 (1) @278 (1) @279 (1) @280 (10) |
+| 247 | 155 | 160 | 2868 | Not inspected (per-slot mapping incomplete) |
+| 290 | 176 | 181 | 5952 | Not inspected (per-slot mapping incomplete) |
+| 481 | 177 | 177 | 38713 | Not inspected (per-slot mapping incomplete) |
+| 500 | 160 | 160 | 12890 | Not inspected (per-slot mapping incomplete) |
+| 555 | 192 | 192 | 27666 | Not inspected (per-slot mapping incomplete) |
 
 ## Not inventoried yet
 
-- Inline controls inside `WORD` text, including Ruby.
-- Expression operators and tokens.
-- The meaning of each `CG MODE`, `PRODUCT COM` and `CGACT TEXT SET` value.
-- Media formats (sound, movies, `YMV`) and the save file format.
-- Which test covers which row, and which rule each READ row follows.
-- Menus, configuration screens and endings as a player meets them.
-- The 50 declared commands that no sample uses.
+- Per-test coverage and complete native input domains for every row.
+- All expression/control tokens, private PRODUCT values and unobserved command families.
+- The 50 declared commands unused by this archived corpus.
+- Unrepresented executable branches, including newer commercial-500 command tables.
+- Native registration/file operations, persistent saves, menu/configuration flows and endings.
+- Paired original checkpoints, whole-frame/audio timelines and complete playthroughs for every supported build.
