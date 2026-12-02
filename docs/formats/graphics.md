@@ -1,6 +1,18 @@
 # Graphics and headless frames
 
-`yuris render` runs the script from `SYSTEM_START` and writes a PNG at the title menu, a dialogue checkpoint or a numbered virtual frame (`--at title`, `line:N` or `frame:N`). Frames are counted from 1, and the round in which the script ends is the last one. The output dimensions come from YSCF and from main-window `WINDOW SX/SY` and `SYSTEM SX/SY` commands. For `line:N`, the host follows New Game when no replay sequence is supplied. A supplied `--choices` sequence starts with the title choice. Four-leaf needs `--choices 1,1` to pass its opening choice.
+Native addresses use the [build defaults](README.md#executables-behind-the-addresses).
+In particular, unmarked euphoria/500 addresses refer to the disc build;
+references to the update are marked 1.02.
+
+`yuris render` runs from `SYSTEM_START` and writes a PNG at the title menu,
+a dialogue checkpoint or a numbered virtual frame (`--at title`, `line:N` or
+`frame:N`). Frames start at 1. The round in which the script ends is the last
+frame. YSCF and the main-window `WINDOW SX/SY` and `SYSTEM SX/SY` commands
+supply the output dimensions.
+
+For `line:N`, the host selects New Game when no replay sequence is supplied.
+A supplied `--choices` sequence starts with the title choice. Four-leaf needs
+`--choices 1,1` to pass its opening choice.
 
 ## Image survey
 
@@ -28,7 +40,7 @@
 
 **Observed and derived.** The game PNG loaders set screen gamma to the single-precision representation of 2.2. The 8-bit color table rounds `255 × (x/255)^(1/(file_gamma × screen_gamma))` to the nearest integer. RGB and gray use it when the product differs from 1 by more than 0.05. GA and RGBA also use it inside that threshold. Indexed PNG uses it inside the threshold unless its tRNS entries are all 0 or 255. sRGB supplies file gamma 0.45455. The original accepts a later gAMA value from 45000 through 46000. Otherwise the first valid gAMA, sBIT or tRNS counts and later copies are skipped. sBIT needs one value per channel. tRNS needs a preceding PLTE with at least as many entries. iCCP and cHRM alone leave the output colors unchanged. The 16-bit path uses an input-indexed gamma table before discarding low bits, with its index width set by sBIT. Alpha keeps its original high byte. The pixel decoder expands Adam7 passes before these per-color operations.
 
-**Observed.** Eroge calls `png_set_gamma` at `0x41830d` and euphoria at `0x421741`. The Four-leaf, Maggot Baits, Fraternité HD, Erewhon and 555 PNG paths use the same gamma rules. For PNG tRNS, Four-leaf writes opaque pixels. Newer paths preserve the expanded alpha byte and leave the independent layer flag clear. A PNG with an explicit alpha channel sets that flag.
+**Observed.** Eroge calls `png_set_gamma` at `0x41830d` and euphoria 1.02 at `0x421741`. The Four-leaf, Maggot Baits, Fraternité HD, Erewhon and 555 PNG paths use the same gamma rules. For PNG tRNS, Four-leaf writes opaque pixels. Newer paths preserve the expanded alpha byte and leave the independent layer flag clear. A PNG with an explicit alpha channel sets that flag.
 
 **Checked.** The host matched 68 synthetic PNG fixtures on 12 PE or DLL targets. The euphoria title draws `title/back` under the disabled `BTN.EXTRA` image at `(645,395)` with Normal mode and opacity 256. Both files have gAMA 45000. The background is RGB and stays unchanged. The button is RGBA and its color channels go through the table. This accounts for all 143 differing title pixels.
 
@@ -42,7 +54,7 @@
 | **Observed and derived**, Four-leaf 247 | `CG FILE=""` allocates a 1×1 24-bit black pixel at `0x413b60–0x413bd4`. The alpha flag is cleared at `0x413b91`. With both `SX` and `SY`, `0x413037` allocates RGB storage, `0x413096` clears it to black, and `0x4130db–0x41316c` copies the overlapping 24-bit rows. `0x416360` builds row offsets. The result is black and opaque across the resized bitmap. The 247 choice script allocates its text surfaces at `yst00063.ybn:0x12bc`, then draws text at `0x274a`. |
 | **Observed**, manual, 247/290/481/500/555 | IDs ending with `/` form layer sets. `SX/SY` on a set clip its children in the set's coordinates. The set's opacity applies to its composited pixels. `:/W0/` addresses the main canvas. `WINDOW CGID` can select another root. |
 | **Derived**, 247/290 and 555 | An existing numbered layer can be referenced as `name.n` in older scripts. Four-leaf loads `CG` with `NO=1` and fades `CG.1` at `yst00056.ybn:0x16b8`. The 555 scripts also use `IDNO`. `LINT/LINT2` preserve user integers. Drapri registers button indices through `CG LINT2` and reads them through `CGINFO LINT2` at `yst00010.ybn:0x24`, including the title fade button. |
-| **Observed**, manual and 247/290/481/500/555 | `COPY` copies attributes and pixels. `COPY2` replaces pixels at the destination. `SWAP` exchanges the nodes while keeping Z and position on each name. `SWAP2` also restores selected presentation fields as described below. Both create a missing second layer and insert both layers again among their equal-Z siblings, also when ID2 names the same layer. Without ID2 the engine reports an error (Drapri `0x428d63`, Erewhon `0x42ea6e`). 247 skips the insertion when both have the same Z (Four-leaf `0x418dc5`, Eroge `0x41e0c9`, Erewhon `0x42eda5`, euphoria `0x426775`, Drapri `0x42be9d`). `X/Y/X2/Y2` select a source rectangle. `SIZE` uses nearest-neighbor scaling and `SIZE2` uses bilinear scaling. `RESIZE` adds or removes pixels at the margins. `RECTPAINT`, `RECTPAINT2` and `RECTPAINT3` replace RGB, alpha or RGBA. Outside 247, `RECTPAINT` also writes alpha 255 (Eroge `0x41f3fe`, euphoria `0x427a39`, Erewhon `0x431215`, Drapri `0x42e27d`). The other two clear the alpha flag when they fill the whole bitmap with 255, and set it otherwise (Drapri `0x42e1e5–0x42e277`). `REVERSE` inverts RGB. `MERGE` and `MERGE2` composite pixels at the supplied offset. The latter also applies destination opacity to its pixels. |
+| **Observed**, manual and 247/290/481/500/555 | `COPY` copies attributes and pixels. `COPY2` replaces pixels at the destination. `SWAP` exchanges the nodes while keeping Z and position on each name. `SWAP2` also restores selected presentation fields as described below. Both create a missing second layer and insert both layers again among their equal-Z siblings, also when ID2 names the same layer. Without ID2 the engine reports an error (Drapri `0x428d63`, Erewhon `0x42ea6e`). 247 skips the insertion when both have the same Z (Four-leaf `0x418dc5`, Eroge `0x41e0c9`, Erewhon `0x42eda5`, euphoria 1.02 `0x426775`, Drapri `0x42be9d`). `X/Y/X2/Y2` select a source rectangle. `SIZE` uses nearest-neighbor scaling and `SIZE2` uses bilinear scaling. `RESIZE` adds or removes pixels at the margins. `RECTPAINT`, `RECTPAINT2` and `RECTPAINT3` replace RGB, alpha or RGBA. Outside 247, `RECTPAINT` also writes alpha 255 (Eroge `0x41f3fe`, euphoria 1.02 `0x427a39`, Erewhon `0x431215`, Drapri `0x42e27d`). The other two clear the alpha flag when they fill the whole bitmap with 255, and set it otherwise (Drapri `0x42e1e5–0x42e277`). `REVERSE` inverts RGB. `MERGE` and `MERGE2` composite pixels at the supplied offset. The latter also applies destination opacity to its pixels. |
 | **Observed and derived**, Drapri 555 | The mode table includes normal, add, subtract, multiply, divide, screen, lighten, darken, difference, exclusion, overlay, color dodge, color burn, linear burn, hard light, soft light, vivid light, linear light and pin light in that order. `0x462275–0x462339` binds the unmasked rows. `0x4627a6–0x462d63` builds the channel tables. Neko-nin uses modes 7 and 8 in its movie-layer setup. Drapri uses mode 7 there. |
 | **Derived** | RGBA uses straight-alpha source-over with the selected channel blend for overlapping coverage. Higher Z draws later. Layer sets have isolated scratch surfaces. The software renderer has independent bounds for image data, scene backing pixels and scratch pixels. The 768 MiB scene bound is checked after each change. An image is already decoded when it is inserted, so the scene passes the bound by at most one 64 MiB image before the render stops. |
 | **Observed**, read-only REA/Ghidra, Four-leaf 247, Erewhon 481, Neko-nin 555 | Each parent keeps its children in a doubly linked list sorted by signed 64-bit Z, drawn from head to tail. Insertion compares Z only, not names, numbers or creation time. 247 inserts a new layer before the first equal-Z sibling (`0x41903c`), so it draws below them. 481 (`0x463044`) and 555 (`0x42bb30`) insert it after the last one, so it draws on top. Setting Z on an existing layer re-inserts it: 247 only when the value changes (`0x418fe4`), 481 (`0x42efe4`) and 555 (`0x42ba60`) every time. |
@@ -59,7 +71,7 @@ visibility, opacity, mode, T and TA to the original names. The texture,
 fixed transform, clipping, mask name and user integers move with the
 pixels. The writebacks are Four-leaf `0x418e8d–0x418f76`, Eroge
 `0x41e1e9–0x41e2f3`, Erewhon `0x42ee95–0x42ef55`, euphoria
-`0x42679a–0x426889` and Drapri `0x42bf8d–0x42c04d`. Four-leaf also
+`0x426799–0x426889` and Drapri `0x42bf8d–0x42c04d`. Four-leaf also
 restores the old mask offsets and flags. It exchanges the two Z values
 again at `0x418e8d–0x418eae` while leaving the nodes in their new list
 positions. The next insertion scans the existing sibling order and tests
@@ -106,7 +118,7 @@ REA records for Eroge `ev_0f58eb9988a17cbfac181e7638195811d807515cb15e090abab51a
 
 **Observed.** The caller passes four times the requested height in Four-leaf at `0x4222ab` and Eroge at `0x405d96` (REA `ev_9fc32068ab606b5bf4f03a9a8f9b8ab49fd30ffcf9f4ad16a27454896e63fccf`). Four-leaf's glyph path keeps weight 400. In euphoria the calls at `0x4364da` and `0x436736` use one and four times FONT SX. Erewhon at `0x444a94` and the 555 samples use the same choice in one call. The glyph antialias flag selects the four-times path.
 
-**Derived.** The host searches `%WINDIR%\Fonts`, then the current user's `%LOCALAPPDATA%\Microsoft\Windows\Fonts`, by family or full face name, including names in TrueType collections. It indexes the names once per run. If the requested face is missing on Windows, it uses the engine's `LOGFONT` fields with `CreateFontIndirectW`, selects that font into a compatible DC, and reads the selected name with `GetTextFaceW`. It opens the selected face's installed file to validate the mapping. Windows GDI then draws the monochrome glyphs for the pixel compositor. On the Windows reference machine, Eroge's `HG丸ｺﾞｼｯｸM-PRO` resolves to `MS PGothic`. `--font-substitute requested=installed` explicitly chooses an installed face. The renderer needs the Windows font folders, so off Windows it fails at the first text it draws. A frame that draws no text needs no font. The text mode keeps running without fonts: there `FONT NO` selects nothing, `FONTINFO` reports no fonts, an empty name and language 1, and measurements are zero. Each run prints the names and where the mapping came from. The real-frame regression pins the resulting face alongside the raw RGBA hash.
+**Derived.** The host searches `%WINDIR%\Fonts`, then the current user's `%LOCALAPPDATA%\Microsoft\Windows\Fonts`, by family or full face name, including names in TrueType collections. It indexes the names once per run. If the requested face is missing on Windows, it uses the engine's `LOGFONT` fields with `CreateFontIndirectW`, selects that font into a compatible DC, and reads the selected name with `GetTextFaceW`. It opens the selected face's installed file to validate the mapping. Windows GDI then draws the monochrome glyphs for the pixel compositor. On the Windows reference machine, Eroge's `HG丸ｺﾞｼｯｸM-PRO` resolves to `MS PGothic`. `--font-substitute requested=installed` explicitly chooses an installed face. The ordinary CLI searches the Windows font folders on every platform. Without accessible font files it fails at the first text draw. A frame that draws no text needs no font. The text mode keeps running without fonts: there `FONT NO` selects nothing, `FONTINFO` reports no fonts, an empty name and language 1, and measurements are zero. Each run prints the names and where the mapping came from. The real-frame regression pins the resulting face alongside the raw RGBA hash.
 
 **Observed.** The engine repeatedly clears a 1-bpp DIB to white and draws one black CP932 glyph into it. The glyph height comes from FONT SX. For antialiasing it is four times SX. Four-leaf and Eroge use the four-times height even when antialiasing is disabled. The script still supplies the destination SX/SY and the pen position.
 
@@ -126,7 +138,7 @@ REA records for Eroge `ev_0f58eb9988a17cbfac181e7638195811d807515cb15e090abab51a
 
 **Observed.** FONTINFO reads the base style for COLOR, COLOR2 and the version's size fields. A nonzero FONT BNO leaves that style unchanged. The 481 base record starts COLOR2 at −1 even though the drawing bank starts white. On Windows NUM, NAME and LANG read the results of two EnumFontFamiliesExA passes. The callback preserves record order and duplicate names. LANG is zero when the original ANSI script label matches the engine's CP932 bytes for 日本語. NAME and LANG use a one-based NO. The FONT setter range-checks from one and passes the value to its zero-based table setter. The last permitted value leaves the prior selection in place.
 
-**Observed.** FONT operators start from the base style, also when BNO selects another bank. `+=` is limited from above only, `-=` from below only, `*=` and `/=` from both sides. A division by zero or an unknown operator stores the base value (Erewhon `0x443e84–0x44466f`). FONTINFO X and Y measure the first character. A fixed-pitch face gives SX or half of it, and SY (SX in 290 and 500). A proportional face gives a quarter of the ink extent plus four, limited to that size. The height runs to the last ink row in 247 and 290, whose rasters are bottom-up. In 481, 500 and 555 it runs from the first ink row to the raster's end (Erewhon `0x444ccf–0x444d33`, euphoria `0x436772–0x4367d5`). An empty string measures as one byte. **Inferred:** its glyph has no ink.
+**Observed.** FONT operators start from the base style, also when BNO selects another bank. `+=` is limited from above only, `-=` from below only, `*=` and `/=` from both sides. A division by zero or an unknown operator stores the base value (Erewhon `0x443e84–0x44466f`). FONTINFO X and Y measure the first character. A fixed-pitch face gives SX or half of it, and SY (SX in 290 and 500). A proportional face gives a quarter of the ink extent plus four, limited to that size. The height runs to the last ink row in 247 and 290, whose rasters are bottom-up. In 481, 500 and 555 it runs from the first ink row to the raster's end (Erewhon `0x444ccf–0x444d33`, euphoria 1.02 `0x436772–0x4367d5`). An empty string measures as one byte. **Inferred:** its glyph has no ink.
 
 **Derived.** In 481 and 555, BLUR5 filters alpha horizontally and vertically and truncates after each pass. The observed 481 and Sacrifice paths use clipped box windows. Neko-nin and Drapri have weighted workers. Their clipped windows restart at the beginning of the weight table. X, Y, X2 and Y2 are 32-bit values that the engine moves into the source one by one before it forms the rectangle (Erewhon `0x42c2f1–0x42c56c`). The host recognizes the worker in the executable's code without loading the executable. The 555 recognition includes the glyph call following the first outline stamp, which distinguishes the game worker from the 481 installer bundled with Neko-nin.
 
@@ -144,7 +156,7 @@ them at zero and drops writes past the prefix. This was checked separately in Er
 (`0x4310c8`), Drapri (`0x4317e0`) and Sacrifice (`0x431a7c`). Erewhon's
 second pass forms `Y * source_stride + X * 4` at `0x4342d6–0x43437e`.
 
-**Derived.** Fixed SIZE2=1 for 481 and 555 takes a signed start, inclusive end and target extent in hundredths. It interpolates straight RGBA and retains the original alpha flag. Drawing starts after the last negative source index and ends before the first index past the source (Erewhon `0x418ef3–0x418f54`). The integer operands feed the same worker after multiplication by 100. In 500, the starting fraction always goes into the scaled numerator. Its SSE path (`0x40c010`, rows at `0x448864`) also sharpens the Y weight, which no other engine does. The path without SSE is at `0x40b4bc`. A negative projected position can set destination Y to zero and trim the source and destination sizes. Sacrifice does this for the opening bars. The original can read allocation padding next to the last image row. The host uses zero beyond the available backing pixels.
+**Derived.** Fixed SIZE2=1 for 481 and 555 takes a signed start, inclusive end and target extent in hundredths. It interpolates straight RGBA and retains the original alpha flag. Drawing starts after the last negative source index and ends before the first index past the source (Erewhon `0x418ef3–0x418f54`). The integer operands feed the same worker after multiplication by 100. In 500, the starting fraction always goes into the scaled numerator. Its SSE path (`0x40c010`, rows at `0x448864` in 1.02) also sharpens the Y weight, which no other engine does. The path without SSE is at `0x40b4bc`. A negative projected position can set destination Y to zero and trim the source and destination sizes. Sacrifice does this for the opening bars. The original can read allocation padding next to the last image row. The host uses zero beyond the available backing pixels.
 
 **Derived.** The 290, 481 and 500 E-ris tasks read the text and flag pairs `$59/$60`, `$122/$123`, and `$70/$71`, respectively. For the render host, `WORD` and the string-print opcode feed those pairs. The VM applies the 247 `RETURNCODE` producer/consumer scheduling rule to those tasks. The 555 titles with `es.ScenarioAddText` already populate a script queue. The 555 script bundle with inline `WORD` uses the modern pair. The 290 render clock advances during CPU polling, which lets its text task progress when it does not yield at `WAIT`. The terminal VM keeps its own scheduling and dialogue output.
 
@@ -349,7 +361,7 @@ The game clock ignores
 caption movement unless a 555 script asks for it (`PRODUCT COM=20011`).
 While the lock screen or a UAC prompt has the input, Windows denies the
 cursor position. No version tests the result of `GetCursorPos` (`0x42537b`
-in 247, `0x4327bd` in 290, `0x44bfe9` in 481, `0x43a9e7` in 500, `0x449671`
+in 247, `0x4327bd` in 290, `0x44bfe9` in 481, `0x43a9e7` in 500 1.02, `0x449671`
 in Drapri 555). The host keeps the last position it read or set.
 
 **Observed and derived (247, 481, 500, 555).** `CGINFO ONMOUSE` returns
@@ -599,7 +611,7 @@ It does not write the destination's separate alpha plane.
 
 **Observed (290, 481, 500 and 555).** `CG FILE="" SX=... SY=...` also
 creates the sized opaque bitmap in these builds. Erewhon allocates
-it at `0x42a701–0x42a775` and fills it at `0x42b103`. euphoria uses
+it at `0x42a701–0x42a775` and fills it at `0x42b103`. euphoria 1.02 uses
 `0x41da31–0x41da89` and `0x41e520`. Drapri uses
 `0x424d26–0x424d80` and `0x424de3`. Script transitions preallocate
 their destination this way and then clear its alpha before use. Eroge
@@ -759,7 +771,7 @@ negative bitmap dimensions and keeps the prior destination.
 
 **Observed and derived.** The 290, 481, 500 and 555 workers read alpha at the beginning
 of the source row for cropped SAIDO and AKARUSA. This includes both euphoria
-builds and the Neko-nin, Drapri and Sacrifice builds; euphoria's SAIDO loads
+builds and the Neko-nin, Drapri and Sacrifice builds; euphoria 1.02's SAIDO loads
 the row-origin alpha at `0x429be1–0x429bed`. MEIDO reads alpha at the
 RGB crop's X. The 481 and 555 BLUR6 worker starts its running average with
 the available pixels, including source-row taps outside a short crop. The
@@ -799,7 +811,7 @@ layout; visible alpha comes from its B byte.
 |---|---|
 | `SIZE` | Erewhon dispatches both ordinary and F operands to mode `0x0a` at `0x42ca34`. The wrapper divides each F operand by 100 toward zero. `0x418290` advances a 16.16 map over the inclusive span. Four-leaf `0x41cb58` and Eroge `0x424a20` traverse the rows from the bottom. |
 | `SIZE2` | Four-leaf `0x41c8fc` uses the endpoint difference over the output length in an 8-bit fractional map. Eroge adds one to the span. With SSE it uses `0x42468c` and the row worker `0x441bd8`, which rounds each row product down to its high word, as the later workers do. Without SSE it uses `0x4240a4`. The later fixed paths use the rules above. The host tracks the native alpha flag in addition to the resampled alpha bytes. |
-| `SIZE3/4/5` | Four-leaf `SIZE3` uses integer box reduction at `0x41c584`. Later `SIZE3` uses cubic weights. `SIZE4` uses version-specific supersampling. `SIZE4=1` averages a 2×2 grid in 481 (Erewhon `0x426583`). 555 averages only the two samples of the upper row, because the lower row is written past the buffer that the average reads (Drapri and Sacrifice `0x42024a`, Neko-nin `0x41c8b2`). A box filter that would enlarge divides by zero in the engine. The host reports it and keeps the bitmap. 481 `SIZE5` uses separable Lanczos2 with discarded outer taps, while Drapri `0x4346f8` reflects the edge taps. euphoria uses a separate five-tap-by-five-tap sinc filter at `0x42a7a8`. Eroge mode `0x33` does not write its interior. |
+| `SIZE3/4/5` | Four-leaf `SIZE3` uses integer box reduction at `0x41c584`. Later `SIZE3` uses cubic weights. `SIZE4` uses version-specific supersampling. `SIZE4=1` averages a 2×2 grid in 481 (Erewhon `0x426583`). 555 averages only the two samples of the upper row, because the lower row is written past the buffer that the average reads (Drapri and Sacrifice `0x42024a`, Neko-nin `0x41c8b2`). A box filter that would enlarge divides by zero in the engine. The host reports it and keeps the bitmap. 481 `SIZE5` uses separable Lanczos2 with discarded outer taps, while Drapri `0x4346f8` reflects the edge taps. euphoria 1.02 uses a separate five-tap-by-five-tap sinc filter at `0x42a7a8`. Eroge mode `0x33` does not write its interior. |
 | `ROTATION` | A signed SET remainder modulo 360 reaches the image kernel. The target keeps its source size. The Neko-nin transfer is at `0x43507b–0x435089`. Rotation mode 2 has untouched spans. Fresh software buffers start those spans at zero, which is alpha 255 for the inverse plane of a marked 247 image. 247 has no `ROTATION2`. |
 | `SAIDO`, `MEIDO`, `AKARUSA` | Erewhon `0x436494` adjusts each channel's distance from the RGB mean, using a common gain when a channel would clip. `0x435704` uses three headroom curves. `0x431378` adds `SET−128` with saturation. |
 | `MOSAIC`, `BLUR6` | The mosaic grid is centered on the bitmap. It averages each RGB cell and keeps each pixel's own alpha. Four-leaf and Eroge build the grid from bottom-up rows. Erewhon `0x434434` runs two clipped blur passes. It filters the alpha plane and clears RGB when the bitmap has alpha. Otherwise it filters RGB. |
@@ -851,7 +863,7 @@ reuse equal-area storage. Unwritten mode-2 spans retain that storage.
 
 **Observed and derived (default 500).** The selected CGACT table has
 ROTATION but no ROTATION2 field. The two ordinary rotation routines at
-`0x42e37c` and `0x42d538` (disc `0x42e280` and `0x42d43c`) prepare
+`0x42e37c` and `0x42d538` in 1.02 (disc `0x42e280` and `0x42d43c`) prepare
 their angle, 16.16 steps and corners on the main thread at PC24. All 360
 integer-degree step pairs matched hardware x87 on both executables.
 For the seeded 800-input matrix, both executables matched all 637 bounded
@@ -867,7 +879,7 @@ the host's allocation invariants.
 `0x40c062–0x40c10b` construct sharpening tables, not coordinate grids.
 Both complete 256-entry tables are identical at PC24 and PC53. The
 513-entry cubic table is also identical. For SIZE5, all 1,280 one-axis
-phase weights from `0x42aebc` and `0x424194` (disc `0x42adc0` and
+phase weights from `0x42aebc` and `0x424194` in 1.02 (disc `0x42adc0` and
 `0x424098`) have identical integer results at both precisions. Hardware
 SIN with the native binary64 return boundary confirmed those weights.
 The existing integer kernels therefore remain unchanged. Image workers
@@ -879,7 +891,7 @@ dimensions shrink. Erewhon compares dimensions at `0x437481–0x4374ab`.
 Drapri compares its backing limits at `0x434694–0x4346c9` and then sets them
 to the new size (`0x434358–0x434372`), so they always match the bitmap. 290,
 481 and 500 copy the alpha flag only with a new buffer (Eroge `0x42192a`,
-Erewhon `0x4373e6`, euphoria `0x42a6e7`). A resize into a target of the same
+Erewhon `0x4373e6`, euphoria 1.02 `0x42a6e7`). A resize into a target of the same
 size, or into the kept buffer, leaves the target's flag alone. 555 always
 copies it (Drapri `0x4342e7`).
 
@@ -956,7 +968,7 @@ still need a hardware reference. The ordinary host keeps software mode.
 |---|---|
 | Textures and transforms | The CPU implements snapshots and readback as described above. `MFILE` and unhandled texture operands retain diagnostics. |
 | Image effects | Unidentified resize variants, invalid output dimensions, unsupported masks and missing explicit files retain diagnostics. An existing image that fails decoding stops the render at the caller. |
-| Font effects | Outlines, shadows, `BNO`, gradients, rotation and antialiasing follow the rules above on Windows. E-ris scripts parse ruby and supply its geometry. A 555 engine that the host cannot identify gets the nine-point outline, and the guess is logged. Off Windows a render draws text with fontdue, without outlines or rotation and with a vertical gradient at most. |
+| Font effects | Outlines, shadows, `BNO`, gradients, rotation and antialiasing follow the rules above on Windows. E-ris scripts parse ruby and supply its geometry. A 555 engine that the host cannot identify gets the nine-point outline, and the guess is logged. Off Windows, the fontdue path supports at most a vertical gradient, without outlines or rotation. It still needs accessible font files in the Windows font directories; ordinary CLI rendering fails at the first text draw when those files are absent. |
 | Window and input | Headless capture uses the main logical canvas and the VM's scripted replay input. `WINDOW` uses `NO`, `CGID`, `SX` and `SY` for window 0. Other operands and other windows are logged. |
 | Built-in text window | 247/290/481/500 support the native stream, controls, WAIT, binding and glyph consumer. All sample OUTPUTMODE sites select script output. The native startup mode is 1 but has no bound bitmap. Legacy NO binding retains a diagnostic. 555 has no old built-in window. |
 

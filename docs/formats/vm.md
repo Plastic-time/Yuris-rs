@@ -1,5 +1,9 @@
 # Text VM
 
+Native addresses use the [build defaults](README.md#executables-behind-the-addresses).
+Unmarked 500 addresses refer to euphoria disc. The precision subsection
+identifies paired disc/update addresses separately.
+
 ## Design
 
 The core runs decoded `Script` instructions against YSCM and YSLB. A program
@@ -93,11 +97,11 @@ runnable task stops the program.
 The E-ris scripts read a file index starting at 1.
 [YU-RIS TASK](https://yu-ris.net/manual/yu-ris/html/control/task.html)
 
-**Observed**, Four-leaf 247 (`0x429004`), Eroge 290 (`0x43868c`),
-euphoria 500 (`0x440c70`), Erewhon 481 (`0x453cb4`) and Drapri 555
-(`0x451838`), read-only REA/Ghidra. `TASKINFO FILE`, `FILENO` and `LINE`
-read the selected task's current script path, script number and source
-line. Without `ID` that is the `TASKINFO` instruction itself. With `ID` it
+**Observed (static REA/Ghidra).** The inspected TASKINFO handlers are
+Four-leaf 247 (`0x429004`), Eroge 290 (`0x43868c`), euphoria 500 (`0x440c70`),
+Erewhon 481 (`0x453cb4`) and Drapri 555 (`0x451838`). `TASKINFO FILE`,
+`FILENO` and `LINE` read the selected task's current script path, script
+number and source line. Without `ID` that is the `TASKINFO` instruction itself. With `ID` it
 is the instruction the task fetched last. 247 (`0x429221`) and 290
 (`0x438ad9`) keep the last source line with the task, and `SCRIPTPOS`
 restores it. The others look the line up from the position. Only the 481 and 555 command
@@ -353,6 +357,11 @@ Subsequent reads of `@10` keep the same double value.
 
 ### Default version 500 precision
 
+Paired 500 addresses in this subsection are **1.02 / disc**, in that order.
+Single addresses use the disc build unless marked 1.02. Numeric rules such as
+division by zero are independent of the arithmetic precision selected by the
+renderer.
+
 **Observed.** The default 500 Direct3D renderer leaves the main thread's
 x87 control word at `0x007f`: 24 significant bits, nearest-even rounding.
 Sound and image workers retain `0x027f` (53 bits). The sampled 247, 290,
@@ -370,7 +379,7 @@ binary64. It does not convert through binary32. Hardware comparisons
 covered 8,991,437 finite arithmetic/root inputs and 8,000,008 signed-integer
 coordinate conversions without a bit difference. This is not exhaustive.
 
-**Observed (updated 500 / disc addresses).** Expression wrappers
+**Observed (500, 1.02 / disc addresses).** Expression wrappers
 `0x41a670` / `0x41a574` and `0x41a720` / `0x41a624` select integer or
 floating evaluation for the whole postfix stream. Array indices use integer
 evaluation. Thus `5 / 2 + 0.5` is 3 in floating mode; `0.9 + 0.9` is 0
@@ -413,16 +422,16 @@ The compound-division and number-operator chains were not closed for
 those builds in that round. The 290 operator anchor was not available
 from the existing notes. No broader cross-version semantic claim is made.
 
-**Observed.** MATH SQRT uses caller-PC FSQRT at `0x4399f6` (disc
+**Observed.** MATH SQRT uses caller-PC FSQRT at 1.02 `0x4399f6` (disc
 `0x4398fa`). CRT SIN, COS, LOG10 and ordinary ATAN2 select 53 bits.
-The shared return at `0x45d1e7` stores and reloads binary64 before
+The shared return at 1.02 `0x45d1e7` stores and reloads binary64 before
 restoring the caller control word. The finite formatter uses integer
 digit generation: 136 values under three formats gave identical text
 at both control words on both builds. Its configurable format string
 and exceptional formatting remain Open. WAIT (`0x444c98` / `0x444b9c`)
 uses integer frames or adds integer milliseconds to timeGetTime. Timer
-branches of getter `0x41ae90` also use integer subtraction. Implemented
-YMV frame selection and movie timestamp rationals need no extra narrowing.
+branches of the 1.02 getter `0x41ae90` also use integer subtraction.
+Implemented YMV frame selection and movie timestamp rationals need no extra narrowing.
 MOVIE DirectShow volume computes log10 at 53 bits before caller-PC
 multiplications by 40 and 100. All raw values 0..256 produced identical
 integer backend volumes under both control words on hardware and both

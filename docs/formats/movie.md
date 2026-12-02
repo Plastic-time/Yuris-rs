@@ -1,5 +1,10 @@
 # Movie decoding and commands
 
+Native addresses use the [build defaults](README.md#executables-behind-the-addresses).
+The 500 references on this page use euphoria disc, as pinned in the native
+command table below. System-library probes are identified separately from
+inspections or runs of the engine.
+
 `yuris-host::movie` decodes MPEG-1 program streams, MPEG-1 I/P/B/D pictures
 and MPEG-1 Layer II audio. ASF uses Windows Media Foundation for WMV3, WVC1,
 WMA v2 and WMA Pro. Decoding opens no window or audio output device.
@@ -161,8 +166,8 @@ queues separately.
 
 ## Native command evidence
 
-**Confirmed** means the named executable's instructions and command table were
-read. **Inferred** describes the host policy derived from those observations.
+**Observed** means the named executable's instructions and command table were
+read. **Host policy** describes this implementation's choices.
 **Open** identifies a boundary the inspected instruction chain does not settle.
 Addresses below identify these executable SHA-256 values, independently of
 filenames or installation paths:
@@ -177,16 +182,16 @@ filenames or installation paths:
 
 | Rule and status | 247 | 290 | 481 | 500 | 555 |
 | --- | --- | --- | --- | --- | --- |
-| Confirmed: MOVIE operands | FILE, PLAY, X, Y, SX, SY, VOLUME, METHOD | Same | No METHOD | No METHOD | No METHOD |
-| Confirmed: INFO operands | PLAY, X, Y, SX, SY, VOLUME, LET | Same | Adds CODEC before LET | Same as 247 | Same as 481 |
-| Confirmed: execution order | X, Y, SX, SY, METHOD, FILE, VOLUME, PLAY | Same, METHOD ignored | No METHOD step | No METHOD step | No METHOD step |
-| Confirmed: method | Supplied low byte selects DS or MCI | Settings choose; operand ignored | Settings choose | Settings choose | Settings choose |
-| Confirmed: missing FILE | Fatal diagnostic `0x1967c` | Same | Same | Same | Silent return; skip VOLUME and PLAY |
-| Confirmed: MCI preparation | FILE closes/opens MCIWnd; DS filename unchanged | PLAY opens | PLAY opens MPEGVideo | Same | Same |
-| Confirmed: MCI open failure in PLAY | Window without media accepts PLAY; set PLAY=1 | Set PLAY=1 | Set PLAY=1 | Set PLAY=1 | Set PLAY=1 |
-| Confirmed: END | Release selected backend; clear filename only for DS | Always clear filename | Same | Same | Same |
-| Confirmed: settings (`yscfg.dat`) | Ignore file; default method 1 | First DWORD 0/1 selects method | Same | Same | Same |
-| Inferred: host emulation | Game-clock duration completion, common decoder | Same | Same | Same | Same |
+| Observed: MOVIE operands | FILE, PLAY, X, Y, SX, SY, VOLUME, METHOD | Same | No METHOD | No METHOD | No METHOD |
+| Observed: INFO operands | PLAY, X, Y, SX, SY, VOLUME, LET | Same | Adds CODEC before LET | Same as 247 | Same as 481 |
+| Observed: execution order | X, Y, SX, SY, METHOD, FILE, VOLUME, PLAY | Same, METHOD ignored | No METHOD step | No METHOD step | No METHOD step |
+| Observed: method | Supplied low byte selects DS or MCI | Settings choose; operand ignored | Settings choose | Settings choose | Settings choose |
+| Observed: missing FILE | Fatal diagnostic `0x1967c` | Same | Same | Same | Silent return; skip VOLUME and PLAY |
+| Observed: MCI preparation | FILE closes/opens MCIWnd; DS filename unchanged | PLAY opens | PLAY opens MPEGVideo | Same | Same |
+| Observed: MCI open failure in PLAY | Window without media accepts PLAY; set PLAY=1 | Set PLAY=1 | Set PLAY=1 | Set PLAY=1 | Set PLAY=1 |
+| Observed: END | Release selected backend; clear filename only for DS | Always clear filename | Same | Same | Same |
+| Observed: settings (`yscfg.dat`) | Ignore file; default method 1 | First DWORD 0/1 selects method | Same | Same | Same |
+| Host policy: emulation | Game-clock duration completion, common decoder | Same | Same | Same | Same |
 | Window, input and focus | [Measured](#playback-window) | Same | Same | Same | Same |
 | Open: system sleep during playback | Runtime observation needed | Same | Same | Same | Same |
 

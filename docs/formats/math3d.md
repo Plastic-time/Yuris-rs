@@ -1,5 +1,9 @@
 # MATH3D
 
+This command computes sprite position and scale. The two inspected handlers
+are Erewhon 481 and Drapri 555, identified in the
+[executable table](README.md#executables-behind-the-addresses).
+
 ## Original handlers
 
 | YSTB | Observed in static REA/Ghidra 12.1.4 |
@@ -103,7 +107,7 @@ no type guard on their input loads. An ordinary wrong-typed variable can
 therefore reach an unallocated buffer before the setter. The VM reports
 an invalid storage type when such an input would be read.
 
-**Derived.** The portable VM uses `f64` and `exp2`. Exact powers of two
+**Host implementation.** The portable VM uses `f64` and `exp2`. Exact powers of two
 are covered by the arithmetic tests. Last-bit agreement with the original
 x87 CRT near extreme exponents remains unverified.
 
