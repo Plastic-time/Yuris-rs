@@ -316,7 +316,11 @@ impl<'a> Variable<'a> {
     }
 
     pub(super) fn write_flat(&mut self, index: usize, value: Value<'a>) -> Result<(), Fault> {
-        if value == self.default {
+        let is_default = match (&value, &self.default) {
+            (Value::Float(value), Value::Float(default)) => value.to_bits() == default.to_bits(),
+            _ => value == self.default,
+        };
+        if is_default {
             self.cells.remove(&index);
             return Ok(());
         }

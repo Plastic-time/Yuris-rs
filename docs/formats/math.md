@@ -1,0 +1,75 @@
+# MATH numerical behavior
+
+`MATH` evaluates `SET` and, for binary operations, `SET2`. A floating
+destination receives a binary64 store. Integer destinations have a separate
+conversion path. This page describes numerical kernels and result storage;
+it does not establish complete command or game conformance.
+
+## Signed zero
+
+**Observed (247, 290, 481, both 500 builds and three 555 builds).** The
+floating result setter writes `FSTP qword` without comparing the result to
+the previous value. Loading and storing a double preserves its zero sign
+under both `0x027f` and `0x007f`. The VM therefore compares floating sparse
+defaults by their bits. A stored `-0.0` must remain distinct from `+0.0`.
+
+Representative setter locations are tied to these executable hashes:
+
+| YSTB | SHA-256 | Floating result store |
+| --- | --- | --- |
+| 247 | `07f87c19c1de1ee72ee640f56b9c74c3597bf351dd696357bcddaa1548229a0f` | `0x424c52` |
+| 290 | `f2fadf35c058158c09d11ffba97b554269e9f306716bcfb0426663d3cc873b73` | `0x4310d5` |
+| 481 | `a2e27ed71683b760ef203b4683ec6e2e99d3d99cf5700694913ed57ebbc63aaf` | `0x456e76` |
+| 500 | `d5c7579a122a9f0e22dd8cc8897ef892972026516dc78fb3c8f0f4838b1d3ed8` | `0x443ca1` |
+| 555 | `a5661c0ba64c49172c3a5b576c259b32fe4fa9a046cbf6eb390a0f232c63d3d7` | `0x45469a` |
+
+**Observed (the same ten executables).** The CRT's ATAN2 axis branches
+return positive zero for `y = -0.0` and a nonnegative `x` whose sign bit
+is clear, including `+0.0` and positive infinity. A finite `y` with
+`x = +infinity` also returns positive zero. Negative `x`, including
+`-0.0`, retains the signed-pi result for a zero `y`.
+
+These branches do not execute FPATAN. Their result and restored control
+word were checked on a 32-bit x86 CPU host. Separate control-flow traces
+checked the branches. The regression uses a second ATAN2 with `x = -1`
+to expose the stored zero sign through the resulting quadrant.
+
+## Remaining bit differences
+
+**Observed, bounded comparison.** A 2026-12-02 comparison called the
+original CRT functions directly in a separate 32-bit host. It did not run
+the executable entry point or CRT startup. Each input began with an empty
+x87 stack and a specified control word. Results were stored as binary64.
+The mapped static globals were retained; error-context initialization was
+outside this comparison.
+
+Ten executables, fourteen functions and both control words produced
+1,400,000 finite calls without a call error or a changed return control
+word. This includes functions that the VM does not yet implement. Those
+functions were compared only with corresponding Rust library operations.
+Their results do not count as VM coverage.
+
+The following counts are per executable, with 5,000 inputs per cell,
+before the axis correction above. Repeating the input set across all ten
+executables produced the same counts. The comparison used the existing
+Rust formulas before destination storage, rather than full VM commands.
+
+| Kernel | Different at `0x027f` | Different at `0x007f` |
+| --- | ---: | ---: |
+| SIN | 3,402 | 3,402 |
+| COS | 3,391 | 3,391 |
+| ATAN2 | 164 | 164 |
+| POW | 222 | 202 |
+
+The inputs include signed zeros, subnormals, values near one, binary64
+approximations of pi and pi/2, very large finite angles and seeded random
+values. These counts are not expected rates for game scripts or error
+bounds. SIN/COS range reduction, finite ATAN2 rounding and underflow, and
+general POW remain incomplete. The approved 500 POW approximation and its
+proved power-of-two domain remain as described in [VM precision](vm.md#default-version-500-precision).
+
+**Open.** NaN payloads, signaling NaNs, domain and pole errors, errno and
+the complete CRT error-return chain are not established by this host.
+Some special inputs reached unavailable CRT initialization and were
+excluded rather than treated as original numerical results. The ordinary
+host transcendental operations do not establish bit equality with x87.
