@@ -167,18 +167,7 @@ pub(super) fn native_gain(backend: MovieBackend, native: i32) -> f32 {
     }
 }
 fn default_gain(backend: MovieBackend, raw: i32) -> f32 {
-    if backend == MovieBackend::Mci {
-        native_gain(backend, raw * 1000 / 256)
-    } else {
-        native_gain(
-            backend,
-            if raw == 0 {
-                -10000
-            } else {
-                (4000.0 * (f64::from(raw) / 256.0).log10()) as i32
-            },
-        )
-    }
+    native_gain(backend, backend.native_volume(raw))
 }
 
 impl LiveMovies {

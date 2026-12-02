@@ -11,6 +11,18 @@ impl MovieBackend {
     fn index(self) -> usize {
         usize::from(self == Self::Mci)
     }
+
+    /// Converts the engine's 0..256 volume to this backend's native units.
+    pub fn native_volume(self, raw: i32) -> i32 {
+        if self == Self::Mci {
+            return raw * 1000 / 256;
+        }
+        if raw == 0 {
+            -10000
+        } else {
+            ((4000.0 * (f64::from(raw) / 256.0).log10()) as i32).clamp(-10000, 0)
+        }
+    }
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -300,7 +312,7 @@ impl MovieRuntime {
                 MovieEvent::Volume {
                     backend,
                     raw: self.volume,
-                    native: backend_volume(backend, self.volume),
+                    native: backend.native_volume(self.volume),
                 },
             )?;
         }
@@ -483,17 +495,6 @@ fn assign(old: i32, value: i64, tag: u8) -> i32 {
         _ => old,
     }) as i32
 }
-fn backend_volume(backend: MovieBackend, raw: i32) -> i32 {
-    if backend == MovieBackend::Mci {
-        return raw * 1000 / 256;
-    }
-    if raw == 0 {
-        -10000
-    } else {
-        ((4000.0 * (f64::from(raw) / 256.0).log10()) as i32).clamp(-10000, 0)
-    }
-}
-
 struct Decoded<'a> {
     file: Option<Bytes<'a>>,
     codec: Option<Bytes<'a>>,

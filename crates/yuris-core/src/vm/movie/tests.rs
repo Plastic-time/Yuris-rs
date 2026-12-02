@@ -1125,11 +1125,11 @@ fn coordinate_arithmetic_keeps_low_words_and_does_not_guard_the_result() {
     assert_eq!(assign(7, 0, 4), 7);
     assert_eq!(assign(9, 1, 99), 9);
     assert_eq!(assign(-1, i64::MAX, 3), 1);
-    assert_eq!(backend_volume(MovieBackend::DirectShow, 0), -10000);
-    assert_eq!(backend_volume(MovieBackend::DirectShow, 128), -1204);
-    assert_eq!(backend_volume(MovieBackend::DirectShow, 256), 0);
-    assert_eq!(backend_volume(MovieBackend::Mci, 1), 3);
-    assert_eq!(backend_volume(MovieBackend::Mci, 256), 1000);
+    assert_eq!(MovieBackend::DirectShow.native_volume(0), -10000);
+    assert_eq!(MovieBackend::DirectShow.native_volume(128), -1204);
+    assert_eq!(MovieBackend::DirectShow.native_volume(256), 0);
+    assert_eq!(MovieBackend::Mci.native_volume(1), 3);
+    assert_eq!(MovieBackend::Mci.native_volume(256), 1000);
 }
 
 #[test]
