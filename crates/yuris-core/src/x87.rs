@@ -87,14 +87,34 @@ impl Precision {
     /// FILD m64 followed by division by the native coordinate unit (100).
     pub fn coordinate(self, value: i64) -> f64 {
         let high = value as f64;
-        if self == Self::Bits53 {
-            return high / 100.0;
-        }
         // FILD retains all 64 integer bits. The lost low part is at most
         // 512; division by 100 cannot overflow or underflow binary64.
         let low = (i128::from(value) - high as i128) as f64;
         let quotient = high / 100.0;
-        rounded(quotient, (-quotient).mul_add(100.0, high) + low)
+        if self == Self::Bits53 && low == 0.0 {
+            return quotient;
+        }
+        let error = (-quotient).mul_add(100.0, high) + low;
+        if self == Self::Bits24 {
+            return rounded(quotient, error);
+        }
+        if error == 0.0 {
+            return quotient;
+        }
+        // The exact quotient is at most one binary64 neighbor away. Compare
+        // its residual in integer units with half that neighbor's spacing.
+        let bits = quotient.to_bits();
+        let next = f64::from_bits(if error.is_sign_negative() == quotient.is_sign_negative() {
+            bits + 1
+        } else {
+            bits - 1
+        });
+        let half = (next - quotient).abs() * 50.0;
+        if error.abs() > half || error.abs() == half && bits & 1 != 0 {
+            next
+        } else {
+            quotient
+        }
     }
 
     /// Positive powers use a PC24 store approximation outside the proved

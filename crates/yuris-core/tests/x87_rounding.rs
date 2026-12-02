@@ -140,6 +140,56 @@ fn coordinate_division_keeps_fild_bits_above_a_rounding_tie() {
 }
 
 #[test]
+fn coordinate_division_retains_large_integer_low_bits_at_53_bit_precision() {
+    // Hardware FILD m64 / 100 / FSTP m64 under CW007f and CW027f.
+    for (integer, single, double) in [
+        (
+            9_007_199_254_740_993,
+            0x42d4_7ae1_4000_0000,
+            0x42d4_7ae1_47ae_147c,
+        ),
+        (
+            -9_007_199_254_740_993,
+            0xc2d4_7ae1_4000_0000,
+            0xc2d4_7ae1_47ae_147c,
+        ),
+        (
+            4_611_686_018_427_388_405,
+            0x4364_7ae1_4000_0000,
+            0x4364_7ae1_47ae_147c,
+        ),
+        (
+            -4_611_686_018_427_388_405,
+            0xc364_7ae1_4000_0000,
+            0xc364_7ae1_47ae_147c,
+        ),
+        (
+            450_359_962_737_049_650,
+            0x4330_0000_0000_0000,
+            0x4330_0000_0000_0000,
+        ),
+        (
+            450_359_962_737_049_750,
+            0x4330_0000_0000_0000,
+            0x4330_0000_0000_0002,
+        ),
+        (
+            -450_359_962_737_049_650,
+            0xc330_0000_0000_0000,
+            0xc330_0000_0000_0000,
+        ),
+        (
+            -450_359_962_737_049_750,
+            0xc330_0000_0000_0000,
+            0xc330_0000_0000_0002,
+        ),
+    ] {
+        assert_eq!(Precision::Bits24.coordinate(integer).to_bits(), single);
+        assert_eq!(Precision::Bits53.coordinate(integer).to_bits(), double);
+    }
+}
+
+#[test]
 fn pow_separates_the_proved_domain_and_the_documented_approximation() {
     for (base, power, expected) in [
         (2.0, 10.0, 1024.0),
