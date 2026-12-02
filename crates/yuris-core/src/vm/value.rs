@@ -72,6 +72,16 @@ impl<'a> Value<'a> {
         }
     }
 
+    pub(super) fn int_at(&self, precision: Precision) -> Result<i64, Fault> {
+        if precision == Precision::Bits24
+            && let Self::Float(value) = self
+            && !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(value)
+        {
+            return Ok(i64::MIN);
+        }
+        self.int()
+    }
+
     pub(super) fn float(&self) -> Result<f64, Fault> {
         match self {
             Self::Integer(value) => Ok(*value as f64),

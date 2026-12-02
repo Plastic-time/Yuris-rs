@@ -286,6 +286,20 @@ impl<'a> Variable<'a> {
         self.cells.get(&index).unwrap_or(&self.default)
     }
 
+    pub(super) fn write_at(
+        &mut self,
+        precision: crate::x87::Precision,
+        place: &Place,
+        value: Value<'a>,
+    ) -> Result<(), Fault> {
+        let value = if matches!(self.default, Value::Integer(_)) {
+            Value::Integer(value.converted_number().int_at(precision)?)
+        } else {
+            value
+        };
+        self.write(place, value)
+    }
+
     pub(super) fn write(&mut self, place: &Place, value: Value<'a>) -> Result<(), Fault> {
         let value = match self.default {
             Value::Integer(_) => Value::Integer(value.converted_number().int()?),

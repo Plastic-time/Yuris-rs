@@ -40,7 +40,7 @@ impl<'a> Operands<'a, '_> {
         default: i64,
     ) -> Result<i64, Fault> {
         match self.argument(name) {
-            Some(_) => self.value(program, state, name)?.int(),
+            Some(_) => self.value(program, state, name)?.int_at(state.precision),
             None => Ok(default),
         }
     }
@@ -191,7 +191,7 @@ pub(super) fn variables<'a>(
                 arg.value_type,
                 destination_bytes(input.script, arg)?,
             )?
-            .int()?;
+            .int_at(state.precision)?;
         let variable = program.variable_mut(state, input.id, place.slot)?;
         let &[old] = variable.sizes() else {
             return Err(Fault::Invalid("VARACT DIMSIZE rank"));
@@ -297,11 +297,12 @@ pub(super) fn variables<'a>(
     } else {
         return Err(Fault::Unsupported("VARACT operation"));
     };
+    let precision = state.precision;
     if present(b"CUT") && !present(b"LET") {
         let place = input.place(program, state, b"SET")?;
         program
             .variable_mut(state, input.id, place.slot)?
-            .write(&place, result)
+            .write_at(precision, &place, result)
     } else {
         input.let_value(program, state, result)
     }
@@ -315,7 +316,7 @@ pub(super) fn math<'a>(
     let lhs = input.value(program, state, b"SET")?;
     let has = |name: &[u8]| input.argument(name).is_some();
     if has(b"RND") {
-        let lhs = lhs.int()?;
+        let lhs = lhs.int_at(state.precision)?;
         let rhs = input.int(program, state, b"SET2", 0)?;
         let (low, high) = (lhs.min(rhs), lhs.max(rhs));
         let span = high.wrapping_sub(low).wrapping_add(1);

@@ -224,10 +224,11 @@ impl Live {
         &mut self,
         slot: u16,
         selection: &Selection,
+        precision: crate::x87::Precision,
         value: &Value<'_>,
     ) -> Result<bool, Fault> {
         if let Some(key) = self.key_index(slot, selection) {
-            let value = value.int()?;
+            let value = value.int_at(precision)?;
             self.keys[key] = if self.key_down[key] {
                 value.max(0)
             } else {
@@ -253,7 +254,7 @@ impl Live {
         } else {
             return Ok(false);
         };
-        *target = value.int()?;
+        *target = value.int_at(precision)?;
         Ok(true)
     }
 }
@@ -316,7 +317,15 @@ mod tests {
         let mut live = Live::new(555, &[0; 37 + 256]).unwrap();
         for key in [0x180, 0x183, 0x1a3, 1023] {
             let cell = Selection::Cell(vec![key]);
-            assert!(live.write(144, &cell, &Value::Integer(-17)).unwrap());
+            assert!(
+                live.write(
+                    144,
+                    &cell,
+                    crate::x87::Precision::Bits53,
+                    &Value::Integer(-17)
+                )
+                .unwrap()
+            );
             assert_eq!(live.read(144, &cell), Some(-17), "{key}");
         }
         assert_eq!(live.read(144, &Selection::Cell(vec![1024])), Some(0));
@@ -344,10 +353,15 @@ mod tests {
                 assert!(![read[0], read[2]].contains(&Some(2)), "{version}");
             }
             let zero = Value::Integer(0);
-            let stored = live.write(display + 2, &scalar, &zero).unwrap();
+            let stored = live
+                .write(display + 2, &scalar, crate::x87::Precision::Bits53, &zero)
+                .unwrap();
             assert_eq!(stored, later, "{version}");
             if later {
-                assert!(live.write(display + 3, &scalar, &zero).unwrap());
+                assert!(
+                    live.write(display + 3, &scalar, crate::x87::Precision::Bits53, &zero)
+                        .unwrap()
+                );
                 let read = [2, 3, 4].map(|offset| live.read(display + offset, &scalar));
                 assert_eq!(read, [Some(0), Some(0), Some(1)], "{version}");
             } else {
@@ -372,11 +386,23 @@ mod tests {
         assert_eq!(live.read(144, &left_key), Some(1));
         assert_eq!(live.read(144, &indexed_zero), Some(0));
         assert_eq!(live.read(275, &scalar), Some(1));
-        live.write(144, &left_key, &Value::Integer(7)).unwrap();
+        live.write(
+            144,
+            &left_key,
+            crate::x87::Precision::Bits53,
+            &Value::Integer(7),
+        )
+        .unwrap();
         live.advance(input(&[1], false));
         assert_eq!(live.read(147, &scalar), Some(8));
         assert_eq!(live.read(275, &scalar), Some(-1));
-        live.write(147, &scalar, &Value::Integer(-5)).unwrap();
+        live.write(
+            147,
+            &scalar,
+            crate::x87::Precision::Bits53,
+            &Value::Integer(-5),
+        )
+        .unwrap();
         assert_eq!(live.read(147, &scalar), Some(0));
         live.advance(input(&[], false));
         live.advance(input(&[1], false));
@@ -403,7 +429,13 @@ mod tests {
         assert_eq!(live.read(140, &scalar), Some(8));
         for (slot, value) in [(117, 1), (118, 3), (119, 1), (145, 13), (146, 4)] {
             assert_eq!(live.read(slot, &scalar), Some(value));
-            live.write(slot, &scalar, &Value::Integer(0)).unwrap();
+            live.write(
+                slot,
+                &scalar,
+                crate::x87::Precision::Bits53,
+                &Value::Integer(0),
+            )
+            .unwrap();
             assert_eq!(live.read(slot, &scalar), Some(0));
         }
     }

@@ -12,6 +12,7 @@ impl<'a> Parameters<'a> {
         name: &[u8],
         prefix: &[u8],
         layout: RegisterLayout,
+        precision: crate::x87::Precision,
         value: Value<'a>,
     ) -> Result<(), Fault> {
         let tail = name
@@ -29,7 +30,7 @@ impl<'a> Parameters<'a> {
                 .ok_or(Fault::Invalid("call register index"))?
         };
         let (lane, value) = match kind {
-            b"INT" => (0, Value::Integer(value.int()?)),
+            b"INT" => (0, Value::Integer(value.int_at(precision)?)),
             b"FLT" => (1, Value::Float(value.float()?)),
             b"STR" => (2, Value::String(value.string()?)),
             _ => return Err(Fault::Invalid("call register type")),
@@ -54,11 +55,12 @@ impl<'a> Parameters<'a> {
         field: u16,
         place: &Place,
         count: usize,
+        precision: crate::x87::Precision,
         value: Value<'a>,
     ) -> Result<(), Fault> {
         let index = cell(place, count)?;
         let (lane, value) = match field {
-            0 => (0, Value::Integer(value.int()?)),
+            0 => (0, Value::Integer(value.int_at(precision)?)),
             1 => (1, Value::Float(value.float()?)),
             2 => (2, Value::String(value.string()?)),
             _ => return Err(Fault::Unsupported("write to a call register presence flag")),
@@ -111,6 +113,47 @@ fn cell(place: &Place, count: usize) -> Result<usize, Fault> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn version_500_integer_register_arguments_and_writes_use_fistp() {
+        use crate::x87::Precision;
+        let layout = registers(500).unwrap();
+        let place = Place {
+            slot: layout.parameters,
+            prefix: b'@',
+            selection: Selection::Cell(vec![1]),
+        };
+        for (precision, expected) in [(Precision::Bits24, i64::MIN), (Precision::Bits53, i64::MAX)]
+        {
+            let mut arguments = Parameters::default();
+            arguments
+                .put(
+                    b"PINT",
+                    b"P",
+                    layout,
+                    precision,
+                    Value::Float(2f64.powi(63)),
+                )
+                .unwrap();
+            assert_eq!(
+                arguments.get(0, &place, layout.slots).unwrap(),
+                Value::Integer(expected)
+            );
+            arguments
+                .set(
+                    0,
+                    &place,
+                    layout.slots,
+                    precision,
+                    Value::Float(f64::INFINITY),
+                )
+                .unwrap();
+            assert_eq!(
+                arguments.get(0, &place, layout.slots).unwrap(),
+                Value::Integer(expected)
+            );
+        }
+    }
     use crate::ybn::registers;
 
     #[test]
@@ -118,13 +161,20 @@ mod tests {
         let layout = registers(481).unwrap();
         let mut arguments = Parameters::default();
         arguments
-            .put(b"PINT2", b"P", layout, Value::Integer(44))
+            .put(
+                b"PINT2",
+                b"P",
+                layout,
+                crate::x87::Precision::Bits53,
+                Value::Integer(44),
+            )
             .unwrap();
         arguments
             .put(
                 b"PSTR2",
                 b"P",
                 layout,
+                crate::x87::Precision::Bits53,
                 Value::String(super::super::value::Bytes::Borrowed(b"test")),
             )
             .unwrap();

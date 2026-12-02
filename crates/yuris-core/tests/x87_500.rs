@@ -64,11 +64,16 @@ fn coordinate_after(
             b"+=" => 1,
             b"-=" => 2,
             b"*=" => 3,
+            b"INT*=" => 3,
             b"/=" => 4,
             _ => 0,
         };
         commands.commands.push(Command {
-            name: b"FLT",
+            name: if operation.starts_with(b"INT") {
+                b"INT"
+            } else {
+                b"FLT"
+            },
             arguments: [b"LET".as_slice(), b"SET"]
                 .map(|name| CommandArgument {
                     name,
@@ -97,7 +102,15 @@ fn coordinate_after(
             2,
             vec![
                 (0, 2, variable.clone()),
-                (1, 2, floating(if assignment == 0 { 0.0 } else { lhs })),
+                (
+                    1,
+                    2,
+                    floating(if assignment == 0 && operation != b"INT" {
+                        0.0
+                    } else {
+                        lhs
+                    }),
+                ),
             ],
         ));
         let mut fields = vec![
@@ -107,7 +120,9 @@ fn coordinate_after(
         if assignment == 0 {
             fields.extend([(2, 2, floating(rhs)), (3, 1, floating(0.0))]);
         }
-        steps.push((3, fields));
+        if operation != b"INT" {
+            steps.push((3, fields));
+        }
     }
     steps.push((
         0,
@@ -320,6 +335,42 @@ fn compound_float_assignments_use_main_thread_precision_and_keep_divide_zero() {
 fn version_500_uses_the_system_integer_getter_for_pi_in_integer_mode() {
     assert_eq!(coordinate_kind(500, 1, b"H\x03\0@\x0a\0".to_vec()), 0);
     assert_eq!(coordinate_kind(500, 2, b"H\x03\0@\x0a\0".to_vec()), 3);
+}
+
+#[test]
+fn version_500_float_results_use_fistp_at_integer_consumers() {
+    let mut expression = b"L\x08\0".to_vec();
+    expression.extend((1i64 << 62).to_le_bytes());
+    expression.extend(b"L\x08\0");
+    expression.extend(2i64.to_le_bytes());
+    expression.extend(b"*\0\0");
+    assert_eq!(coordinate(500, expression), i64::MIN);
+    for number in [f64::NAN, f64::INFINITY, -f64::INFINITY, 2f64.powi(63)] {
+        assert_eq!(coordinate(500, floating(number)), i64::MIN);
+    }
+    for version in [247, 290, 481, 555] {
+        assert_eq!(coordinate(version, floating(2f64.powi(63))), i64::MAX);
+    }
+}
+
+#[test]
+fn version_500_integer_declarations_and_writes_use_fistp() {
+    let reference = b"H\x03\0@\0\x80".to_vec();
+    for (operation, lhs, rhs) in [
+        (b"INT".as_slice(), 2f64.powi(63), 0.0),
+        (b"INT*=", 2f64.powi(62), 2.0),
+    ] {
+        assert_eq!(
+            coordinate_after(500, 1, reference.clone(), Some((operation, lhs, rhs))),
+            i64::MIN
+        );
+        for version in [247, 290, 481, 555] {
+            assert_eq!(
+                coordinate_after(version, 1, reference.clone(), Some((operation, lhs, rhs))),
+                i64::MAX
+            );
+        }
+    }
 }
 
 #[test]

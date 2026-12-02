@@ -1049,7 +1049,7 @@ impl<'a> Program<'a> {
                             expression_bytes(script, condition).map_err(at)?,
                         )
                         .map_err(at)?;
-                    if value.int().map_err(at)? == 0 {
+                    if value.int_at(state.precision).map_err(at)? == 0 {
                         pc.index = match alternative.branch_target() {
                             Some(address) => {
                                 instruction_index(script, pc.script, address).map_err(at)?
@@ -1077,7 +1077,7 @@ impl<'a> Program<'a> {
                                 arg.value_type,
                                 expression_bytes(script, arg).map_err(at)?,
                             )
-                            .and_then(|value| value.int())
+                            .and_then(|value| value.int_at(state.precision))
                             .map_err(at)?,
                         None if args.is_empty() => 1,
                         _ => return Err(at(Fault::Invalid("control LV operand"))),
@@ -1105,7 +1105,7 @@ impl<'a> Program<'a> {
                                 arg.value_type,
                                 expression_bytes(script, arg).map_err(at)?,
                             )
-                            .and_then(|value| value.int())
+                            .and_then(|value| value.int_at(state.precision))
                             .map_err(at)?,
                         None => -1,
                     };
@@ -1209,7 +1209,7 @@ impl<'a> Program<'a> {
                     if let Some((destination, button)) = click {
                         let mut parameters = Parameters::default();
                         parameters
-                            .put(b"PINT", b"P", state.layout, button)
+                            .put(b"PINT", b"P", state.layout, state.precision, button)
                             .map_err(at)?;
                         state.call(pc, destination, parameters).map_err(at)?;
                         pc = destination;
@@ -2025,7 +2025,7 @@ impl<'a> Program<'a> {
         let location = (script, slot);
         if command != b"LET" {
             let default = match command {
-                b"INT" => Value::Integer(value.int()?),
+                b"INT" => Value::Integer(value.int_at(state.precision)?),
                 b"FLT" => Value::Float(value.float()?),
                 b"STR" => Value::String(value.string()?),
                 _ => value,
@@ -2057,7 +2057,7 @@ impl<'a> Program<'a> {
             && place.prefix == b'@'
             && place.selection == Selection::Scalar
         {
-            let value = value.int()?;
+            let value = value.int_at(state.precision)?;
             // Only the click the host made holds a button down.
             let value = match state.keys.get(&slot) {
                 Some(&(clock, held)) if clock == state.clock_ms && held > 0 => value.max(0),
@@ -2078,22 +2078,23 @@ impl<'a> Program<'a> {
         place: &Place,
         value: Value<'a>,
     ) -> Result<(), Fault> {
+        let precision = state.precision;
         if place.slot == 10 && place.prefix == b'@' && place.selection == Selection::Scalar {
             return Ok(());
         }
         if place.prefix == b'@'
             && let Some(live) = &mut state.live
-            && live.write(place.slot, &place.selection, &value)?
+            && live.write(place.slot, &place.selection, precision, &value)?
         {
             return Ok(());
         }
         if let Some((register, field, count)) = register(state.layout, place) {
             return state
                 .registers_mut(register)
-                .set(field, place, count, value);
+                .set(field, place, count, precision, value);
         }
         self.variable_mut(state, script, place.slot)?
-            .write(place, value)
+            .write_at(precision, place, value)
     }
 
     fn variable_mut<'state>(
@@ -2177,7 +2178,7 @@ impl<'a> Program<'a> {
                 let bytes = destination_bytes(input.script, arg)?;
                 let value = self
                     .evaluate(state, input.id, arg.value_type, bytes)?
-                    .int()?;
+                    .int_at(state.precision)?;
                 Some((arg.assignment, value))
             }
             None => None,
@@ -2200,7 +2201,7 @@ impl<'a> Program<'a> {
                     arg.value_type,
                     expression_bytes(input.script, arg)?,
                 )?;
-                arguments.put(name, b"T", state.layout, value)?;
+                arguments.put(name, b"T", state.layout, state.precision, value)?;
             }
         }
 
@@ -2445,7 +2446,13 @@ impl<'a> Program<'a> {
                 arg.value_type,
                 expression_bytes(script, arg)?,
             )?;
-            values.put(name, if result { b"R" } else { b"P" }, state.layout, value)?;
+            values.put(
+                name,
+                if result { b"R" } else { b"P" },
+                state.layout,
+                state.precision,
+                value,
+            )?;
         }
         Ok(values)
     }

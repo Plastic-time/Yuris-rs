@@ -427,7 +427,13 @@ impl<'a> Interaction<'a> {
             // time limit sends PINT=0, and no sample sets one.
             if matches!(frame.parameters.get(0, &place, layout.slots)?.int()?, 1 | 2) {
                 let mut parameters = Parameters::default();
-                parameters.put(b"PINT", b"P", layout, Value::Integer(1))?;
+                parameters.put(
+                    b"PINT",
+                    b"P",
+                    layout,
+                    crate::x87::Precision::Bits53,
+                    Value::Integer(1),
+                )?;
                 frame.clicked = true;
                 return Ok(Some(Advance {
                     callback: menu.callback,
