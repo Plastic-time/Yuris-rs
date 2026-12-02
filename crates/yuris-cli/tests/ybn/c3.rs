@@ -277,8 +277,10 @@ fn timer_reads_wrap_as_unsigned_32_bit_values() {
     for version in [247, 290, 500, 481, 555] {
         let mut vm = Fixture::default();
         vm.emit("WAIT", &[("TIME", integer(0x1_0000_0001))]);
-        vm.emit("_", &[("", cell(b'@', 1, 1))]);
-        assert_eq!(vm.run_version(version, false).0, "1\n", "{version}");
+        for index in [0, 1] {
+            vm.emit("_", &[("", cell(b'@', 1, index))]);
+        }
+        assert_eq!(vm.run_version(version, false).0, "1\n1\n", "{version}");
     }
 }
 

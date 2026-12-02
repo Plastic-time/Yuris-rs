@@ -2855,7 +2855,7 @@ mod tests {
         let cases = [true, false]
             .into_iter()
             .flat_map(|on_poll| cases.map(|case| (on_poll, case)))
-            .flat_map(|case| (1..=4).map(move |index| (index, case)));
+            .flat_map(|case| (0..=4).map(move |index| (index, case)));
         for (index, (on_poll, (version, product, expected))) in cases {
             table[4..8].copy_from_slice(&version.to_le_bytes());
             let commands = Commands::read(&table).unwrap();
@@ -2924,6 +2924,11 @@ mod tests {
                 program.run(&mut host, Limits::default()).unwrap(),
                 Stop::End
             );
+            let expected = if index == 0 {
+                b"501".as_slice()
+            } else {
+                expected
+            };
             let text = [b"1".as_slice(), expected].concat();
             assert_eq!(host.text, text, "{on_poll} {version} {product:?}");
             assert_eq!(host.fps_commands, 1, "FPS reaches the live host");

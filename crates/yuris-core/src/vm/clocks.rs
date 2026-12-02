@@ -114,7 +114,7 @@ mod tests {
 
     #[test]
     fn timer_sequences_match_native_pause_compensation_and_wrap() {
-        // Fixed outputs from the pinned 500, 481 and both 555 builds.
+        // Fixed outputs from the pinned 500, 481 and older and newer 555 builds.
         let cases = [
             (0i64, [None, None, None, None], 0, [0, 0, 0, 0]),
             (16i64, [None, None, None, None], 0, [16, 16, 16, 16]),
@@ -236,6 +236,7 @@ mod tests {
                 let got = std::array::from_fn(|index| clocks.read(index, now) as u32);
                 assert_eq!(got, expected, "{version} {now} {values:?} {caption}");
             }
+            assert_eq!(clocks.stopped, [0; 4], "resume clears every saved tick");
             let reset = Clocks::new(version);
             assert_eq!(
                 std::array::from_fn::<_, 4, _>(|index| reset.read(index, 23)),
