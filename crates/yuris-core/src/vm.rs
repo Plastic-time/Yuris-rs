@@ -20,6 +20,7 @@ mod math3d;
 mod movie;
 mod native;
 mod native_text;
+mod observation;
 mod position;
 mod random;
 mod realtime;
@@ -43,6 +44,7 @@ pub use movie::{
 };
 use native::Operands;
 pub use native_text::{NativeTextActions, NativeTextState};
+pub use observation::{VariableView, WaitCheckpoint};
 use realtime::{CaptionClock, Live};
 pub use realtime::{INPUT_KEYS, InputFrame, Time};
 pub use sound::{
@@ -182,6 +184,16 @@ pub trait Host {
 
     fn instruction(&mut self, _site: Site, _command: &Command<'_>) -> io::Result<()> {
         Ok(())
+    }
+
+    /// Inspect state before WAIT evaluates its operands or yields. False asks
+    /// to stop at this checkpoint. The view cannot change VM variables.
+    fn before_wait(
+        &mut self,
+        _point: WaitCheckpoint,
+        _variables: &dyn VariableView,
+    ) -> io::Result<bool> {
+        Ok(true)
     }
 
     fn choose(&mut self, _site: Site, _items: &[&[u8]]) -> io::Result<Option<usize>> {
@@ -391,6 +403,8 @@ pub enum Stop {
     ClickWait,
     /// The requested headless frame is ready (see [`Host::headless_frame`]).
     Frame,
+    /// The host stopped at a read-only WAIT checkpoint.
+    Checkpoint,
     Closed,
 }
 
@@ -1156,6 +1170,24 @@ impl<'a> Program<'a> {
                     .map_err(at)?;
                 }
                 b"WAIT" => {
+                    let point = WaitCheckpoint {
+                        site,
+                        index: instruction.index,
+                        game_ms: state.clock_ms,
+                    };
+                    if !host
+                        .before_wait(
+                            point,
+                            &observation::Reader {
+                                program: self,
+                                state: &state,
+                            },
+                        )
+                        .map_err(Fault::Host)
+                        .map_err(at)?
+                    {
+                        return Ok(Stop::Checkpoint);
+                    }
                     let input = Operands {
                         script,
                         id: pc.script,

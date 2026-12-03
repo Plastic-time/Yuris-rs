@@ -18,6 +18,7 @@ use crate::ybn::source::{COMMANDS, CONFIG, INDEX, LABELS, Source, VARIABLES, scr
 mod assets;
 mod layer;
 mod movie;
+pub(crate) mod oracle;
 #[cfg(windows)]
 mod play;
 mod product;
@@ -42,6 +43,7 @@ pub(crate) fn play_game(_: &Path, _: &[OsString]) -> Result<()> {
 enum Output {
     Text,
     Capture(render::Options),
+    Oracle(oracle::Session),
     #[cfg(windows)]
     Desktop(play::Options),
 }
@@ -157,6 +159,7 @@ fn execute(
     let behaviors = assets.engine_behaviors(program.version().unwrap_or_default())?;
     sound.play_retry = behaviors.sound_play_retry;
     let movie = movie::MovieHost::new(&assets)?;
+    let mut oracle = None;
     let mut host = TextHost {
         stdout: BufWriter::new(io::stdout().lock()),
         stderr: io::stderr().lock(),
@@ -176,6 +179,16 @@ fn execute(
             Output::Capture(options) => Some(Display::Capture(Box::new(render::Capture::new(
                 options, dimensions,
             )?))),
+            Output::Oracle(mut session) => {
+                session.caption = config
+                    .as_ref()
+                    .map_or(b"".as_slice(), |config| config.caption)
+                    .to_vec();
+                oracle = Some(session);
+                Some(Display::Capture(Box::new(render::Capture::oracle(
+                    dimensions,
+                )?)))
+            }
             #[cfg(windows)]
             Output::Desktop(options) => Some(Display::Desktop(Box::new(play::Play::new(
                 options,
@@ -188,6 +201,7 @@ fn execute(
         words: 0,
         commands: [false; 256],
         stubs: BTreeMap::new(),
+        oracle,
     };
     if program.version() == Some(555) && behaviors.sound_play_retry.is_none() {
         host.record_stub(b"SOUND PLAY retry guessed for an unidentified 555 engine");
@@ -222,6 +236,10 @@ fn execute(
         if result.is_ok() {
             stopped?;
         }
+    }
+    if let Some(session) = &mut host.oracle {
+        session.finish(&result)?;
+        return result.map(|_| ()).map_err(Into::into);
     }
     if let Some(display) = host.display {
         if matches!(display, Display::Capture(_)) {
@@ -269,6 +287,7 @@ fn execute(
         Stop::Choice => "choice awaiting input",
         Stop::ClickWait => "click wait",
         Stop::Frame => "requested frame",
+        Stop::Checkpoint => "WAIT checkpoint",
         Stop::Closed => "window closed",
     };
     writeln!(host.stderr, "stopped: {reason}")?;
@@ -294,6 +313,7 @@ struct TextHost<O, E> {
     words: usize,
     commands: [bool; 256],
     stubs: BTreeMap<Vec<u8>, usize>,
+    oracle: Option<oracle::Session>,
 }
 
 impl<O, E> TextHost<O, E> {
@@ -400,6 +420,9 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
         movie::codec(&self.assets, name)
     }
     fn random_seed(&mut self) -> u32 {
+        if let Some(session) = &self.oracle {
+            return session.seed;
+        }
         #[cfg(windows)]
         if matches!(self.display, Some(Display::Desktop(_))) {
             return yuris_desktop::system_time() as u32;
@@ -439,6 +462,9 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
     fn native_text_frame(&mut self, clock_ms: i64, clicked: bool, skip: bool) -> io::Result<u8> {
         match &mut self.display {
             Some(Display::Capture(capture)) => {
+                if self.oracle.is_some() {
+                    return capture.graphics.native_text_frame(clock_ms, clicked, skip);
+                }
                 let advance = !capture.line_ready() && capture.graphics.text_window.waiting();
                 capture
                     .graphics
@@ -495,6 +521,20 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
             )?;
         }
         Ok(())
+    }
+
+    fn before_wait(
+        &mut self,
+        point: yuris_core::vm::WaitCheckpoint,
+        variables: &dyn yuris_core::vm::VariableView,
+    ) -> io::Result<bool> {
+        let Some(session) = &mut self.oracle else {
+            return Ok(true);
+        };
+        let Some(Display::Capture(capture)) = &self.display else {
+            return Err(io::Error::other("oracle has no graphics state"));
+        };
+        session.checkpoint(point, variables, &capture.graphics)
     }
 
     fn choose(&mut self, site: Site, items: &[&[u8]]) -> io::Result<Option<usize>> {
@@ -602,10 +642,13 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
     }
 
     fn sound_output_enabled(&self) -> bool {
-        self.sound.output_enabled()
+        self.oracle.is_some() || self.sound.output_enabled()
     }
 
     fn sound_output(&mut self, event: yuris_core::vm::SoundOutput<'_>) -> io::Result<()> {
+        if let Some(session) = &mut self.oracle {
+            session.sound(event)?;
+        }
         self.sound.output(event)
     }
 
@@ -645,6 +688,9 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
     }
 
     fn real_time(&self) -> bool {
+        if self.oracle.is_some() {
+            return true;
+        }
         match self.display {
             #[cfg(windows)]
             Some(Display::Desktop(_)) => true,
@@ -653,6 +699,9 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
     }
 
     fn poll_time(&mut self) -> io::Result<Option<Time>> {
+        if let Some(session) = &self.oracle {
+            return Ok(Some(session.time()));
+        }
         #[cfg(windows)]
         self.sound.check_live()?;
         match &mut self.display {
@@ -663,6 +712,9 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
     }
 
     fn next_frame(&mut self) -> io::Result<Option<InputFrame>> {
+        if let Some(session) = &mut self.oracle {
+            return session.next_frame();
+        }
         #[cfg(windows)]
         self.sound.check_live()?;
         match &mut self.display {
@@ -673,6 +725,9 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
     }
 
     fn visual(&mut self, site: Site, command: VisualCommand<'_>) -> io::Result<()> {
+        if let Some(session) = &mut self.oracle {
+            session.visual(&command)?;
+        }
         if command.name == b"ERROR" {
             return match &mut self.display {
                 Some(Display::Capture(capture)) => {
@@ -706,6 +761,13 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
         _site: Site,
         _command: VisualCommand<'_>,
     ) -> io::Result<VisualResult> {
+        if let Some(session) = &self.oracle
+            && matches!(_command.name, b"WINDOWINFO" | b"CGINFO")
+            && let Some(Display::Capture(capture)) = &self.display
+            && let Some(answer) = session.query(&_command, &capture.graphics)?
+        {
+            return Ok(answer);
+        }
         if _command.name == b"FONTINFO" {
             return match &mut self.display {
                 Some(Display::Capture(capture)) => capture.graphics.fonts.query(&_command),

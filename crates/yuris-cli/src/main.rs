@@ -21,6 +21,7 @@ usage: yuris ypf list <archive.ypf>
        yuris ybn disasm <ysbin-dir-or-ypf> [--script <name>]
        yuris run <game-data-dir> [--choices 1,2,1] [--max-lines N] [--idle-limit N] [--trace]
        yuris play <game-data-dir> [--mute] [--font-substitute requested=installed]
+       yuris oracle <game-data-dir> --script <ticks.tsv> --environment <windows.tsv> --out <new-dir> --seed N --visit N
        yuris render <game-data-dir> [--choices 1,2,1] --at title|line:N|frame:N --out <file.png> [--sound <file.wav>]
                     [--font-substitute requested=installed]";
 
@@ -36,7 +37,8 @@ fn main() -> ExitCode {
                     || args[0] == "ybn"
                     || args[0] == "run"
                     || args[0] == "render"
-                    || args[0] == "play") =>
+                    || args[0] == "play"
+                    || args[0] == "oracle") =>
         {
             println!("{USAGE}");
             return ExitCode::SUCCESS;
@@ -69,6 +71,9 @@ fn main() -> ExitCode {
         }
         [command, game_dir, options @ ..] if command == "play" => {
             run::play_game(Path::new(game_dir), options)
+        }
+        [command, game_dir, options @ ..] if command == "oracle" => {
+            run::oracle::run(Path::new(game_dir), options)
         }
         _ => {
             eprintln!("{USAGE}");

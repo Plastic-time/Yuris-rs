@@ -50,6 +50,7 @@ impl Fixture {
     pub(in crate::run) fn host(&self, version: u32) -> TextHost<Vec<u8>, Vec<u8>> {
         let play = Play::new(Options::default(), (17, 11), b"YMV frame regression", true).unwrap();
         let mut host = TextHost {
+            oracle: None,
             stdout: Vec::new(),
             stderr: Vec::new(),
             trace: false,

@@ -69,6 +69,34 @@ impl Graphics {
         self.scene.frame(&self.root, self.size, [0, 0, 0, 255])
     }
 
+    pub fn hit_main(
+        &self,
+        command: &VisualCommand<'_>,
+        cursor: (i64, i64),
+    ) -> io::Result<yuris_core::vm::VisualResult> {
+        let id = command_id(command)?;
+        let (name, number) = self.layer_key(&id, number(command, self.version));
+        let pixel = self.scene.pixel_at(
+            &self.root,
+            &name,
+            number.unwrap_or_default(),
+            (
+                int(command, b"SET").unwrap_or(cursor.0),
+                int(command, b"SET2").unwrap_or(cursor.1),
+            ),
+        );
+        Ok(yuris_core::vm::VisualResult::Integer(pixel.map_or(
+            -1,
+            |[r, g, b, a]| {
+                if command.operand(b"ONMOUSE2").is_some() {
+                    i64::from(a)
+                } else {
+                    i64::from(u32::from_be_bytes([0, r, g, b]))
+                }
+            },
+        )))
+    }
+
     pub fn native_text_frame(
         &mut self,
         clock_ms: i64,
