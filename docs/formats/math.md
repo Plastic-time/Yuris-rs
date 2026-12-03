@@ -34,6 +34,29 @@ word were checked on a 32-bit x86 CPU host. Separate control-flow traces
 checked the branches. The regression uses a second ATAN2 with `x = -1`
 to expose the stored zero sign through the resulting quadrant.
 
+## Integer destination precision
+
+**Observed (the same ten executables, at both `0x007f` and `0x027f`).**
+ATAN2 can produce the same stored FLT value but different INT values.
+With the already evaluated `SET2` bits `0x3ff0000000000000` (`1.0`),
+two adjacent binary64 inputs produce:
+
+| `SET` bits | Extended-precision return bits | FLT bits | Direct INT |
+| --- | --- | --- | ---: |
+| `0x3ff8eb245cbee3a5` | `0x3ffefffffffffffffca1` | `0x3ff0000000000000` | 0 |
+| `0x3ff8eb245cbee3a6` | `0x3fff80000000000000a7` | `0x3ff0000000000000` | 1 |
+
+The integer setter truncates the original return with `FISTP m64int`.
+The floating setter uses `FSTP m64`. Inserting a binary64 store and reload
+before the integer setter changes the first row to 1. The actual MATH
+caller and a direct CRT-to-setter call agree on both rows.
+
+The VM currently narrows the result to `f64` before destination storage
+and writes INT 1 for both inputs. The identical binary64 results cannot
+recover the two original integer results at the setter. This remains
+incomplete. These observations start at evaluated binary64 operands;
+they do not establish the complete operand evaluation or command path.
+
 ## Remaining bit differences
 
 **Observed, bounded comparison.** A 2026-12-02 comparison called the
