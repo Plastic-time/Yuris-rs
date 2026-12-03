@@ -1823,7 +1823,7 @@ fn task_direct_read_consumer_modes_match_the_native_matrix() {
     // These are the twenty-three native selector/wrapper observations, not values
     // inferred from the task getter's return type or the prefix character.
     for slot in [67, 68, 69] {
-        for prefix in [b'@', b'$', b'#'] {
+        for prefix in *b"@$#" {
             for mode in [1, 2, 3] {
                 if slot == 69 && prefix != b'#' && mode != 3 {
                     continue;
@@ -1886,7 +1886,7 @@ fn task_float_integer_consumers_follow_the_native_fistp_boundaries() {
         (0x43dfffffffffffff, i64::MAX - 1023),
         (0xc3dfffffffffffff, i64::MIN + 1024),
     ] {
-        for prefix in [b'@', b'$'] {
+        for prefix in *b"@$" {
             for version in [481, 555] {
                 let fixture = || {
                     task_projection_fixture_with_float(cell(prefix, 68, 1), 1, f64::from_bits(bits))
