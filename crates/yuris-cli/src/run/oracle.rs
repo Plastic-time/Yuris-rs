@@ -1,11 +1,13 @@
 //! Offline input rounds and stopped WAIT observations. No window or audio device.
+mod manifest;
 use std::ffi::OsString;
 use std::fs::{self, File};
-use std::io::{self, BufRead, BufReader, Write};
+use std::io::{self, BufRead, BufReader, Read, Write};
 use std::path::{Path, PathBuf};
 
 use super::{Output, execute, render::graphics::Graphics};
 use crate::Result;
+use manifest::{Field, Manifest};
 use yuris_core::vm::{
     INPUT_KEYS, InputFrame, Limits, SoundOutput, Time, VariableView, WaitCheckpoint,
 };
@@ -32,29 +34,87 @@ pub(super) struct Session {
     sound_rows: usize,
     environment: std::collections::BTreeMap<usize, [i64; 8]>,
     display_size: (i64, i64),
-    commands: BufReader<io::Stdin>,
+    manifest: Manifest,
+    pub config: Option<Vec<u8>>,
+    trace_input: bool,
+    commands: Box<dyn BufRead>,
 }
 
-pub(crate) fn run(game: &Path, options: &[OsString]) -> Result<()> {
-    let (mut input, mut out, mut seed, mut visit, mut environment) = (None, None, None, None, None);
+#[derive(Debug)]
+struct Options {
+    input: PathBuf,
+    out: PathBuf,
+    environment: PathBuf,
+    manifest: PathBuf,
+    config: Option<PathBuf>,
+    seed: u32,
+    visit: u64,
+    trace_input: bool,
+}
+
+fn options(options: &[OsString]) -> Result<Options> {
+    let (mut input, mut out, mut seed, mut visit, mut environment, mut manifest, mut config) =
+        (None, None, None, None, None, None, None);
+    let mut trace_input = false;
+    let mut seen = std::collections::HashSet::new();
     let mut options = options.iter();
     while let Some(option) = options.next() {
+        if !seen.insert(option) {
+            return Err(format!("duplicate oracle option {option:?}").into());
+        }
+        if option == "--trace-input" {
+            trace_input = true;
+            continue;
+        }
         let value = options.next().ok_or("oracle option requires a value")?;
         match option.to_str() {
             Some("--script") => input = Some(PathBuf::from(value)),
             Some("--out") => out = Some(PathBuf::from(value)),
             Some("--environment") => environment = Some(PathBuf::from(value)),
+            Some("--manifest") => manifest = Some(PathBuf::from(value)),
+            Some("--config") => config = Some(PathBuf::from(value)),
             Some("--seed") => seed = Some(value.to_str().ok_or("invalid seed")?.parse()?),
             Some("--visit") => visit = Some(value.to_str().ok_or("invalid visit")?.parse::<u64>()?),
             _ => return Err(format!("unknown oracle option {option:?}").into()),
         }
     }
-    let input = input.ok_or("oracle requires --script")?;
-    if input.metadata()?.len() > 2 * 1024 * 1024 {
-        return Err("oracle input exceeds 2 MiB".into());
+    Ok(Options {
+        input: input.ok_or("oracle requires --script")?,
+        out: out.ok_or("oracle requires --out")?,
+        environment: environment.ok_or("oracle requires --environment")?,
+        manifest: manifest.ok_or("oracle requires --manifest")?,
+        config,
+        seed: seed.ok_or("oracle requires the original startup --seed")?,
+        visit: visit
+            .filter(|&visit| visit > 0)
+            .ok_or("oracle requires the native --visit > 0")?,
+        trace_input,
+    })
+}
+
+fn bounded_file(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
+    let mut bytes = Vec::new();
+    File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
+    if bytes.len() as u64 > limit {
+        return Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "oracle input file exceeds its limit",
+        ));
     }
+    Ok(bytes)
+}
+
+pub(crate) fn run(game: &Path, args: &[OsString]) -> Result<()> {
+    let options = options(args)?;
+    let manifest = manifest::parse(&bounded_file(&options.manifest, 64 * 1024)?)?;
+    let config = options
+        .config
+        .as_deref()
+        .map(|path| bounded_file(path, 8 * 1024 * 1024))
+        .transpose()?;
+    let input = bounded_file(&options.input, 2 * 1024 * 1024)?;
     let mut ticks: Vec<Tick> = Vec::new();
-    for line in BufReader::new(File::open(input)?).lines() {
+    for line in input.lines() {
         let line = line?;
         let values: Vec<i64> = line
             .split('\t')
@@ -81,13 +141,10 @@ pub(crate) fn run(game: &Path, options: &[OsString]) -> Result<()> {
     if ticks.is_empty() {
         return Err("empty oracle input".into());
     }
-    let out = out.ok_or("oracle requires --out")?;
-    let environment = environment.ok_or("oracle requires --environment")?;
-    if environment.metadata()?.len() > 16 * 1024 * 1024 {
-        return Err("oracle environment exceeds 16 MiB".into());
-    }
+    let out = options.out;
+    let environment = bounded_file(&options.environment, 16 * 1024 * 1024)?;
     let mut windows = std::collections::BTreeMap::new();
-    for line in BufReader::new(File::open(environment)?).lines() {
+    for line in environment.lines() {
         let values: Vec<i64> = line?
             .split('\t')
             .map(str::parse)
@@ -119,10 +176,6 @@ pub(crate) fn run(game: &Path, options: &[OsString]) -> Result<()> {
     if windows.values().any(|row| (row[6], row[7]) != display_size) {
         return Err("oracle display dimensions changed during the run".into());
     }
-    let seed = seed.ok_or("oracle requires the original startup --seed")?;
-    let target_visit = visit
-        .filter(|&visit| visit > 0)
-        .ok_or("oracle requires the native --visit > 0")?;
     fs::create_dir(&out)?;
     let sound = io::BufWriter::new(File::create_new(out.join("sound.tsv"))?);
     execute(
@@ -131,20 +184,23 @@ pub(crate) fn run(game: &Path, options: &[OsString]) -> Result<()> {
         None,
         false,
         Output::Oracle(Session {
-            seed,
+            seed: options.seed,
             caption: Vec::new(),
             ticks,
             frame: 0,
             out,
             visit: 0,
-            target_visit,
+            target_visit: options.visit,
             points: 0,
             sound,
             repeated_advance: None,
             sound_rows: 0,
             environment: windows,
             display_size,
-            commands: BufReader::new(io::stdin()),
+            manifest,
+            config,
+            trace_input: options.trace_input,
+            commands: Box::new(BufReader::new(io::stdin())),
         }),
     )
 }
@@ -185,11 +241,9 @@ impl Session {
                 return Err(io::Error::other("oracle window number outside 0..4"));
             }
             if number != 0 {
-                return Ok(Some(if command.operand(b"CAPTION").is_some() {
-                    VisualResult::Text(Vec::new())
-                } else {
-                    VisualResult::Integer(0)
-                }));
+                return Err(io::Error::other(
+                    "no measured environment for this secondary window",
+                ));
             }
             if command.operand(b"SX").is_some() {
                 return Ok(Some(VisualResult::Integer(graphics.size.0)));
@@ -202,7 +256,9 @@ impl Session {
             }
             if command.operand(b"FULLSCREEN").is_some() || command.operand(b"FULLSCREEN2").is_some()
             {
-                return Ok(Some(VisualResult::Integer(0)));
+                return Err(io::Error::other(
+                    "oracle fullscreen state has not been measured",
+                ));
             }
             let environment = self.environment.get(&self.frame).ok_or_else(|| {
                 io::Error::other("no measured window environment for this input tick")
@@ -254,7 +310,7 @@ impl Session {
         let pressed = tick.left && (self.frame == 0 || !self.ticks[self.frame - 1].left);
         let (x, y, left) = (tick.x, tick.y, tick.left);
         self.frame += 1;
-        if (901..=905).contains(&self.frame) {
+        if self.trace_input {
             use std::fs::OpenOptions;
             writeln!(
                 OpenOptions::new()
@@ -329,12 +385,16 @@ impl Session {
         variables: &dyn VariableView,
         graphics: &Graphics,
     ) -> io::Result<bool> {
-        // This declaration is the inspected Drapri dialogue task. Other games
-        // require their own pinned checkpoint manifest before comparison.
-        if (point.site.script, point.index, point.site.offset) != (119, 19, 0x6c) {
+        let target = &self.manifest.wait;
+        if (point.site.script, point.index, point.site.offset)
+            != (target.script, target.index, target.offset)
+        {
             return Ok(true);
         }
-        self.visit += 1;
+        self.visit = self
+            .visit
+            .checked_add(1)
+            .ok_or_else(|| io::Error::other("oracle visit count overflow"))?;
         {
             use std::fs::OpenOptions;
             writeln!(
@@ -367,26 +427,51 @@ impl Session {
             ),
         )?;
         let mut fields = File::create_new(out.join("fields.tsv"))?;
-        for slot in [1152, 1155, 1156, 6313] {
-            writeln!(fields, "{slot}\t1\t{}", variables.integer(184, slot, &[])?)?;
-        }
-        for slot in [6228, 6231, 6316, 6317] {
-            let bytes = variables.bytes(184, slot, &[], 65535)?;
-            let end = bytes
-                .iter()
-                .position(|&byte| byte == 0)
-                .unwrap_or(bytes.len());
-            fs::write(out.join(format!("slot-{slot}-raw.bin")), &bytes)?;
-            fs::write(out.join(format!("slot-{slot}.bin")), &bytes[..end])?;
-            writeln!(fields, "{slot}\t3\t{}", end)?;
-        }
-        let mut matrix = io::BufWriter::new(File::create_new(out.join("slot-1173-i64le.bin"))?);
-        for i in 0..256 {
-            for j in 0..256 {
-                matrix.write_all(&variables.integer(0, 1173, &[i, j])?.to_le_bytes())?;
+        for field in &self.manifest.fields {
+            match *field {
+                Field::Integer { script, slot } => {
+                    writeln!(
+                        fields,
+                        "{slot}\t1\t{}",
+                        variables.integer(script, slot, &[])?
+                    )?;
+                }
+                Field::Bytes {
+                    script,
+                    slot,
+                    max_bytes,
+                } => {
+                    let bytes = variables.bytes(script, slot, &[], max_bytes)?;
+                    let end = bytes
+                        .iter()
+                        .position(|&byte| byte == 0)
+                        .unwrap_or(bytes.len());
+                    fs::write(out.join(format!("slot-{slot}-raw.bin")), &bytes)?;
+                    fs::write(out.join(format!("slot-{slot}.bin")), &bytes[..end])?;
+                    writeln!(fields, "{slot}\t3\t{end}")?;
+                }
+                Field::Matrix {
+                    script,
+                    slot,
+                    rows,
+                    columns,
+                } => {
+                    let mut matrix = io::BufWriter::new(File::create_new(
+                        out.join(format!("slot-{slot}-i64le.bin")),
+                    )?);
+                    for i in 0..rows {
+                        for j in 0..columns {
+                            matrix.write_all(
+                                &variables
+                                    .integer(script, slot, &[i64::from(i), i64::from(j)])?
+                                    .to_le_bytes(),
+                            )?;
+                        }
+                    }
+                    matrix.flush()?;
+                }
             }
         }
-        matrix.flush()?;
         let mut layers = File::create_new(out.join("layers.tsv"))?;
         for (name, number, layer) in graphics.scene.layers() {
             writeln!(
@@ -414,8 +499,13 @@ impl Session {
         println!("POINT\t{}", self.points);
         io::stdout().flush()?;
         let mut command = String::new();
-        if self.commands.read_line(&mut command)? == 0 {
+        if Read::take(&mut self.commands, 65).read_line(&mut command)? == 0 {
             return Err(io::Error::other("oracle controller disconnected at WAIT"));
+        }
+        if command.len() > 64 {
+            return Err(io::Error::other(
+                "oracle controller command exceeds 64 bytes",
+            ));
         }
         match command.trim() {
             "stop" => Ok(false),
@@ -443,7 +533,13 @@ impl Session {
                 "{result:?}\nframes={}\npoints={}\n",
                 self.frame, self.points
             ),
-        )
+        )?;
+        if result.is_ok() && (self.points == 0 || self.visit < self.target_visit) {
+            return Err(io::Error::other(
+                "oracle run ended before the requested checkpoint",
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -481,7 +577,20 @@ mod tests {
             sound_rows: 0,
             environment: std::collections::BTreeMap::new(),
             display_size: (1920, 1080),
-            commands: BufReader::new(io::stdin()),
+            manifest: Manifest {
+                wait: manifest::WaitPoint {
+                    script: 7,
+                    index: 3,
+                    offset: 16,
+                },
+                fields: vec![Field::Integer {
+                    script: 11,
+                    slot: 2,
+                }],
+            },
+            config: None,
+            trace_input: false,
+            commands: Box::new(io::Cursor::new(b"stop\n".to_vec())),
         }
     }
 
@@ -490,6 +599,264 @@ mod tests {
         drop(session);
         assert!(out.starts_with(std::env::temp_dir()));
         fs::remove_dir_all(out).unwrap();
+    }
+
+    struct Values;
+    impl VariableView for Values {
+        fn integer(&self, script: u32, slot: u16, indices: &[i64]) -> io::Result<i64> {
+            match (script, slot, indices) {
+                (11, 2, []) => Ok(-9),
+                (12, 5, [i, j]) if (0..2).contains(i) && (0..3).contains(j) => Ok(i * 10 + j),
+                _ => panic!("unexpected observed integer"),
+            }
+        }
+        fn bytes(
+            &self,
+            script: u32,
+            slot: u16,
+            indices: &[i64],
+            max_bytes: usize,
+        ) -> io::Result<Vec<u8>> {
+            assert_eq!((script, slot, indices, max_bytes), (13, 6, &[][..], 4));
+            Ok(b"A\0B".to_vec())
+        }
+    }
+
+    fn point(script: u32, index: u32, offset: u64) -> WaitCheckpoint {
+        WaitCheckpoint {
+            site: yuris_core::vm::Site {
+                script,
+                offset,
+                line: 0,
+                opcode: 0,
+            },
+            index,
+            game_ms: 70,
+        }
+    }
+
+    #[test]
+    fn checkpoints_count_only_the_manifest_wait_and_export_the_requested_visit() {
+        let mut session = session();
+        session.target_visit = 2;
+        session.manifest.fields = vec![
+            Field::Bytes {
+                script: 13,
+                slot: 6,
+                max_bytes: 4,
+            },
+            Field::Integer {
+                script: 11,
+                slot: 2,
+            },
+            Field::Matrix {
+                script: 12,
+                slot: 5,
+                rows: 2,
+                columns: 3,
+            },
+        ];
+        session.commands = Box::new(io::Cursor::new(b"continue 4\nstop\n".to_vec()));
+        let graphics = Graphics::new((4, 3), Default::default()).unwrap();
+        for wrong in [point(8, 3, 16), point(7, 4, 16), point(7, 3, 17)] {
+            assert!(session.checkpoint(wrong, &Values, &graphics).unwrap());
+            assert_eq!(session.visit, 0);
+        }
+        assert!(
+            session
+                .checkpoint(point(7, 3, 16), &Values, &graphics)
+                .unwrap()
+        );
+        assert_eq!((session.visit, session.points), (1, 0));
+        assert!(
+            session
+                .checkpoint(point(7, 3, 16), &Values, &graphics)
+                .unwrap()
+        );
+        assert_eq!(
+            (session.visit, session.points, session.target_visit),
+            (2, 1, 4)
+        );
+        assert!(session.finish(&Ok(yuris_core::vm::Stop::End)).is_err());
+        let out = session.out.join("point-0001");
+        assert_eq!(
+            fs::read_to_string(out.join("point.tsv")).unwrap(),
+            "7\t3\t16\t2\t0\t70\n"
+        );
+        assert_eq!(
+            fs::read_to_string(out.join("fields.tsv")).unwrap(),
+            "6\t3\t1\n2\t1\t-9\n"
+        );
+        assert_eq!(fs::read(out.join("slot-6-raw.bin")).unwrap(), b"A\0B");
+        assert_eq!(fs::read(out.join("slot-6.bin")).unwrap(), b"A");
+        let bytes = fs::read(out.join("slot-5-i64le.bin")).unwrap();
+        let values: Vec<_> = bytes
+            .chunks_exact(8)
+            .map(|v| i64::from_le_bytes(v.try_into().unwrap()))
+            .collect();
+        assert_eq!(values, [0, 1, 2, 10, 11, 12]);
+        assert!(
+            session
+                .checkpoint(point(7, 3, 16), &Values, &graphics)
+                .unwrap()
+        );
+        assert!(
+            !session
+                .checkpoint(point(7, 3, 16), &Values, &graphics)
+                .unwrap()
+        );
+        assert_eq!((session.visit, session.points), (4, 2));
+        assert_eq!(
+            fs::read_to_string(session.out.join("wait-visits.tsv")).unwrap(),
+            "1\t0\t70\n2\t0\t70\n3\t0\t70\n4\t0\t70\n"
+        );
+        assert!(
+            session
+                .finish(&Ok(yuris_core::vm::Stop::Checkpoint))
+                .is_ok()
+        );
+        close(session);
+    }
+
+    #[test]
+    fn checkpoint_control_rejects_nonincreasing_invalid_and_missing_commands() {
+        for command in ["continue 1\n", "continue x\n", "other\n", ""] {
+            let mut session = session();
+            session.target_visit = 1;
+            session.commands = Box::new(io::Cursor::new(command.as_bytes().to_vec()));
+            let graphics = Graphics::new((4, 3), Default::default()).unwrap();
+            assert!(
+                session
+                    .checkpoint(point(7, 3, 16), &Values, &graphics)
+                    .is_err()
+            );
+            close(session);
+        }
+        let mut session = session();
+        session.target_visit = 1;
+        session.commands = Box::new(io::Cursor::new(
+            format!("stop{}\n", " ".repeat(4096)).into_bytes(),
+        ));
+        let graphics = Graphics::new((4, 3), Default::default()).unwrap();
+        assert!(
+            session
+                .checkpoint(point(7, 3, 16), &Values, &graphics)
+                .is_err()
+        );
+        close(session);
+    }
+
+    #[test]
+    fn checkpoint_visit_overflow_is_an_error() {
+        let mut session = session();
+        session.visit = u64::MAX;
+        let graphics = Graphics::new((4, 3), Default::default()).unwrap();
+        assert!(
+            session
+                .checkpoint(point(7, 3, 16), &Values, &graphics)
+                .is_err()
+        );
+        close(session);
+    }
+
+    #[test]
+    fn measured_window_queries_require_the_current_tick() {
+        use yuris_core::vm::VisualOperand;
+        let mut session = session();
+        let graphics = Graphics::new((4, 3), Default::default()).unwrap();
+        let query = |name| VisualCommand {
+            name: b"WINDOWINFO",
+            operands: vec![VisualOperand::new(name, VisualResult::Unchanged)],
+        };
+        assert!(session.query(&query(b"X"), &graphics).is_err());
+        session
+            .environment
+            .insert(1, [-30, 40, 120, 90, 2, 0, 1920, 1080]);
+        session.frame = 1;
+        for (name, expected) in [
+            (b"X".as_slice(), -30),
+            (b"Y", 40),
+            (b"WSX", 120),
+            (b"WSY", 90),
+            (b"DISPLAYNO", 2),
+            (b"SX", 4),
+            (b"SY", 3),
+        ] {
+            assert!(
+                matches!(session.query(&query(name),&graphics).unwrap(),Some(VisualResult::Integer(value)) if value==expected)
+            );
+        }
+        session.frame = 2;
+        assert!(session.query(&query(b"X"), &graphics).is_err());
+        close(session);
+    }
+
+    #[test]
+    fn oracle_options_require_reproducible_inputs_and_reject_duplicates() {
+        let base = [
+            "--script",
+            "input.tsv",
+            "--out",
+            "output",
+            "--environment",
+            "environment.tsv",
+            "--manifest",
+            "manifest.tsv",
+            "--seed",
+            "0",
+            "--visit",
+            "2",
+        ];
+        let args: Vec<OsString> = base.iter().map(OsString::from).collect();
+        let parsed = options(&args).unwrap();
+        assert_eq!(
+            (parsed.seed, parsed.visit, parsed.trace_input),
+            (0, 2, false)
+        );
+        assert_eq!(parsed.manifest, PathBuf::from("manifest.tsv"));
+        for i in (0..base.len()).step_by(2) {
+            let mut missing = args.clone();
+            missing.drain(i..i + 2);
+            assert!(options(&missing).is_err());
+        }
+        for tail in [
+            vec!["--seed", "1"],
+            vec!["--unknown", "value"],
+            vec!["--config"],
+            vec!["--trace-input", "--trace-input"],
+        ] {
+            let mut invalid = args.clone();
+            invalid.extend(tail.into_iter().map(OsString::from));
+            assert!(options(&invalid).is_err());
+        }
+        for invalid in ["0", "-1", "abc", "18446744073709551616"] {
+            let mut invalid_args = args.clone();
+            *invalid_args.last_mut().unwrap() = invalid.into();
+            assert!(options(&invalid_args).is_err());
+        }
+        let mut explicit = args;
+        explicit.extend([
+            OsString::from("--trace-input"),
+            OsString::from("--config"),
+            OsString::from("before.sd"),
+        ]);
+        let explicit = options(&explicit).unwrap();
+        assert!(explicit.trace_input);
+        assert_eq!(explicit.config, Some(PathBuf::from("before.sd")));
+    }
+
+    #[test]
+    fn explicit_input_tracing_records_every_consumed_tick() {
+        let mut session = session();
+        session.trace_input = true;
+        for _ in 0..2 {
+            session.next_frame().unwrap().unwrap();
+        }
+        assert_eq!(
+            fs::read_to_string(session.out.join("input-consumption.tsv")).unwrap(),
+            "1\t16\t4\t5\t0\n2\t33\t4\t5\t0\n"
+        );
+        close(session);
     }
 
     #[test]
@@ -512,6 +879,51 @@ mod tests {
             assert_eq!(session.time().game_ms, expected);
         }
         assert!(session.next_frame().unwrap().is_none());
+        close(session);
+    }
+
+    #[test]
+    fn input_consumption_is_not_traced_without_an_explicit_request() {
+        let mut session = session();
+        while session.next_frame().unwrap().is_some() {}
+        assert!(!session.out.join("input-consumption.tsv").exists());
+        close(session);
+    }
+
+    #[test]
+    fn a_successful_run_without_a_checkpoint_is_an_error() {
+        let mut session = session();
+        assert!(session.finish(&Ok(yuris_core::vm::Stop::End)).is_err());
+        assert!(
+            fs::read_to_string(session.out.join("result.txt"))
+                .unwrap()
+                .contains("points=0")
+        );
+        close(session);
+    }
+
+    #[test]
+    fn unmeasured_window_states_are_errors() {
+        use yuris_core::vm::VisualOperand;
+        let session = session();
+        let graphics = Graphics::new((4, 3), Default::default()).unwrap();
+        for number in 1..4 {
+            let command = VisualCommand {
+                name: b"WINDOWINFO",
+                operands: vec![
+                    VisualOperand::new(b"NO", VisualResult::Integer(number)),
+                    VisualOperand::new(b"X", VisualResult::Unchanged),
+                ],
+            };
+            assert!(session.query(&command, &graphics).is_err());
+        }
+        for name in [b"FULLSCREEN".as_slice(), b"FULLSCREEN2"] {
+            let command = VisualCommand {
+                name: b"WINDOWINFO",
+                operands: vec![VisualOperand::new(name, VisualResult::Unchanged)],
+            };
+            assert!(session.query(&command, &graphics).is_err());
+        }
         close(session);
     }
 

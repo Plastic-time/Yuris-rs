@@ -810,7 +810,22 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
     }
 
     fn asset_size(&mut self, name: &[u8], folder: bool) -> io::Result<Option<u64>> {
+        if !folder
+            && matches!(name, b"config.sd" | b"save/config.sd" | b"save\\config.sd")
+            && let Some(config) = self
+                .oracle
+                .as_ref()
+                .and_then(|session| session.config.as_ref())
+        {
+            return Ok(Some(config.len() as u64));
+        }
         self.assets.size(name, folder)
+    }
+
+    fn config_data(&self) -> Option<&[u8]> {
+        self.oracle
+            .as_ref()
+            .and_then(|session| session.config.as_deref())
     }
 
     fn read_asset(&mut self, name: &[u8], limit: usize) -> io::Result<Vec<u8>> {
