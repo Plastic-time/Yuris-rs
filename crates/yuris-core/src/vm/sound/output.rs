@@ -268,6 +268,18 @@ impl Node {
                 write: false,
             },
         )?;
+        if !host.owns_sound_cursor()
+            && !self.uses_private_wave(version)
+            && let Some(position) = host.sound_position(id).map_err(Fault::Host)?
+        {
+            return Ok(Some(match position.sample {
+                SoundSamplePosition::SourceByte(byte) => byte
+                    .checked_add(displacement)
+                    .map(SoundSamplePosition::SourceByte)
+                    .unwrap_or(SoundSamplePosition::Unavailable),
+                sample => sample,
+            }));
+        }
         let cursor = if host.owns_sound_cursor() {
             host.sound_cursor(id).map_err(Fault::Host)?
         } else {

@@ -1203,6 +1203,12 @@ fn host_sound_position_separates_worker_time_from_instant_samples_and_padding() 
         calls: usize,
     }
     impl Host for Positioned {
+        fn sound_output_enabled(&self) -> bool {
+            self.recording.record_output
+        }
+        fn owns_sound_cursor(&self) -> bool {
+            false
+        }
         fn word(&mut self, site: Site, text: &[u8]) -> io::Result<()> {
             self.recording.word(site, text)
         }
@@ -1239,7 +1245,7 @@ fn host_sound_position_separates_worker_time_from_instant_samples_and_padding() 
             }))
         }
     }
-    for version in [481, 555] {
+    for (version, record_output) in [(481, false), (481, true), (555, false), (555, true)] {
         let mut fixture = Fixture::new(version);
         fixture.file(b"voice", b"tone");
         fixture.sound(b"voice", &[(b"LOOP", 1), (b"PLAY", 1)]);
@@ -1259,7 +1265,10 @@ fn host_sound_position_separates_worker_time_from_instant_samples_and_padding() 
             fixture.query(b"voice", field);
         }
         let mut host = Positioned {
-            recording: Recording::default(),
+            recording: Recording {
+                record_output,
+                ..Recording::default()
+            },
             positions: [
                 (148, SoundSamplePosition::Unavailable),
                 (812, SoundSamplePosition::SourceByte(364)),
@@ -1294,7 +1303,10 @@ fn host_sound_position_separates_worker_time_from_instant_samples_and_padding() 
             fixture.query(b"voice", field);
         }
         let mut host = Positioned {
-            recording: Recording::default(),
+            recording: Recording {
+                record_output,
+                ..Recording::default()
+            },
             positions: [None; 3].into(),
             calls: 0,
         };
