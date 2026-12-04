@@ -96,10 +96,8 @@ pub(super) fn integers(bytes: &[u8]) -> Result<Option<Vec<i64>>, Fault> {
     values
         .try_reserve_exact(VALUE_COUNT)
         .map_err(Fault::Allocation)?;
-    for bytes in raw[20..].chunks_exact(8) {
-        values.push(i64::from_le_bytes([
-            bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], bytes[6], bytes[7],
-        ]));
+    for bytes in raw[20..].as_chunks::<8>().0 {
+        values.push(i64::from_le_bytes(*bytes));
     }
     Ok(Some(values))
 }
@@ -119,7 +117,7 @@ fn word(bytes: &[u8], offset: usize) -> Result<u32, Fault> {
 }
 
 fn take<'a>(input: &mut &'a [u8], length: usize) -> Result<&'a [u8], Fault> {
-    let bytes = range(*input, 0, length)?;
+    let bytes = range(input, 0, length)?;
     *input = &input[length..];
     Ok(bytes)
 }
