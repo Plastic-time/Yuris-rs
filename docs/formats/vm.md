@@ -92,6 +92,13 @@ name. `TASKEND` and a `TASK` without a label need an existing task. `TASKINFO`
 about a missing one clears its destination. A `TASK` that pauses the last
 runnable task stops the program.
 
+**Observed (555 task walker).** Normal input passes use the same traversal
+from startup. Disabled or inactive tasks are skipped before their FRAME
+count is decremented, so a frame wait pauses while the task is disabled.
+An earlier `RESTART` does not select a different rule. The inspected 555
+entry calls the walker at `0x404253..0x404258`; its E/A checks are at
+`0x40451f..0x40452c`, before FRAME at `0x40456f..0x404577`.
+
 `WAIT` advances a virtual clock and schedules the next runnable task.
 `SYSTEMINFO SCRIPTNUM` and `SCRIPTFILE` use the indexed source paths.
 The E-ris scripts read a file index starting at 1.

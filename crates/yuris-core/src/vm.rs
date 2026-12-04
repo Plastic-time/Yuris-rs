@@ -728,7 +728,7 @@ impl<'a> Program<'a> {
             },
             task_arguments: Parameters::default(),
             task_visited: false,
-            scheduler: Scheduler::default(),
+            scheduler: Scheduler::new(version),
             callers: Vec::new(),
         };
         state.movie.publish_window(host);

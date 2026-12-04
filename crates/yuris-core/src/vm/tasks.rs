@@ -44,6 +44,13 @@ pub(super) struct Scheduler<'a> {
 }
 
 impl<'a> Scheduler<'a> {
+    pub(super) fn new(version: u32) -> Self {
+        Self {
+            walking: version == 555,
+            ..Self::default()
+        }
+    }
+
     pub(super) fn start(&mut self, context: Context<'a>) -> Result<(), Fault> {
         if let Some(current) = self.get_mut(context.task.name.get()) {
             *current = context;
@@ -134,7 +141,6 @@ impl<'a> Scheduler<'a> {
         if !std::mem::take(&mut self.restart_requested) {
             return false;
         }
-        self.walking = true;
         self.begin_pass(true);
         true
     }
@@ -281,13 +287,64 @@ mod tests {
     use super::*;
 
     #[test]
+    fn disabled_frame_waits_do_not_depend_on_an_earlier_restart() {
+        for earlier_restart in [false, true] {
+            for (enabled, active) in [(false, true), (true, false)] {
+                let mut scheduler = Scheduler::new(555);
+                if earlier_restart {
+                    scheduler.request_restart(None);
+                    assert!(scheduler.restart_pass(Wake {
+                        frame: 1,
+                        millis: 16
+                    }));
+                }
+                let mut waiter = text_wait_context(b"waiter", 10, false);
+                waiter.wake = Wake {
+                    frame: 3,
+                    millis: 0,
+                };
+                waiter.task.enabled = enabled;
+                waiter.task.active = active;
+                scheduler.start(waiter).unwrap();
+                for frame in 2..=6 {
+                    let now = Wake {
+                        frame,
+                        millis: frame as i64 * 16,
+                    };
+                    scheduler.input_pass(now);
+                    assert!(scheduler.next(Some(now)).is_none());
+                }
+                let waiter = scheduler.get_mut(b"waiter").unwrap();
+                waiter.task.enabled = true;
+                waiter.task.active = true;
+                assert_eq!(waiter.wake.frame, 8, "earlier RESTART: {earlier_restart}");
+                let now = Wake {
+                    frame: 7,
+                    millis: 112,
+                };
+                scheduler.input_pass(now);
+                assert!(scheduler.next(Some(now)).is_none());
+                let now = Wake {
+                    frame: 8,
+                    millis: 128,
+                };
+                scheduler.input_pass(now);
+                assert_eq!(
+                    scheduler.next(Some(now)).unwrap().task.name.get(),
+                    b"waiter"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn an_earlier_node_can_enable_a_waiting_task_before_its_repeated_visit() {
         for enabled in [false, true] {
             let now = Wake {
                 frame: 1,
                 millis: 16,
             };
-            let mut scheduler = Scheduler::default();
+            let mut scheduler = Scheduler::new(555);
             for (name, priority, active) in [(b"high".as_slice(), 30, true), (b"low", 10, false)] {
                 let mut context = text_wait_context(name, priority, false);
                 context.wake = Wake { frame: 2, ..now };
@@ -320,7 +377,7 @@ mod tests {
                 frame: 1,
                 millis: 16,
             };
-            let mut scheduler = Scheduler::default();
+            let mut scheduler = Scheduler::new(555);
             for (name, priority) in [(b"high".as_slice(), 30), (b"low", 10)] {
                 let mut context = text_wait_context(name, priority, false);
                 context.wake = Wake { frame: 2, ..now };
@@ -345,7 +402,7 @@ mod tests {
             frame: 1,
             millis: 16,
         };
-        let mut scheduler = Scheduler::default();
+        let mut scheduler = Scheduler::new(555);
         let mut context = text_wait_context(b"worker", 10, false);
         context.wake = Wake { frame: 3, ..now };
         scheduler.start(context).unwrap();
@@ -359,7 +416,7 @@ mod tests {
 
     #[test]
     fn an_unreached_signed_cutoff_persists_and_zero_clears_it() {
-        let mut scheduler = Scheduler::default();
+        let mut scheduler = Scheduler::new(555);
         let mut context = text_wait_context(b"worker", 30, false);
         context.wake = Wake {
             frame: 3,
@@ -402,7 +459,7 @@ mod tests {
     #[test]
     fn cutoff_consumption_precedes_enable_checks_but_frame_counting_does_not() {
         for enabled in [false, true] {
-            let mut scheduler = Scheduler::default();
+            let mut scheduler = Scheduler::new(555);
             for (name, priority) in [(b"high".as_slice(), 30), (b"paused", 10)] {
                 let mut context = text_wait_context(name, priority, false);
                 context.wake = Wake {
@@ -438,7 +495,7 @@ mod tests {
             frame: 1,
             millis: 50,
         };
-        let mut scheduler = Scheduler::default();
+        let mut scheduler = Scheduler::new(555);
         for (name, priority, frame) in [
             (b"high".as_slice(), 30, 1),
             (b"middle", 20, 2),
