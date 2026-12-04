@@ -222,9 +222,46 @@ and `COM=20012` clears it (`0x459ac2`). Drapri and Neko-nin do so around
 their credits. While it is set, the host subtracts the interval from
 `@1[1]`. Elapsed time and system uptime keep advancing.
 The nine complete script sets use only `@1[0]` and `@1[1]` and contain no
-TIMECOUNT assignments. The extended clocks remain unimplemented:
-TIMECOUNT2/3/4 or an `@1[2..4]` read emits one warning per run. Those
-extended reads return zero as an explicit unsupported-host policy.
+TIMECOUNT assignments.
+
+**Observed (247, 290, 500, 481 and 555).** All indexed timer results are
+zero-extended unsigned 32-bit values. `@1[0]` is the system tick count.
+247 and 290 support only `@1[1]`; indices 2 through 4 return zero. Their
+first timer subtracts a startup tick without inactive-window compensation.
+The later engines have four timers, initially running with the same
+startup tick. In 481 and 555, scalar `@111` aliases `@1[1]`. The scalar
+dispatch tables are Erewhon `0x58eaa0` and Drapri `0x5778c0`; entry 111
+reaches the same first-timer state in each build. `SYSTEM TIMECOUNT`, `TIMECOUNT2`, `TIMECOUNT3` and `TIMECOUNT4`
+control them in that order. Each supplied value is narrowed to a byte:
+0 pauses, 1 resumes, and other byte values are ignored. Repeating the
+current value does nothing. All operands are read before any switch changes.
+
+A stopped timer reads its saved tick minus its base. Resuming any timer
+adds its stopped interval to the **first** timer's base, even for timers
+2 through 4. It then clears that timer's saved tick. This native behavior
+can wrap the first timer while a different timer catches up. Inactive
+intervals and enabled caption compensation instead adjust each running
+timer's own base. A stopped timer receives neither adjustment. All tick
+subtractions and base additions wrap at 32 bits. These script counters
+are separate from the VM's scheduling clock, so stopping one does not stop
+`WAIT` or animation work.
+
+| Version and pinned build | Indexed reader | SYSTEM timer chain | Startup base stores |
+| --- | --- | --- | --- |
+| 247 Four-leaf | `0x410ca4` | No timer fields (`0x429be8`) | `0x430236` |
+| 290 eroge | `0x411ee0` | No timer fields (`0x436e9c`) | `0x4468c1` |
+| 500 euphoria disc | `0x41b352`, `0x41b24d`, `0x41b202`, `0x41b225` | `0x43efe7` | `0x44f3ed–0x44f3fc` |
+| 481 Erewhon | `0x44b223`, `0x44b071`, `0x44b01e`, `0x44b04a` | `0x451bfc` | `0x463b16–0x463b25` |
+| 555 Drapri | `0x448b8f`, `0x4489dd`, `0x44898a`, `0x4489b6` | `0x44fa7f` | `0x467c50–0x467c5f` |
+
+The same switch, compensation and wrap behavior was checked separately in
+euphoria 1.02 and the older and newer 555 builds: Neko-nin disc, Neko-nin
+Steam, Drapri and SACRIFICE VILLAINS. The address table uses the disc build
+for 500 and Drapri for 555. The executable identities are listed in
+[the format index](README.md#executables-behind-the-addresses).
+The fixed-clock function checks replace `timeGetTime` with supplied ticks;
+they do not establish live frame timing. Live reads use the host's sampled
+clock. Save/load restoration of the counters remains unverified.
 
 **Derived (481 and 555).** The desktop maintains separate round and
 monotonic-millisecond deadlines. Each round samples input once and
