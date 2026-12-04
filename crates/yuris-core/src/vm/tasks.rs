@@ -30,11 +30,17 @@ pub(super) struct Context<'a> {
     pub(super) callers: Vec<Frame<'a>>,
     pub(super) arguments: Parameters<'a>,
     pub(super) wake: Wake,
+    pub(super) visited: bool,
 }
 
 #[derive(Default)]
 pub(super) struct Scheduler<'a> {
     contexts: Vec<Context<'a>>,
+    restart_requested: bool,
+    restart_cutoff: Option<i64>,
+    pass_cutoff: Option<i64>,
+    walking: bool,
+    repeated: bool,
 }
 
 impl<'a> Scheduler<'a> {
@@ -115,14 +121,57 @@ impl<'a> Scheduler<'a> {
         }
     }
 
+    /// 555 finishes the current command chain and pass before restarting.
+    /// An omitted Z retains the previous cutoff; zero clears it.
+    pub(super) fn request_restart(&mut self, cutoff: Option<i64>) {
+        self.restart_requested = true;
+        if let Some(cutoff) = cutoff {
+            self.restart_cutoff = (cutoff != 0).then_some(cutoff);
+        }
+    }
+
+    pub(super) fn restart_pass(&mut self, _now: Wake) -> bool {
+        if !std::mem::take(&mut self.restart_requested) {
+            return false;
+        }
+        self.walking = true;
+        self.begin_pass(true);
+        true
+    }
+
+    pub(super) fn input_pass(&mut self, _now: Wake) {
+        if self.walking {
+            self.begin_pass(false);
+        }
+    }
+
+    fn begin_pass(&mut self, repeated: bool) {
+        self.repeated = repeated;
+        self.pass_cutoff = self.restart_cutoff;
+        for context in &mut self.contexts {
+            context.visited = false;
+        }
+    }
+
     pub(super) fn next(&mut self, round: Option<Wake>) -> Option<Context<'a>> {
+        if self.walking
+            && let Some(now) = round
+        {
+            return self.next_visit(now);
+        }
         let (index, _) = self
             .contexts
             .iter()
             .enumerate()
             .filter(|(_, c)| c.task.enabled && c.task.active && !c.task.text_wait)
             .filter(|(_, c)| {
-                round.is_none_or(|now| c.wake.frame <= now.frame && c.wake.millis <= now.millis)
+                round.is_none_or(|now| {
+                    c.wake.frame <= now.frame
+                        && c.wake.millis <= now.millis
+                        && self
+                            .pass_cutoff
+                            .is_none_or(|cutoff| c.task.priority <= cutoff)
+                })
             })
             .min_by(|(_, a), (_, b)| {
                 // A native input round visits higher Z first. Fast-forward
@@ -134,6 +183,44 @@ impl<'a> Scheduler<'a> {
                 }
             })?;
         Some(self.contexts.remove(index))
+    }
+
+    fn next_visit(&mut self, now: Wake) -> Option<Context<'a>> {
+        loop {
+            let (index, _) = self
+                .contexts
+                .iter()
+                .enumerate()
+                .filter(|(_, context)| !context.visited)
+                .min_by(|(_, a), (_, b)| b.task.priority.cmp(&a.task.priority))?;
+            let context = &mut self.contexts[index];
+            context.visited = true;
+            let selected = self
+                .pass_cutoff
+                .is_none_or(|cutoff| context.task.priority <= cutoff);
+            if selected && self.pass_cutoff.take().is_some() && !self.restart_requested {
+                // The first node in range consumes the cutoff, before E/A.
+                self.restart_cutoff = None;
+            }
+            if !selected || !context.task.enabled || !context.task.active {
+                if !self.repeated && context.wake.frame >= now.frame {
+                    // A skipped node retains its FRAME count this input tick.
+                    context.wake.frame = context.wake.frame.saturating_add(1);
+                }
+                continue;
+            }
+            // Inspect E/A when this node is reached: an earlier task can
+            // change them in the same pass. FRAME is checked before TIME.
+            if self.repeated && context.wake.frame > now.frame {
+                context.wake.frame -= 1;
+            }
+            if !context.task.text_wait
+                && context.wake.frame <= now.frame
+                && context.wake.millis <= now.millis
+            {
+                return Some(self.contexts.remove(index));
+            }
+        }
     }
 }
 
@@ -184,6 +271,7 @@ impl<'a> Context<'a> {
             callers: Vec::new(),
             arguments,
             wake,
+            visited: false,
         }
     }
 }
@@ -191,6 +279,187 @@ impl<'a> Context<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn an_earlier_node_can_enable_a_waiting_task_before_its_repeated_visit() {
+        for enabled in [false, true] {
+            let now = Wake {
+                frame: 1,
+                millis: 16,
+            };
+            let mut scheduler = Scheduler::default();
+            for (name, priority, active) in [(b"high".as_slice(), 30, true), (b"low", 10, false)] {
+                let mut context = text_wait_context(name, priority, false);
+                context.wake = Wake { frame: 2, ..now };
+                context.task.enabled = enabled || active;
+                context.task.active = !enabled || active;
+                scheduler.start(context).unwrap();
+            }
+            scheduler.request_restart(None);
+            assert!(scheduler.restart_pass(now));
+            let mut high = scheduler.next(Some(now)).unwrap();
+            assert_eq!(high.task.name.get(), b"high");
+            let low = &mut scheduler.get_mut(b"low").unwrap().task;
+            low.enabled = true;
+            low.active = true;
+            high.wake.frame = 2;
+            scheduler.start(high).unwrap();
+            assert_eq!(
+                scheduler
+                    .next(Some(now))
+                    .map(|c| c.task.name.get().to_vec()),
+                Some(b"low".to_vec())
+            );
+        }
+    }
+
+    #[test]
+    fn an_earlier_node_can_disable_a_task_before_its_frame_count_is_consumed() {
+        for enabled in [false, true] {
+            let now = Wake {
+                frame: 1,
+                millis: 16,
+            };
+            let mut scheduler = Scheduler::default();
+            for (name, priority) in [(b"high".as_slice(), 30), (b"low", 10)] {
+                let mut context = text_wait_context(name, priority, false);
+                context.wake = Wake { frame: 2, ..now };
+                scheduler.start(context).unwrap();
+            }
+            scheduler.request_restart(None);
+            assert!(scheduler.restart_pass(now));
+            let mut high = scheduler.next(Some(now)).unwrap();
+            let low = &mut scheduler.get_mut(b"low").unwrap().task;
+            low.enabled = enabled;
+            low.active = !enabled;
+            high.wake.frame = 2;
+            scheduler.start(high).unwrap();
+            assert!(scheduler.next(Some(now)).is_none());
+            assert_eq!(scheduler.get(b"low").unwrap().wake.frame, 2);
+        }
+    }
+
+    #[test]
+    fn a_blocked_node_consumes_only_one_frame_count_in_a_pass() {
+        let now = Wake {
+            frame: 1,
+            millis: 16,
+        };
+        let mut scheduler = Scheduler::default();
+        let mut context = text_wait_context(b"worker", 10, false);
+        context.wake = Wake { frame: 3, ..now };
+        scheduler.start(context).unwrap();
+        scheduler.request_restart(None);
+        assert!(scheduler.restart_pass(now));
+        for _ in 0..3 {
+            assert!(scheduler.next(Some(now)).is_none());
+            assert_eq!(scheduler.get(b"worker").unwrap().wake.frame, 2);
+        }
+    }
+
+    #[test]
+    fn an_unreached_signed_cutoff_persists_and_zero_clears_it() {
+        let mut scheduler = Scheduler::default();
+        let mut context = text_wait_context(b"worker", 30, false);
+        context.wake = Wake {
+            frame: 3,
+            millis: 16,
+        };
+        scheduler.start(context).unwrap();
+        let now = Wake {
+            frame: 1,
+            millis: 16,
+        };
+        scheduler.request_restart(Some(-1));
+        assert!(scheduler.restart_pass(now));
+        assert!(scheduler.next(Some(now)).is_none());
+        let later = Wake {
+            frame: 2,
+            millis: 33,
+        };
+        scheduler.input_pass(later);
+        assert!(scheduler.next(Some(later)).is_none());
+        assert_eq!(scheduler.get(b"worker").unwrap().wake.frame, 4);
+        scheduler.request_restart(None);
+        assert!(scheduler.restart_pass(later));
+        assert!(scheduler.next(Some(later)).is_none());
+        assert_eq!(scheduler.get(b"worker").unwrap().wake.frame, 4);
+        scheduler.request_restart(Some(0));
+        assert!(scheduler.restart_pass(later));
+        assert!(scheduler.next(Some(later)).is_none());
+        assert_eq!(scheduler.get(b"worker").unwrap().wake.frame, 3);
+        let next = Wake {
+            frame: 3,
+            millis: 50,
+        };
+        scheduler.input_pass(next);
+        assert_eq!(
+            scheduler.next(Some(next)).unwrap().task.name.get(),
+            b"worker"
+        );
+    }
+
+    #[test]
+    fn cutoff_consumption_precedes_enable_checks_but_frame_counting_does_not() {
+        for enabled in [false, true] {
+            let mut scheduler = Scheduler::default();
+            for (name, priority) in [(b"high".as_slice(), 30), (b"paused", 10)] {
+                let mut context = text_wait_context(name, priority, false);
+                context.wake = Wake {
+                    frame: 2,
+                    millis: 16,
+                };
+                if name == b"paused" {
+                    context.task.enabled = enabled;
+                    context.task.active = !enabled;
+                }
+                scheduler.start(context).unwrap();
+            }
+            let now = Wake {
+                frame: 1,
+                millis: 16,
+            };
+            scheduler.request_restart(Some(20));
+            assert!(scheduler.restart_pass(now));
+            assert_eq!(scheduler.get(b"paused").unwrap().wake.frame, 2);
+            assert!(scheduler.next(Some(now)).is_none());
+            let next = Wake {
+                frame: 2,
+                millis: 33,
+            };
+            scheduler.input_pass(next);
+            assert_eq!(scheduler.next(Some(next)).unwrap().task.name.get(), b"high");
+        }
+    }
+
+    #[test]
+    fn a_second_restart_finishes_the_current_partial_pass_before_revisiting_higher_z() {
+        let now = Wake {
+            frame: 1,
+            millis: 50,
+        };
+        let mut scheduler = Scheduler::default();
+        for (name, priority, frame) in [
+            (b"high".as_slice(), 30, 1),
+            (b"middle", 20, 2),
+            (b"low", 10, 2),
+        ] {
+            let mut context = text_wait_context(name, priority, false);
+            context.wake = Wake { frame, ..now };
+            scheduler.start(context).unwrap();
+        }
+        scheduler.request_restart(Some(20));
+        assert!(scheduler.restart_pass(now));
+        assert_eq!(
+            scheduler.next(Some(now)).unwrap().task.name.get(),
+            b"middle"
+        );
+        scheduler.request_restart(Some(0));
+        assert_eq!(scheduler.next(Some(now)).unwrap().task.name.get(), b"low");
+        assert!(scheduler.next(Some(now)).is_none());
+        assert!(scheduler.restart_pass(now));
+        assert_eq!(scheduler.next(Some(now)).unwrap().task.name.get(), b"high");
+    }
 
     #[test]
     fn realtime_visits_the_high_priority_button_producer_before_its_consumer() {

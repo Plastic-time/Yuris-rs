@@ -195,6 +195,7 @@ pub(in crate::vm) fn state<'a>(program: &Program<'a>, version: u32) -> State<'a>
             text_wait: false,
         },
         task_arguments: Default::default(),
+        task_visited: false,
         scheduler: Default::default(),
         callers: vec![],
     }

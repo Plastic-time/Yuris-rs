@@ -1885,6 +1885,7 @@ fn state_for_sound<'a>(program: &Program<'a>, version: u32) -> State<'a> {
             text_wait: false,
         },
         task_arguments: Default::default(),
+        task_visited: false,
         scheduler: Default::default(),
         callers: Vec::new(),
     }

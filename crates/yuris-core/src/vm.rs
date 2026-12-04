@@ -543,6 +543,7 @@ struct State<'a> {
     keys: HashMap<u16, (i64, i64)>,
     pending_click: Option<i64>,
     current: Task,
+    task_visited: bool,
     task_arguments: Parameters<'a>,
     scheduler: Scheduler<'a>,
     callers: Vec<Frame<'a>>,
@@ -709,6 +710,7 @@ impl<'a> Program<'a> {
                 text_wait: false,
             },
             task_arguments: Parameters::default(),
+            task_visited: false,
             scheduler: Scheduler::default(),
             callers: Vec::new(),
         };
@@ -2230,7 +2232,11 @@ impl<'a> Program<'a> {
                 *switch = Some(input.int(self, state, name, 1)? as u8 != 0);
             }
         }
-        let restart = input.int(self, state, b"RESTART", 0)? != 0;
+        let restart_pass =
+            version == 555 && state.live.is_some() && input.argument(b"RESTART").is_some();
+        // 555's live task walker checks presence, including RESTART=0.
+        let restart_value = input.int(self, state, b"RESTART", 0)?;
+        let restart = restart_pass || restart_value != 0;
         let saved = match input.argument(b"SCRIPTPOS") {
             Some(_) => input.value(self, state, b"SCRIPTPOS")?.string()?,
             None => Bytes::Borrowed(b""),
@@ -2325,9 +2331,14 @@ impl<'a> Program<'a> {
         if let Some(saved) = saved {
             *next = saved.apply(task, frame, callers);
         }
+        if restart_pass {
+            state
+                .scheduler
+                .request_restart(priority.map(|(_, value)| value));
+        }
         if !state.current.enabled
             || !state.current.active
-            || restart && input.argument(b"#").is_none()
+            || restart && !restart_pass && input.argument(b"#").is_none()
         {
             return state.switch(pc, Some(state.now()), host);
         }
@@ -2660,6 +2671,7 @@ impl<'a> State<'a> {
                 callers: std::mem::take(&mut self.callers),
                 arguments: std::mem::take(&mut self.task_arguments),
                 wake,
+                visited: self.task_visited,
             })?;
         }
         let next = loop {
@@ -2684,6 +2696,11 @@ impl<'a> State<'a> {
             if let Some(next) = self.scheduler.next(ready) {
                 break next;
             }
+            if let Some(now) = ready
+                && self.scheduler.restart_pass(now)
+            {
+                continue;
+            }
             let Some(live) = &mut self.live else {
                 return Ok(None);
             };
@@ -2699,6 +2716,7 @@ impl<'a> State<'a> {
                 .sample(input.time, host.caption_pause_ms());
             self.clock_ms = input.time.game_ms;
             live.advance(input);
+            self.scheduler.input_pass(self.now());
             sound::advance(self, host)?;
             self.movie.advance(host, self.clock_ms)?;
         };
@@ -2711,6 +2729,7 @@ impl<'a> State<'a> {
         }
         self.word_buffer.resume(next.task.name.get());
         self.current = next.task;
+        self.task_visited = next.visited;
         self.frame = next.frame;
         self.callers = next.callers;
         self.task_arguments = next.arguments;
