@@ -1501,7 +1501,7 @@ fn text_expression_checks_buffer_space_before_the_source_limit() {
 }
 
 #[test]
-fn a_247_lead_byte_can_fill_the_last_slot_after_the_length_check() {
+fn a_247_lead_byte_at_the_text_buffer_boundary_does_not_error() {
     let mut vm = text_fixture(247);
     vm.emit("WORD", &[("", vec![b'a'; 8188])]);
     vm.args.last_mut().unwrap().1 = 0;
