@@ -51,16 +51,18 @@ SHA-256 values also have identical suffix words. The suffix words differ
 for all 173 entries whose data changed. CRC-32 and Adler-32 of the decoded
 name and packed or unpacked data did not identify the two YPF algorithms.
 
-**Derived (481).** These correlations support labeling the prefix and
-suffix as the name and entry checksums. The reader reports both as stored.
-It verifies the separate Adler-32 trailer from the zlib specification and
-the decoded byte count.
+**Derived (481).** These correlations support interpreting the prefix as a name
+checksum and the suffix as an entry checksum. The cross-build checks below
+establish the name-checksum algorithm. The entry-checksum algorithm remains
+unresolved, and the reader exposes its stored value. It also verifies the
+separate Adler-32 trailer from the zlib specification and the decoded byte
+count.
 [RFC 1950](https://www.rfc-editor.org/rfc/rfc1950),
 [RFC 1951](https://www.rfc-editor.org/rfc/rfc1951).
 
-**Inferred (481).** A synthetic index record exercises nonzero high offset
-bits with a declared source extent above 4 GiB. Real archives above that
-boundary are still unverified.
+**Host test (481).** A synthetic index record exercises nonzero high offset
+bits with a declared source extent above 4 GiB. **Open.** Real archives above
+that boundary are still unverified.
 
 **Observed (481).** Entries can share a complete packed byte range. Of
 the 48,554 records across 32 archives, 690 reuse a range already claimed
@@ -72,7 +74,7 @@ the sample have zero partial overlaps. The reader permits shared ranges.
 
 **Observed and derived.** The same signature, count, file type, compression,
 size and checksum fields occur in the other sampled versions. The table
-below gives the interpretation of the word at byte 12, the offset width
+below lists the interpretation of the word at byte 12, the offset width
 and the filename checksum algorithm validated against each index.
 
 | Version | Byte 12 | Offset | Name checksum | Length swaps | Observed mask |

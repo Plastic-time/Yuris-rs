@@ -1,8 +1,9 @@
 # Sound
 
-Unless a build is named, the 555 native addresses and failure rules below
-refer to Drapri. Neko-nin disc and Steam share its YSTB number but have a
-different queue-completion rule, described below.
+Native addresses use the [build defaults](README.md#executables-behind-the-addresses).
+All 500 addresses on this page refer to euphoria disc. Unless another build
+is named, 555 addresses and failure rules refer to Drapri. Neko-nin disc and
+Steam have a different queue-completion rule, described below.
 
 ## Command tables and native entries
 
@@ -10,7 +11,8 @@ different queue-completion rule, described below.
 The three 481 titles have identical sound command definitions. So do the
 three 555 titles. Their complete command tables need not otherwise match.
 The 500 addresses refer to the executable with SHA-256 prefix
-`d5c7579a122a`; the earlier complete 500 disassembly belongs to another build.
+`d5c7579a122a`. The 1.02 update is a separate build; its addresses must not
+be substituted here.
 
 | YSTB | SOUND | SOUNDEND | SOUNDINFO | SOUND fields | SOUNDINFO fields |
 | ---: | --- | --- | --- | ---: | ---: |
@@ -889,8 +891,8 @@ waits at most three seconds for the first answer, exit two for the last.
 
 Live output departs from DirectSound twice, because both can be heard:
 
-- A sound that is stopped or released while it is heard goes on for 8 ms under
-  half a cosine. DirectSound breaks it off at once, with a click. A title whose
+- A sound stopped or released while audible continues for 8 ms under
+  a half-cosine fade. DirectSound breaks it off at once, with a click. A title whose
   buttons sound on hover does this several times a second. Cursors, TIME and
   DATA stop at once as before. A sound paused and resumed at the same time is
   heard twice for those 8 ms.
@@ -977,8 +979,8 @@ source-byte intervals and silent padding, rather than a second PCM copy.
 WAV copies follow the native byte extents. Virtual Vorbis prefill returns
 up to the requested 4096 decoded bytes per read. The original `ov_read`
 can return less at a decoded packet boundary. Its exact overshoot/carry and
-the first loop-boundary latch can therefore differ from this virtual
-policy when END or RESTART changes during prefetch. No original-runtime
+the first loop-boundary latch can therefore differ from the virtual worker
+when END or RESTART changes during prefetch. No original-runtime
 packet-read sequence has been measured.
 
 **Observed.** When `../` removes everything and nothing follows, the first
@@ -1019,10 +1021,13 @@ Sound paths may contain parent components that stay within the game root.
 The host validates the complete CP932 input before removing components.
 Absolute paths, root escapes, colons and NUL bytes remain errors.
 
-**Open.** PCM quantization uses the platform's default nearest-even x87
-rounding as a static derivation. The original worker control word has
-not been measured. Non-ASCII resource-name comparison can depend on the
-native CRT locale. General INFO result writes to system string slots need
+**Open.** PCM quantization uses the worker's default nearest-even x87
+rounding as a static derivation. The euphoria 1.02 process observation cited
+in the [VM notes](vm.md#default-version-500-precision) found `0x027f` on
+non-main threads. It did not sample the PCM conversion instruction itself,
+and it does not establish that boundary in the other builds.
+
+Non-ASCII resource-name comparison can depend on the native CRT locale. General INFO result writes to system string slots need
 separate auditing; ordinary LET's restrictions do not prove their rules.
 Native device-loss, RDP and power-transition timing remain unmeasured.
 Offline mixing opens no audio device.
