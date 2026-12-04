@@ -12,6 +12,7 @@ use crate::ybn::{
 };
 
 mod calls;
+mod config_load;
 mod control;
 mod file_text;
 mod interaction;
@@ -132,6 +133,11 @@ pub enum VisualResult {
 
 pub trait Host {
     fn word(&mut self, site: Site, text: &[u8]) -> io::Result<()>;
+
+    /// Optional startup snapshot for the fixed config.sd integer matrix.
+    fn config_data(&self) -> Option<&[u8]> {
+        None
+    }
 
     fn movie_config(&mut self, _version: u32) -> MovieConfig {
         MovieConfig::default()
@@ -1650,6 +1656,11 @@ impl<'a> Program<'a> {
                         args,
                     };
                     let font_info = command.name == b"FONTINFO";
+                    if command.name == b"LOAD"
+                        && config_load::load(self, &mut state, &input, host).map_err(at)?
+                    {
+                        continue;
+                    }
                     let dialog_input =
                         command.name == b"DIALOG" && input.argument(b"INPUT").is_some();
                     if font_info

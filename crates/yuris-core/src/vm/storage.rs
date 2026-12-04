@@ -138,6 +138,29 @@ impl<'a> Variable<'a> {
         &self.dims
     }
 
+    pub(super) fn load_config_integers(&mut self, values: &[i64]) -> Result<(), Fault> {
+        if self.dims != [256, 256]
+            || values.len() != 256 * 256
+            || !matches!(self.initial, Value::Integer(_))
+        {
+            return Err(Fault::Invalid("config target integer matrix shape"));
+        }
+        let Value::Integer(default) = self.default else {
+            return Err(Fault::Invalid("config target integer matrix type"));
+        };
+        let mut cells = HashMap::new();
+        cells
+            .try_reserve(values.iter().filter(|&&value| value != default).count())
+            .map_err(Fault::Allocation)?;
+        for (index, &value) in values.iter().enumerate() {
+            if value != default {
+                cells.insert(index, Value::Integer(value));
+            }
+        }
+        self.cells = cells;
+        Ok(())
+    }
+
     pub(super) fn resize(&mut self, length: u32) -> Result<(), Fault> {
         let [dim] = self.dims.as_mut_slice() else {
             return Err(Fault::Invalid("array resize rank"));
@@ -444,6 +467,37 @@ mod tests {
                 length: 2
             })
         ));
+    }
+
+    #[test]
+    fn config_replacement_preserves_initial_values_and_rejects_other_shapes_atomically() {
+        let cell = Place {
+            slot: 1173,
+            prefix: b'@',
+            selection: Selection::Cell(vec![1, 2]),
+        };
+        let all = Place {
+            selection: Selection::Array,
+            ..cell.clone()
+        };
+        let mut array = Variable::new(&[256, 256], Value::Integer(7)).unwrap();
+        array.write(&cell, Value::Integer(19)).unwrap();
+        assert!(array.load_config_integers(&[0; 3]).is_err());
+        assert_eq!(array.read(&cell).unwrap(), Value::Integer(19));
+        let mut values = vec![0; 256 * 256];
+        values[258] = -17;
+        array.load_config_integers(&values).unwrap();
+        assert_eq!(array.read(&cell).unwrap(), Value::Integer(-17));
+        array.reset(&all).unwrap();
+        assert_eq!(array.read(&cell).unwrap(), Value::Integer(7));
+        let mut wrong = Variable::new(&[256, 255], Value::Integer(7)).unwrap();
+        wrong.write(&cell, Value::Integer(19)).unwrap();
+        assert!(wrong.load_config_integers(&values).is_err());
+        assert_eq!(wrong.read(&cell).unwrap(), Value::Integer(19));
+        let mut float = Variable::new(&[256, 256], Value::Float(7.0)).unwrap();
+        float.write(&cell, Value::Float(19.0)).unwrap();
+        assert!(float.load_config_integers(&values).is_err());
+        assert_eq!(float.read(&cell).unwrap(), Value::Float(19.0));
     }
 
     #[test]
