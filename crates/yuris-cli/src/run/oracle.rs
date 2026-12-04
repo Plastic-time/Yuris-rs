@@ -1,4 +1,5 @@
 //! Offline input rounds and stopped WAIT observations. No window or audio device.
+mod inputs;
 mod manifest;
 use std::ffi::OsString;
 use std::fs::{self, File};
@@ -7,18 +8,12 @@ use std::path::{Path, PathBuf};
 
 use super::{Output, execute, render::graphics::Graphics};
 use crate::Result;
+use inputs::{Files as InputFiles, Tick, bounded_file};
 use manifest::{Field, Manifest};
 use yuris_core::vm::{
     INPUT_KEYS, InputFrame, Limits, SoundOutput, Time, VariableView, WaitCheckpoint,
 };
 use yuris_core::vm::{VisualCommand, VisualResult};
-
-struct Tick {
-    ms: i64,
-    x: i64,
-    y: i64,
-    left: bool,
-}
 
 pub(super) struct Session {
     pub seed: u32,
@@ -38,6 +33,7 @@ pub(super) struct Session {
     manifest: Manifest,
     pub config: Option<Vec<u8>>,
     trace_input: bool,
+    input_files: Option<InputFiles>,
     commands: Box<dyn BufRead>,
 }
 
@@ -97,18 +93,6 @@ fn options(options: &[OsString]) -> Result<Options> {
     })
 }
 
-fn bounded_file(path: &Path, limit: u64) -> io::Result<Vec<u8>> {
-    let mut bytes = Vec::new();
-    File::open(path)?.take(limit + 1).read_to_end(&mut bytes)?;
-    if bytes.len() as u64 > limit {
-        return Err(io::Error::new(
-            io::ErrorKind::InvalidData,
-            "oracle input file exceeds its limit",
-        ));
-    }
-    Ok(bytes)
-}
-
 pub(crate) fn run(game: &Path, args: &[OsString]) -> Result<()> {
     let options = options(args)?;
     let manifest = manifest::parse(&bounded_file(&options.manifest, 64 * 1024)?)?;
@@ -117,111 +101,13 @@ pub(crate) fn run(game: &Path, args: &[OsString]) -> Result<()> {
         .as_deref()
         .map(|path| bounded_file(path, 8 * 1024 * 1024))
         .transpose()?;
-    let input = bounded_file(&options.input, 2 * 1024 * 1024)?;
-    let mut ticks: Vec<Tick> = Vec::new();
-    for line in input.lines() {
-        let line = line?;
-        let values: Vec<i64> = line
-            .split('\t')
-            .map(str::parse)
-            .collect::<std::result::Result<_, _>>()?;
-        let [frame, ms, x, y, left] = values.as_slice() else {
-            return Err("expected frame, milliseconds, X, Y, left".into());
-        };
-        if *frame != ticks.len() as i64 + 1
-            || *ms < 0
-            || ticks.last().is_some_and(|previous| previous.ms > *ms)
-            || !matches!(left, 0 | 1)
-            || ticks.len() >= 100_000
-        {
-            return Err("invalid or non-monotonic oracle input".into());
-        }
-        ticks.push(Tick {
-            ms: *ms,
-            x: *x,
-            y: *y,
-            left: *left == 1,
-        });
-    }
-    if ticks.is_empty() {
-        return Err("empty oracle input".into());
-    }
-    let mut window_states = std::collections::BTreeMap::new();
-    if let Some(path) = &options.window_states {
-        for line in bounded_file(path, 2 * 1024 * 1024)?.lines() {
-            let values: Vec<i64> = line?
-                .split('\t')
-                .map(str::parse)
-                .collect::<std::result::Result<_, _>>()?;
-            let [frame, fullscreen, fullscreen2, registrations @ ..] = values.as_slice() else {
-                return Err(
-                    "oracle window states need frame, two mode bytes and four registration slots"
-                        .into(),
-                );
-            };
-            let frame = usize::try_from(*frame)?;
-            let registrations: [i64; 4] = registrations
-                .try_into()
-                .map_err(|_| "oracle window states need four registration slots")?;
-            if frame > ticks.len()
-                || i8::try_from(*fullscreen).is_err()
-                || i8::try_from(*fullscreen2).is_err()
-                || registrations
-                    .iter()
-                    .any(|&value| i32::try_from(value).is_err())
-                || window_states
-                    .insert(
-                        frame,
-                        [
-                            *fullscreen,
-                            *fullscreen2,
-                            registrations[0],
-                            registrations[1],
-                            registrations[2],
-                            registrations[3],
-                        ],
-                    )
-                    .is_some()
-            {
-                return Err("invalid or duplicate oracle window state".into());
-            }
-        }
-    }
+    let files = InputFiles {
+        ticks: options.input,
+        environment: options.environment,
+        window_states: options.window_states,
+    };
+    let observed = inputs::load(&files)?;
     let out = options.out;
-    let environment = bounded_file(&options.environment, 16 * 1024 * 1024)?;
-    let mut windows = std::collections::BTreeMap::new();
-    for line in environment.lines() {
-        let values: Vec<i64> = line?
-            .split('\t')
-            .map(str::parse)
-            .collect::<std::result::Result<_, _>>()?;
-        let [frame, rest @ ..] = values.as_slice() else {
-            return Err("empty oracle environment row".into());
-        };
-        let row: [i64; 8] = rest
-            .try_into()
-            .map_err(|_| "oracle environment needs eight fields")?;
-        let frame = usize::try_from(*frame)?;
-        if frame == 0
-            || frame > ticks.len()
-            || row[2] <= 0
-            || row[3] <= 0
-            || row[6] <= 0
-            || row[7] <= 0
-            || !matches!(row[5], 0 | 1)
-            || windows.insert(frame, row).is_some()
-        {
-            return Err("invalid oracle environment row".into());
-        }
-    }
-    let first = windows
-        .first_key_value()
-        .ok_or("empty oracle window environment")?
-        .1;
-    let display_size = (first[6], first[7]);
-    if windows.values().any(|row| (row[6], row[7]) != display_size) {
-        return Err("oracle display dimensions changed during the run".into());
-    }
     fs::create_dir(&out)?;
     let sound = io::BufWriter::new(File::create_new(out.join("sound.tsv"))?);
     execute(
@@ -232,7 +118,7 @@ pub(crate) fn run(game: &Path, args: &[OsString]) -> Result<()> {
         Output::Oracle(Box::new(Session {
             seed: options.seed,
             caption: Vec::new(),
-            ticks,
+            ticks: observed.ticks,
             frame: 0,
             out,
             visit: 0,
@@ -241,18 +127,42 @@ pub(crate) fn run(game: &Path, args: &[OsString]) -> Result<()> {
             sound,
             repeated_advance: None,
             sound_rows: 0,
-            environment: windows,
-            window_states,
-            display_size,
+            environment: observed.environment,
+            window_states: observed.window_states,
+            display_size: observed.display_size,
             manifest,
             config,
             trace_input: options.trace_input,
+            input_files: Some(files),
             commands: Box::new(BufReader::new(io::stdin())),
         })),
     )
 }
 
 impl Session {
+    fn refresh_inputs(&mut self) -> io::Result<()> {
+        let Some(files) = &self.input_files else {
+            return Ok(());
+        };
+        let next = inputs::load(files)?;
+        next.validate_refresh(
+            &self.ticks,
+            &self.environment,
+            &self.window_states,
+            self.frame,
+        )?;
+        if next.display_size != self.display_size {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidData,
+                "oracle display dimensions changed between checkpoints",
+            ));
+        }
+        self.ticks = next.ticks;
+        self.environment = next.environment;
+        self.window_states = next.window_states;
+        Ok(())
+    }
+
     pub(super) fn visual(&mut self, command: &VisualCommand<'_>) -> io::Result<()> {
         use super::render::graphics::{int, raw};
         if command.name == b"WINDOW" {
@@ -601,6 +511,7 @@ impl Session {
                 if visit <= self.visit {
                     return Err(io::Error::other("next oracle visit must increase"));
                 }
+                self.refresh_inputs()?;
                 self.target_visit = visit;
                 Ok(true)
             }
@@ -678,6 +589,7 @@ mod tests {
             },
             config: None,
             trace_input: false,
+            input_files: None,
             commands: Box::new(io::Cursor::new(b"stop\n".to_vec())),
         }
     }
@@ -946,6 +858,80 @@ mod tests {
         assert_eq!(
             fs::read_to_string(session.out.join("input-consumption.tsv")).unwrap(),
             "1\t16\t4\t5\t0\n2\t33\t4\t5\t0\n"
+        );
+        close(session);
+    }
+
+    #[test]
+    fn continuing_loads_future_input_and_appended_observations_atomically() {
+        let mut session = session();
+        let files = InputFiles {
+            ticks: session.out.join("ticks.tsv"),
+            environment: session.out.join("environment.tsv"),
+            window_states: Some(session.out.join("states.tsv")),
+        };
+        fs::write(
+            &files.ticks,
+            "1\t16\t4\t5\t0\n2\t33\t4\t5\t0\n3\t50\t4\t5\t0\n",
+        )
+        .unwrap();
+        fs::write(&files.environment, "1\t0\t0\t4\t3\t0\t0\t1920\t1080\n").unwrap();
+        fs::write(
+            files.window_states.as_ref().unwrap(),
+            "1\t0\t0\t0\t-1\t-1\t-1\n",
+        )
+        .unwrap();
+        let initial = inputs::load(&files).unwrap();
+        session.ticks = initial.ticks;
+        session.environment = initial.environment;
+        session.window_states = initial.window_states;
+        session.input_files = Some(files.clone());
+        session.frame = 1;
+        session.target_visit = 1;
+        session.commands = Box::new(io::Cursor::new(b"continue 3\n".to_vec()));
+        fs::write(
+            &files.ticks,
+            "1\t16\t4\t5\t0\n2\t33\t4\t5\t1\n3\t50\t4\t5\t0\n",
+        )
+        .unwrap();
+        fs::write(
+            &files.environment,
+            "1\t0\t0\t4\t3\t0\t0\t1920\t1080\n2\t7\t8\t4\t3\t0\t0\t1920\t1080\n",
+        )
+        .unwrap();
+        fs::write(
+            files.window_states.as_ref().unwrap(),
+            "1\t0\t0\t0\t-1\t-1\t-1\n2\t1\t0\t0\t-1\t-1\t-1\n",
+        )
+        .unwrap();
+        let graphics = Graphics::new((4, 3), Default::default()).unwrap();
+        assert!(
+            session
+                .checkpoint(point(7, 3, 16), &Values, &graphics)
+                .unwrap()
+        );
+        assert_eq!(session.target_visit, 3);
+        assert!(session.next_frame().unwrap().unwrap().keys[1]);
+        assert_eq!(session.environment[&2][0], 7);
+        assert_eq!(session.window_states[&2][0], 1);
+        let previous = (
+            session.ticks.clone(),
+            session.environment.clone(),
+            session.window_states.clone(),
+        );
+        fs::write(
+            &files.ticks,
+            "1\t16\t4\t5\t1\n2\t33\t4\t5\t1\n3\t50\t4\t5\t0\n",
+        )
+        .unwrap();
+        assert!(session.refresh_inputs().is_err());
+        assert_eq!(
+            (
+                session.ticks.clone(),
+                session.environment.clone(),
+                session.window_states.clone()
+            ),
+            previous
         );
         close(session);
     }
