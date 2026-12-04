@@ -113,6 +113,8 @@ pub(super) struct Capture {
     title_waits: usize,
     title_layers: Option<Vec<LayerState>>,
     title_since: i64,
+    title_checking: bool,
+    title_settled: bool,
     frames: usize,
 }
 
@@ -153,6 +155,8 @@ impl Capture {
             title_waits: 0,
             title_layers: None,
             title_since: 0,
+            title_checking: false,
+            title_settled: false,
             frames: 0,
         })
     }
@@ -161,13 +165,8 @@ impl Capture {
         self.graphics.script_version(version);
     }
 
-    /// The title frame is taken once the layers are unchanged after the game
-    /// clock has advanced, so fades and slides the title scripts start have
-    /// finished. Several tasks can reach the title wait at the same clock;
-    /// those checks do not count as a frame passing.
-    pub(super) fn title_input_ready(&mut self, clock_ms: i64) -> io::Result<bool> {
-        let layers: Vec<LayerState> = self
-            .graphics
+    fn title_state(&self) -> Vec<LayerState> {
+        self.graphics
             .scene
             .layers()
             .map(|(name, number, layer)| {
@@ -182,27 +181,50 @@ impl Capture {
                     layer.transition.clone(),
                 )
             })
-            .collect();
+            .collect()
+    }
+
+    fn completed_title_frame(&mut self, clock_ms: i64) {
+        let layers = self.title_state();
         if self.title_layers.as_ref() == Some(&layers) {
-            return Ok(clock_ms > self.title_since);
+            self.title_settled = clock_ms > self.title_since;
+            return;
         }
         self.title_waits += 1;
+        self.title_layers = Some(layers);
+        self.title_since = clock_ms;
+        self.title_settled = false;
+    }
+
+    /// Input may follow two equal completed scenes. A higher-Z input task
+    /// cannot declare the title stable before this timestamp's animator runs.
+    pub(super) fn title_input_ready(&mut self, clock_ms: i64) -> io::Result<bool> {
+        if !self.title_checking {
+            self.title_checking = true;
+            self.title_settled = false;
+            self.title_layers = None;
+            self.title_waits = 0;
+        }
         if self.title_waits > TITLE_SETTLE_FRAMES {
             return Err(io::Error::other(format!(
                 "title layers kept changing for {TITLE_SETTLE_FRAMES} frames"
             )));
         }
-        self.title_layers = Some(layers);
-        self.title_since = clock_ms;
-        Ok(false)
+        Ok(self.title_settled
+            && clock_ms >= self.title_since
+            && self.title_layers.as_ref() == Some(&self.title_state()))
     }
 
     pub(super) fn title_ready(&mut self) -> bool {
         self.reached_title = true;
+        self.title_checking = false;
         matches!(self.options.target, Target::Title)
     }
 
     pub(super) fn headless_frame(&mut self, clock_ms: i64) -> bool {
+        if self.title_checking {
+            self.completed_title_frame(clock_ms);
+        }
         let Target::Frame(goal) = self.options.target else {
             return false;
         };
@@ -333,14 +355,35 @@ mod tests {
     }
 
     #[test]
+    fn title_readiness_waits_for_the_lower_z_animators_completed_frame() {
+        let mut capture = title_capture();
+        set_opacity(&mut capture, 256);
+        assert!(!capture.title_input_ready(0).unwrap());
+        assert!(!capture.headless_frame(0));
+        // The higher-Z input task runs before this timestamp's animator.
+        assert!(!capture.title_input_ready(250).unwrap());
+        set_opacity(&mut capture, 250);
+        assert!(!capture.headless_frame(250));
+        assert!(!capture.title_input_ready(500).unwrap());
+        set_opacity(&mut capture, 0);
+        assert!(!capture.headless_frame(500));
+        assert!(!capture.title_input_ready(750).unwrap());
+        assert!(!capture.headless_frame(750));
+        assert!(capture.title_input_ready(1000).unwrap());
+    }
+
+    #[test]
     fn title_waits_until_no_layer_changes_for_a_frame() {
         let mut capture = title_capture();
         set_opacity(&mut capture, 256);
         assert!(!capture.title_input_ready(0).unwrap());
+        assert!(!capture.headless_frame(0));
         set_opacity(&mut capture, 250);
+        assert!(!capture.headless_frame(250));
         assert!(!capture.title_input_ready(250).unwrap());
         // Another task at the same clock: no frame has passed yet.
         assert!(!capture.title_input_ready(250).unwrap());
+        assert!(!capture.headless_frame(500));
         assert!(capture.title_input_ready(500).unwrap());
     }
 
@@ -361,6 +404,7 @@ mod tests {
         let mut capture = title_capture();
         set_opacity(&mut capture, 256);
         assert!(!capture.title_input_ready(0).unwrap());
+        assert!(!capture.headless_frame(0));
         let layer = capture
             .graphics
             .scene
@@ -369,7 +413,9 @@ mod tests {
             .unwrap();
         layer.transition.mask = Some(("mask".to_owned(), 0));
         layer.transition.progress = 128;
+        assert!(!capture.headless_frame(250));
         assert!(!capture.title_input_ready(250).unwrap());
+        assert!(!capture.headless_frame(500));
         assert!(capture.title_input_ready(500).unwrap());
     }
 
@@ -397,11 +443,14 @@ mod tests {
     #[test]
     fn title_that_never_settles_is_an_error() {
         let mut capture = title_capture();
+        assert!(!capture.title_input_ready(0).unwrap());
         for frame in 0..TITLE_SETTLE_FRAMES {
             set_opacity(&mut capture, (frame % 2) as u16);
+            assert!(!capture.headless_frame(frame as i64));
             assert!(!capture.title_input_ready(frame as i64).unwrap());
         }
         set_opacity(&mut capture, 7);
+        assert!(!capture.headless_frame(TITLE_SETTLE_FRAMES as i64));
         let error = capture.title_input_ready(-1).unwrap_err();
         assert!(error.to_string().contains("kept changing"), "{error}");
     }

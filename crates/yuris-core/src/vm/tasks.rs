@@ -87,6 +87,15 @@ impl<'a> Scheduler<'a> {
             .any(|c| c.task.enabled && c.task.active)
     }
 
+    pub(super) fn has_ready_at(&self, millis: i64) -> bool {
+        self.contexts.iter().any(|context| {
+            context.task.enabled
+                && context.task.active
+                && !context.task.text_wait
+                && context.wake.millis <= millis
+        })
+    }
+
     pub(super) fn only_text_waits(&self) -> bool {
         self.contexts
             .iter()

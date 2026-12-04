@@ -113,6 +113,11 @@ not an observed native restart-pass budget.
 At the same millisecond, both live and fast-forward execution visit higher
 Z first. Fast-forward execution still chooses an earlier wake time before
 considering Z.
+Headless scenes are published once after the tasks at a virtual timestamp
+finish. A pending click capture lets already-due scene tasks finish while
+holding the clock and synthetic input. Title readiness compares completed
+layer states, so a higher-Z input task cannot settle the picture before
+its lower-Z animator runs.
 `SYSTEMINFO SCRIPTNUM` and `SCRIPTFILE` use the indexed source paths.
 The E-ris scripts read a file index starting at 1.
 [YU-RIS TASK](https://yu-ris.net/manual/yu-ris/html/control/task.html)

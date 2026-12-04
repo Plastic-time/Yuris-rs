@@ -16,6 +16,8 @@ mod clocks;
 mod config_load;
 mod control;
 mod file_text;
+#[cfg(test)]
+mod headless_tests;
 mod interaction;
 mod layer;
 mod math3d;
@@ -522,12 +524,15 @@ struct State<'a> {
     word_buffer: text::WordBuffer,
     native_text: NativeTextState,
     text_input_frame: Option<u64>,
+    /// Requested capture stop, after headless work at this timestamp finishes.
     text_stop: Option<Stop>,
     random: random::Mt19937,
     shared: HashMap<usize, Variable<'a>>,
     local_defaults: HashMap<(u32, u16), Value<'static>>,
     frame: Frame<'a>,
     clock_ms: i64,
+    /// The headless timestamp whose completed scene is still to be published.
+    presented_at: i64,
     clocks: Clocks,
     live: Option<Live>,
     /// Key slots a click or a script wrote, with the time of the write.
@@ -702,6 +707,7 @@ impl<'a> Program<'a> {
             local_defaults: scalar_defaults(self.scripts, self.commands).map_err(entry)?,
             frame: Frame::default(),
             clock_ms: 0,
+            presented_at: 0,
             clocks: Clocks::new(version),
             live: if host.real_time() {
                 Some(Live::new(version, self.commands.trailing).map_err(entry)?)
@@ -763,17 +769,16 @@ impl<'a> Program<'a> {
             instruction: previous.map(|(site, name)| (site, name.escape_ascii().to_string())),
             fault,
         };
-        let mut presented_at = state.clock_ms;
         let (mut steady_at, mut steady) = (state.clock_ms, 0usize);
         loop {
-            if draws && state.live.is_none() && state.clock_ms > presented_at {
+            if draws && state.live.is_none() && state.clock_ms > state.presented_at {
                 if host
-                    .headless_frame(presented_at)
+                    .headless_frame(state.presented_at)
                     .map_err(|error| after(previous, Fault::Host(error)))?
                 {
                     return Ok(Stop::Frame);
                 }
-                presented_at = state.clock_ms;
+                state.presented_at = state.clock_ms;
             }
             if pc.script != script_id {
                 script_id = pc.script;
@@ -826,9 +831,13 @@ impl<'a> Program<'a> {
                     let time = state.clocks.sample(time, host.caption_pause_ms());
                     live.time = time;
                     state.clock_ms = time.game_ms;
-                } else if draws && version == 290 && idle.is_multiple_of(1024) {
+                } else if draws
+                    && version == 290
+                    && state.text_stop.is_none()
+                    && idle.is_multiple_of(1024)
+                {
                     state.clock_ms = state.clock_ms.saturating_add(1);
-                    presented_at = state.clock_ms;
+                    state.presented_at = state.clock_ms;
                 }
             }
             // A task can also poll a movie without a WAIT. Only a clock that
@@ -842,10 +851,11 @@ impl<'a> Program<'a> {
             if steady >= MOVIE_POLL_LIMIT
                 && steady.is_multiple_of(1024)
                 && state.live.is_none()
+                && state.text_stop.is_none()
                 && state.movie.has_timed_playback()
             {
                 state.clock_ms = state.clock_ms.saturating_add(MOVIE_POLL_MS);
-                (steady_at, presented_at) = (state.clock_ms, state.clock_ms);
+                (steady_at, state.presented_at) = (state.clock_ms, state.clock_ms);
             }
             if idle.is_multiple_of(1024) {
                 sound::work(&mut state);
@@ -1038,7 +1048,7 @@ impl<'a> Program<'a> {
                         return Ok(state.stop());
                     }
                 }
-                b"END" if args.is_empty() => return Ok(Stop::End),
+                b"END" if args.is_empty() => return Ok(state.stop()),
                 b"END" if state.live.is_some() && args.len() == 1 => {
                     let input = Operands {
                         script,
@@ -1230,15 +1240,20 @@ impl<'a> Program<'a> {
                         script: pc.script,
                         index: instruction.index as usize,
                     };
-                    if presentation_wait
-                        .as_ref()
-                        .is_some_and(|(checkpoint, task)| {
-                            *checkpoint == wait && task.get() == state.current.name.get()
-                        })
+                    if state.text_stop.is_none()
+                        && presentation_wait
+                            .as_ref()
+                            .is_some_and(|(checkpoint, task)| {
+                                *checkpoint == wait && task.get() == state.current.name.get()
+                            })
                     {
-                        return Ok(Stop::ClickWait);
+                        let Some(next) = state.stop_after_scene(pc, host).map_err(at)? else {
+                            return Ok(state.stop());
+                        };
+                        pc = next;
+                        continue;
                     }
-                    let action = if presentation_wait.is_some() {
+                    let action = if presentation_wait.is_some() || state.text_stop.is_some() {
                         Input::None
                     } else {
                         interaction
@@ -1274,14 +1289,20 @@ impl<'a> Program<'a> {
                         pc = destination;
                         continue;
                     }
-                    if presentation_wait.is_none()
+                    if state.text_stop.is_none()
+                        && presentation_wait.is_none()
                         && let Some(advance) = interaction
                             .advance(&mut state.frame, wait, state.layout)
                             .map_err(at)?
                     {
                         if host.stop_at_click() {
                             if !advance.pending_presentation {
-                                return Ok(Stop::ClickWait);
+                                let Some(next) = state.stop_after_scene(pc, host).map_err(at)?
+                                else {
+                                    return Ok(state.stop());
+                                };
+                                pc = next;
+                                continue;
                             }
                             // The text task has queued the window state. Let
                             // the scene loop apply it before taking the frame.
@@ -1294,11 +1315,16 @@ impl<'a> Program<'a> {
                             continue;
                         }
                     }
-                    let request_button = presentation_wait.is_none()
+                    let request_button = state.text_stop.is_none()
+                        && presentation_wait.is_none()
                         && interaction.requests_button(wait)
                         && !(interaction.requests_movie_button(wait) && state.movie.has_playback());
                     if request_button && host.stop_at_click() {
-                        return Ok(Stop::ClickWait);
+                        let Some(next) = state.stop_after_scene(pc, host).map_err(at)? else {
+                            return Ok(state.stop());
+                        };
+                        pc = next;
+                        continue;
                     }
                     let frames = input.int(self, &state, b"FRAME", 1).map_err(at)?.max(1);
                     let ms = input
@@ -1322,7 +1348,7 @@ impl<'a> Program<'a> {
                         )
                         .map_err(at)?
                     else {
-                        return Ok(Stop::End);
+                        return Ok(state.stop());
                     };
                     pc = next;
                 }
@@ -1454,9 +1480,14 @@ impl<'a> Program<'a> {
                         .map_err(at)?;
                     let number = input.int(self, &state, b"NO", 0).map_err(at)?;
                     let hit = interaction
-                        .mouse(site, id.get(), number, host, |script, place| {
-                            self.read(&state, script, place)
-                        })
+                        .mouse(
+                            site,
+                            id.get(),
+                            number,
+                            state.text_stop.is_none(),
+                            host,
+                            |script, place| self.read(&state, script, place),
+                        )
                         .map_err(at)?;
                     let Some(hit) = hit else {
                         return Ok(Stop::Choice);
@@ -2573,6 +2604,11 @@ impl<'a> Program<'a> {
 }
 
 impl<'a> State<'a> {
+    fn stop_after_scene(&mut self, pc: Pc, host: &mut impl Host) -> Result<Option<Pc>, Fault> {
+        self.text_stop = Some(Stop::ClickWait);
+        self.switch(pc, None, host)
+    }
+
     fn advance_native_text(&mut self, host: &mut impl Host) -> Result<(), Fault> {
         if !self.scheduler.text_wait_due(self.now()) {
             return Ok(());
@@ -2713,11 +2749,16 @@ impl<'a> State<'a> {
             })?;
         }
         let next = loop {
-            self.advance_native_text(host)?;
-            if self.text_stop.is_some() {
+            if self.text_stop.is_none() {
+                self.advance_native_text(host)?;
+            }
+            if self.text_stop.is_some()
+                && (self.live.is_some() || !self.scheduler.has_ready_at(self.clock_ms))
+            {
                 return Ok(None);
             }
-            if self.live.is_none()
+            if self.text_stop.is_none()
+                && self.live.is_none()
                 && let Some(visit) = self.scheduler.text_visit(self.clock_ms, FRAME_MS)
             {
                 if host.headless_frame(self.clock_ms).map_err(Fault::Host)? {
@@ -2725,6 +2766,7 @@ impl<'a> State<'a> {
                     return Ok(None);
                 }
                 self.clock_ms = visit;
+                self.presented_at = visit;
                 // A text stop follows without another instruction.
                 sound::advance(self, host)?;
                 self.movie.advance(host, self.clock_ms)?;
@@ -2757,7 +2799,8 @@ impl<'a> State<'a> {
         if self.live.is_none() {
             self.clock_ms = self.clock_ms.max(next.wake.millis);
         }
-        if self.pending_click.is_some_and(|wake| self.clock_ms >= wake) {
+        if self.text_stop.is_none() && self.pending_click.is_some_and(|wake| self.clock_ms >= wake)
+        {
             self.pending_click = None;
             self.press_left_button();
         }

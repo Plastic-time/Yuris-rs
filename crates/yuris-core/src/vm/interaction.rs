@@ -277,9 +277,13 @@ impl<'a> Interaction<'a> {
         site: Site,
         layer: &[u8],
         number: i64,
+        accept_input: bool,
         host: &mut impl Host,
         read: impl Fn(u32, &Place) -> Result<Value<'a>, Fault>,
     ) -> Result<Option<bool>, Fault> {
+        if !accept_input {
+            return Ok(Some(false));
+        }
         let graphical = self.graphical_pending && layer.eq_ignore_ascii_case(b"SEL4.BTN.OFF");
         let text = self.legacy_setup.is_some() && layer.eq_ignore_ascii_case(b"SEL.CG");
         if !graphical && !text {
@@ -558,5 +562,72 @@ fn answer(
         }
         Some(_) => Err(Fault::Invalid("choice index")),
         None => Ok(Input::Stop),
+    }
+}
+
+#[cfg(test)]
+mod capture_tests {
+    use super::*;
+    use crate::ybn::{Commands, Labels, Variables};
+    use std::collections::HashMap;
+    use std::io;
+
+    #[test]
+    fn pending_capture_does_not_request_a_synthetic_mouse_choice() {
+        struct Choose(usize);
+        impl Host for Choose {
+            fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
+                Ok(())
+            }
+            fn choose(&mut self, _: Site, _: &[&[u8]]) -> io::Result<Option<usize>> {
+                self.0 += 1;
+                Ok(Some(1))
+            }
+        }
+        let scripts = HashMap::new();
+        let commands = Commands {
+            reserved: 0,
+            commands: Vec::new(),
+            trailing: &[],
+        };
+        let labels = Labels {
+            buckets: [0; 256],
+            labels: Vec::new(),
+        };
+        let variables = Variables {
+            variables: Vec::new(),
+        };
+        let program = Program {
+            scripts: &scripts,
+            commands: &commands,
+            labels: &labels,
+            variables: &variables,
+            script_index: None,
+        };
+        for accept_input in [false, true] {
+            let mut interaction = Interaction::new(&program, super::super::registers(290).unwrap());
+            interaction.graphical_pending = true;
+            interaction.options.push((1, Bytes::Borrowed(b"option")));
+            let mut host = Choose(0);
+            let hit = interaction
+                .mouse(
+                    Site {
+                        script: 1,
+                        offset: 32,
+                        line: 1,
+                        opcode: 0,
+                    },
+                    b"SEL4.BTN.OFF",
+                    1,
+                    accept_input,
+                    &mut host,
+                    |_, _| Ok(Value::Integer(0)),
+                )
+                .unwrap();
+            assert_eq!(
+                (hit, host.0),
+                (Some(accept_input), usize::from(accept_input))
+            );
+        }
     }
 }

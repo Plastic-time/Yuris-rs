@@ -1868,6 +1868,7 @@ fn state_for_sound<'a>(program: &Program<'a>, version: u32) -> State<'a> {
         local_defaults: HashMap::new(),
         frame: Default::default(),
         clock_ms: 0,
+        presented_at: 0,
         clocks: crate::vm::Clocks::new(version),
         live: None,
         keys: HashMap::new(),
