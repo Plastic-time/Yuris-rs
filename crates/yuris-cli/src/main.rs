@@ -21,7 +21,7 @@ usage: yuris ypf list <archive.ypf>
        yuris ybn disasm <ysbin-dir-or-ypf> [--script <name>]
        yuris run <game-data-dir> [--choices 1,2,1] [--max-lines N] [--idle-limit N] [--trace]
        yuris play <game-data-dir> [--mute] [--font-substitute requested=installed]
-       yuris oracle <game-data-dir> --script <ticks.tsv> --environment <windows.tsv> --manifest <checkpoint.tsv> --out <new-dir> --seed N --visit N [--config <snapshot.sd>] [--trace-input]
+       yuris oracle <game-data-dir> --script <ticks.tsv> --environment <windows.tsv> --manifest <checkpoint.tsv> --out <new-dir> --seed N --visit N [--config <snapshot.sd>] [--window-states <flags.tsv>] [--trace-input]
        yuris render <game-data-dir> [--choices 1,2,1] --at title|line:N|frame:N --out <file.png> [--sound <file.wav>]
                     [--font-substitute requested=installed]";
 

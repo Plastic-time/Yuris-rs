@@ -33,6 +33,7 @@ pub(super) struct Session {
     repeated_advance: Option<(usize, i64, u64)>,
     sound_rows: usize,
     environment: std::collections::BTreeMap<usize, [i64; 8]>,
+    window_states: std::collections::BTreeMap<usize, [i64; 2]>,
     display_size: (i64, i64),
     manifest: Manifest,
     pub config: Option<Vec<u8>>,
@@ -47,6 +48,7 @@ struct Options {
     environment: PathBuf,
     manifest: PathBuf,
     config: Option<PathBuf>,
+    window_states: Option<PathBuf>,
     seed: u32,
     visit: u64,
     trace_input: bool,
@@ -56,6 +58,7 @@ fn options(options: &[OsString]) -> Result<Options> {
     let (mut input, mut out, mut seed, mut visit, mut environment, mut manifest, mut config) =
         (None, None, None, None, None, None, None);
     let mut trace_input = false;
+    let mut window_states = None;
     let mut seen = std::collections::HashSet::new();
     let mut options = options.iter();
     while let Some(option) = options.next() {
@@ -73,6 +76,7 @@ fn options(options: &[OsString]) -> Result<Options> {
             Some("--environment") => environment = Some(PathBuf::from(value)),
             Some("--manifest") => manifest = Some(PathBuf::from(value)),
             Some("--config") => config = Some(PathBuf::from(value)),
+            Some("--window-states") => window_states = Some(PathBuf::from(value)),
             Some("--seed") => seed = Some(value.to_str().ok_or("invalid seed")?.parse()?),
             Some("--visit") => visit = Some(value.to_str().ok_or("invalid visit")?.parse::<u64>()?),
             _ => return Err(format!("unknown oracle option {option:?}").into()),
@@ -84,6 +88,7 @@ fn options(options: &[OsString]) -> Result<Options> {
         environment: environment.ok_or("oracle requires --environment")?,
         manifest: manifest.ok_or("oracle requires --manifest")?,
         config,
+        window_states,
         seed: seed.ok_or("oracle requires the original startup --seed")?,
         visit: visit
             .filter(|&visit| visit > 0)
@@ -141,6 +146,28 @@ pub(crate) fn run(game: &Path, args: &[OsString]) -> Result<()> {
     if ticks.is_empty() {
         return Err("empty oracle input".into());
     }
+    let mut window_states = std::collections::BTreeMap::new();
+    if let Some(path) = &options.window_states {
+        for line in bounded_file(path, 2 * 1024 * 1024)?.lines() {
+            let values: Vec<i64> = line?
+                .split('\t')
+                .map(str::parse)
+                .collect::<std::result::Result<_, _>>()?;
+            let [frame, fullscreen, fullscreen2] = values.as_slice() else {
+                return Err("oracle window states need frame and two measured signed bytes".into());
+            };
+            let frame = usize::try_from(*frame)?;
+            if frame > ticks.len()
+                || i8::try_from(*fullscreen).is_err()
+                || i8::try_from(*fullscreen2).is_err()
+                || window_states
+                    .insert(frame, [*fullscreen, *fullscreen2])
+                    .is_some()
+            {
+                return Err("invalid or duplicate oracle window state".into());
+            }
+        }
+    }
     let out = options.out;
     let environment = bounded_file(&options.environment, 16 * 1024 * 1024)?;
     let mut windows = std::collections::BTreeMap::new();
@@ -196,6 +223,7 @@ pub(crate) fn run(game: &Path, args: &[OsString]) -> Result<()> {
             repeated_advance: None,
             sound_rows: 0,
             environment: windows,
+            window_states,
             display_size,
             manifest,
             config,
@@ -256,9 +284,12 @@ impl Session {
             }
             if command.operand(b"FULLSCREEN").is_some() || command.operand(b"FULLSCREEN2").is_some()
             {
-                return Err(io::Error::other(
-                    "oracle fullscreen state has not been measured",
-                ));
+                let state = self.window_states.get(&self.frame).ok_or_else(|| {
+                    io::Error::other("oracle fullscreen state has not been measured for this tick")
+                })?;
+                return Ok(Some(VisualResult::Integer(
+                    state[usize::from(command.operand(b"FULLSCREEN2").is_some())],
+                )));
             }
             let environment = self.environment.get(&self.frame).ok_or_else(|| {
                 io::Error::other("no measured window environment for this input tick")
@@ -576,6 +607,7 @@ mod tests {
             repeated_advance: None,
             sound_rows: 0,
             environment: std::collections::BTreeMap::new(),
+            window_states: std::collections::BTreeMap::new(),
             display_size: (1920, 1080),
             manifest: Manifest {
                 wait: manifest::WaitPoint {
@@ -923,6 +955,34 @@ mod tests {
                 operands: vec![VisualOperand::new(name, VisualResult::Unchanged)],
             };
             assert!(session.query(&command, &graphics).is_err());
+        }
+        close(session);
+    }
+
+    #[test]
+    fn fullscreen_queries_replay_measured_bytes_including_the_startup_tick() {
+        use yuris_core::vm::VisualOperand;
+        let mut session = session();
+        let graphics = Graphics::new((4, 3), Default::default()).unwrap();
+        session.window_states.insert(0, [-1, 7]);
+        session.window_states.insert(2, [1, -128]);
+        for (frame, expected) in [(0, [-1, 7]), (2, [1, -128])] {
+            session.frame = frame;
+            for (name, value) in [
+                (b"FULLSCREEN".as_slice(), expected[0]),
+                (b"FULLSCREEN2", expected[1]),
+            ] {
+                let query = VisualCommand {
+                    name: b"WINDOWINFO",
+                    operands: vec![VisualOperand::new(name, VisualResult::Unchanged)],
+                };
+                assert!(
+                    matches!(session.query(&query,&graphics).unwrap(),Some(VisualResult::Integer(actual)) if actual==value)
+                );
+                session.frame = frame + 1;
+                assert!(session.query(&query, &graphics).is_err());
+                session.frame = frame;
+            }
         }
         close(session);
     }
