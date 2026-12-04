@@ -268,7 +268,15 @@ impl Node {
                 write: false,
             },
         )?;
-        let Some(cursor) = host.sound_cursor(id).map_err(Fault::Host)? else {
+        let cursor = if host.owns_sound_cursor() {
+            host.sound_cursor(id).map_err(Fault::Host)?
+        } else {
+            Some(SoundCursor {
+                bytes: self.ring_position as u64,
+                fraction: self.frame_fraction as u16,
+            })
+        };
+        let Some(cursor) = cursor else {
             return Ok(Some(SoundSamplePosition::Unavailable));
         };
         let align = self.block_align() as u64;

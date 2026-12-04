@@ -341,7 +341,7 @@ impl Node {
         )?;
         let moved = self.ring_position - self.counted_position;
         self.counted_position = self.ring_position;
-        if !host.sound_output_enabled()
+        if !host.owns_sound_cursor()
             && !self.uses_private_wave(version)
             && let Some(position) = host.sound_position(id).map_err(Fault::Host)?
         {
@@ -1311,7 +1311,7 @@ impl Runtime {
             return Ok(0);
         };
         // DATA reads the buffer's own cursor, which moves between updates.
-        if matches!(field, b"DATALEFT" | b"DATARIGHT") && !host.sound_output_enabled() {
+        if matches!(field, b"DATALEFT" | b"DATARIGHT") && !host.owns_sound_cursor() {
             node.advance_cursor(self.now, self.version)?;
         }
         let value = match field {

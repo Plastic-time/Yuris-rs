@@ -1024,6 +1024,35 @@ fn observing_sound_output_keeps_clock_owned_cursors_moving() {
 }
 
 #[test]
+fn observing_sound_output_keeps_clock_owned_samples_unchanged() {
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
+    for version in [247, 290, 481, 500, 555] {
+        let case = || {
+            let mut fixture = Fixture::new(version);
+            fixture.file(b"voice", b"tone");
+            fixture.sound(b"voice", &[(b"PLAY", 1)]);
+            fixture.wait(100);
+            fixture.query(b"voice", b"DATALEFT");
+            fixture.query(b"voice", b"DATARIGHT");
+            fixture
+        };
+        let mut ordinary = Recording::default();
+        assert_eq!(case().run(&mut ordinary).unwrap(), Stop::End);
+        assert!(ordinary.lines.iter().all(|line| line != b"-1"));
+        let mut observer = Recording {
+            record_output: true,
+            ..Recording::default()
+        };
+        assert_eq!(case().run(&mut observer).unwrap(), Stop::End);
+        assert!(observer.output_events > 0);
+        actual.push((version, observer.lines));
+        expected.push((version, ordinary.lines));
+    }
+    assert_eq!(actual, expected);
+}
+
+#[test]
 fn natural_sound_completion_preserves_old_counts_and_clears_modern_counts() {
     for version in [247, 290, 481, 500, 555] {
         let mut fixture = Fixture::new(version);
