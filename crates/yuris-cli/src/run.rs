@@ -645,6 +645,10 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
         self.oracle.is_some() || self.sound.output_enabled()
     }
 
+    fn owns_sound_cursor(&self) -> bool {
+        self.sound.output_enabled()
+    }
+
     fn sound_output(&mut self, event: yuris_core::vm::SoundOutput<'_>) -> io::Result<()> {
         if let Some(session) = &mut self.oracle {
             session.sound(event)?;

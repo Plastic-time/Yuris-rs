@@ -232,7 +232,7 @@ impl Node {
         version: u32,
         host: &mut impl Host,
     ) -> Result<(), Fault> {
-        if !host.sound_output_enabled() {
+        if !host.owns_sound_cursor() {
             return self.advance_cursor(now, version);
         }
         self.position_tick = now;

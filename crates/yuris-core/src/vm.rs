@@ -309,6 +309,12 @@ pub trait Host {
         false
     }
 
+    /// Whether the host, rather than the VM clock, advances playback cursors.
+    /// Output hosts retain ownership unless they explicitly only observe calls.
+    fn owns_sound_cursor(&self) -> bool {
+        self.sound_output_enabled()
+    }
+
     /// An ordered operation from the sound worker. No output device is required.
     fn sound_output(&mut self, _event: SoundOutput<'_>) -> io::Result<()> {
         Ok(())

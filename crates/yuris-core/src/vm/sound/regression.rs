@@ -638,9 +638,21 @@ pub(super) struct Recording {
     pub(super) prepare_results: VecDeque<bool>,
     retry_555: bool,
     play_retry_reads: Cell<usize>,
+    record_output: bool,
+    output_events: usize,
 }
 
 impl Host for Recording {
+    fn sound_output_enabled(&self) -> bool {
+        self.record_output
+    }
+    fn owns_sound_cursor(&self) -> bool {
+        false
+    }
+    fn sound_output(&mut self, _: SoundOutput<'_>) -> io::Result<()> {
+        self.output_events += 1;
+        Ok(())
+    }
     fn instruction(&mut self, _: Site, _: &Command<'_>) -> io::Result<()> {
         self.instructions += 1;
         Ok(())
@@ -979,6 +991,36 @@ fn sound_async_updates_wait_for_a_worker_or_a_later_synchronous_operation() {
             "{version}"
         );
     }
+}
+
+#[test]
+fn observing_sound_output_keeps_clock_owned_cursors_moving() {
+    let mut actual = Vec::new();
+    let mut expected = Vec::new();
+    for version in [247, 290, 481, 500, 555] {
+        let case = || {
+            let mut fixture = Fixture::new(version);
+            fixture.file(b"voice", b"tone");
+            fixture.sound(b"voice", &[(b"LOOP", 2), (b"PLAY", 1)]);
+            fixture.wait(1000);
+            fixture.query(b"voice", b"PLAY");
+            fixture.query(b"voice", b"LOOPCOUNT");
+            fixture
+        };
+        let mut ordinary = Recording::default();
+        assert_eq!(case().run(&mut ordinary).unwrap(), Stop::End);
+        let target = lines(&[0, if version <= 290 { 2 } else { 0 }]);
+        assert_eq!(ordinary.lines, target, "ordinary {version}");
+        let mut observer = Recording {
+            record_output: true,
+            ..Recording::default()
+        };
+        assert_eq!(case().run(&mut observer).unwrap(), Stop::End);
+        assert!(observer.output_events > 0);
+        actual.push((version, observer.lines));
+        expected.push((version, target));
+    }
+    assert_eq!(actual, expected);
 }
 
 #[test]
