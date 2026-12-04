@@ -27,6 +27,7 @@ fn string(value: &[u8]) -> Vec<u8> {
 
 #[derive(Default)]
 struct Probe {
+    headless: bool,
     inputs: u64,
     markers: Vec<(u64, u64)>,
     instructions: Vec<u64>,
@@ -34,7 +35,7 @@ struct Probe {
 
 impl Host for Probe {
     fn real_time(&self) -> bool {
-        true
+        !self.headless
     }
 
     fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
@@ -99,6 +100,17 @@ fn run_scenario(restart: Vec<u8>, cutoff: Option<i64>, millis: bool, wait_again:
 }
 
 fn execute_scenario(
+    restart: Vec<u8>,
+    cutoff: Option<i64>,
+    millis: bool,
+    wait_again: bool,
+) -> (Result<Stop, Error>, Probe) {
+    execute_mode_scenario(555, true, restart, cutoff, millis, wait_again)
+}
+
+fn execute_mode_scenario(
+    version: u32,
+    live: bool,
     restart: Vec<u8>,
     cutoff: Option<i64>,
     millis: bool,
@@ -177,7 +189,7 @@ fn execute_scenario(
         }
     }
     let mut bytes = b"YSTB".to_vec();
-    bytes.extend(555u32.to_le_bytes());
+    bytes.extend(version.to_le_bytes());
     for word in [
         count,
         code.len() as u32,
@@ -219,9 +231,36 @@ fn execute_scenario(
         variables: &variables,
         script_index: None,
     };
-    let mut probe = Probe::default();
+    let mut probe = Probe {
+        headless: !live,
+        ..Probe::default()
+    };
     let stop = program.run(&mut probe, Limits::default());
     (stop, probe)
+}
+
+#[test]
+fn headless_555_restart_checks_presence_including_zero() {
+    let mut instructions = Vec::new();
+    for restart in [0, 1] {
+        let (stop, probe) =
+            execute_mode_scenario(555, false, integer(restart), Some(100), false, false);
+        assert_eq!(stop.unwrap(), Stop::End);
+        assert_eq!(&probe.instructions[..5], [0, 1, 2, 7, 10]);
+        assert_eq!(probe.markers, [(3, 0), (5, 0), (8, 0), (11, 0)]);
+        instructions.push(probe.instructions);
+    }
+    assert_eq!(instructions[0], instructions[1]);
+}
+
+#[test]
+fn live_500_restart_keeps_its_value_check_and_immediate_switch() {
+    for (restart, expected) in [(0, [0, 1, 2, 3, 4]), (1, [0, 1, 2, 7, 3])] {
+        let (stop, probe) =
+            execute_mode_scenario(500, true, integer(restart), Some(100), false, false);
+        assert_eq!(stop.unwrap(), Stop::End);
+        assert_eq!(&probe.instructions[..5], expected);
+    }
 }
 
 #[test]

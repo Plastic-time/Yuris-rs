@@ -290,6 +290,40 @@ mod tests {
     use super::*;
 
     #[test]
+    fn non_555_live_frame_waits_keep_their_legacy_deadline() {
+        for version in [247, 290, 481, 500] {
+            let mut scheduler = Scheduler::new(version);
+            let mut waiter = text_wait_context(b"waiter", 10, false);
+            waiter.task.enabled = false;
+            waiter.wake = Wake {
+                frame: 3,
+                millis: 0,
+            };
+            scheduler.start(waiter).unwrap();
+            for frame in 2..=6 {
+                let now = Wake {
+                    frame,
+                    millis: frame as i64 * 16,
+                };
+                scheduler.input_pass(now);
+                assert!(scheduler.next(Some(now)).is_none());
+            }
+            let waiter = scheduler.get_mut(b"waiter").unwrap();
+            waiter.task.enabled = true;
+            assert_eq!(waiter.wake.frame, 3);
+            let now = Wake {
+                frame: 7,
+                millis: 112,
+            };
+            scheduler.input_pass(now);
+            assert_eq!(
+                scheduler.next(Some(now)).unwrap().task.name.get(),
+                b"waiter"
+            );
+        }
+    }
+
+    #[test]
     fn disabled_frame_waits_do_not_depend_on_an_earlier_restart() {
         for earlier_restart in [false, true] {
             for (enabled, active) in [(false, true), (true, false)] {

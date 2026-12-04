@@ -2289,9 +2289,9 @@ impl<'a> Program<'a> {
         }
         let restart_pass =
             version == 555 && state.live.is_some() && input.argument(b"RESTART").is_some();
-        // 555's live task walker checks presence, including RESTART=0.
+        // 555 checks presence, including RESTART=0, in either host mode.
         let restart_value = input.int(self, state, b"RESTART", 0)?;
-        let restart = restart_pass || restart_value != 0;
+        let restart = version == 555 && input.argument(b"RESTART").is_some() || restart_value != 0;
         let saved = match input.argument(b"SCRIPTPOS") {
             Some(_) => input.value(self, state, b"SCRIPTPOS")?.string()?,
             None => Bytes::Borrowed(b""),

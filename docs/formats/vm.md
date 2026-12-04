@@ -86,7 +86,10 @@ at `0x450375` and checks it in the scheduler at `0x404231`.
 Every engine applies `Z`, then the label, `E` and `A`, then `SCRIPTPOS` and
 `RESTART`. An operand the command leaves out keeps the task's old value.
 `Z` takes assignment operators. Every operator except addition raises a
-result below 1 to 1, and `RESTART` applies the operand a second time. 247
+result below 1 to 1. In 247, 290, 481 and 500, `RESTART` applies the operand
+a second time. In 555, a present `RESTART`, including zero, uses `Z` as a
+pass cutoff instead of assigning the task's priority. Both host modes use
+this presence check. 247
 and 290 reject a label for an existing task and append `NO` to the task
 name. `TASKEND` and a `TASK` without a label need an existing task. `TASKINFO`
 about a missing one clears its destination. A `TASK` that pauses the last
