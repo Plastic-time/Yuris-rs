@@ -33,6 +33,7 @@ pub(super) struct Session {
     manifest: Manifest,
     pub config: Option<Vec<u8>>,
     trace_input: bool,
+    capture_rounds: std::collections::BTreeSet<usize>,
     input_files: Option<InputFiles>,
     commands: Box<dyn BufRead>,
 }
@@ -48,6 +49,7 @@ struct Options {
     seed: u32,
     visit: u64,
     trace_input: bool,
+    capture_rounds: Option<PathBuf>,
 }
 
 fn options(options: &[OsString]) -> Result<Options> {
@@ -55,6 +57,7 @@ fn options(options: &[OsString]) -> Result<Options> {
         (None, None, None, None, None, None, None);
     let mut trace_input = false;
     let mut window_states = None;
+    let mut capture_rounds = None;
     let mut seen = std::collections::HashSet::new();
     let mut options = options.iter();
     while let Some(option) = options.next() {
@@ -73,6 +76,7 @@ fn options(options: &[OsString]) -> Result<Options> {
             Some("--manifest") => manifest = Some(PathBuf::from(value)),
             Some("--config") => config = Some(PathBuf::from(value)),
             Some("--window-states") => window_states = Some(PathBuf::from(value)),
+            Some("--capture-rounds") => capture_rounds = Some(PathBuf::from(value)),
             Some("--seed") => seed = Some(value.to_str().ok_or("invalid seed")?.parse()?),
             Some("--visit") => visit = Some(value.to_str().ok_or("invalid visit")?.parse::<u64>()?),
             _ => return Err(format!("unknown oracle option {option:?}").into()),
@@ -90,6 +94,7 @@ fn options(options: &[OsString]) -> Result<Options> {
             .filter(|&visit| visit > 0)
             .ok_or("oracle requires the native --visit > 0")?,
         trace_input,
+        capture_rounds,
     })
 }
 
@@ -107,6 +112,15 @@ pub(crate) fn run(game: &Path, args: &[OsString]) -> Result<()> {
         window_states: options.window_states,
     };
     let observed = inputs::load(&files)?;
+    let capture_rounds = options
+        .capture_rounds
+        .as_deref()
+        .map(|path| {
+            let bytes = bounded_file(path, 4096)?;
+            parse_capture_rounds(&bytes, observed.ticks.len())
+        })
+        .transpose()?
+        .unwrap_or_default();
     let out = options.out;
     fs::create_dir(&out)?;
     let sound = io::BufWriter::new(File::create_new(out.join("sound.tsv"))?);
@@ -133,13 +147,67 @@ pub(crate) fn run(game: &Path, args: &[OsString]) -> Result<()> {
             manifest,
             config,
             trace_input: options.trace_input,
+            capture_rounds,
             input_files: Some(files),
             commands: Box::new(BufReader::new(io::stdin())),
         })),
     )
 }
 
+fn parse_capture_rounds(
+    bytes: &[u8],
+    last: usize,
+) -> io::Result<std::collections::BTreeSet<usize>> {
+    let text = std::str::from_utf8(bytes).map_err(io::Error::other)?;
+    let mut rounds = std::collections::BTreeSet::new();
+    let mut previous = 0;
+    for line in text.lines() {
+        let round = line.parse::<usize>().map_err(io::Error::other)?;
+        if round <= previous || round > last || rounds.len() == 200 {
+            return Err(io::Error::other(
+                "oracle capture rounds must increase within the input timeline, at most 200",
+            ));
+        }
+        rounds.insert(round);
+        previous = round;
+    }
+    if rounds.is_empty() {
+        return Err(io::Error::other("oracle capture rounds are empty"));
+    }
+    Ok(rounds)
+}
+
 impl Session {
+    pub(super) fn capture_round(&mut self, graphics: Option<&Graphics>) -> io::Result<()> {
+        if !self.capture_rounds.contains(&self.frame) {
+            return Ok(());
+        }
+        let graphics = graphics.ok_or_else(|| io::Error::other("oracle round has no canvas"))?;
+        let (width, height) = graphics.size;
+        width
+            .checked_mul(height)
+            .and_then(|count| count.checked_mul(4))
+            .filter(|&bytes| width > 0 && height > 0 && bytes <= 64 * 1024 * 1024)
+            .ok_or_else(|| io::Error::other("oracle round canvas exceeds 64 MiB"))?;
+        let image = graphics.draw()?;
+        let rounds = self.out.join("rounds");
+        fs::create_dir_all(&rounds)?;
+        let out = rounds.join(format!("round-{:06}", self.frame));
+        fs::create_dir(&out)?;
+        fs::write(out.join("rgba.bin"), image.as_raw())?;
+        yuris_host::save_png(&out.join("frame.png"), &image)?;
+        fs::write(
+            out.join("phase.tsv"),
+            format!(
+                "{}\t{}\tafter_all_task_passes_before_next_input\t{width}\t{height}\n",
+                self.frame,
+                self.time().game_ms
+            ),
+        )?;
+        self.capture_rounds.remove(&self.frame);
+        Ok(())
+    }
+
     fn refresh_inputs(&mut self) -> io::Result<()> {
         let Some(files) = &self.input_files else {
             return Ok(());
@@ -537,6 +605,11 @@ impl Session {
                 "oracle run ended before the requested checkpoint",
             ));
         }
+        if result.is_ok() && !self.capture_rounds.is_empty() {
+            return Err(io::Error::other(
+                "oracle run ended before the requested completed rounds",
+            ));
+        }
         Ok(())
     }
 }
@@ -589,6 +662,7 @@ mod tests {
             },
             config: None,
             trace_input: false,
+            capture_rounds: Default::default(),
             input_files: None,
             commands: Box::new(io::Cursor::new(b"stop\n".to_vec())),
         }
@@ -599,6 +673,81 @@ mod tests {
         drop(session);
         assert!(out.starts_with(std::env::temp_dir()));
         fs::remove_dir_all(out).unwrap();
+    }
+
+    #[test]
+    fn selected_rounds_capture_the_completed_canvas_without_consuming_input() {
+        let mut session = session();
+        session.capture_rounds.insert(1);
+        let graphics = Graphics::new((4, 3), Default::default()).unwrap();
+        session.capture_round(Some(&graphics)).unwrap();
+        assert!(
+            !session.out.join("rounds").exists(),
+            "bootstrap is not a completed round"
+        );
+        session.next_frame().unwrap();
+        session.capture_round(Some(&graphics)).unwrap();
+        assert!(session.out.join("rounds/round-000001/rgba.bin").exists());
+        assert_eq!(
+            fs::read_to_string(session.out.join("rounds/round-000001/phase.tsv")).unwrap(),
+            "1\t16\tafter_all_task_passes_before_next_input\t4\t3\n"
+        );
+        assert_eq!(session.frame, 1);
+        assert!(session.capture_rounds.is_empty());
+        session.capture_round(None).unwrap();
+        assert_eq!(session.next_frame().unwrap().unwrap().time.game_ms, 33);
+        close(session);
+    }
+
+    #[test]
+    fn round_requests_are_bounded_sorted_unique_and_within_the_input_timeline() {
+        assert_eq!(
+            parse_capture_rounds(b"1\n905\n", 905)
+                .unwrap()
+                .into_iter()
+                .collect::<Vec<_>>(),
+            [1, 905]
+        );
+        for bytes in [
+            b"".as_slice(),
+            b"0\n",
+            b"906\n",
+            b"2\n1\n",
+            b"1\n1\n",
+            b"x\n",
+            b"\xff",
+        ] {
+            assert!(parse_capture_rounds(bytes, 905).is_err(), "{bytes:?}");
+        }
+        let too_many: String = (1..=201).map(|round| format!("{round}\n")).collect();
+        assert!(parse_capture_rounds(too_many.as_bytes(), 905).is_err());
+    }
+
+    #[test]
+    fn a_pre_wait_stop_does_not_fabricate_the_requested_round_end() {
+        let mut session = session();
+        session.points = 1;
+        session.visit = session.target_visit;
+        session.capture_rounds.insert(1);
+        let error = session
+            .finish(&Ok(yuris_core::vm::Stop::Checkpoint))
+            .unwrap_err();
+        assert!(error.to_string().contains("completed rounds"));
+        assert!(!session.out.join("rounds").exists());
+        close(session);
+    }
+
+    #[test]
+    fn oversized_round_canvases_are_rejected_before_drawing_or_creating_artifacts() {
+        let mut session = session();
+        session.frame = 1;
+        session.capture_rounds.insert(1);
+        let mut graphics = Graphics::new((4, 3), Default::default()).unwrap();
+        graphics.size = (8192, 8192);
+        assert!(session.capture_round(Some(&graphics)).is_err());
+        assert!(!session.out.join("rounds").exists());
+        assert!(session.capture_rounds.contains(&1));
+        close(session);
     }
 
     struct Values;

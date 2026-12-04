@@ -717,6 +717,11 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
 
     fn next_frame(&mut self) -> io::Result<Option<InputFrame>> {
         if let Some(session) = &mut self.oracle {
+            let graphics = match &self.display {
+                Some(Display::Capture(capture)) => Some(&capture.graphics),
+                _ => None,
+            };
+            session.capture_round(graphics)?;
             return session.next_frame();
         }
         #[cfg(windows)]
