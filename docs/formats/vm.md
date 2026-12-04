@@ -350,6 +350,8 @@ is visible in its subtree.
 the type's zero or empty value. Supported `MATH` variants use host
 floating-point operations with the 500 precision rules below.
 [YU-RIS MATH](https://yu-ris.net/manual/yu-ris/html/math/math.html)
+Observed signed-zero rules and remaining numerical differences are listed
+in [MATH numerical behavior](math.md).
 
 **Observed and derived (all nine executables).** `MATH RND` uses MT19937
 with 624 words, a 397-word twist and the `1812433253` seed recurrence.

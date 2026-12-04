@@ -337,7 +337,13 @@ pub(super) fn math<'a>(
     } else if has(b"SQRT") {
         state.precision.sqrt(lhs)
     } else if has(b"ATAN2") {
-        lhs.atan2(rhs()?)
+        let rhs = rhs()?;
+        let positive_axis = lhs == 0.0 && rhs >= 0.0 && !rhs.is_sign_negative();
+        if positive_axis || rhs == f64::INFINITY && lhs.is_finite() {
+            0.0
+        } else {
+            lhs.atan2(rhs)
+        }
     } else {
         return Err(Fault::Unsupported("MATH operation"));
     };
