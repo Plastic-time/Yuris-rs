@@ -139,6 +139,9 @@ The formats and the engine's behavior are documented in detail:
 [MATH3D](docs/formats/math3d.md). Every claim is marked as observed, derived or
 inferred, along with the versions it was checked against.
 
+The [coverage table](docs/coverage.md) lists, for every command and operand, how
+the engine handles it and how far it has been compared with the original engine.
+
 ## Roadmap
 
 - [x] M0 archives
