@@ -3782,7 +3782,8 @@ mod tests {
                     vec![
                         (0, 3, string(b"background")),
                         (1, 3, string(b"BACKGROUND")),
-                        (2, 1, integer(0)),
+                        // Observe the producer before it can finish this round.
+                        (2, 1, integer(2)),
                     ],
                 );
                 emit(

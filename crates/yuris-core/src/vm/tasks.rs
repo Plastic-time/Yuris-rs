@@ -124,10 +124,14 @@ impl<'a> Scheduler<'a> {
             .filter(|(_, c)| {
                 round.is_none_or(|now| c.wake.frame <= now.frame && c.wake.millis <= now.millis)
             })
-            .min_by_key(|(_, c)| {
-                // Realtime visits ready tasks in priority order. The virtual
-                // clock first jumps to the earliest wake time.
-                (round.map_or(c.wake.millis, |_| 0), c.task.priority)
+            .min_by(|(_, a), (_, b)| {
+                // A native input round visits higher Z first. Fast-forward
+                // execution chooses the earliest wake time.
+                if round.is_some() {
+                    b.task.priority.cmp(&a.task.priority)
+                } else {
+                    (a.wake.millis, a.task.priority).cmp(&(b.wake.millis, b.task.priority))
+                }
             })?;
         Some(self.contexts.remove(index))
     }
@@ -187,6 +191,32 @@ impl<'a> Context<'a> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn realtime_visits_the_high_priority_button_producer_before_its_consumer() {
+        let mut scheduler = Scheduler::default();
+        for (name, priority) in [
+            (b"consumer".as_slice(), 100),
+            (b"producer", i64::from(i32::MAX)),
+        ] {
+            let mut task = Task::new(Bytes::Borrowed(name));
+            task.assign_priority(0, priority);
+            scheduler
+                .start(Context::fresh(
+                    task,
+                    Pc {
+                        script: 1,
+                        index: 0,
+                    },
+                    Parameters::default(),
+                    Wake::default(),
+                ))
+                .unwrap();
+        }
+        let now = Some(Wake::default());
+        assert_eq!(scheduler.next(now).unwrap().task.name.get(), b"producer");
+        assert_eq!(scheduler.next(now).unwrap().task.name.get(), b"consumer");
+    }
 
     #[test]
     fn scheduler_retains_inactive_tasks_and_wakes_in_time_order() {
@@ -265,7 +295,7 @@ mod tests {
             millis: 50,
             frame: 3,
         });
-        for expected in [b"priority".as_slice(), b"ready"] {
+        for expected in [b"ready".as_slice(), b"priority"] {
             assert_eq!(scheduler.next(round).unwrap().task.name.get(), expected);
         }
         assert!(scheduler.next(round).is_none());
@@ -273,7 +303,7 @@ mod tests {
             millis: 67,
             frame: 4,
         });
-        for expected in [b"frames".as_slice(), b"millis"] {
+        for expected in [b"millis".as_slice(), b"frames"] {
             assert_eq!(scheduler.next(next).unwrap().task.name.get(), expected);
         }
     }
@@ -438,7 +468,7 @@ mod tests {
                 }))
                 .is_none()
         );
-        for name in [b"first".as_slice(), b"second"] {
+        for name in [b"second".as_slice(), b"first"] {
             let context = scheduler.next(ready).unwrap();
             assert_eq!(context.task.name.get(), name);
             assert!(!context.task.text_wait);
