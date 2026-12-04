@@ -129,10 +129,11 @@ disassembler prints the tokens in stack order.
 | `)` | One zero byte. Ends an array index sequence. |
 | `!` `%` `&` `*` `+` `,` `-` `/` `<` `=` `>` `A` `O` `R` `S` `Z` `^` `i` `s` `\|` | Empty payload. Operators, sign change, conversions and index separator. |
 
-**Inferred (481).** Operator names are consistent with the published
-expression notes. Evaluation, conversions, string escape semantics,
-reference-marker scoping and command-specific descriptor behavior remain
-to be verified for a VM. The decoder preserves framed unknown tokens.
+**Inferred (481, operator names).** The names follow the published
+expression notes. Token shapes alone do not establish evaluation, conversions,
+string escapes, reference scope or command-specific descriptor behavior.
+The [VM notes](vm.md#expression-evaluation) record the runtime rules and
+remaining checks separately. The decoder preserves framed unknown tokens.
 A malformed expression is rendered as its raw bytes.
 [Expression VM notes](https://github.com/arcusmaximus/VNTranslationTools/blob/main/VNTextPatch.Shared/Scripts/Yuris/Notes.txt).
 
@@ -164,8 +165,11 @@ WEBP. The 555 executables of 2017 (Neko-nin) differ from those of 2020 and later
 (Drapri, SACRIFICE VILLAINS) in many command handlers. The tested titles have 85
 commands in 247, 93 in 290, 119 in 481, 99 in 500 and 121 in 555. Running a game
 with another count is refused, because its register numbers are not known; its
-files can still be listed and disassembled. **Open:** a version 500 with 121
-commands has been reported. No sample of it was available.
+files can still be listed and disassembled.
+
+**Open (500).** A build with 121 commands has been reported. No sample of it
+was available. The [version summary](README.md#differences-across-the-five-script-versions)
+describes the sampled command tables, not every build sharing their version.
 
 **Observed (247, 290, 500, 555).** The YSCM command, YSLB label and YSER
 message records keep their shapes. Counts, command numbers and argument

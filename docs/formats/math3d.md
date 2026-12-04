@@ -1,11 +1,15 @@
 # MATH3D
 
+This command computes sprite position and scale. The two inspected handlers
+are Erewhon 481 and Drapri 555, identified in the
+[executable table](README.md#executables-behind-the-addresses).
+
 ## Original handlers
 
 | YSTB | Observed in static REA/Ghidra 12.1.4 |
 | --- | --- |
-| 481, Erewhon | Opcode `0x3e` dispatches through `0x45f106` to `0x449080`. The operand parser is called at `0x449094`, and the presence tests are at `0x4490a4–0x4490c3`. The arithmetic begins at `0x44a017`. Calls at `0x44a311–0x44a34a` set the four outputs through `0x456e0c`. |
-| 555, Drapri | Opcode `0x3d` dispatches through `0x463386` to `0x4466c8`. The operand parser is called at `0x4466d4`, and the presence tests are at `0x4466e4–0x446703`. The command calls `0x446a10` with `ECX=0` at `0x446714`. The calculation publishes four doubles at `0x447d21–0x447d45`, and the command copies them out at `0x446719–0x4469e8`. |
+| 481, Erewhon | Opcode `0x3e` is registered at `0x45f106` with handler `0x449080`. The operand parser is called at `0x449094`, and the presence tests are at `0x4490a4–0x4490c3`. The arithmetic begins at `0x44a017`. Calls at `0x44a311–0x44a34a` set the four outputs through `0x456e0c`. |
+| 555, Drapri | Opcode `0x3d` is registered at `0x463386` with handler `0x4466c8`. The operand parser is called at `0x4466d4`, and the presence tests are at `0x4466e4–0x446703`. The command calls `0x446a10` with `ECX=0` at `0x446714`. The calculation publishes four doubles at `0x447d21–0x447d45`, and the command copies them out at `0x446719–0x4469e8`. |
 
 481 evidence for the handler and arithmetic is
 `ev_c9c0145ba66ccfc870ebd7dd3e07ffc76a1682a3a7b96682389a3a703bbadcee`
@@ -103,7 +107,7 @@ no type guard on their input loads. An ordinary wrong-typed variable can
 therefore reach an unallocated buffer before the setter. The VM reports
 an invalid storage type when such an input would be read.
 
-**Derived.** The portable VM uses `f64` and `exp2`. Exact powers of two
+**Host implementation.** The portable VM uses `f64` and `exp2`. Exact powers of two
 are covered by the arithmetic tests. Last-bit agreement with the original
 x87 CRT near extreme exponents remains unverified.
 

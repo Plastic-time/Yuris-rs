@@ -2,7 +2,9 @@
 
 YMV stores individually obfuscated JPEG frames. Scripts select frames explicitly;
 the FPS field is query metadata and does not advance an animation on its own.
-This is separate from the MPEG/ASF [MOVIE family](movie.md).
+This is separate from the MPEG/ASF [MOVIE family](movie.md). Native addresses
+use the [build defaults](README.md#executables-behind-the-addresses): Erewhon
+for 481, euphoria disc for 500 and Drapri for 555, unless another build is named.
 
 **Observed (555 build comparison).** Drapri's YMV loader at `0x458660`
 and Neko-nin disc/Steam at `0x4585e0/0x4585dc` share the registered-resource
@@ -110,9 +112,9 @@ destination. Out-of-bounds flat cells discard the result before type checking.
 An explicit missing CG target is an error. A trailing slash is removed before
 the lookup, so `ID="a/"` selects the image `a` (481 `0x45a7a4`, `0x414779`);
 a group is never a target. A bare YMV does nothing. In 500,
-FILE without ID is valid and FRAME without ID does nothing. Modern YMV with
-FILE or FRAME requires ID. Missing ID in YMVEND is a no-op in 555; the native
-481 path dereferences null, which the host reports as an error. The host also
+FILE without ID is valid and FRAME without ID does nothing. In 481 and 555,
+YMV with FILE or FRAME requires ID. Missing ID in YMVEND is a no-op in 555.
+The native 481 path dereferences null, which the host reports as an error. The host also
 reports other native null dereferences as errors.
 
 Without drawing the host reads the size from the header of the color plane
@@ -132,8 +134,8 @@ no such guard and can append zero or a negative number. Modern IDNO2..4 have
 a lower bound of zero but only form a secondary name when its corresponding
 ID descriptor exists. All supplied numbers are guarded first, including an
 unused or overwritten descriptor. Modern TIDNO without TID is ignored; old
-TNO can form a name without TID. The selected 500 build has no numeric suffix
-parameters. The 555 CGINFO NO field indexes SEARCH/NAME/LSET results and is
+TNO can form a name without TID. The sampled 99-command 500 build has no
+numeric suffix parameters. The 555 CGINFO NO field indexes SEARCH/NAME/LSET results and is
 not an alias for IDNO.
 
 CGEND deletes the exact named image. Recursive deletion applies to an existing
@@ -189,9 +191,11 @@ The alpha decode and alpha flag predicates differ in all three native versions:
 frame count, checked ranges and nonempty JPEG planes are required before
 decoding. Container and JPEG dimensions obey the existing 8192-pixel side and
 64 MiB RGBA limits. Alpha dimensions must equal the color dimensions. These
-checks replace native unchecked reads and allocation failures. The native
-loaders do not validate the signature; this reader requires YSMV. Version,
+checks replace native unchecked reads and allocation failures. Version,
 reserved and FPS values otherwise remain unrestricted.
+
+**Observed (481, 500, 555).** The native loaders do not validate the signature.
+**Host policy.** This reader requires YSMV.
 
 Encoded bytes are shared, with at most one decoded frame cached per source.
 Each frame decodes on demand; the reader never expands all frames. Scene

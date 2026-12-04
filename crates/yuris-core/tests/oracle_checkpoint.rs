@@ -58,17 +58,13 @@ fn program_bytes() -> Vec<u8> {
 struct Probe {
     points: Vec<(WaitCheckpoint, i64, Vec<u8>)>,
     stop_at: usize,
-    observe_extended: bool,
+    observe_more: bool,
     calls: Vec<Vec<u8>>,
 }
 
 impl Host for Probe {
     fn instruction(&mut self, _: Site, command: &Command<'_>) -> io::Result<()> {
         self.calls.push(command.name.to_vec());
-        Ok(())
-    }
-    fn extended_timers(&mut self) -> io::Result<()> {
-        self.calls.push(b"extended_timers".to_vec());
         Ok(())
     }
     fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
@@ -81,10 +77,14 @@ impl Host for Probe {
         variables: &dyn VariableView,
     ) -> io::Result<bool> {
         self.calls.push(b"before_wait".to_vec());
-        if self.observe_extended {
-            assert_eq!(variables.integer(1, 1, &[2])?, 0);
-            assert_eq!(variables.integer(1, 1, &[3])?, 0);
-            assert_eq!(variables.integer(1, 1, &[4])?, 0);
+        if self.observe_more {
+            for timer in 2..=4 {
+                assert_eq!(variables.integer(1, 1, &[timer])?, point.game_ms);
+            }
+            assert_eq!(
+                variables.integer(1, 1000, &[])?,
+                if point.index == 2 { 7 } else { 8 }
+            );
         }
         let integer = variables.integer(1, 1000, &[])?;
         let text = variables.bytes(1, 1001, &[], 16)?;
@@ -100,7 +100,7 @@ fn run(stop_at: usize) -> (Stop, Probe) {
     run_observation(stop_at, false)
 }
 
-fn run_observation(stop_at: usize, observe_extended: bool) -> (Stop, Probe) {
+fn run_observation(stop_at: usize, observe_more: bool) -> (Stop, Probe) {
     let definition = |name, fields: &[&'static [u8]]| Command {
         name,
         arguments: fields
@@ -147,7 +147,7 @@ fn run_observation(stop_at: usize, observe_extended: bool) -> (Stop, Probe) {
     };
     let mut probe = Probe {
         stop_at,
-        observe_extended,
+        observe_more,
         ..Probe::default()
     };
     let stop = program.run(&mut probe, Limits::default()).unwrap();
@@ -155,11 +155,15 @@ fn run_observation(stop_at: usize, observe_extended: bool) -> (Stop, Probe) {
 }
 
 #[test]
-fn observing_extended_timers_keeps_the_host_call_sequence_unchanged() {
+fn observing_variables_keeps_later_host_calls_unchanged() {
     let (ordinary_stop, ordinary) = run_observation(usize::MAX, false);
     let (observed_stop, observed) = run_observation(usize::MAX, true);
     assert_eq!(observed_stop, ordinary_stop);
     assert_eq!(observed.calls, ordinary.calls);
+    assert_eq!(
+        observed.points[1].0.game_ms, 250,
+        "the timer probe must be nonzero"
+    );
 }
 
 #[test]

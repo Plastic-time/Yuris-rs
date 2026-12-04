@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::io;
 
-use yuris_core::vm::{Effect, Host, INPUT_KEYS, InputFrame, Limits, Program, Site, Stop, Time};
+use yuris_core::vm::{
+    Effect, Error, Fault, Host, INPUT_KEYS, InputFrame, Limits, Program, Site, Stop, Time,
+};
 use yuris_core::ybn::{
     Argument, Command, CommandArgument, Commands, Label, Labels, Script, Variables,
 };
@@ -28,7 +30,6 @@ struct Probe {
     inputs: u64,
     markers: Vec<(u64, u64)>,
     instructions: Vec<u64>,
-    timer_reads: usize,
 }
 
 impl Host for Probe {
@@ -45,11 +46,6 @@ impl Host for Probe {
         if command.name == b"SHAKE" {
             self.markers.push(((site.offset - 32) / 4, self.inputs));
         }
-        Ok(())
-    }
-
-    fn extended_timers(&mut self) -> io::Result<()> {
-        self.timer_reads += 1;
         Ok(())
     }
 
@@ -97,6 +93,17 @@ fn run_expression(restart: Vec<u8>, cutoff: Option<i64>, millis: bool) -> Probe 
 }
 
 fn run_scenario(restart: Vec<u8>, cutoff: Option<i64>, millis: bool, wait_again: bool) -> Probe {
+    let (stop, probe) = execute_scenario(restart, cutoff, millis, wait_again);
+    assert_eq!(stop.unwrap(), Stop::End);
+    probe
+}
+
+fn execute_scenario(
+    restart: Vec<u8>,
+    cutoff: Option<i64>,
+    millis: bool,
+    wait_again: bool,
+) -> (Result<Stop, Error>, Probe) {
     let definition = |name, fields: &[&'static [u8]]| Command {
         name,
         arguments: fields
@@ -213,11 +220,8 @@ fn run_scenario(restart: Vec<u8>, cutoff: Option<i64>, millis: bool, wait_again:
         script_index: None,
     };
     let mut probe = Probe::default();
-    assert_eq!(
-        program.run(&mut probe, Limits::default()).unwrap(),
-        Stop::End
-    );
-    probe
+    let stop = program.run(&mut probe, Limits::default());
+    (stop, probe)
 }
 
 #[test]
@@ -253,10 +257,21 @@ fn another_pass_keeps_millisecond_deadlines_and_the_input_clock() {
 
 #[test]
 fn a_present_restart_expression_is_evaluated_before_the_pass_request() {
-    let expression = [b"V\x03\0@\x01\0".as_slice(), &integer(2), b")\x01\0\0"].concat();
-    let probe = run_expression(expression, Some(100), false);
-    assert_eq!(probe.timer_reads, 1);
-    assert_eq!(probe.markers, [(3, 1), (5, 1), (11, 2), (8, 3)]);
+    // 555 uses presence, but an invalid provided value must still stop execution.
+    let expression = token(b'H', b"@\xe8\xfd");
+    let (stop, probe) = execute_scenario(expression, Some(100), false, false);
+    assert!(
+        matches!(
+            stop,
+            Err(Error {
+                fault: Fault::Variable(65000),
+                ..
+            })
+        ),
+        "{stop:?}"
+    );
+    assert_eq!(probe.instructions, [0, 1, 2]);
+    assert!(probe.markers.is_empty());
 }
 
 #[test]

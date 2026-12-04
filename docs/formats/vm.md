@@ -1,5 +1,9 @@
 # Text VM
 
+Native addresses use the [build defaults](README.md#executables-behind-the-addresses).
+Unmarked 500 addresses refer to euphoria disc. The precision subsection
+identifies paired disc/update addresses separately.
+
 ## Design
 
 The core runs decoded `Script` instructions against YSCM and YSLB. A program
@@ -93,11 +97,11 @@ runnable task stops the program.
 The E-ris scripts read a file index starting at 1.
 [YU-RIS TASK](https://yu-ris.net/manual/yu-ris/html/control/task.html)
 
-**Observed**, Four-leaf 247 (`0x429004`), Eroge 290 (`0x43868c`),
-euphoria 500 (`0x440c70`), Erewhon 481 (`0x453cb4`) and Drapri 555
-(`0x451838`), read-only REA/Ghidra. `TASKINFO FILE`, `FILENO` and `LINE`
-read the selected task's current script path, script number and source
-line. Without `ID` that is the `TASKINFO` instruction itself. With `ID` it
+**Observed (static REA/Ghidra).** The inspected TASKINFO handlers are
+Four-leaf 247 (`0x429004`), Eroge 290 (`0x43868c`), euphoria 500 (`0x440c70`),
+Erewhon 481 (`0x453cb4`) and Drapri 555 (`0x451838`). `TASKINFO FILE`,
+`FILENO` and `LINE` read the selected task's current script path, script
+number and source line. Without `ID` that is the `TASKINFO` instruction itself. With `ID` it
 is the instruction the task fetched last. 247 (`0x429221`) and 290
 (`0x438ad9`) keep the last source line with the task, and `SCRIPTPOS`
 restores it. The others look the line up from the position. Only the 481 and 555 command
@@ -222,9 +226,46 @@ and `COM=20012` clears it (`0x459ac2`). Drapri and Neko-nin do so around
 their credits. While it is set, the host subtracts the interval from
 `@1[1]`. Elapsed time and system uptime keep advancing.
 The nine complete script sets use only `@1[0]` and `@1[1]` and contain no
-TIMECOUNT assignments. The extended clocks remain unimplemented:
-TIMECOUNT2/3/4 or an `@1[2..4]` read emits one warning per run. Those
-extended reads return zero as an explicit unsupported-host policy.
+TIMECOUNT assignments.
+
+**Observed (247, 290, 500, 481 and 555).** All indexed timer results are
+zero-extended unsigned 32-bit values. `@1[0]` is the system tick count.
+247 and 290 support only `@1[1]`; indices 2 through 4 return zero. Their
+first timer subtracts a startup tick without inactive-window compensation.
+The later engines have four timers, initially running with the same
+startup tick. In 481 and 555, scalar `@111` aliases `@1[1]`. The scalar
+dispatch tables are Erewhon `0x58eaa0` and Drapri `0x5778c0`; entry 111
+reaches the same first-timer state in each build. `SYSTEM TIMECOUNT`, `TIMECOUNT2`, `TIMECOUNT3` and `TIMECOUNT4`
+control them in that order. Each supplied value is narrowed to a byte:
+0 pauses, 1 resumes, and other byte values are ignored. Repeating the
+current value does nothing. All operands are read before any switch changes.
+
+A stopped timer reads its saved tick minus its base. Resuming any timer
+adds its stopped interval to the **first** timer's base, even for timers
+2 through 4. It then clears that timer's saved tick. This native behavior
+can wrap the first timer while a different timer catches up. Inactive
+intervals and enabled caption compensation instead adjust each running
+timer's own base. A stopped timer receives neither adjustment. All tick
+subtractions and base additions wrap at 32 bits. These script counters
+are separate from the VM's scheduling clock, so stopping one does not stop
+`WAIT` or animation work.
+
+| Version and pinned build | Indexed reader | SYSTEM timer chain | Startup base stores |
+| --- | --- | --- | --- |
+| 247 Four-leaf | `0x410ca4` | No timer fields (`0x429be8`) | `0x430236` |
+| 290 eroge | `0x411ee0` | No timer fields (`0x436e9c`) | `0x4468c1` |
+| 500 euphoria disc | `0x41b352`, `0x41b24d`, `0x41b202`, `0x41b225` | `0x43efe7` | `0x44f3ed–0x44f3fc` |
+| 481 Erewhon | `0x44b223`, `0x44b071`, `0x44b01e`, `0x44b04a` | `0x451bfc` | `0x463b16–0x463b25` |
+| 555 Drapri | `0x448b8f`, `0x4489dd`, `0x44898a`, `0x4489b6` | `0x44fa7f` | `0x467c50–0x467c5f` |
+
+The same switch, compensation and wrap behavior was checked separately in
+euphoria 1.02 and the older and newer 555 builds: Neko-nin disc, Neko-nin
+Steam, Drapri and SACRIFICE VILLAINS. The address table uses the disc build
+for 500 and Drapri for 555. The executable identities are listed in
+[the format index](README.md#executables-behind-the-addresses).
+The fixed-clock function checks replace `timeGetTime` with supplied ticks;
+they do not establish live frame timing. Live reads use the host's sampled
+clock. Save/load restoration of the counters remains unverified.
 
 **Derived (481 and 555).** The desktop maintains separate round and
 monotonic-millisecond deadlines. Each round samples input once and
@@ -313,6 +354,8 @@ is visible in its subtree.
 the type's zero or empty value. Supported `MATH` variants use host
 floating-point operations with the 500 precision rules below.
 [YU-RIS MATH](https://yu-ris.net/manual/yu-ris/html/math/math.html)
+Observed signed-zero rules and remaining numerical differences are listed
+in [MATH numerical behavior](math.md).
 
 **Observed and derived (all nine executables).** `MATH RND` uses MT19937
 with 624 words, a 397-word twist and the `1812433253` seed recurrence.
@@ -353,6 +396,11 @@ Subsequent reads of `@10` keep the same double value.
 
 ### Default version 500 precision
 
+Paired 500 addresses in this subsection are **1.02 / disc**, in that order.
+Single addresses use the disc build unless marked 1.02. Numeric rules such as
+division by zero are independent of the arithmetic precision selected by the
+renderer.
+
 **Observed.** The default 500 Direct3D renderer leaves the main thread's
 x87 control word at `0x007f`: 24 significant bits, nearest-even rounding.
 Sound and image workers retain `0x027f` (53 bits). The sampled 247, 290,
@@ -370,7 +418,7 @@ binary64. It does not convert through binary32. Hardware comparisons
 covered 8,991,437 finite arithmetic/root inputs and 8,000,008 signed-integer
 coordinate conversions without a bit difference. This is not exhaustive.
 
-**Observed (updated 500 / disc addresses).** Expression wrappers
+**Observed (500, 1.02 / disc addresses).** Expression wrappers
 `0x41a670` / `0x41a574` and `0x41a720` / `0x41a624` select integer or
 floating evaluation for the whole postfix stream. Array indices use integer
 evaluation. Thus `5 / 2 + 0.5` is 3 in floating mode; `0.9 + 0.9` is 0
@@ -413,16 +461,16 @@ The compound-division and number-operator chains were not closed for
 those builds in that round. The 290 operator anchor was not available
 from the existing notes. No broader cross-version semantic claim is made.
 
-**Observed.** MATH SQRT uses caller-PC FSQRT at `0x4399f6` (disc
+**Observed.** MATH SQRT uses caller-PC FSQRT at 1.02 `0x4399f6` (disc
 `0x4398fa`). CRT SIN, COS, LOG10 and ordinary ATAN2 select 53 bits.
-The shared return at `0x45d1e7` stores and reloads binary64 before
+The shared return at 1.02 `0x45d1e7` stores and reloads binary64 before
 restoring the caller control word. The finite formatter uses integer
 digit generation: 136 values under three formats gave identical text
 at both control words on both builds. Its configurable format string
 and exceptional formatting remain Open. WAIT (`0x444c98` / `0x444b9c`)
 uses integer frames or adds integer milliseconds to timeGetTime. Timer
-branches of getter `0x41ae90` also use integer subtraction. Implemented
-YMV frame selection and movie timestamp rationals need no extra narrowing.
+branches of the 1.02 getter `0x41ae90` also use integer subtraction.
+Implemented YMV frame selection and movie timestamp rationals need no extra narrowing.
 MOVIE DirectShow volume computes log10 at 53 bits before caller-PC
 multiplications by 40 and 100. All raw values 0..256 produced identical
 integer backend volumes under both control words on hardware and both
@@ -481,6 +529,64 @@ Each type has its own lane and the registers are saved across nested calls.
 The bundle's variable table declares arrays of 9, 11 or 17 elements including
 the unused slot zero.
 [YU-RIS system variables](https://yu-ris.net/manual/yu-ris/html/basic/svariable.html)
+
+**Observed (task parameters).** The sampled 481 and 555 builds expose `TINT`,
+`TFLT` and `TSTR` at `@67`, `@68` and `$69`. They belong to the task and remain
+available inside nested `GOSUB` calls. Incoming `PINT` and return registers
+belong to the selected call frame instead.
+
+| Sampled script version | Task integer / float / string slots | Storage relative to the current task |
+| --- | --- | --- |
+| 247, 290 | No `TINT`, `TFLT` or `TSTR` operands in the checked command tables | Not established here |
+| 500 | `@42` / `@43` / `$44` | `+0x78a0` / `+0x78f8` / `+0x7950`, plus the typed element stride |
+| 481, 555 | `@67` / `@68` / `$69` | `+0x348` / `+0x3d0` / `+0x458`, plus the typed element stride |
+
+Integer and floating elements occupy eight bytes. String elements are four-byte
+pointers. Element indices are one-based. In the 481 and 555 layouts, the current
+call-frame depth is a signed byte at task `+0x140`; frame pointers begin at
+`+0x144`. These fields are separate from the task parameter lanes.
+
+The integer parameter and return getters were checked with distinct nonzero
+64-bit values in all eleven pinned executables. Task integer getters were
+checked in both 500 builds and all seven 481/555 builds. The 481/555 float and string
+getters were also checked with nonzero values in each of their seven pinned
+builds: Erewhon, Maggot Baits, Fraternite HD, Drapri, both Neko-nin builds and
+Sacrifice Villains. These are bounded getter checks with synthetic storage,
+not complete native task executions.
+
+For example, Drapri (`a5661c0ba64c`) selects integer slot 67 at `0x448395`,
+float slot 68 at `0x447dc4` and string slot 69 at `0x42140b`. All three read the
+task selected by `0x8723c0`. Its `TASK` handler writes `TINT` at
+`0x4500c9..0x4500cf`, after clearing the task lanes at `0x45007e..0x4500ae`.
+By contrast, integer slot 50 at `0x448800` interprets a variable handle and reads
+the variable descriptor table at `0x8723c8`. Sharing the task's address space
+does not make that handle reader a task parameter register.
+
+**Observed and bounded (481, 555).** A direct one-dimensional task read also
+depends on its consumer mode. Both `@` and `$` select ordinary access; the
+descriptor selects the stored type. Integer mode truncates a floating task
+value, floating mode keeps it, and string mode emits an empty result for a
+numeric task value. A nonzero-index `#` read of these reserved task slots gives
+numeric zero or an empty string without reading the task lane. A task string
+read by a string consumer keeps its bytes.
+
+Twenty-three direct index-1 cases were checked in each of the seven pinned
+481/555 builds using the real expression initializer, evaluator and string
+wrapper. They used valid synthetic descriptors and task storage. The string
+wrapper's byte-copy import had an explicit memory-copy stand-in. Script argument
+mode 3 uses native wrapper mode byte 4; numeric modes use bytes 1 and 2.
+Integer consumption follows FISTP truncation, including `i64::MIN` for invalid
+or out-of-range conversion. NaN, both infinities and the representable values at
+and beside both signed 64-bit limits were checked for both ordinary prefixes in
+all seven builds.
+
+The implementation applies this projection only to a final direct task place.
+Expressions that already consumed a modern task value, including arithmetic,
+explicit conversions and task-valued indices, report Unsupported. Numeric
+consumption of a task string also reports Unsupported. Their complete native
+semantics remain open. `#` at index zero and backtick access retain their previous
+paths and remain open. This change does not extend the 500 implementation or
+establish scalar, whole-array, multidimensional, invalid-index or write behavior.
 
 **Derived (290, 481, 500, 555).** `_` evaluates its operand and inserts the
 result as text. In the sampled bytecode the implementation of line controls

@@ -132,14 +132,9 @@ struct Probe {
     fallback_calls: usize,
     points: Vec<(WaitCheckpoint, Vec<i64>)>,
     stop_at: usize,
-    extended_calls: usize,
 }
 
 impl Host for Probe {
-    fn extended_timers(&mut self) -> io::Result<()> {
-        self.extended_calls += 1;
-        Ok(())
-    }
     fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
@@ -260,15 +255,11 @@ fn run_expression(
 
 #[test]
 fn a_host_without_a_config_snapshot_keeps_load_operands_unevaluated() {
-    let mut timer = token(b'V', b"@\x01\x00");
-    timer.extend(integer(2));
-    timer.extend(token(b')', &[0]));
-    for dno in [timer, token(b'H', b"@\xe8\xfd")] {
-        let (stop, probe) = run_expression(b"other.sd", dno, variable(b'v'), None, false);
-        assert_eq!(stop.unwrap(), Stop::Checkpoint);
-        assert_eq!(probe.extended_calls, 0);
-        assert_eq!(probe.fallback_calls, 1);
-    }
+    // Evaluating this missing variable would fail before the host's LOAD fallback.
+    let dno = token(b'H', b"@\xe8\xfd");
+    let (stop, probe) = run_expression(b"other.sd", dno, variable(b'v'), None, false);
+    assert!(matches!(stop, Ok(Stop::Checkpoint)), "{stop:?}");
+    assert_eq!(probe.fallback_calls, 1);
 }
 
 fn assert_matrix(actual: &[i64], expected: &[i64]) {

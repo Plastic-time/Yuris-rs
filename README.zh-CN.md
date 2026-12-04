@@ -115,6 +115,8 @@ cargo run --release --bin yuris -- render "游戏目录" --at line:30 --out scen
 
 文件格式和引擎行为都有详细文档：[YPF](docs/formats/ypf.md)、[YBN](docs/formats/ybn.md)、[虚拟机](docs/formats/vm.md)、[画面](docs/formats/graphics.md)、[声音](docs/formats/sound.md)、[YMV](docs/formats/ymv.md)、[MATH3D](docs/formats/math3d.md)。每条结论都注明是直接观察、推导得出还是推测，以及在哪些版本上核对过。
 
+[覆盖表](docs/coverage.md)列出每条命令和每个参数的处理方式，以及和原版引擎对照到了哪一步。
+
 ## 路线图
 
 - [x] M0 封包

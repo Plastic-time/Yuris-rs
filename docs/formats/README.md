@@ -1,18 +1,68 @@
-# YU-RIS file formats
+# YU-RIS format notes
 
-Each format has its own file. Every claim is marked as one of the following:
+These notes separate evidence about the original engine from the behavior of
+this implementation. Engine claims use these tags:
 
 - **Observed**: seen directly in game files or in the original engine.
 - **Derived**: follows from observed facts.
 - **Inferred**: a hypothesis that still needs checking.
 
-Claims also state which engine versions they were checked against, using the
-`YSTB` version field.
+A claim states the versions or builds checked. **Open** identifies a question
+that the evidence does not settle. **Host policy** and **Host implementation**
+describe our choices or API, rather than original-engine behavior. **Checked**
+reports a comparison whose reference and scope are given in that section.
+
+Version numbers refer to `YSTB` unless a page explicitly names another format,
+such as the archive version in [YPF](ypf.md). A matching version number does not
+establish matching command tables, behavior or executable addresses.
+
+| Notes | Contents |
+| --- | --- |
+| [YPF](ypf.md) | Archive indexes, name masks, checksums and payloads |
+| [YBN](ybn.md) | Script sections, expression tokens and companion tables |
+| [Text VM](vm.md) | Execution, variables, numeric rules, tasks and input |
+| [Graphics](graphics.md) | Image codecs, layers, fonts, effects and presentation |
+| [MATH3D](math3d.md) | Native projection operands and calculation |
+| [Sound](sound.md) | Commands, queues, decoding, clocks and output |
+| [YMV](ymv.md) | Frame-selected JPEG animations |
+| [Movie](movie.md) | MPEG/ASF decoding and timed movie playback |
+
+## Differences across the five script versions
+
+**Observed and derived.** This table summarizes the sampled builds. Each row
+links to the detailed evidence and its limits. It is not a complete version
+specification. In particular, arithmetic precision and expression semantics
+are separate properties.
+
+| Feature | 247 | 290 | 481 | 500 | 555 |
+| --- | --- | --- | --- | --- | --- |
+| [YSTB layout](ybn.md) | Interleaved | Interleaved | Split | Split | Split |
+| [YSVR extension / YSTL text count](ybn.md) | Absent / absent | Absent / absent | Present / present | Absent / absent | Present / present |
+| [Sampled YSCM command count](ybn.md#companion-tables) | 85 | 93 | 119 | 99 | 121 |
+| [Main-thread x87 precision](vm.md#default-version-500-precision) | 53 bits | 53 bits | 53 bits | 24 bits with the default D3D renderer | 53 bits in the sampled configurations |
+| [Floating expression `/0`; `%`](vm.md#default-version-500-precision) | 0; left operand | Not established here | 0; left operand | 0; left operand | 0; left operand |
+| [Font banks](graphics.md#text-and-windows-font-selection) | One | One | Eight | Eight | Eight |
+| [SOUND PAUSE / SOUNDINFO CODEC](sound.md#command-tables-and-native-entries) | Absent / absent | Present / absent | Present / present | Present / absent | Present / present |
+| [PCM ring duration](sound.md#software-output-and-native-buffer-controls) | Two seconds | Two seconds | One second | Two seconds | One second |
+| [YMV source ownership](ymv.md#native-command-behavior) | No commands | No commands | Per CG image | Global | Per CG image |
+
+The floating-expression row covers those two operators in the checked
+expression modes. It does not generalize to compound assignments, conversions
+or array indices. The 290 rules remain open. The 500 build with 121 commands
+also remains outside the sampled runtime coverage.
+
+Build differences matter within one version. The 481 FILEACT tables differ
+between Erewhon and Maggot Baits. The 555 builds differ in
+[font effects](graphics.md#text-and-windows-font-selection),
+[registered resources](vm.md#registered-resources-within-version-555) and
+[sound queue completion](sound.md#queue-completion-within-555).
 
 ## Executables behind the addresses
 
-Addresses such as `0x43e4e4` only mean something in one particular build. The
-notes use these:
+Addresses such as `0x43e4e4` identify one particular executable. Unless a
+page or a nearby title says otherwise, the address defaults are Four-leaf
+for 247, Eroge for 290, Erewhon for 481, euphoria disc for 500 and Drapri for
+555. The following hashes identify those builds and the named alternatives:
 
 | Title | YSTB | File | Bytes | SHA-256 |
 | --- | ---: | --- | ---: | --- |
@@ -31,7 +81,8 @@ notes use these:
 An address for 猫忍えくすはーと refers to the disc edition unless the text names the
 Steam one.
 
-Some of the euphoria addresses were read from the 1.02 update instead of the disc.
-Instruction for instruction, 99.5% of the disc build's engine code also occurs in
-the update, but much of it sits at different addresses, so check both builds when a
-euphoria address doesn't line up.
+An euphoria address uses the disc build unless it is marked **1.02**. Paired
+addresses explicitly state their order. Instruction for instruction, 99.5% of
+the disc build's engine code also occurs in the update, but many addresses
+differ. A valid instruction boundary in both files does not establish that the
+instructions have the same role.

@@ -12,6 +12,7 @@ use crate::ybn::{
 };
 
 mod calls;
+mod clocks;
 mod config_load;
 mod control;
 mod file_text;
@@ -33,6 +34,7 @@ mod text;
 mod value;
 mod ymv;
 use calls::Parameters;
+use clocks::Clocks;
 use control::Blocks;
 use interaction::{Input, Interaction};
 pub use layer::{
@@ -46,7 +48,7 @@ pub use movie::{
 use native::Operands;
 pub use native_text::{NativeTextActions, NativeTextState};
 pub use observation::{VariableView, WaitCheckpoint};
-use realtime::{CaptionClock, Live};
+use realtime::Live;
 pub use realtime::{INPUT_KEYS, InputFrame, Time};
 pub use sound::{
     SoundAsset, SoundBuffer, SoundCursor, SoundDriver, SoundFile, SoundOutput, SoundPlayRetry,
@@ -171,11 +173,6 @@ pub trait Host {
 
     /// Every task waits for text that has no layer to draw on. Headless only.
     fn text_stuck(&mut self) -> io::Result<()> {
-        Ok(())
-    }
-
-    /// The script set TIMECOUNT2, 3 or 4, or read @1[2..4]. Called once.
-    fn extended_timers(&mut self) -> io::Result<()> {
         Ok(())
     }
 
@@ -536,8 +533,7 @@ struct State<'a> {
     local_defaults: HashMap<(u32, u16), Value<'static>>,
     frame: Frame<'a>,
     clock_ms: i64,
-    caption_clock: CaptionClock,
-    extended_timers: Cell<bool>,
+    clocks: Clocks,
     live: Option<Live>,
     /// Key slots a click or a script wrote, with the time of the write.
     keys: HashMap<u16, (i64, i64)>,
@@ -579,6 +575,20 @@ fn register(layout: RegisterLayout, place: &Place) -> Option<(Register, u16, usi
     })
 }
 
+fn task_expression_register(layout: RegisterLayout, place: &Place) -> Option<(u16, usize)> {
+    if layout.task_parameters != Some(67)
+        || !matches!(place.prefix, b'@' | b'$' | b'#')
+        || place.prefix == b'#'
+            && matches!(&place.selection, Selection::Cell(indices) if indices.as_slice() == [0])
+    {
+        return None;
+    }
+    match register(layout, place)? {
+        (Register::Task, field, count) => Some((field, count)),
+        _ => None,
+    }
+}
+
 impl<'a> State<'a> {
     /// Without a live host no key is down except the left button of a click.
     fn key_count(&self, slot: u16) -> i64 {
@@ -591,6 +601,14 @@ impl<'a> State<'a> {
             // The engine has counted a round before the first script runs.
             None => -(self.clock_ms / FRAME_MS).max(1),
         }
+    }
+
+    fn timer(&self, index: usize) -> i64 {
+        let now = self
+            .live
+            .as_ref()
+            .map_or(self.clock_ms, |live| live.time.elapsed_ms);
+        self.clocks.read(index, now)
     }
 
     fn press_left_button(&mut self) {
@@ -689,8 +707,7 @@ impl<'a> Program<'a> {
             local_defaults: scalar_defaults(self.scripts, self.commands).map_err(entry)?,
             frame: Frame::default(),
             clock_ms: 0,
-            caption_clock: CaptionClock::default(),
-            extended_timers: Cell::new(false),
+            clocks: Clocks::new(version),
             live: if host.real_time() {
                 Some(Live::new(version, self.commands.trailing).map_err(entry)?)
             } else {
@@ -722,9 +739,7 @@ impl<'a> Program<'a> {
             else {
                 return Ok(Stop::Closed);
             };
-            input.time = state
-                .caption_clock
-                .sample(input.time, host.caption_pause_ms());
+            input.time = state.clocks.sample(input.time, host.caption_pause_ms());
             state.clock_ms = input.time.game_ms;
             live.advance(input);
         }
@@ -744,7 +759,6 @@ impl<'a> Program<'a> {
             .map(|script| script.id)
             .collect();
         let mut idle = 0usize;
-        let mut reported_timers = false;
         let mut progress = 0usize;
         let mut round = 0;
         // The instruction that moved the program counter, named when the
@@ -814,7 +828,7 @@ impl<'a> Program<'a> {
                     else {
                         return Ok(Stop::Closed);
                     };
-                    let time = state.caption_clock.sample(time, host.caption_pause_ms());
+                    let time = state.clocks.sample(time, host.caption_pause_ms());
                     live.time = time;
                     state.clock_ms = time.game_ms;
                 } else if draws && version == 290 && idle.is_multiple_of(1024) {
@@ -838,12 +852,6 @@ impl<'a> Program<'a> {
                 state.clock_ms = state.clock_ms.saturating_add(MOVIE_POLL_MS);
                 (steady_at, presented_at) = (state.clock_ms, state.clock_ms);
             }
-            // A read sets this while its instruction is evaluated.
-            if state.extended_timers.get() && !reported_timers {
-                reported_timers = true;
-                host.extended_timers()
-                    .map_err(|error| at(Fault::Host(error)))?;
-            }
             if idle.is_multiple_of(1024) {
                 sound::work(&mut state);
             }
@@ -852,13 +860,6 @@ impl<'a> Program<'a> {
             host.instruction(site, command)
                 .map_err(|error| at(Fault::Host(error)))?;
             let args = script.arguments(instruction);
-            if command.name == b"SYSTEM"
-                && [b"TIMECOUNT2".as_slice(), b"TIMECOUNT3", b"TIMECOUNT4"]
-                    .into_iter()
-                    .any(|field| named_argument(command, args, field).is_some())
-            {
-                state.extended_timers.set(true);
-            }
             pc.index += 1;
             match command.name {
                 b"WORD" => {
@@ -1621,7 +1622,7 @@ impl<'a> Program<'a> {
                         let Some(time) = host.poll_time().map_err(|e| at(Fault::Host(e)))? else {
                             return Ok(Stop::Closed);
                         };
-                        let time = state.caption_clock.sample(time, host.caption_pause_ms());
+                        let time = state.clocks.sample(time, host.caption_pause_ms());
                         live.time = time;
                         state
                             .movie
@@ -1719,6 +1720,20 @@ impl<'a> Program<'a> {
                         }
                         continue;
                     }
+                    let mut timer_settings = [None; 4];
+                    if command.name == b"SYSTEM" && matches!(version, 481 | 500 | 555) {
+                        for (value, name) in timer_settings.iter_mut().zip([
+                            b"TIMECOUNT".as_slice(),
+                            b"TIMECOUNT2",
+                            b"TIMECOUNT3",
+                            b"TIMECOUNT4",
+                        ]) {
+                            if input.argument(name).is_some() {
+                                *value = Some(input.int(self, &state, name, 0).map_err(at)?);
+                            }
+                        }
+                    }
+                    let mut visual_only = false;
                     let live_command = state.live.is_some()
                         && matches!(
                             command.name,
@@ -1746,8 +1761,18 @@ impl<'a> Program<'a> {
                         if set_font
                             || state.live.is_some() && (live_command || command.name == b"WINDOW")
                         {
-                            continue;
+                            visual_only = true;
                         }
+                    }
+                    if command.name == b"SYSTEM" {
+                        let timer_now = state
+                            .live
+                            .as_ref()
+                            .map_or(state.clock_ms, |live| live.time.elapsed_ms);
+                        state.clocks.set(timer_settings, timer_now);
+                    }
+                    if visual_only {
+                        continue;
                     }
                     if matches!(command.name, b"CG" | b"CGACT" | b"CGEND" | b"CGINFO")
                         && layer::graphics(self, &mut state, &input, host).map_err(at)?
@@ -1774,7 +1799,7 @@ impl<'a> Program<'a> {
                         && let com @ (20011 | 20012) =
                             input.int(self, &state, b"COM", -1).map_err(at)?
                     {
-                        state.caption_clock.enabled = com == 20011;
+                        state.clocks.enabled = com == 20011;
                         host.caption_pause_enabled(com == 20011);
                         continue;
                     }
@@ -1839,8 +1864,38 @@ impl<'a> Program<'a> {
         mode: u8,
         bytes: &'a [u8],
     ) -> Result<Value<'a>, Fault> {
-        let read = |place: &Place| self.read(state, script, place);
-        value::evaluate_mode(state.precision, state.rules, mode, bytes, read)?.value(read)
+        let consumed_task = Cell::new(false);
+        let read = |place: &Place| {
+            if task_expression_register(state.layout, place).is_some() {
+                consumed_task.set(true);
+            }
+            self.read(state, script, place)
+        };
+        let operand = value::evaluate_mode(state.precision, state.rules, mode, bytes, read);
+        if consumed_task.get() {
+            return Err(Fault::Unsupported("compound task parameter expression"));
+        }
+        let operand = operand?;
+        if let value::Operand::Place(place) = &operand
+            && let Some((field, count)) = task_expression_register(state.layout, place)
+        {
+            let value = state.task_arguments.get(field, place, count)?;
+            let value = if place.prefix == b'#' {
+                Value::Integer(0)
+            } else {
+                value
+            };
+            return match (mode, value) {
+                (1 | 2, Value::String(_)) => {
+                    Err(Fault::Unsupported("numeric task string expression"))
+                }
+                (1 | 2, value) => Ok(value::numeric_value(mode, value)),
+                (3, Value::String(value)) => Ok(Value::String(value)),
+                (3, _) => Ok(Value::EMPTY),
+                _ => Err(Fault::Unsupported("task parameter expression mode")),
+            };
+        }
+        operand.value(read)
     }
 
     fn read(&self, state: &State<'a>, script: u32, place: &Place) -> Result<Value<'a>, Fault> {
@@ -1978,6 +2033,9 @@ impl<'a> Program<'a> {
             if state.layout.is_key(slot) {
                 return Ok(Value::Integer(state.key_count(slot)));
             }
+            if Some(slot) == state.layout.game_clock {
+                return Ok(Value::Integer(state.timer(0)));
+            }
             if Some(slot) == state.layout.texture_backend {
                 return Ok(Value::Integer(i64::from(state.texture_backend)));
             }
@@ -1993,25 +2051,22 @@ impl<'a> Program<'a> {
             return Err(Fault::Unsupported("variable reference"));
         }
         if slot == 1
-            && matches!(&place.selection, Selection::Cell(indices) if matches!(indices.as_slice(), [0] | [1]))
             && place.prefix == b'@'
+            && let Selection::Cell(indices) = &place.selection
+            && let [index @ 0..=4] = indices.as_slice()
         {
-            let time = match &state.live {
-                Some(live) if matches!(&place.selection, Selection::Cell(index) if index == &[0]) => {
-                    live.time.system_ms
-                }
-                _ => state.clock_ms,
+            let time = if *index == 0 {
+                i64::from(
+                    state
+                        .live
+                        .as_ref()
+                        .map_or(state.clock_ms, |live| live.time.system_ms)
+                        as u32,
+                )
+            } else {
+                state.timer(*index as usize - 1)
             };
             return Ok(Value::Integer(time));
-        }
-        if slot == 1
-            && place.prefix == b'@'
-            && matches!(&place.selection, Selection::Cell(indices) if matches!(indices.as_slice(), [2..=4]))
-        {
-            if matches!(mode, ReadMode::Execute) {
-                state.extended_timers.set(true);
-            }
-            return Ok(Value::Integer(0));
         }
         if slot == state.layout.characters && place.prefix == b'$' {
             return storage::character(place);
@@ -2711,9 +2766,7 @@ impl<'a> State<'a> {
                 live.closed = true;
                 return Ok(None);
             };
-            input.time = self
-                .caption_clock
-                .sample(input.time, host.caption_pause_ms());
+            input.time = self.clocks.sample(input.time, host.caption_pause_ms());
             self.clock_ms = input.time.game_ms;
             live.advance(input);
             self.scheduler.input_pass(self.now());
@@ -3037,8 +3090,9 @@ mod tests {
         ];
         let cases = [true, false]
             .into_iter()
-            .flat_map(|on_poll| cases.map(|case| (on_poll, case)));
-        for (on_poll, (version, product, expected)) in cases {
+            .flat_map(|on_poll| cases.map(|case| (on_poll, case)))
+            .flat_map(|case| (0..=4).map(move |index| (index, case)));
+        for (index, (on_poll, (version, product, expected))) in cases {
             table[4..8].copy_from_slice(&version.to_le_bytes());
             let commands = Commands::read(&table).unwrap();
             let mut code = Vec::new();
@@ -3060,7 +3114,8 @@ mod tests {
                 data.extend(b"B\x01\0\x01");
             }
             code.extend([1, 1, 0, 0, 2, 0, 0, 0]);
-            let timer = b"V\x03\0@\x01\0B\x01\0\x01)\x01\0\0";
+            let mut timer = b"V\x03\0@\x01\0B\x01\0\x01)\x01\0\0".to_vec();
+            timer[9] = index;
             args.push((timer.len() as u32, data.len() as u32));
             data.extend(timer);
             let mut bytes = b"YSTB".to_vec();
@@ -3105,6 +3160,11 @@ mod tests {
                 program.run(&mut host, Limits::default()).unwrap(),
                 Stop::End
             );
+            let expected = if index == 0 {
+                b"501".as_slice()
+            } else {
+                expected
+            };
             let text = [b"1".as_slice(), expected].concat();
             assert_eq!(host.text, text, "{on_poll} {version} {product:?}");
             assert_eq!(host.fps_commands, 1, "FPS reaches the live host");
