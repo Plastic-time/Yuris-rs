@@ -102,6 +102,13 @@ An earlier `RESTART` does not select a different rule. The inspected 555
 entry calls the walker at `0x404253..0x404258`; its E/A checks are at
 `0x40451f..0x40452c`, before FRAME at `0x40456f..0x404577`.
 
+The inspected 555 loop has no fixed limit on restart passes within one
+input tick. At `0x404237..0x404284`, a pending request clears the request
+flags, increments the pass generation and visits the task list again.
+It does not return to the message pump. Error and user-abort paths can
+still stop execution. The VM's `IDLE_LIMIT` is its own instruction guard,
+not an observed native restart-pass budget.
+
 `WAIT` advances a virtual clock and schedules the next runnable task.
 At the same millisecond, both live and fast-forward execution visit higher
 Z first. Fast-forward execution still chooses an earlier wake time before

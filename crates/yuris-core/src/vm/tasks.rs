@@ -137,7 +137,7 @@ impl<'a> Scheduler<'a> {
         }
     }
 
-    pub(super) fn restart_pass(&mut self, _now: Wake) -> bool {
+    pub(super) fn restart_pass(&mut self) -> bool {
         if !std::mem::take(&mut self.restart_requested) {
             return false;
         }
@@ -145,7 +145,7 @@ impl<'a> Scheduler<'a> {
         true
     }
 
-    pub(super) fn input_pass(&mut self, _now: Wake) {
+    pub(super) fn input_pass(&mut self) {
         if self.walking {
             self.begin_pass(false);
         }
@@ -171,13 +171,7 @@ impl<'a> Scheduler<'a> {
             .enumerate()
             .filter(|(_, c)| c.task.enabled && c.task.active && !c.task.text_wait)
             .filter(|(_, c)| {
-                round.is_none_or(|now| {
-                    c.wake.frame <= now.frame
-                        && c.wake.millis <= now.millis
-                        && self
-                            .pass_cutoff
-                            .is_none_or(|cutoff| c.task.priority <= cutoff)
-                })
+                round.is_none_or(|now| c.wake.frame <= now.frame && c.wake.millis <= now.millis)
             })
             .min_by(|(_, a), (_, b)| {
                 // A native input round visits higher Z first. Fast-forward
@@ -305,7 +299,7 @@ mod tests {
                     frame,
                     millis: frame as i64 * 16,
                 };
-                scheduler.input_pass(now);
+                scheduler.input_pass();
                 assert!(scheduler.next(Some(now)).is_none());
             }
             let waiter = scheduler.get_mut(b"waiter").unwrap();
@@ -315,7 +309,7 @@ mod tests {
                 frame: 7,
                 millis: 112,
             };
-            scheduler.input_pass(now);
+            scheduler.input_pass();
             assert_eq!(
                 scheduler.next(Some(now)).unwrap().task.name.get(),
                 b"waiter"
@@ -330,10 +324,7 @@ mod tests {
                 let mut scheduler = Scheduler::new(555);
                 if earlier_restart {
                     scheduler.request_restart(None);
-                    assert!(scheduler.restart_pass(Wake {
-                        frame: 1,
-                        millis: 16
-                    }));
+                    assert!(scheduler.restart_pass());
                 }
                 let mut waiter = text_wait_context(b"waiter", 10, false);
                 waiter.wake = Wake {
@@ -348,7 +339,7 @@ mod tests {
                         frame,
                         millis: frame as i64 * 16,
                     };
-                    scheduler.input_pass(now);
+                    scheduler.input_pass();
                     assert!(scheduler.next(Some(now)).is_none());
                 }
                 let waiter = scheduler.get_mut(b"waiter").unwrap();
@@ -359,13 +350,13 @@ mod tests {
                     frame: 7,
                     millis: 112,
                 };
-                scheduler.input_pass(now);
+                scheduler.input_pass();
                 assert!(scheduler.next(Some(now)).is_none());
                 let now = Wake {
                     frame: 8,
                     millis: 128,
                 };
-                scheduler.input_pass(now);
+                scheduler.input_pass();
                 assert_eq!(
                     scheduler.next(Some(now)).unwrap().task.name.get(),
                     b"waiter"
@@ -390,7 +381,7 @@ mod tests {
                 scheduler.start(context).unwrap();
             }
             scheduler.request_restart(None);
-            assert!(scheduler.restart_pass(now));
+            assert!(scheduler.restart_pass());
             let mut high = scheduler.next(Some(now)).unwrap();
             assert_eq!(high.task.name.get(), b"high");
             let low = &mut scheduler.get_mut(b"low").unwrap().task;
@@ -421,7 +412,7 @@ mod tests {
                 scheduler.start(context).unwrap();
             }
             scheduler.request_restart(None);
-            assert!(scheduler.restart_pass(now));
+            assert!(scheduler.restart_pass());
             let mut high = scheduler.next(Some(now)).unwrap();
             let low = &mut scheduler.get_mut(b"low").unwrap().task;
             low.enabled = enabled;
@@ -444,7 +435,7 @@ mod tests {
         context.wake = Wake { frame: 3, ..now };
         scheduler.start(context).unwrap();
         scheduler.request_restart(None);
-        assert!(scheduler.restart_pass(now));
+        assert!(scheduler.restart_pass());
         for _ in 0..3 {
             assert!(scheduler.next(Some(now)).is_none());
             assert_eq!(scheduler.get(b"worker").unwrap().wake.frame, 2);
@@ -465,28 +456,28 @@ mod tests {
             millis: 16,
         };
         scheduler.request_restart(Some(-1));
-        assert!(scheduler.restart_pass(now));
+        assert!(scheduler.restart_pass());
         assert!(scheduler.next(Some(now)).is_none());
         let later = Wake {
             frame: 2,
             millis: 33,
         };
-        scheduler.input_pass(later);
+        scheduler.input_pass();
         assert!(scheduler.next(Some(later)).is_none());
         assert_eq!(scheduler.get(b"worker").unwrap().wake.frame, 4);
         scheduler.request_restart(None);
-        assert!(scheduler.restart_pass(later));
+        assert!(scheduler.restart_pass());
         assert!(scheduler.next(Some(later)).is_none());
         assert_eq!(scheduler.get(b"worker").unwrap().wake.frame, 4);
         scheduler.request_restart(Some(0));
-        assert!(scheduler.restart_pass(later));
+        assert!(scheduler.restart_pass());
         assert!(scheduler.next(Some(later)).is_none());
         assert_eq!(scheduler.get(b"worker").unwrap().wake.frame, 3);
         let next = Wake {
             frame: 3,
             millis: 50,
         };
-        scheduler.input_pass(next);
+        scheduler.input_pass();
         assert_eq!(
             scheduler.next(Some(next)).unwrap().task.name.get(),
             b"worker"
@@ -514,14 +505,14 @@ mod tests {
                 millis: 16,
             };
             scheduler.request_restart(Some(20));
-            assert!(scheduler.restart_pass(now));
+            assert!(scheduler.restart_pass());
             assert_eq!(scheduler.get(b"paused").unwrap().wake.frame, 2);
             assert!(scheduler.next(Some(now)).is_none());
             let next = Wake {
                 frame: 2,
                 millis: 33,
             };
-            scheduler.input_pass(next);
+            scheduler.input_pass();
             assert_eq!(scheduler.next(Some(next)).unwrap().task.name.get(), b"high");
         }
     }
@@ -543,7 +534,7 @@ mod tests {
             scheduler.start(context).unwrap();
         }
         scheduler.request_restart(Some(20));
-        assert!(scheduler.restart_pass(now));
+        assert!(scheduler.restart_pass());
         assert_eq!(
             scheduler.next(Some(now)).unwrap().task.name.get(),
             b"middle"
@@ -551,7 +542,7 @@ mod tests {
         scheduler.request_restart(Some(0));
         assert_eq!(scheduler.next(Some(now)).unwrap().task.name.get(), b"low");
         assert!(scheduler.next(Some(now)).is_none());
-        assert!(scheduler.restart_pass(now));
+        assert!(scheduler.restart_pass());
         assert_eq!(scheduler.next(Some(now)).unwrap().task.name.get(), b"high");
     }
 

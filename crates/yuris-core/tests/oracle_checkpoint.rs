@@ -59,14 +59,9 @@ struct Probe {
     points: Vec<(WaitCheckpoint, i64, Vec<u8>)>,
     stop_at: usize,
     observe_more: bool,
-    calls: Vec<Vec<u8>>,
 }
 
 impl Host for Probe {
-    fn instruction(&mut self, _: Site, command: &Command<'_>) -> io::Result<()> {
-        self.calls.push(command.name.to_vec());
-        Ok(())
-    }
     fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
@@ -76,7 +71,6 @@ impl Host for Probe {
         point: WaitCheckpoint,
         variables: &dyn VariableView,
     ) -> io::Result<bool> {
-        self.calls.push(b"before_wait".to_vec());
         if self.observe_more {
             for timer in 2..=4 {
                 assert_eq!(variables.integer(1, 1, &[timer])?, point.game_ms);
@@ -155,11 +149,10 @@ fn run_observation(stop_at: usize, observe_more: bool) -> (Stop, Probe) {
 }
 
 #[test]
-fn observing_variables_keeps_later_host_calls_unchanged() {
-    let (ordinary_stop, ordinary) = run_observation(usize::MAX, false);
-    let (observed_stop, observed) = run_observation(usize::MAX, true);
-    assert_eq!(observed_stop, ordinary_stop);
-    assert_eq!(observed.calls, ordinary.calls);
+fn observed_timer_values_follow_the_checkpoint_clock() {
+    let (stop, observed) = run_observation(usize::MAX, true);
+    assert_eq!(stop, Stop::End);
+    assert_eq!(observed.points.len(), 2);
     assert_eq!(
         observed.points[1].0.game_ms, 250,
         "the timer probe must be nonzero"

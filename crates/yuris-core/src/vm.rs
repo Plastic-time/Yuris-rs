@@ -59,11 +59,6 @@ use tasks::{Context, Scheduler, Task, Wake};
 pub use text::normalize_expression;
 use value::{Bytes, Place, Selection, Value};
 
-#[derive(Clone, Copy)]
-enum ReadMode {
-    Execute,
-    Observe,
-}
 pub use ymv::{YmvInfo, YmvOperation, YmvTarget};
 
 /// Instructions a run may execute without printing dialogue or answering a
@@ -1899,16 +1894,7 @@ impl<'a> Program<'a> {
     }
 
     fn read(&self, state: &State<'a>, script: u32, place: &Place) -> Result<Value<'a>, Fault> {
-        self.read_at(state, script, place, 0, ReadMode::Execute)
-    }
-
-    fn read_observed(
-        &self,
-        state: &State<'a>,
-        script: u32,
-        place: &Place,
-    ) -> Result<Value<'a>, Fault> {
-        self.read_at(state, script, place, 0, ReadMode::Observe)
+        self.read_at(state, script, place, 0)
     }
 
     fn read_at(
@@ -1917,7 +1903,6 @@ impl<'a> Program<'a> {
         script: u32,
         place: &Place,
         depth: u8,
-        mode: ReadMode,
     ) -> Result<Value<'a>, Fault> {
         if depth == 64 {
             return Err(Fault::Invalid("variable initializer reference depth"));
@@ -1945,7 +1930,7 @@ impl<'a> Program<'a> {
                 declaration,
             )));
         }
-        let value = self.read_value(state, script, place, depth, mode)?;
+        let value = self.read_value(state, script, place, depth)?;
         if place.prefix == b'#' {
             Ok(Value::String(value.string()?))
         } else {
@@ -1959,7 +1944,6 @@ impl<'a> Program<'a> {
         script: u32,
         place: &Place,
         depth: u8,
-        mode: ReadMode,
     ) -> Result<Value<'a>, Fault> {
         let slot = place.slot;
         if place.prefix == b'$'
@@ -1999,12 +1983,12 @@ impl<'a> Program<'a> {
                 if !state.declarations.is_at_slot(declaration, slot) {
                     return Err(Fault::Invalid("variable handle declaration"));
                 }
-                return self.read_shared(state, declaration, &place, depth, mode);
+                return self.read_shared(state, declaration, &place, depth);
             }
             if slot < 128 {
                 return Err(Fault::Invalid("variable handle"));
             }
-            return self.read_value(state, script, &place, depth, mode);
+            return self.read_value(state, script, &place, depth);
         }
         if place.prefix == b'@'
             && let Some(value) = state
@@ -2093,7 +2077,7 @@ impl<'a> Program<'a> {
             }
             return Err(Fault::Variable(slot));
         };
-        self.read_shared(state, index, place, depth, mode)
+        self.read_shared(state, index, place, depth)
     }
 
     fn read_shared(
@@ -2102,7 +2086,6 @@ impl<'a> Program<'a> {
         index: usize,
         place: &Place,
         depth: u8,
-        mode: ReadMode,
     ) -> Result<Value<'a>, Fault> {
         if let Some(value) = state.shared.get(&index) {
             return value.read(place);
@@ -2111,7 +2094,7 @@ impl<'a> Program<'a> {
         state
             .declarations
             .initial(index, state.precision, state.rules, |source, place| {
-                self.read_at(state, source, place, depth + 1, mode)
+                self.read_at(state, source, place, depth + 1)
             })
     }
 
@@ -2253,7 +2236,7 @@ impl<'a> Program<'a> {
                     index,
                     state.precision,
                     state.rules,
-                    |source, place| self.read_at(state, source, place, 1, ReadMode::Execute),
+                    |source, place| self.read_at(state, source, place, 1),
                 )?,
             )?;
             state.shared.try_reserve(1).map_err(Fault::Allocation)?;
@@ -2751,9 +2734,7 @@ impl<'a> State<'a> {
             if let Some(next) = self.scheduler.next(ready) {
                 break next;
             }
-            if let Some(now) = ready
-                && self.scheduler.restart_pass(now)
-            {
+            if ready.is_some() && self.scheduler.restart_pass() {
                 continue;
             }
             let Some(live) = &mut self.live else {
@@ -2769,7 +2750,7 @@ impl<'a> State<'a> {
             input.time = self.clocks.sample(input.time, host.caption_pause_ms());
             self.clock_ms = input.time.game_ms;
             live.advance(input);
-            self.scheduler.input_pass(self.now());
+            self.scheduler.input_pass();
             sound::advance(self, host)?;
             self.movie.advance(host, self.clock_ms)?;
         };
