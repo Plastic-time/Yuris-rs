@@ -35,7 +35,7 @@ impl VariableView for Reader<'_, '_> {
     fn integer(&self, script: u32, slot: u16, indices: &[i64]) -> io::Result<i64> {
         let value = self
             .program
-            .read(
+            .read_observed(
                 self.state,
                 script,
                 &Place {
@@ -63,7 +63,7 @@ impl VariableView for Reader<'_, '_> {
     ) -> io::Result<Vec<u8>> {
         let value = self
             .program
-            .read(
+            .read_observed(
                 self.state,
                 script,
                 &Place {

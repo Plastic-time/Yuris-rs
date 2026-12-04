@@ -58,9 +58,19 @@ fn program_bytes() -> Vec<u8> {
 struct Probe {
     points: Vec<(WaitCheckpoint, i64, Vec<u8>)>,
     stop_at: usize,
+    observe_extended: bool,
+    calls: Vec<Vec<u8>>,
 }
 
 impl Host for Probe {
+    fn instruction(&mut self, _: Site, command: &Command<'_>) -> io::Result<()> {
+        self.calls.push(command.name.to_vec());
+        Ok(())
+    }
+    fn extended_timers(&mut self) -> io::Result<()> {
+        self.calls.push(b"extended_timers".to_vec());
+        Ok(())
+    }
     fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
@@ -70,6 +80,12 @@ impl Host for Probe {
         point: WaitCheckpoint,
         variables: &dyn VariableView,
     ) -> io::Result<bool> {
+        self.calls.push(b"before_wait".to_vec());
+        if self.observe_extended {
+            assert_eq!(variables.integer(1, 1, &[2])?, 0);
+            assert_eq!(variables.integer(1, 1, &[3])?, 0);
+            assert_eq!(variables.integer(1, 1, &[4])?, 0);
+        }
         let integer = variables.integer(1, 1000, &[])?;
         let text = variables.bytes(1, 1001, &[], 16)?;
         assert!(variables.integer(1, 1000, &[0; 9]).is_err());
@@ -81,6 +97,10 @@ impl Host for Probe {
 }
 
 fn run(stop_at: usize) -> (Stop, Probe) {
+    run_observation(stop_at, false)
+}
+
+fn run_observation(stop_at: usize, observe_extended: bool) -> (Stop, Probe) {
     let definition = |name, fields: &[&'static [u8]]| Command {
         name,
         arguments: fields
@@ -127,10 +147,19 @@ fn run(stop_at: usize) -> (Stop, Probe) {
     };
     let mut probe = Probe {
         stop_at,
+        observe_extended,
         ..Probe::default()
     };
     let stop = program.run(&mut probe, Limits::default()).unwrap();
     (stop, probe)
+}
+
+#[test]
+fn observing_extended_timers_keeps_the_host_call_sequence_unchanged() {
+    let (ordinary_stop, ordinary) = run_observation(usize::MAX, false);
+    let (observed_stop, observed) = run_observation(usize::MAX, true);
+    assert_eq!(observed_stop, ordinary_stop);
+    assert_eq!(observed.calls, ordinary.calls);
 }
 
 #[test]

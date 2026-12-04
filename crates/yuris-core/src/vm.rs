@@ -55,6 +55,12 @@ use storage::{Declarations, Variable};
 use tasks::{Context, Scheduler, Task, Wake};
 pub use text::normalize_expression;
 use value::{Bytes, Place, Selection, Value};
+
+#[derive(Clone, Copy)]
+enum ReadMode {
+    Execute,
+    Observe,
+}
 pub use ymv::{YmvInfo, YmvOperation, YmvTarget};
 
 /// Instructions a run may execute without printing dialogue or answering a
@@ -1825,7 +1831,16 @@ impl<'a> Program<'a> {
     }
 
     fn read(&self, state: &State<'a>, script: u32, place: &Place) -> Result<Value<'a>, Fault> {
-        self.read_at(state, script, place, 0)
+        self.read_at(state, script, place, 0, ReadMode::Execute)
+    }
+
+    fn read_observed(
+        &self,
+        state: &State<'a>,
+        script: u32,
+        place: &Place,
+    ) -> Result<Value<'a>, Fault> {
+        self.read_at(state, script, place, 0, ReadMode::Observe)
     }
 
     fn read_at(
@@ -1834,6 +1849,7 @@ impl<'a> Program<'a> {
         script: u32,
         place: &Place,
         depth: u8,
+        mode: ReadMode,
     ) -> Result<Value<'a>, Fault> {
         if depth == 64 {
             return Err(Fault::Invalid("variable initializer reference depth"));
@@ -1861,7 +1877,7 @@ impl<'a> Program<'a> {
                 declaration,
             )));
         }
-        let value = self.read_value(state, script, place, depth)?;
+        let value = self.read_value(state, script, place, depth, mode)?;
         if place.prefix == b'#' {
             Ok(Value::String(value.string()?))
         } else {
@@ -1875,6 +1891,7 @@ impl<'a> Program<'a> {
         script: u32,
         place: &Place,
         depth: u8,
+        mode: ReadMode,
     ) -> Result<Value<'a>, Fault> {
         let slot = place.slot;
         if place.prefix == b'$'
@@ -1914,12 +1931,12 @@ impl<'a> Program<'a> {
                 if !state.declarations.is_at_slot(declaration, slot) {
                     return Err(Fault::Invalid("variable handle declaration"));
                 }
-                return self.read_shared(state, declaration, &place, depth);
+                return self.read_shared(state, declaration, &place, depth, mode);
             }
             if slot < 128 {
                 return Err(Fault::Invalid("variable handle"));
             }
-            return self.read_value(state, script, &place, depth);
+            return self.read_value(state, script, &place, depth, mode);
         }
         if place.prefix == b'@'
             && let Some(value) = state
@@ -1978,7 +1995,9 @@ impl<'a> Program<'a> {
             && place.prefix == b'@'
             && matches!(&place.selection, Selection::Cell(indices) if matches!(indices.as_slice(), [2..=4]))
         {
-            state.extended_timers.set(true);
+            if matches!(mode, ReadMode::Execute) {
+                state.extended_timers.set(true);
+            }
             return Ok(Value::Integer(0));
         }
         if slot == state.layout.characters && place.prefix == b'$' {
@@ -2006,7 +2025,7 @@ impl<'a> Program<'a> {
             }
             return Err(Fault::Variable(slot));
         };
-        self.read_shared(state, index, place, depth)
+        self.read_shared(state, index, place, depth, mode)
     }
 
     fn read_shared(
@@ -2015,6 +2034,7 @@ impl<'a> Program<'a> {
         index: usize,
         place: &Place,
         depth: u8,
+        mode: ReadMode,
     ) -> Result<Value<'a>, Fault> {
         if let Some(value) = state.shared.get(&index) {
             return value.read(place);
@@ -2023,7 +2043,7 @@ impl<'a> Program<'a> {
         state
             .declarations
             .initial(index, state.precision, state.rules, |source, place| {
-                self.read_at(state, source, place, depth + 1)
+                self.read_at(state, source, place, depth + 1, mode)
             })
     }
 
@@ -2165,7 +2185,7 @@ impl<'a> Program<'a> {
                     index,
                     state.precision,
                     state.rules,
-                    |source, place| self.read_at(state, source, place, 1),
+                    |source, place| self.read_at(state, source, place, 1, ReadMode::Execute),
                 )?,
             )?;
             state.shared.try_reserve(1).map_err(Fault::Allocation)?;
