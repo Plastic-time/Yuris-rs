@@ -287,41 +287,44 @@ impl Session {
             if !(0..4).contains(&number) {
                 return Err(io::Error::other("oracle window number outside 0..4"));
             }
-            if number != 0 {
-                if self
-                    .window_states
-                    .get(&self.frame)
-                    .is_some_and(|row| row[2 + number as usize] == -1)
-                {
-                    if command.operand(b"CAPTION").is_some() {
-                        return Ok(Some(VisualResult::Text(Vec::new())));
-                    }
-                    if [
-                        b"EXIST".as_slice(),
-                        b"A",
-                        b"E",
-                        b"ACTIVE",
-                        b"X",
-                        b"Y",
-                        b"Z",
-                        b"SX",
-                        b"SY",
-                        b"WSX",
-                        b"WSY",
-                        b"DISPLAYNO",
-                        b"FULLSCREEN",
-                        b"FULLSCREEN2",
-                        b"MINIMIZE",
-                        b"MAXMODE",
-                        b"MINMODE",
-                        b"CLOSEMODE",
-                    ]
-                    .iter()
-                    .any(|name| command.operand(name).is_some())
-                    {
-                        return Ok(Some(VisualResult::Integer(0)));
-                    }
+            let state = self
+                .window_states
+                .get(&self.frame)
+                .ok_or_else(|| io::Error::other("no measured window state for this input tick"))?;
+            if state[2 + number as usize] == -1 {
+                if command.operand(b"CAPTION").is_some() {
+                    return Ok(Some(VisualResult::Text(Vec::new())));
                 }
+                if [
+                    b"EXIST".as_slice(),
+                    b"A",
+                    b"E",
+                    b"ACTIVE",
+                    b"X",
+                    b"Y",
+                    b"Z",
+                    b"SX",
+                    b"SY",
+                    b"WSX",
+                    b"WSY",
+                    b"DISPLAYNO",
+                    b"FULLSCREEN",
+                    b"FULLSCREEN2",
+                    b"MINIMIZE",
+                    b"MAXMODE",
+                    b"MINMODE",
+                    b"CLOSEMODE",
+                ]
+                .iter()
+                .any(|name| command.operand(name).is_some())
+                {
+                    return Ok(Some(VisualResult::Integer(0)));
+                }
+                return Err(io::Error::other(
+                    "unknown selector for an observed missing window",
+                ));
+            }
+            if number != 0 {
                 return Err(io::Error::other(
                     "no measured environment for this secondary window",
                 ));
@@ -856,6 +859,7 @@ mod tests {
             operands: vec![VisualOperand::new(name, VisualResult::Unchanged)],
         };
         assert!(session.query(&query(b"X"), &graphics).is_err());
+        session.window_states.insert(1, [0, 0, 0, -1, -1, -1]);
         session
             .environment
             .insert(1, [-30, 40, 120, 90, 2, 0, 1920, 1080]);
@@ -1011,6 +1015,29 @@ mod tests {
             };
             assert!(session.query(&command, &graphics).is_err());
         }
+        close(session);
+    }
+
+    #[test]
+    fn a_measured_missing_main_window_precedes_its_configured_fields() {
+        use yuris_core::vm::VisualOperand;
+        let mut session = session();
+        session.caption = b"configured caption".to_vec();
+        session.window_states.insert(0, [1, 7, -1, -1, -1, -1]);
+        let graphics = Graphics::new((4, 3), Default::default()).unwrap();
+        let query = |name| VisualCommand {
+            name: b"WINDOWINFO",
+            operands: vec![VisualOperand::new(name, VisualResult::Unchanged)],
+        };
+        for name in [b"FULLSCREEN".as_slice(), b"FULLSCREEN2", b"SX", b"SY"] {
+            assert!(matches!(
+                session.query(&query(name), &graphics).unwrap(),
+                Some(VisualResult::Integer(0))
+            ));
+        }
+        assert!(
+            matches!(session.query(&query(b"CAPTION"),&graphics).unwrap(),Some(VisualResult::Text(text)) if text.is_empty())
+        );
         close(session);
     }
 
