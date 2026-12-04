@@ -100,6 +100,9 @@ entry calls the walker at `0x404253..0x404258`; its E/A checks are at
 `0x40451f..0x40452c`, before FRAME at `0x40456f..0x404577`.
 
 `WAIT` advances a virtual clock and schedules the next runnable task.
+At the same millisecond, both live and fast-forward execution visit higher
+Z first. Fast-forward execution still chooses an earlier wake time before
+considering Z.
 `SYSTEMINFO SCRIPTNUM` and `SCRIPTFILE` use the indexed source paths.
 The E-ris scripts read a file index starting at 1.
 [YU-RIS TASK](https://yu-ris.net/manual/yu-ris/html/control/task.html)

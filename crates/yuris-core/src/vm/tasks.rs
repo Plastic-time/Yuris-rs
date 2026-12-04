@@ -185,7 +185,10 @@ impl<'a> Scheduler<'a> {
                 if round.is_some() {
                     b.task.priority.cmp(&a.task.priority)
                 } else {
-                    (a.wake.millis, a.task.priority).cmp(&(b.wake.millis, b.task.priority))
+                    a.wake
+                        .millis
+                        .cmp(&b.wake.millis)
+                        .then_with(|| b.task.priority.cmp(&a.task.priority))
                 }
             })?;
         Some(self.contexts.remove(index))
@@ -519,29 +522,32 @@ mod tests {
     }
 
     #[test]
-    fn realtime_visits_the_high_priority_button_producer_before_its_consumer() {
-        let mut scheduler = Scheduler::default();
-        for (name, priority) in [
-            (b"consumer".as_slice(), 100),
-            (b"producer", i64::from(i32::MAX)),
-        ] {
-            let mut task = Task::new(Bytes::Borrowed(name));
-            task.assign_priority(0, priority);
-            scheduler
-                .start(Context::fresh(
-                    task,
-                    Pc {
-                        script: 1,
-                        index: 0,
-                    },
-                    Parameters::default(),
-                    Wake::default(),
-                ))
-                .unwrap();
+    fn tasks_at_the_same_millisecond_run_high_z_first_in_both_modes() {
+        for version in [500, 555] {
+            for now in [Some(Wake::default()), None] {
+                let mut scheduler = Scheduler::new(version);
+                for (name, priority) in [
+                    (b"consumer".as_slice(), 100),
+                    (b"producer", i64::from(i32::MAX)),
+                ] {
+                    let mut task = Task::new(Bytes::Borrowed(name));
+                    task.assign_priority(0, priority);
+                    scheduler
+                        .start(Context::fresh(
+                            task,
+                            Pc {
+                                script: 1,
+                                index: 0,
+                            },
+                            Parameters::default(),
+                            Wake::default(),
+                        ))
+                        .unwrap();
+                }
+                assert_eq!(scheduler.next(now).unwrap().task.name.get(), b"producer");
+                assert_eq!(scheduler.next(now).unwrap().task.name.get(), b"consumer");
+            }
         }
-        let now = Some(Wake::default());
-        assert_eq!(scheduler.next(now).unwrap().task.name.get(), b"producer");
-        assert_eq!(scheduler.next(now).unwrap().task.name.get(), b"consumer");
     }
 
     #[test]
@@ -579,7 +585,7 @@ mod tests {
                 ))
                 .unwrap();
         }
-        for expected in [b"first".as_slice(), b"second", b"later"] {
+        for expected in [b"second".as_slice(), b"first", b"later"] {
             assert_eq!(scheduler.next(None).unwrap().task.name.get(), expected);
         }
         assert!(scheduler.next(None).is_none());
