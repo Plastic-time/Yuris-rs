@@ -1,5 +1,6 @@
 //! Execution of decoded YBN scripts.
 
+use std::cell::Cell;
 use std::collections::{HashMap, HashSet, TryReserveError};
 use std::fmt;
 use std::io;
