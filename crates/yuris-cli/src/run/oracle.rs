@@ -288,7 +288,7 @@ impl Session {
                     io::Error::other("oracle fullscreen state has not been measured for this tick")
                 })?;
                 return Ok(Some(VisualResult::Integer(
-                    state[usize::from(command.operand(b"FULLSCREEN2").is_some())],
+                    state[usize::from(command.operand(b"FULLSCREEN").is_none())],
                 )));
             }
             let environment = self.environment.get(&self.frame).ok_or_else(|| {
@@ -966,6 +966,17 @@ mod tests {
         let graphics = Graphics::new((4, 3), Default::default()).unwrap();
         session.window_states.insert(0, [-1, 7]);
         session.window_states.insert(2, [1, -128]);
+        let both = VisualCommand {
+            name: b"WINDOWINFO",
+            operands: vec![
+                VisualOperand::new(b"FULLSCREEN", VisualResult::Unchanged),
+                VisualOperand::new(b"FULLSCREEN2", VisualResult::Unchanged),
+            ],
+        };
+        assert!(matches!(
+            session.query(&both, &graphics).unwrap(),
+            Some(VisualResult::Integer(-1))
+        ));
         for (frame, expected) in [(0, [-1, 7]), (2, [1, -128])] {
             session.frame = frame;
             for (name, value) in [
