@@ -1,6 +1,6 @@
 # Contributing
 
-Thanks for your interest in yuris-rs! Bug reports, game reports and pull requests
+Thanks for your interest in Yuris-rs! Bug reports, game reports and pull requests
 are all welcome.
 
 ## Build and test
@@ -18,7 +18,7 @@ skipped unless `YURIS_SAMPLES` and `YURIS_EREWHON` are set.
 ## What doesn't belong here
 
 Please don't add game files, extracted assets, decrypted scripts or download
-links to the repository, issues or pull requests. Screenshots of yuris-rs running
+links to the repository, issues or pull requests. Screenshots of Yuris-rs running
 a game are fine as long as they aren't explicit.
 
 ## Pull requests

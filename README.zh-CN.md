@@ -1,31 +1,31 @@
-<h1 align="center">yuris-rs</h1>
+<h1 align="center">Yuris-rs</h1>
 
 <p align="center">
-  <a href="https://github.com/Plastic-time/yuris-rs/actions/workflows/ci.yml"><img src="https://github.com/Plastic-time/yuris-rs/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/Plastic-time/Yuris-rs/actions/workflows/ci.yml"><img src="https://github.com/Plastic-time/Yuris-rs/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="#许可证"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="许可证：MIT 或 Apache-2.0"></a>
   <img src="https://img.shields.io/badge/rust-1.90%2B-orange" alt="Rust 1.90+">
 </p>
 
 <p align="center"><a href="README.md">English</a> | 简体中文</p>
 
-**yuris-rs** 是用 Rust 重写的 YU-RIS 视觉小说引擎。它直接读取原版游戏的封包和编译后的脚本，在自己的虚拟机里运行，画面和声音也全部由自己处理。
+**Yuris-rs** 是用 Rust 重写的 YU-RIS 视觉小说引擎。它直接读取原版游戏的封包和编译后的脚本，在自己的虚拟机里运行，画面和声音也全部由自己处理。
 
 <table>
   <tr>
-    <td align="center" width="50%"><img src="docs/images/neko-nin.webp" alt="用 yuris-rs 运行的猫忍えくすはーと" width="100%"><br><sub>猫忍えくすはーと · YSTB 555</sub></td>
-    <td align="center" width="50%"><img src="docs/images/drapri.webp" alt="用 yuris-rs 运行的竜姫ぐーたらいふ" width="100%"><br><sub>竜姫ぐーたらいふ · YSTB 555</sub></td>
+    <td align="center" width="50%"><img src="docs/images/neko-nin.webp" alt="用 Yuris-rs 运行的猫忍えくすはーと" width="100%"><br><sub>猫忍えくすはーと · YSTB 555</sub></td>
+    <td align="center" width="50%"><img src="docs/images/drapri.webp" alt="用 Yuris-rs 运行的竜姫ぐーたらいふ" width="100%"><br><sub>竜姫ぐーたらいふ · YSTB 555</sub></td>
   </tr>
   <tr>
-    <td align="center" width="50%"><img src="docs/images/erewhon.webp" alt="用 yuris-rs 运行的 Erewhon" width="100%"><br><sub>Erewhon · YSTB 481</sub></td>
-    <td align="center" width="50%"><img src="docs/images/sacrifice-villains.webp" alt="用 yuris-rs 运行的 SACRIFICE VILLAINS" width="100%"><br><sub>SACRIFICE VILLAINS · YSTB 555</sub></td>
+    <td align="center" width="50%"><img src="docs/images/erewhon.webp" alt="用 Yuris-rs 运行的 Erewhon" width="100%"><br><sub>Erewhon · YSTB 481</sub></td>
+    <td align="center" width="50%"><img src="docs/images/sacrifice-villains.webp" alt="用 Yuris-rs 运行的 SACRIFICE VILLAINS" width="100%"><br><sub>SACRIFICE VILLAINS · YSTB 555</sub></td>
   </tr>
   <tr>
-    <td align="center" width="50%"><img src="docs/images/fraternite-hd.webp" alt="用 yuris-rs 运行的フラテルニテ HDリマスター" width="100%"><br><sub>フラテルニテ HDリマスター · YSTB 481</sub></td>
-    <td align="center" width="50%"><img src="docs/images/four-leaf.webp" alt="用 yuris-rs 运行的 Four-leaf" width="100%"><br><sub>Four-leaf · YSTB 247</sub></td>
+    <td align="center" width="50%"><img src="docs/images/fraternite-hd.webp" alt="用 Yuris-rs 运行的フラテルニテ HDリマスター" width="100%"><br><sub>フラテルニテ HDリマスター · YSTB 481</sub></td>
+    <td align="center" width="50%"><img src="docs/images/four-leaf.webp" alt="用 Yuris-rs 运行的 Four-leaf" width="100%"><br><sub>Four-leaf · YSTB 247</sub></td>
   </tr>
 </table>
 
-<p align="center"><sub>以上画面均由 yuris-rs 渲染，图像版权归原权利人所有。</sub></p>
+<p align="center"><sub>以上画面均由 Yuris-rs 渲染，图像版权归原权利人所有。</sub></p>
 
 本仓库只有引擎代码，不含任何游戏数据，请自备正版游戏。
 
@@ -65,17 +65,17 @@
 
 「正文」一栏表示：无窗口渲染时每次都选第一个选项，能够运行到第 500 句。目前还没有完整通关过任何一部。我们拿六部作品的标题画面与原版引擎逐像素比对，五部完全一致，另一部有三个像素相差一级；正文画面还没有做过这种比对。列表中包含成人游戏。测试所用版本的文件和哈希见 [`docs/games/`](docs/games/)。
 
-YSTB 号相同的 YU-RIS 也可能不是同一个版本。命令表大小和测过的同号作品不一样的游戏，会直接报错，不会勉强运行。同是 555 也有两种：声音还在淡出时再次播放，处理不一样。请把游戏的 `.exe` 留在游戏目录里，yuris-rs 会读取它来判断是哪一种，不会运行它。
+YSTB 号相同的 YU-RIS 也可能不是同一个版本。命令表大小和测过的同号作品不一样的游戏，会直接报错，不会勉强运行。同是 555 也有两种：声音还在淡出时再次播放，处理不一样。请把游戏的 `.exe` 留在游戏目录里，Yuris-rs 会读取它来判断是哪一种，不会运行它。
 
-YSTB 500 的原版引擎启动默认的渲染器后，主线程的小数只剩 24 位精度。yuris-rs 对这一版的脚本小数、坐标和旋转也按 24 位舍入，别的版本仍是 53 位。
+YSTB 500 的原版引擎启动默认的渲染器后，主线程的小数只剩 24 位精度。Yuris-rs 对这一版的脚本小数、坐标和旋转也按 24 位舍入，别的版本仍是 53 位。
 
 ## 快速开始
 
 需要 Rust 1.90 或更高版本。
 
 ```sh
-git clone https://github.com/Plastic-time/yuris-rs
-cd yuris-rs
+git clone https://github.com/Plastic-time/Yuris-rs
+cd Yuris-rs
 cargo build --release
 ```
 
@@ -129,7 +129,7 @@ cargo run --release --bin yuris -- render "游戏目录" --at line:30 --out scen
 
 ## 参与贡献
 
-我们最需要的是其他作品的测试反馈。如果你手上有 YU-RIS 引擎的游戏，欢迎试着运行一下，然后[提交 issue](https://github.com/Plastic-time/yuris-rs/issues/new/choose)，告诉我们能运行到哪一步。可以附上截图，但请不要包含露骨内容，也不要上传游戏文件或发布下载链接。想参与开发的话，请看 [CONTRIBUTING.md](CONTRIBUTING.md)。
+我们最需要的是其他作品的测试反馈。如果你手上有 YU-RIS 引擎的游戏，欢迎试着运行一下，然后[提交 issue](https://github.com/Plastic-time/Yuris-rs/issues/new/choose)，告诉我们能运行到哪一步。可以附上截图，但请不要包含露骨内容，也不要上传游戏文件或发布下载链接。想参与开发的话，请看 [CONTRIBUTING.md](CONTRIBUTING.md)。
 
 如果这个项目对你有帮助，欢迎点个 Star，让更多人看到它。
 

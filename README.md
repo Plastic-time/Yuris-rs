@@ -1,39 +1,39 @@
-<h1 align="center">yuris-rs</h1>
+<h1 align="center">Yuris-rs</h1>
 
 <p align="center">
-  <a href="https://github.com/Plastic-time/yuris-rs/actions/workflows/ci.yml"><img src="https://github.com/Plastic-time/yuris-rs/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
+  <a href="https://github.com/Plastic-time/Yuris-rs/actions/workflows/ci.yml"><img src="https://github.com/Plastic-time/Yuris-rs/actions/workflows/ci.yml/badge.svg" alt="CI"></a>
   <a href="#license"><img src="https://img.shields.io/badge/license-MIT%20OR%20Apache--2.0-blue" alt="License: MIT OR Apache-2.0"></a>
   <img src="https://img.shields.io/badge/rust-1.90%2B-orange" alt="Rust 1.90+">
 </p>
 
 <p align="center">English | <a href="README.zh-CN.md">简体中文</a></p>
 
-**yuris-rs** is a Rust reimplementation of the YU-RIS visual novel engine. It
+**Yuris-rs** is a Rust reimplementation of the YU-RIS visual novel engine. It
 loads a game's original archives and compiled scripts, runs them on its own
 virtual machine, and handles the drawing and sound itself.
 
 <table>
   <tr>
-    <td align="center" width="50%"><img src="docs/images/neko-nin.webp" alt="猫忍えくすはーと running in yuris-rs" width="100%"><br><sub>猫忍えくすはーと · YSTB 555</sub></td>
-    <td align="center" width="50%"><img src="docs/images/drapri.webp" alt="竜姫ぐーたらいふ running in yuris-rs" width="100%"><br><sub>竜姫ぐーたらいふ · YSTB 555</sub></td>
+    <td align="center" width="50%"><img src="docs/images/neko-nin.webp" alt="猫忍えくすはーと running in Yuris-rs" width="100%"><br><sub>猫忍えくすはーと · YSTB 555</sub></td>
+    <td align="center" width="50%"><img src="docs/images/drapri.webp" alt="竜姫ぐーたらいふ running in Yuris-rs" width="100%"><br><sub>竜姫ぐーたらいふ · YSTB 555</sub></td>
   </tr>
   <tr>
-    <td align="center" width="50%"><img src="docs/images/erewhon.webp" alt="Erewhon running in yuris-rs" width="100%"><br><sub>Erewhon · YSTB 481</sub></td>
-    <td align="center" width="50%"><img src="docs/images/sacrifice-villains.webp" alt="SACRIFICE VILLAINS running in yuris-rs" width="100%"><br><sub>SACRIFICE VILLAINS · YSTB 555</sub></td>
+    <td align="center" width="50%"><img src="docs/images/erewhon.webp" alt="Erewhon running in Yuris-rs" width="100%"><br><sub>Erewhon · YSTB 481</sub></td>
+    <td align="center" width="50%"><img src="docs/images/sacrifice-villains.webp" alt="SACRIFICE VILLAINS running in Yuris-rs" width="100%"><br><sub>SACRIFICE VILLAINS · YSTB 555</sub></td>
   </tr>
   <tr>
-    <td align="center" width="50%"><img src="docs/images/fraternite-hd.webp" alt="フラテルニテ HDリマスター running in yuris-rs" width="100%"><br><sub>フラテルニテ HDリマスター · YSTB 481</sub></td>
-    <td align="center" width="50%"><img src="docs/images/four-leaf.webp" alt="Four-leaf running in yuris-rs" width="100%"><br><sub>Four-leaf · YSTB 247</sub></td>
+    <td align="center" width="50%"><img src="docs/images/fraternite-hd.webp" alt="フラテルニテ HDリマスター running in Yuris-rs" width="100%"><br><sub>フラテルニテ HDリマスター · YSTB 481</sub></td>
+    <td align="center" width="50%"><img src="docs/images/four-leaf.webp" alt="Four-leaf running in Yuris-rs" width="100%"><br><sub>Four-leaf · YSTB 247</sub></td>
   </tr>
 </table>
 
-<p align="center"><sub>Rendered by yuris-rs. All artwork belongs to its respective owners.</sub></p>
+<p align="center"><sub>Rendered by Yuris-rs. All artwork belongs to its respective owners.</sub></p>
 
 This repository contains only the engine and ships no game data. To use it, you
 need your own copy of a game.
 
 > [!NOTE]
-> yuris-rs is at an early stage. All nine games we test get from the title screen
+> Yuris-rs is at an early stage. All nine games we test get from the title screen
 > into the story, and sound plays on Windows, though it is still being checked by
 > ear. YMV animations work, and movies play on Windows. Saves don't work yet, so it
 > isn't ready for a full playthrough. It is ready if you want to unpack archives, read scripts,
@@ -81,11 +81,11 @@ hashes of the tested builds are listed in [`docs/games/`](docs/games/).
 Builds of YU-RIS can share a YSTB number and still differ. A game whose command
 table has another size than the tested games of its version is refused.
 Two builds of 555 differ in how they play a sound that is still fading out. Keep
-the game's `.exe` in its folder: yuris-rs reads it, without running it, to tell
+the game's `.exe` in its folder: Yuris-rs reads it, without running it, to tell
 which build it is.
 
 The original engine of YSTB 500 switches its main thread to 24-bit floating-point
-precision when it starts its default renderer. yuris-rs rounds the decimals of
+precision when it starts its default renderer. Yuris-rs rounds the decimals of
 those scripts, coordinates and rotations the same way. Other versions keep 53 bits.
 
 ## Quick start
@@ -93,8 +93,8 @@ those scripts, coordinates and rotations the same way. Other versions keep 53 bi
 You'll need Rust 1.90 or newer.
 
 ```sh
-git clone https://github.com/Plastic-time/yuris-rs
-cd yuris-rs
+git clone https://github.com/Plastic-time/Yuris-rs
+cd Yuris-rs
 cargo build --release
 ```
 
@@ -155,7 +155,7 @@ the engine handles it and how far it has been compared with the original engine.
 ## Contributing
 
 What helps most is hearing how other games do. If you own a YU-RIS game, try it
-and [open an issue](https://github.com/Plastic-time/yuris-rs/issues/new/choose)
+and [open an issue](https://github.com/Plastic-time/Yuris-rs/issues/new/choose)
 to tell us how far it gets. Screenshots are welcome as long as they aren't
 explicit. Please don't upload game files or post download links. If you'd like to
 work on the code, see [CONTRIBUTING.md](CONTRIBUTING.md).

@@ -4,7 +4,7 @@ body:
   - type: markdown
     attributes:
       value: |
-        Please don't attach game files, extracted images or scripts, and don't post download links. Screenshots of yuris-rs are fine as long as they aren't explicit.
+        Please don't attach game files, extracted images or scripts, and don't post download links. Screenshots of Yuris-rs are fine as long as they aren't explicit.
   - type: input
     id: game
     attributes:
@@ -20,7 +20,7 @@ body:
   - type: input
     id: commit
     attributes:
-      label: yuris-rs commit
+      label: Yuris-rs commit
     validations:
       required: true
   - type: textarea
