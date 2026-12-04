@@ -482,6 +482,64 @@ The bundle's variable table declares arrays of 9, 11 or 17 elements including
 the unused slot zero.
 [YU-RIS system variables](https://yu-ris.net/manual/yu-ris/html/basic/svariable.html)
 
+**Observed (task parameters).** The sampled 481 and 555 builds expose `TINT`,
+`TFLT` and `TSTR` at `@67`, `@68` and `$69`. They belong to the task and remain
+available inside nested `GOSUB` calls. Incoming `PINT` and return registers
+belong to the selected call frame instead.
+
+| Sampled script version | Task integer / float / string slots | Storage relative to the current task |
+| --- | --- | --- |
+| 247, 290 | No `TINT`, `TFLT` or `TSTR` operands in the checked command tables | Not established here |
+| 500 | `@42` / `@43` / `$44` | `+0x78a0` / `+0x78f8` / `+0x7950`, plus the typed element stride |
+| 481, 555 | `@67` / `@68` / `$69` | `+0x348` / `+0x3d0` / `+0x458`, plus the typed element stride |
+
+Integer and floating elements occupy eight bytes. String elements are four-byte
+pointers. Element indices are one-based. In the 481 and 555 layouts, the current
+call-frame depth is a signed byte at task `+0x140`; frame pointers begin at
+`+0x144`. These fields are separate from the task parameter lanes.
+
+The integer parameter and return getters were checked with distinct nonzero
+64-bit values in all eleven pinned executables. Task integer getters were
+checked in both 500 builds and all seven 481/555 builds. The 481/555 float and string
+getters were also checked with nonzero values in each of their seven pinned
+builds: Erewhon, Maggot Baits, Fraternite HD, Drapri, both Neko-nin builds and
+Sacrifice Villains. These are bounded getter checks with synthetic storage,
+not complete native task executions.
+
+For example, Drapri (`a5661c0ba64c`) selects integer slot 67 at `0x448395`,
+float slot 68 at `0x447dc4` and string slot 69 at `0x42140b`. All three read the
+task selected by `0x8723c0`. Its `TASK` handler writes `TINT` at
+`0x4500c9..0x4500cf`, after clearing the task lanes at `0x45007e..0x4500ae`.
+By contrast, integer slot 50 at `0x448800` interprets a variable handle and reads
+the variable descriptor table at `0x8723c8`. Sharing the task's address space
+does not make that handle reader a task parameter register.
+
+**Observed and bounded (481, 555).** A direct one-dimensional task read also
+depends on its consumer mode. Both `@` and `$` select ordinary access; the
+descriptor selects the stored type. Integer mode truncates a floating task
+value, floating mode keeps it, and string mode emits an empty result for a
+numeric task value. A nonzero-index `#` read of these reserved task slots gives
+numeric zero or an empty string without reading the task lane. A task string
+read by a string consumer keeps its bytes.
+
+Twenty-three direct index-1 cases were checked in each of the seven pinned
+481/555 builds using the real expression initializer, evaluator and string
+wrapper. They used valid synthetic descriptors and task storage. The string
+wrapper's byte-copy import had an explicit memory-copy stand-in. Script argument
+mode 3 uses native wrapper mode byte 4; numeric modes use bytes 1 and 2.
+Integer consumption follows FISTP truncation, including `i64::MIN` for invalid
+or out-of-range conversion. NaN, both infinities and the representable values at
+and beside both signed 64-bit limits were checked for both ordinary prefixes in
+all seven builds.
+
+The implementation applies this projection only to a final direct task place.
+Expressions that already consumed a modern task value, including arithmetic,
+explicit conversions and task-valued indices, report Unsupported. Numeric
+consumption of a task string also reports Unsupported. Their complete native
+semantics remain open. `#` at index zero and backtick access retain their previous
+paths and remain open. This change does not extend the 500 implementation or
+establish scalar, whole-array, multidimensional, invalid-index or write behavior.
+
 **Derived (290, 481, 500, 555).** `_` evaluates its operand and inserts the
 result as text. In the sampled bytecode the implementation of line controls
 uses a two-byte sequence assembled from the 256-entry character table.

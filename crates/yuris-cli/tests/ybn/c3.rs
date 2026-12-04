@@ -1080,7 +1080,7 @@ fn configuring_a_missing_task_is_an_error() {
 
 #[test]
 fn task_registers_change_only_with_a_label() {
-    for (version, register) in [(481, 50), (500, 42), (555, 50)] {
+    for (version, register) in [(481, 67), (500, 42), (555, 67)] {
         for (label, expected) in [(None, "5\n6\n"), (Some("other"), "0\n9\n")] {
             let mut vm = Fixture::default();
             let first = [("A", 0), ("TINT", 5), ("TINT2", 6)];
@@ -1096,6 +1096,44 @@ fn task_registers_change_only_with_a_label() {
             let text = vm.run_version(version, false).0;
             assert_eq!(text, expected, "{version}");
         }
+    }
+}
+
+#[test]
+fn task_parameter_lanes_keep_their_owner_across_nested_calls() {
+    // The pinned 481/555 getters use 67/68/69. Slots 50/51/52 read handles.
+    for (version, task, parameter) in [(481, 67, 53), (500, 42, 34), (555, 67, 53)] {
+        let mut vm = Fixture::default();
+        vm.emit(
+            "TASK",
+            &[
+                ("#", string("target")),
+                ("TINT", integer(73)),
+                ("TFLT", integer(19)),
+                ("TSTR", string("task")),
+            ],
+        );
+        vm.label("target");
+        for pass in 0..2 {
+            for (prefix, slot) in [(b'@', task), (b'@', task + 1), (b'$', task + 2)] {
+                vm.emit("_", &[("", cell(prefix, slot, 1))]);
+            }
+            if pass == 0 {
+                vm.emit("GOSUB", &[("#", string("sub")), ("PINT", integer(991))]);
+            }
+        }
+        vm.emit("END", &[]);
+        vm.label("sub");
+        for (prefix, slot) in [(b'@', task), (b'@', task + 1), (b'$', task + 2)] {
+            vm.emit("_", &[("", cell(prefix, slot, 1))]);
+        }
+        vm.emit("_", &[("", cell(b'@', parameter, 1))]);
+        vm.emit("RETURN", &[]);
+        assert_eq!(
+            vm.run_version(version, false).0,
+            "73\n19\ntask\n73\n19\ntask\n991\n73\n19\ntask\n",
+            "{version}"
+        );
     }
 }
 
@@ -1650,5 +1688,274 @@ fn restart_applies_an_operator_twice_except_in_555() {
         vm.assignments.push((vm.args.len() - 1, 1));
         vm.print_task("o", &["Z"]);
         assert_eq!(vm.with_other(version), expected, "{version}");
+    }
+}
+
+fn run_fixture_program(mut fixture: Fixture, version: u32) -> Result<String, String> {
+    use std::collections::HashMap;
+    use yuris_core::vm::{Host, Limits, Program, Site};
+    use yuris_core::ybn::{
+        Command as VmCommand, CommandArgument, Commands, Label, Labels, Script, Variables,
+    };
+    fixture.emit("END", &[]);
+    let commands = Commands {
+        reserved: 0,
+        commands: fixture
+            .commands
+            .iter()
+            .map(|(name, args)| VmCommand {
+                name: name.as_bytes(),
+                arguments: args
+                    .iter()
+                    .map(|name| CommandArgument {
+                        name: name.as_bytes(),
+                        type_code: 0,
+                        flags: 0,
+                    })
+                    .collect(),
+            })
+            .collect(),
+        trailing: &[],
+    };
+    let mut bytes = if version < 300 {
+        let code: Vec<_> = fixture.code.iter().map(|c| [c[0], c[1]]).collect();
+        let (bytes, positions) = super::inline_script(version, &code, fixture.args, &fixture.data);
+        for (_, index) in &mut fixture.labels {
+            *index = positions[*index as usize];
+        }
+        bytes
+    } else {
+        script_with_arguments(&fixture.code, fixture.args.into_iter(), &fixture.data)
+    };
+    bytes[4..8].copy_from_slice(&version.to_le_bytes());
+    let scripts = HashMap::from([(1, Script::read(bytes, &commands, Some(super::KEY)).unwrap())]);
+    fixture.labels.insert(0, ("SYSTEM_START", 0));
+    let labels = Labels {
+        buckets: [0; 256],
+        labels: fixture
+            .labels
+            .iter()
+            .map(|(name, index)| Label {
+                name: name.as_bytes(),
+                checksum: 0,
+                instruction: *index,
+                script_id: 1,
+                if_depth: 0,
+                loop_depth: 0,
+            })
+            .collect(),
+    };
+    let variables = Variables { variables: vec![] };
+    let program = Program {
+        scripts: &scripts,
+        commands: &commands,
+        labels: &labels,
+        variables: &variables,
+        script_index: None,
+    };
+    #[derive(Default)]
+    struct Capture(Vec<u8>);
+    impl Host for Capture {
+        fn word(&mut self, _: Site, text: &[u8]) -> std::io::Result<()> {
+            self.0.extend(text);
+            self.0.push(b'\n');
+            Ok(())
+        }
+    }
+    let mut capture = Capture::default();
+    program
+        .run(&mut capture, Limits::default())
+        .map_err(|e| e.to_string())?;
+    Ok(String::from_utf8(capture.0).unwrap())
+}
+
+fn task_projection_fixture(expression: Vec<u8>, mode: u8) -> Fixture {
+    task_projection_fixture_with_float(expression, mode, 19.375)
+}
+
+fn task_projection_fixture_with_float(expression: Vec<u8>, mode: u8, value: f64) -> Fixture {
+    let mut vm = Fixture::default();
+    vm.emit(
+        "TASK",
+        &[
+            ("#", string("target")),
+            ("TINT", integer(7341)),
+            ("TSTR", string("task-lane")),
+            (
+                "TFLT",
+                [b"F\x08\0".as_slice(), &value.to_le_bytes()].concat(),
+            ),
+        ],
+    );
+    vm.args.last_mut().unwrap().1 = 2;
+    vm.label("target");
+    vm.emit("_", &[("", expression)]);
+    vm.args.last_mut().unwrap().1 = mode;
+    vm
+}
+
+#[test]
+fn task_special_reference_is_empty_in_program() {
+    let fixture = task_projection_fixture(cell(b'#', 67, 1), 3);
+    assert_eq!(run_fixture_program(fixture, 555), Ok(String::new()));
+}
+
+#[test]
+fn task_special_reference_is_empty_in_cli() {
+    let fixture = task_projection_fixture(cell(b'#', 67, 1), 3);
+    assert_eq!(fixture.run_version(555, false).0, "");
+}
+
+#[test]
+fn task_float_integer_consumer_in_program() {
+    let fixture = task_projection_fixture(cell(b'@', 68, 1), 1);
+    assert_eq!(run_fixture_program(fixture, 555), Ok("19\n".into()));
+}
+
+#[test]
+fn task_float_integer_consumer_in_cli() {
+    let fixture = task_projection_fixture(cell(b'@', 68, 1), 1);
+    assert_eq!(fixture.run_version(555, false).0, "19\n");
+}
+
+#[test]
+fn task_direct_read_consumer_modes_match_the_native_matrix() {
+    // These are the twenty-three native selector/wrapper observations, not values
+    // inferred from the task getter's return type or the prefix character.
+    for slot in [67, 68, 69] {
+        for prefix in *b"@$#" {
+            for mode in [1, 2, 3] {
+                if slot == 69 && prefix != b'#' && mode != 3 {
+                    continue;
+                }
+                let expected = match (slot, prefix, mode) {
+                    (69, b'@' | b'$', 3) => "task-lane\n",
+                    (_, _, 3) => "",
+                    (_, b'#', _) => "0\n",
+                    (67, _, _) => "7341\n",
+                    (68, _, 1) => "19\n",
+                    (68, _, 2) => "19.375\n",
+                    _ => unreachable!(),
+                };
+                for version in [481, 555] {
+                    let program = run_fixture_program(
+                        task_projection_fixture(cell(prefix, slot, 1), mode),
+                        version,
+                    );
+                    assert_eq!(
+                        program,
+                        Ok(expected.into()),
+                        "Program {version} {prefix} {slot} {mode}"
+                    );
+                    let cli = task_projection_fixture(cell(prefix, slot, 1), mode)
+                        .run_version(version, false)
+                        .0;
+                    assert_eq!(cli, expected, "CLI {version} {prefix} {slot} {mode}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn an_empty_task_projection_keeps_the_empty_text_output_policy() {
+    for expression in [string(""), cell(b'#', 67, 1), cell(b'@', 68, 1)] {
+        assert_eq!(
+            run_fixture_program(task_projection_fixture(expression.clone(), 3), 555),
+            Ok(String::new())
+        );
+        assert_eq!(
+            task_projection_fixture(expression, 3)
+                .run_version(555, false)
+                .0,
+            ""
+        );
+    }
+}
+
+#[test]
+fn task_float_integer_consumers_follow_the_native_fistp_boundaries() {
+    for (bits, expected) in [
+        (0x7ff8000000000001, i64::MIN),
+        (0x7ff0000000000000, i64::MIN),
+        (0xfff0000000000000, i64::MIN),
+        (0x43e0000000000000, i64::MIN),
+        (0xc3e0000000000000, i64::MIN),
+        (0x43e0000000000001, i64::MIN),
+        (0xc3e0000000000001, i64::MIN),
+        (0x43dfffffffffffff, i64::MAX - 1023),
+        (0xc3dfffffffffffff, i64::MIN + 1024),
+    ] {
+        for prefix in *b"@$" {
+            for version in [481, 555] {
+                let fixture = || {
+                    task_projection_fixture_with_float(cell(prefix, 68, 1), 1, f64::from_bits(bits))
+                };
+                let expected = format!("{expected}\n");
+                assert_eq!(
+                    run_fixture_program(fixture(), version),
+                    Ok(expected.clone()),
+                    "Program {version} {prefix} {bits:x}"
+                );
+                assert_eq!(
+                    fixture().run_version(version, false).0,
+                    expected,
+                    "CLI {version} {prefix} {bits:x}"
+                );
+            }
+        }
+    }
+}
+
+#[test]
+fn task_projection_keeps_the_unreviewed_domains_explicit() {
+    let mut binary = cell(b'@', 68, 1);
+    binary.extend(integer(1));
+    binary.extend(b"+\0\0");
+    let mut text_conversion = cell(b'@', 67, 1);
+    text_conversion.extend(b"s\0\0");
+    let mut number_conversion = cell(b'$', 69, 1);
+    number_conversion.extend(b"i\0\0");
+    let mut nested_index = vec![b'V', 3, 0, b'@', 67, 0];
+    nested_index.extend(cell(b'@', 67, 1));
+    nested_index.extend(b")\x01\0\0");
+    for (expression, mode, expected) in [
+        (binary, 1, "compound task parameter expression"),
+        (text_conversion, 3, "compound task parameter expression"),
+        (number_conversion, 1, "compound task parameter expression"),
+        (nested_index, 1, "compound task parameter expression"),
+        (cell(b'$', 69, 1), 1, "numeric task string expression"),
+        (cell(b'@', 69, 1), 2, "numeric task string expression"),
+    ] {
+        for version in [481, 555] {
+            let error =
+                run_fixture_program(task_projection_fixture(expression.clone(), mode), version)
+                    .unwrap_err();
+            assert!(error.contains(expected), "Program {version}: {error}");
+            let (output, _) =
+                task_projection_fixture(expression.clone(), mode).execute_version(version, false);
+            assert!(!output.status.success());
+            assert!(String::from_utf8_lossy(&output.stderr).contains(expected));
+        }
+    }
+}
+
+#[test]
+fn task_projection_preserves_zero_index_handles_and_the_500_path() {
+    for (version, expression, mode, expected) in [
+        (555, cell(b'#', 67, 0), 3, "67\n"),
+        (500, cell(b'#', 42, 1), 3, "7341\n"),
+        (500, cell(b'@', 43, 1), 1, "19\n"),
+    ] {
+        assert_eq!(
+            run_fixture_program(task_projection_fixture(expression.clone(), mode), version),
+            Ok(expected.into())
+        );
+        assert_eq!(
+            task_projection_fixture(expression, mode)
+                .run_version(version, false)
+                .0,
+            expected
+        );
     }
 }

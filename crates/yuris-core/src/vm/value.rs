@@ -346,7 +346,7 @@ pub(super) fn evaluate_mode<'a>(
     Ok(result)
 }
 
-fn numeric_value(mode: u8, value: Value<'_>) -> Value<'_> {
+pub(super) fn numeric_value(mode: u8, value: Value<'_>) -> Value<'_> {
     match (mode, value) {
         (1, Value::Float(value)) => Value::Integer(
             if (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&value) {

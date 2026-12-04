@@ -68,7 +68,7 @@ const MODERN: Profile = Profile {
         loop_counter: 48,
         parameters: 53,
         returns: 60,
-        task_parameters: Some(50),
+        task_parameters: Some(67),
         characters: 127,
         color_depth: Some(114),
         texture_backend: Some(113),
