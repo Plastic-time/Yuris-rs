@@ -93,6 +93,10 @@ fn run(restart: i64, cutoff: Option<i64>, millis: bool) -> Probe {
 }
 
 fn run_expression(restart: Vec<u8>, cutoff: Option<i64>, millis: bool) -> Probe {
+    run_scenario(restart, cutoff, millis, false)
+}
+
+fn run_scenario(restart: Vec<u8>, cutoff: Option<i64>, millis: bool, wait_again: bool) -> Probe {
     let definition = |name, fields: &[&'static [u8]]| Command {
         name,
         arguments: fields
@@ -119,7 +123,7 @@ fn run_expression(restart: Vec<u8>, cutoff: Option<i64>, millis: bool) -> Probe 
     if let Some(cutoff) = cutoff {
         restart_fields.push((2, integer(cutoff)));
     }
-    let steps = [
+    let mut steps = vec![
         (
             0,
             vec![
@@ -147,6 +151,11 @@ fn run_expression(restart: Vec<u8>, cutoff: Option<i64>, millis: bool) -> Probe 
         (3, vec![]),
         (2, vec![]),
     ];
+    let extra = if wait_again { 2 } else { 0 };
+    if wait_again {
+        steps.splice(6..6, [(1, vec![(0, integer(1))]), (3, vec![])]);
+    }
+    let count = steps.len() as u32;
     let mut code = Vec::new();
     let mut arguments = Vec::new();
     let mut data = Vec::new();
@@ -163,11 +172,11 @@ fn run_expression(restart: Vec<u8>, cutoff: Option<i64>, millis: bool) -> Probe 
     let mut bytes = b"YSTB".to_vec();
     bytes.extend(555u32.to_le_bytes());
     for word in [
-        13,
+        count,
         code.len() as u32,
         arguments.len() as u32,
         data.len() as u32,
-        52,
+        4 * count,
         0,
     ] {
         bytes.extend(word.to_le_bytes());
@@ -175,21 +184,25 @@ fn run_expression(restart: Vec<u8>, cutoff: Option<i64>, millis: bool) -> Probe 
     bytes.extend(code);
     bytes.extend(arguments);
     bytes.extend(data);
-    bytes.extend([0; 52]);
+    bytes.resize(bytes.len() + 4 * count as usize, 0);
     let scripts = HashMap::from([(1, Script::read(bytes, &commands, Some(0)).unwrap())]);
     let labels = Labels {
         buckets: [0; 256],
-        labels: [(b"SYSTEM_START".as_slice(), 0), (b"HIGH", 7), (b"LOW", 10)]
-            .into_iter()
-            .map(|(name, instruction)| Label {
-                name,
-                checksum: 0,
-                instruction,
-                script_id: 1,
-                if_depth: 0,
-                loop_depth: 0,
-            })
-            .collect(),
+        labels: [
+            (b"SYSTEM_START".as_slice(), 0),
+            (b"HIGH", 7 + extra),
+            (b"LOW", 10 + extra),
+        ]
+        .into_iter()
+        .map(|(name, instruction)| Label {
+            name,
+            checksum: 0,
+            instruction,
+            script_id: 1,
+            if_depth: 0,
+            loop_depth: 0,
+        })
+        .collect(),
     };
     let variables = Variables { variables: vec![] };
     let program = Program {
@@ -244,4 +257,11 @@ fn a_present_restart_expression_is_evaluated_before_the_pass_request() {
     let probe = run_expression(expression, Some(100), false);
     assert_eq!(probe.timer_reads, 1);
     assert_eq!(probe.markers, [(3, 1), (5, 1), (11, 2), (8, 3)]);
+}
+
+#[test]
+fn a_resumed_task_waits_for_new_input_after_yielding_again_in_the_same_pass() {
+    let probe = run_scenario(integer(1), Some(100), false, true);
+    assert_eq!(probe.markers, [(3, 1), (5, 1), (13, 2), (7, 2), (10, 3)]);
+    assert_eq!(probe.inputs, 3);
 }
