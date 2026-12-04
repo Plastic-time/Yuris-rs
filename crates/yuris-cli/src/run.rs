@@ -43,7 +43,7 @@ pub(crate) fn play_game(_: &Path, _: &[OsString]) -> Result<()> {
 enum Output {
     Text,
     Capture(render::Options),
-    Oracle(oracle::Session),
+    Oracle(Box<oracle::Session>),
     #[cfg(windows)]
     Desktop(play::Options),
 }
@@ -313,7 +313,7 @@ struct TextHost<O, E> {
     words: usize,
     commands: [bool; 256],
     stubs: BTreeMap<Vec<u8>, usize>,
-    oracle: Option<oracle::Session>,
+    oracle: Option<Box<oracle::Session>>,
 }
 
 impl<O, E> TextHost<O, E> {

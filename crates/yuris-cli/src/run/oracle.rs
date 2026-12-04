@@ -33,7 +33,7 @@ pub(super) struct Session {
     repeated_advance: Option<(usize, i64, u64)>,
     sound_rows: usize,
     environment: std::collections::BTreeMap<usize, [i64; 8]>,
-    window_states: std::collections::BTreeMap<usize, [i64; 2]>,
+    window_states: std::collections::BTreeMap<usize, [i64; 6]>,
     display_size: (i64, i64),
     manifest: Manifest,
     pub config: Option<Vec<u8>>,
@@ -153,15 +153,34 @@ pub(crate) fn run(game: &Path, args: &[OsString]) -> Result<()> {
                 .split('\t')
                 .map(str::parse)
                 .collect::<std::result::Result<_, _>>()?;
-            let [frame, fullscreen, fullscreen2] = values.as_slice() else {
-                return Err("oracle window states need frame and two measured signed bytes".into());
+            let [frame, fullscreen, fullscreen2, registrations @ ..] = values.as_slice() else {
+                return Err(
+                    "oracle window states need frame, two mode bytes and four registration slots"
+                        .into(),
+                );
             };
             let frame = usize::try_from(*frame)?;
+            let registrations: [i64; 4] = registrations
+                .try_into()
+                .map_err(|_| "oracle window states need four registration slots")?;
             if frame > ticks.len()
                 || i8::try_from(*fullscreen).is_err()
                 || i8::try_from(*fullscreen2).is_err()
+                || registrations
+                    .iter()
+                    .any(|&value| i32::try_from(value).is_err())
                 || window_states
-                    .insert(frame, [*fullscreen, *fullscreen2])
+                    .insert(
+                        frame,
+                        [
+                            *fullscreen,
+                            *fullscreen2,
+                            registrations[0],
+                            registrations[1],
+                            registrations[2],
+                            registrations[3],
+                        ],
+                    )
                     .is_some()
             {
                 return Err("invalid or duplicate oracle window state".into());
@@ -210,7 +229,7 @@ pub(crate) fn run(game: &Path, args: &[OsString]) -> Result<()> {
         Limits::default(),
         None,
         false,
-        Output::Oracle(Session {
+        Output::Oracle(Box::new(Session {
             seed: options.seed,
             caption: Vec::new(),
             ticks,
@@ -229,7 +248,7 @@ pub(crate) fn run(game: &Path, args: &[OsString]) -> Result<()> {
             config,
             trace_input: options.trace_input,
             commands: Box::new(BufReader::new(io::stdin())),
-        }),
+        })),
     )
 }
 
@@ -269,6 +288,40 @@ impl Session {
                 return Err(io::Error::other("oracle window number outside 0..4"));
             }
             if number != 0 {
+                if self
+                    .window_states
+                    .get(&self.frame)
+                    .is_some_and(|row| row[2 + number as usize] == -1)
+                {
+                    if command.operand(b"CAPTION").is_some() {
+                        return Ok(Some(VisualResult::Text(Vec::new())));
+                    }
+                    if [
+                        b"EXIST".as_slice(),
+                        b"A",
+                        b"E",
+                        b"ACTIVE",
+                        b"X",
+                        b"Y",
+                        b"Z",
+                        b"SX",
+                        b"SY",
+                        b"WSX",
+                        b"WSY",
+                        b"DISPLAYNO",
+                        b"FULLSCREEN",
+                        b"FULLSCREEN2",
+                        b"MINIMIZE",
+                        b"MAXMODE",
+                        b"MINMODE",
+                        b"CLOSEMODE",
+                    ]
+                    .iter()
+                    .any(|name| command.operand(name).is_some())
+                    {
+                        return Ok(Some(VisualResult::Integer(0)));
+                    }
+                }
                 return Err(io::Error::other(
                     "no measured environment for this secondary window",
                 ));
@@ -723,8 +776,10 @@ mod tests {
         assert_eq!(fs::read(out.join("slot-6.bin")).unwrap(), b"A");
         let bytes = fs::read(out.join("slot-5-i64le.bin")).unwrap();
         let values: Vec<_> = bytes
-            .chunks_exact(8)
-            .map(|v| i64::from_le_bytes(v.try_into().unwrap()))
+            .as_chunks::<8>()
+            .0
+            .iter()
+            .map(|v| i64::from_le_bytes(*v))
             .collect();
         assert_eq!(values, [0, 1, 2, 10, 11, 12]);
         assert!(
@@ -960,12 +1015,45 @@ mod tests {
     }
 
     #[test]
+    fn secondary_windows_use_only_measured_absence() {
+        use yuris_core::vm::VisualOperand;
+        let mut session = session();
+        let graphics = Graphics::new((4, 3), Default::default()).unwrap();
+        session.window_states.insert(0, [0, 0, 0, -1, -1, 2]);
+        let query = |number, name| VisualCommand {
+            name: b"WINDOWINFO",
+            operands: vec![
+                VisualOperand::new(b"NO", VisualResult::Integer(number)),
+                VisualOperand::new(name, VisualResult::Unchanged),
+            ],
+        };
+        for number in [1, 2] {
+            assert!(matches!(
+                session.query(&query(number, b"EXIST"), &graphics).unwrap(),
+                Some(VisualResult::Integer(0))
+            ));
+            assert!(
+                matches!(session.query(&query(number,b"CAPTION"),&graphics).unwrap(),Some(VisualResult::Text(text)) if text.is_empty())
+            );
+            assert!(
+                session
+                    .query(&query(number, b"UNKNOWN"), &graphics)
+                    .is_err()
+            );
+        }
+        assert!(session.query(&query(3, b"EXIST"), &graphics).is_err());
+        session.frame = 1;
+        assert!(session.query(&query(2, b"EXIST"), &graphics).is_err());
+        close(session);
+    }
+
+    #[test]
     fn fullscreen_queries_replay_measured_bytes_including_the_startup_tick() {
         use yuris_core::vm::VisualOperand;
         let mut session = session();
         let graphics = Graphics::new((4, 3), Default::default()).unwrap();
-        session.window_states.insert(0, [-1, 7]);
-        session.window_states.insert(2, [1, -128]);
+        session.window_states.insert(0, [-1, 7, 0, -1, -1, -1]);
+        session.window_states.insert(2, [1, -128, 0, -1, -1, -1]);
         let both = VisualCommand {
             name: b"WINDOWINFO",
             operands: vec![
