@@ -9,7 +9,7 @@ use super::Partial;
 
 pub(super) struct Files {
     root: Option<PathBuf>,
-    paths: Option<SystemPaths>,
+    paths: Option<(u32, SystemPaths)>,
 }
 
 impl Files {
@@ -19,22 +19,23 @@ impl Files {
         desktop: bool,
         override_root: Option<PathBuf>,
     ) -> io::Result<Option<Self>> {
-        let modern = matches!(version, Some(481 | 555));
-        if override_root.is_none() && (!desktop || !modern) {
+        let modern = version.filter(|version| matches!(version, 481 | 555));
+        if override_root.is_none() && (!desktop || modern.is_none()) {
             return Ok(None);
         }
-        let paths = modern.then(|| {
+        let paths = modern.map(|version| {
             let save_mode = save_mode(game);
             #[cfg(windows)]
             let (app_data, documents) = yuris_desktop::system_folders();
             #[cfg(not(windows))]
             let (app_data, documents) = (None, None);
-            SystemPaths {
+            let paths = SystemPaths {
                 save_path: (save_mode == 0).then(|| b"save\\".to_vec()),
                 app_data,
                 documents,
                 save_mode,
-            }
+            };
+            (version, paths)
         });
         let root = override_root
             .map(std::path::absolute)
@@ -42,18 +43,19 @@ impl Files {
             .or_else(|| {
                 paths
                     .as_ref()
-                    .filter(|paths| paths.save_mode == 0)
+                    .filter(|(_, paths)| paths.save_mode == 0)
                     .map(|_| game.join("save"))
             });
         Ok(Some(Self { root, paths }))
     }
 
     pub(super) fn system_paths(&self) -> Option<SystemPaths> {
-        self.paths.clone()
+        self.paths.as_ref().map(|(_, paths)| paths.clone())
     }
 
     pub(super) fn size(&self, name: &[u8], folder: bool) -> Option<io::Result<Option<u64>>> {
-        if self.paths.as_ref()?.save_path.as_deref()? != b"save\\"
+        let (version, paths) = self.paths.as_ref()?;
+        if paths.save_path.as_deref()? != b"save\\"
             || name.len() < 4
             || !name[..4].eq_ignore_ascii_case(b"save")
         {
@@ -66,15 +68,13 @@ impl Files {
         } else {
             return None;
         };
+        let root_with_separator = tail.is_empty() && name.len() == 5;
+        if root_with_separator && (folder || *version == 481) {
+            return Some(Ok(None));
+        }
         Some((|| {
             let root = self.root()?;
             let path = if tail.is_empty() {
-                if !folder {
-                    return Err(io::Error::new(
-                        io::ErrorKind::Unsupported,
-                        "save directory FILE query",
-                    ));
-                }
                 root.to_path_buf()
             } else {
                 root.join(Self::filename(tail)?.as_ref())
@@ -88,7 +88,11 @@ impl Files {
                             "large save file metadata",
                         ));
                     }
-                    Ok(Some(metadata.len()))
+                    Ok(Some(if root_with_separator {
+                        0
+                    } else {
+                        metadata.len()
+                    }))
                 }
                 Ok(_) => Ok(None),
                 Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
