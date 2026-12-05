@@ -1153,6 +1153,175 @@ fn runtime_declarations_are_shared_with_another_task() {
     assert_eq!(success(vm.execute_version(555, false).0), "73\n");
 }
 
+fn variable_rows(rows: &[(u8, u16, i64)]) -> Vec<u8> {
+    let mut bytes = (rows.len() as u16).to_le_bytes().to_vec();
+    for &(scope, script, value) in rows {
+        bytes.extend([scope, 0]);
+        bytes.extend(script.to_le_bytes());
+        bytes.extend(1000u16.to_le_bytes());
+        bytes.extend([1, 0]);
+        bytes.extend(value.to_le_bytes());
+    }
+    bytes
+}
+
+#[test]
+fn startup_variable_rows_apply_in_file_order_before_script_statics() {
+    let mut vm = declaration_fixture();
+    vm.variables = Some(variable_rows(&[(1, 0, 17), (2, 1, 73), (3, 2, 41)]));
+    vm.emit("_", &[("", reference(b'@', 1000))]);
+    assert_eq!(success(vm.execute_version(555, false).0), "73\n");
+}
+
+#[test]
+fn startup_folder_variables_use_the_activated_global_slot() {
+    let mut vm = declaration_fixture();
+    vm.variables = Some(variable_rows(&[(3, 2, 41)]));
+    vm.emit("_", &[("", reference(b'@', 1000))]);
+    assert_eq!(success(vm.execute_version(555, false).0), "41\n");
+}
+
+#[test]
+fn runtime_declaration_replaces_the_type_and_shape_of_an_activated_slot() {
+    let mut vm = declaration_fixture();
+    vm.variables = Some(variable_rows(&[(1, 0, 17)]));
+    vm.emit("GOSUB", &[("#", string("inner"))]);
+    vm.emit(
+        "LET",
+        &[("LET", cell(b'$', 1000, 2)), ("SET", string("tail"))],
+    );
+    vm.emit("_", &[("", cell(b'$', 1000, 0))]);
+    vm.emit("_", &[("", cell(b'$', 1000, 2))]);
+    vm.emit("END", &[]);
+    vm.label("inner");
+    vm.emit(
+        "STR",
+        &[("SET", cell(b'$', 1000, 3)), ("SET", string("inner"))],
+    );
+    vm.emit("RETURN", &[]);
+    assert_eq!(success(vm.execute_version(555, false).0), "inner\ntail\n");
+}
+
+#[test]
+fn group_initialization_resets_activated_variables() {
+    for (class, flag) in [(1, "G_INT"), (2, "G_INT2"), (3, "G_INT3"), (4, "G_INT4")] {
+        let mut vm = declaration_fixture();
+        let mut rows = variable_rows(&[(1, 0, 17)]);
+        rows[3] = class;
+        vm.variables = Some(rows);
+        vm.emit(
+            "LET",
+            &[("LET", reference(b'@', 1000)), ("SET", integer(41))],
+        );
+        vm.emit("VARACT", &[("INIT", integer(0)), (flag, integer(0))]);
+        vm.emit("_", &[("", reference(b'@', 1000))]);
+        assert_eq!(success(vm.execute_version(555, false).0), "17\n", "{flag}");
+    }
+}
+
+#[test]
+fn group_initialization_restores_the_declared_type_and_shape() {
+    let mut vm = declaration_fixture();
+    let mut rows = variable_rows(&[(1, 0, 17)]);
+    rows[3] = 1;
+    vm.variables = Some(rows);
+    vm.emit(
+        "STR",
+        &[("SET", cell(b'$', 1000, 3)), ("SET", string("changed"))],
+    );
+    vm.emit("VARACT", &[("INIT", integer(1)), ("G_INT", integer(1))]);
+    vm.emit("_", &[("", reference(b'@', 1000))]);
+    assert_eq!(success(vm.execute_version(555, false).0), "17\n");
+}
+
+fn cached_script_fixture(disabled_task: bool) -> String {
+    let statements = |items: Vec<(u8, Vec<Vec<u8>>)>| {
+        let mut code = Vec::new();
+        let mut args = Vec::new();
+        let mut data = Vec::new();
+        for (opcode, fields) in items {
+            code.push([opcode, fields.len() as u8, 0, 0]);
+            for (field, bytes) in fields.into_iter().enumerate() {
+                let kind = if bytes.first() == Some(&b'M') { 3 } else { 1 };
+                args.push((field as u16, kind, bytes.len() as u32, data.len() as u32));
+                data.extend(bytes);
+            }
+        }
+        let mut script = script_with_arguments(&code, args.into_iter(), &data);
+        script[4..8].copy_from_slice(&555u32.to_le_bytes());
+        script
+    };
+    let place = reference(b'@', 1000);
+    let mut main = vec![(0, vec![place.clone()])];
+    if disabled_task {
+        main.push((5, vec![string("worker"), string("two"), integer(0)]));
+        main.push((0, vec![place.clone()]));
+    } else {
+        for label in ["two", "three", "two"] {
+            main.push((1, vec![string(label)]));
+            main.push((0, vec![place.clone()]));
+        }
+    }
+    main.push((3, vec![]));
+    let table = b"_\0\x01\0\0\0GOSUB\0\x01#\0\0\0LET\0\x02LET\0\0\0SET\0\0\0END\0\0RETURN\0\0TASK\0\x03ID\0\0\0#\0\0\0E\0\0\0";
+    let mut members = bundle(
+        555,
+        6,
+        table,
+        &[("SYSTEM_START", 0)],
+        &variable_rows(&[(1, 0, 17), (2, 2, 41), (2, 3, 73)]),
+        statements(main),
+    );
+    let labels = &mut members
+        .iter_mut()
+        .find(|item| item.0 == "ysl.ybn")
+        .unwrap()
+        .1;
+    labels[8..12].copy_from_slice(&3u32.to_le_bytes());
+    for (name, id) in [(b"two".as_slice(), 2u16), (b"three", 3)] {
+        labels.push(name.len() as u8);
+        labels.extend(name);
+        labels.extend([0; 8]);
+        labels.extend(id.to_le_bytes());
+        labels.extend([0; 2]);
+    }
+    for (name, value) in [("yst00002.ybn", 47), ("yst00003.ybn", 79)] {
+        members.push((
+            name,
+            statements(vec![
+                (0, vec![place.clone()]),
+                (2, vec![place.clone(), integer(value)]),
+                (4, vec![]),
+            ]),
+        ));
+    }
+    let folder = Temp::new();
+    fs::create_dir(folder.0.join("pac")).unwrap();
+    write_archive(&folder.0.join("pac/bn.ypf"), &members);
+    success(
+        Command::new(
+            std::env::var_os("YURIS_SAVE_TEST_BINARY")
+                .map(std::path::PathBuf::from)
+                .unwrap_or_else(|| env!("CARGO_BIN_EXE_yuris").into()),
+        )
+        .arg("run")
+        .arg(&folder.0)
+        .env_remove("YURIS_SAVE_DIR")
+        .output()
+        .unwrap(),
+    )
+}
+
+#[test]
+fn cached_scripts_keep_the_latest_global_slot_instead_of_restoring_statics() {
+    assert_eq!(cached_script_fixture(false), "17\n41\n47\n73\n79\n79\n47\n");
+}
+
+#[test]
+fn a_disabled_task_still_initializes_its_uncached_script_statics() {
+    assert_eq!(cached_script_fixture(true), "17\n41\n");
+}
+
 #[test]
 fn restoring_a_task_keeps_the_settings_the_command_leaves_out() {
     for version in [247, 290, 500, 481, 555] {

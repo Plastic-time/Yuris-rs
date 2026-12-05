@@ -8,16 +8,21 @@ identifies paired disc/update addresses separately.
 
 The core runs decoded `Script` instructions against YSCM and YSLB. A program
 counter identifies a script and instruction, and a call frame owns the return
-address and local values. Instruction targets use the address conventions in
+address and control stacks. Instruction targets use the address conventions in
 [YBN](ybn.md). The same interpreter can run game code and the game's E-ris
 system scripts.
 
 The core evaluates signed 64-bit integers, double-precision floats and
 strings in their original Shift-JIS bytes. YSVR supplies initial values for
-global, static and folder variables. Folder variables use the source folders
-from YSTL, including ancestor folders. Frame-local declarations live in the
-current call frame. Array storage bounds-checks each index and allocates cells as
-scripts write them.
+global, static and folder variables. For 555, ordinary variables use one runtime
+slot per variable number. A declaration replaces that slot's type, dimensions
+and contents. Calls, returns and task switches keep the replacement. Startup
+applies global and folder rows in file order. A script's first cache load applies
+its static rows; a cache hit keeps the current slots, including changes made by
+other scripts. The older profiles retain the inferred model of folder visibility
+and declarations in the current call frame. Their declaration lifecycle has not
+been compared through the same native call chain. Array storage bounds-checks
+each index and allocates cells as scripts write them.
 Each call frame has typed slots for its incoming arguments and call results.
 Scripts also write those slots: `es.S.NAME.GET` in the 555 titles adds to
 `@PINT(1)` and then indexes with it. Reads and writes of the argument, result
@@ -49,9 +54,23 @@ threshold. The reached `STR` and `LET` operands perform scalar assignment.
 The opening `WORD` instructions have raw-text arguments. The host receives
 those bytes in executed order.
 
-**Derived.** `GOSUB` creates fresh locals and saves the caller's next address.
-`RETURN` restores the caller and publishes the result registers. An
+**Derived.** `GOSUB` saves the caller's next address and creates a parameter frame.
+`RETURN` restores that frame and publishes the result registers. Ordinary 555
+variable slots remain shared. An
 operand-free `END` terminates execution.
+
+**Observed (Drapri 555).** Controlled replay of the original readers, script
+cache, compiled `GOSUB`, `INT`, `FLT`, `STR` and `RETURN` instructions retains
+the inner declaration after both returns. The same descriptor holds its new
+array shape and contents. Separate controls use synthetic decoded YSVR rows:
+the last applied row wins, a later script can replace the type at the same
+slot, and returning to an already cached script does not restore its old row.
+`VARACT INIT` group flags select the original global YSVR rows by type and
+class. Reinitialization restores their metadata and initial values, even when
+a runtime declaration changed the current type. Zero-valued flags still count
+as present. Archive I/O and resolved command operands were supplied by the
+controls where required. These controls do not establish full game recovery
+or the lifecycle of every 555 executable.
 
 ## Entry and input
 

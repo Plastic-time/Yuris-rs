@@ -34,8 +34,7 @@ pub(super) fn load<'a>(
         return Ok(true);
     };
     let declaration = state
-        .declarations
-        .find(input.id, place.slot)?
+        .variable_definition(input.id, place.slot)?
         .ok_or(Fault::Variable(place.slot))?;
     if state.frame.locals.contains_key(&(input.id, place.slot))
         || !matches!(
@@ -283,6 +282,119 @@ mod tests {
             remaining -= length;
         }
         packed
+    }
+
+    #[test]
+    fn startup_config_uses_the_current_slot_definition() {
+        use crate::vm::value::{Place, Value};
+        use crate::ybn::{
+            Command, CommandArgument, Commands, Labels, Script, Variable, VariableInitial,
+            VariableScope, Variables,
+        };
+        use std::collections::HashMap;
+
+        struct ConfigHost(Vec<u8>);
+        impl Host for ConfigHost {
+            fn word(&mut self, _: crate::vm::Site, _: &[u8]) -> std::io::Result<()> {
+                Ok(())
+            }
+
+            fn config_data(&self) -> Option<&[u8]> {
+                Some(&self.0)
+            }
+        }
+        let commands = Commands {
+            reserved: 0,
+            commands: vec![Command {
+                name: b"LOAD",
+                arguments: [b"DNO".as_slice(), b"FILE", b"LET"]
+                    .into_iter()
+                    .map(|name| CommandArgument {
+                        name,
+                        type_code: 0,
+                        flags: 0,
+                    })
+                    .collect(),
+            }],
+            trailing: &[],
+        };
+        let operands = [
+            [b"L\x08\0".as_slice(), &1i64.to_le_bytes()].concat(),
+            b"M\x0b\0\"config.sd\"".to_vec(),
+            b"v\x03\0@\x95\x04".to_vec(),
+        ];
+        let mut script = b"YSTB".to_vec();
+        let size = operands.iter().map(Vec::len).sum::<usize>();
+        for word in [555, 1, 4, 36, size as u32, 4, 0] {
+            script.extend(word.to_le_bytes());
+        }
+        script.extend([0, 3, 0, 0]);
+        let mut offset = 0u32;
+        for (id, value) in operands.iter().enumerate() {
+            script.extend((id as u16).to_le_bytes());
+            script.extend([if id == 1 { 3 } else { 1 }, 0]);
+            script.extend((value.len() as u32).to_le_bytes());
+            script.extend(offset.to_le_bytes());
+            offset += value.len() as u32;
+        }
+        script.extend(operands.concat());
+        script.extend(1u32.to_le_bytes());
+        let scripts = HashMap::from([(1, Script::read(script, &commands, Some(0)).unwrap())]);
+        let labels = Labels {
+            buckets: [0; 256],
+            labels: vec![],
+        };
+        let mut values = vec![0; COUNT];
+        values[141 * 256 + 1] = 41;
+        let host = ConfigHost(file(&packed(&raw(&values))));
+        for scope in [
+            VariableScope::Global,
+            VariableScope::Folder,
+            VariableScope::Static,
+        ] {
+            let variables = Variables {
+                variables: [(VariableScope::Global, 17), (scope, 29)]
+                    .into_iter()
+                    .map(|(scope, value)| Variable {
+                        scope,
+                        extension: 1,
+                        script_id: 1,
+                        slot: 1173,
+                        dimensions: vec![256, 256],
+                        initial: VariableInitial::Integer(value),
+                    })
+                    .collect(),
+            };
+            let program = Program {
+                scripts: &scripts,
+                commands: &commands,
+                labels: &labels,
+                variables: &variables,
+                script_index: None,
+            };
+            let mut state = crate::vm::ymv::tests::state(&program, 555);
+            program.activate_variables(&mut state, None).unwrap();
+            program.activate_variables(&mut state, Some(1)).unwrap();
+            let script = &scripts[&1];
+            let input = Operands {
+                script,
+                id: 1,
+                command: &commands.commands[0],
+                args: script.arguments(&script.instructions()[0]),
+            };
+            let result = load(&program, &mut state, &input, &host);
+            let global = scope == VariableScope::Global;
+            assert_eq!(result.is_ok(), global, "{scope:?}: {result:?}");
+            let place = Place {
+                slot: 1173,
+                prefix: b'@',
+                selection: Selection::Cell(vec![141, 1]),
+            };
+            assert_eq!(
+                program.read(&state, 1, &place).unwrap(),
+                Value::Integer(if global { 41 } else { 29 })
+            );
+        }
     }
 
     #[test]

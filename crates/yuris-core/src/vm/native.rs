@@ -225,11 +225,12 @@ pub(super) fn variables<'a>(
                 .variable_mut(state, input.id, place.slot)?
                 .reset(&place);
         }
-        state.shared.retain(|&index, _| {
-            let Some((kind, group)) = state.declarations.global_kind(index) else {
-                return true;
+        let runtime = state.runtime_variables.is_some();
+        let selected = |declarations: &super::storage::Declarations<'_>, index| {
+            let Some((kind, group)) = declarations.global_kind(index) else {
+                return false;
             };
-            !input.args.iter().any(|arg| {
+            input.args.iter().any(|arg| {
                 input
                     .command
                     .arguments
@@ -239,10 +240,22 @@ pub(super) fn variables<'a>(
                         b"" => group == 1,
                         [b'2'] => group == 2,
                         [b'3'] => group == 3,
+                        [b'4'] => runtime && group == 4,
                         _ => false,
                     })
             })
-        });
+        };
+        if runtime {
+            for index in 0..state.declarations.rows().len() {
+                if selected(&state.declarations, index) {
+                    program.initialize_variable(state, index)?;
+                }
+            }
+        } else {
+            state
+                .shared
+                .retain(|&index, _| !selected(&state.declarations, index));
+        }
         return Ok(());
     }
     let value = input.value(program, state, b"SET")?;

@@ -29,9 +29,12 @@ The operand audit reduced 47 broad family-level comparison entries to their docu
 
 Read at source commit `38f16c740ccf1d5c2f1c4d20fc1357e1667fb31c`. This is a gap ledger, not a fresh play test. Graphics, projection, sound, movies, YMV, font effects and desktop input now have implementation paths. The former M3-only list does not describe this source.
 
+The save/load row and command entries below include the later ordinary-variable
+FILE/MEM implementation. The other gap rows retain their stated audit scope.
+
 | Area | Current gap | Native evidence | M |
 |---|---|---|---|
-| Saves and loads | SAVE/SAVEEND do not persist state. LOAD with LET still writes 0. Native read-back of a save produced by this host has not been performed. | Disassembly only for selected codec and FILE-to-INT apply paths; complete format and flow open | M5 |
+| Saves and loads | Ordinary variable FILE saves and 481/555 memory banks use explicit storage. Groups, images, natural save paths and complete game recovery remain open. | Bidirectional fixed-555 variable FILE/MEM comparisons execute original handlers, codecs, file I/O and typed apply with resolved parser/descriptor fixtures; no complete game recovery comparison | M5 |
 | Menus and configuration | MENU/MENUINFO remain stubbed. Nonempty native menu trees, configuration UI and exclusive display-mode switching are not exposed. | Disassembly only for selected window branches; complete menu/configuration flow open | M5 |
 | File and registered resources | FILEACT remains a stub. Selected native registration/cache branches are documented; registration, eviction, ownership and dependent readers must be implemented together. | Disassembly only; selected TEXT-handler comparison uses resource/writer stand-ins | M5 |
 | Extended timers | SYSTEM TIMECOUNT2/3/4 and reads of @1[2..4] retain a warning and zero/ignored behavior. | Not inspected (complete four-timer contract) | M5 |
@@ -148,6 +151,7 @@ These local audits are not merged into the source counted above. They add no ori
 | Modern Task parameters | `eeed4b8a382a5f09308e7cf5cc3e9a96dfd54643` | Bounded direct one-dimensional Task reads use slots 67/68/69 and the observed final consumer projection. Compound Task expressions and numeric Task-string consumers are explicitly unsupported. Other unclosed forms remain open. | Synthetic storage and Program/CLI comparisons; complete owner lifetime remains open | None | incomplete |
 | Four timers | `36fdb047b93fbf6e80b0de2d31b684d7dc5e13da` | Bounded native getter/state comparisons use fixed ticks. Restore flow, device time and the complete original runtime remain open. | Fixed-tick function cases, not paired original-game checkpoints | None | incomplete |
 | Save/load pre-read | `38f16c740ccf1d5c2f1c4d20fc1357e1667fb31c` | Selected compression fields and FILE-to-whole-INT apply, cleanup and error paths were read statically. | No host-produced save read-back, complete recovery flow or M5 implementation | None | incomplete |
+| Variable FILE/MEM saves | `92041577c22db5f42779d1a1b11aa0eb3cebf1cb` | Original fixed-555 handlers, codecs, CRT I/O and typed apply read host saves and produce files the host reads. Resolved argument and descriptor fixtures replace parser/startup state. Typed scalar/array payloads, memory bundles, retained inactive buffers and file sentinels have bounded comparisons. | Function-level restored values; complete save/load/continue flow remains open | None | incomplete |
 
 The title and single-input audits retain observed CLI artifact hashes, but their historical build logs do not seal those binaries to a complete source manifest. Full build provenance remains open. A matching source canvas or command input does not promote individual command rows to the original-output tier.
 The WAIT matrix observer seals its CLI to tracked source and the script archive. Complete compiler/environment attestation and matching runtime phase remain open.
@@ -211,7 +215,7 @@ The default handling applies unless an operand override is listed below. A row m
 | `INT` | M2 | 9 | 17376 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | math3d.md:19 |
 | `LABELINFO` | M2 | 9 | 9 | READ | vm.rs; supported EXIST query | Not inspected (no scoped entry in this ledger) | none |
 | `LET` | M2 | 9 | 122888 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | graphics.md:366 |
-| `LOAD` | M5 | 9 | 3189 | FIXED | run.rs effect(); LET receives 0, including MEM | Not inspected (no scoped entry in this ledger) | vm.md:596 |
+| `LOAD` | M5 | 9 | 3189 | READ | vm/save.rs with explicit storage; ordinary variable FILE/MEM records and memory-bank bundles; other paths retain the fallback | Function comparison: [bounded fixed-555 variable apply and FILE/MEM read-back](formats/save.md); complete recovery open | save.md |
 | `LOOP` | M2 | 9 | 6165 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Not inspected (no scoped entry in this ledger) | sound.md:25 |
 | `LOOPBREAK` | M2 | 9 | 2086 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Not inspected (no scoped entry in this ledger) | none |
 | `LOOPCONTINUE` | M2 | 9 | 642 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Not inspected (no scoped entry in this ledger) | vm.md:503 |
@@ -227,8 +231,8 @@ The default handling applies unless an operand override is listed below. A row m
 | `PRODUCT` | M2 | 7 | 116 | PART | vm/file_text.rs and run/product.rs; private COM values may return neutral answers; tokenizer is partial | Disassembly only: [selected COM/resource registration branches; remaining branches open](formats/vm.md#product-commands-and-external-text) | graphics.md:339 |
 | `RETURN` | M2 | 9 | 21048 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Disassembly only: [inspected handlers and saved-position layouts; full fetch/scheduler chain open](formats/vm.md#entry-and-input) | graphics.md:181 |
 | `RETURNCODE` | M3 | 7 | 156215 | READ | vm.rs and native text producer; descriptor-only fallback is ignored without a native text buffer | Disassembly only: [producer/consumer instructions; local boundary slices are not complete command calls](formats/graphics.md#native-text-output) | graphics.md:149 |
-| `SAVE` | M5 | 9 | 2055 | SKIP | run.rs effect(); no persistent save implementation | Not inspected (no scoped entry in this ledger) | vm.md:596 |
-| `SAVEEND` | M5 | 9 | 51 | SKIP | run.rs effect(); no persistent save implementation | Not inspected (no scoped entry in this ledger) | vm.md:596 |
+| `SAVE` | M5 | 9 | 2055 | READ | vm/save.rs with explicit storage; ordinary variable stage/FILE and 481/555 MEM; image/group saves remain unsupported | Function comparison: [bounded fixed-555 variable snapshots and FILE/MEM read-back](formats/save.md); complete recovery open | save.md |
+| `SAVEEND` | M5 | 9 | 51 | READ | vm/save.rs clears staged records and preserves memory banks | Function comparison: [fixed-555 stage/bank lifetime controls](formats/save.md) | save.md |
 | `SOUND` | M4 | 9 | 596 | READ | vm/sound and run/sound; versioned state, live output and offline mixing; native scheduling/device failures remain open | Function comparison: [historical five-build handler/worker/query comparisons and separate 555 queue probes; domain and stand-ins below](#sound-function-scope) | movie.md:251 |
 | `SOUNDEND` | M4 | 9 | 46 | READ | vm/sound and run/sound; versioned state, live output and offline mixing; native scheduling/device failures remain open | Function comparison: [historical five-build handler/worker/query comparisons and separate 555 queue probes; domain and stand-ins below](#sound-function-scope) | sound.md:15 |
 | `SOUNDINFO` | M4 | 9 | 164 | READ | vm/sound and run/sound; versioned state, live output and offline mixing; native scheduling/device failures remain open | Function comparison: [historical five-build handler/worker/query comparisons and separate 555 queue probes; domain and stand-ins below](#sound-function-scope) | sound.md:15 |
@@ -570,8 +574,8 @@ Each row has a separate native-evidence entry. Missing entries are work to audit
 | `RETURN` | `RSTR7` | READ | 27 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
 | `RETURN` | `RSTR8` | READ | 34 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
 | `RETURN` | `RSTR9` | READ | 19 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
-| `SAVE` | `DNO` | SKIP | 1978 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
-| `SAVE` | `FILE` | SKIP | 66 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `SAVE` | `DNO` | READ | 1978 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [bounded fixed-555 typed record snapshots and low-DWORD selection](formats/save.md); other layouts have format tests | save.md |
+| `SAVE` | `FILE` | READ | 66 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [bounded fixed-555 variable FILE read-back](formats/save.md); natural save paths remain open | save.md |
 | `SAVE` | `G_FLT2` | SKIP | 3 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
 | `SAVE` | `G_FLT3` | SKIP | 3 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
 | `SAVE` | `G_INT2` | SKIP | 3 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
@@ -579,8 +583,8 @@ Each row has a separate native-evidence entry. Missing entries are work to audit
 | `SAVE` | `G_STR2` | SKIP | 3 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
 | `SAVE` | `G_STR3` | SKIP | 3 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
 | `SAVE` | `ID` | SKIP | 11 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
-| `SAVE` | `MEM` | SKIP | 12 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
-| `SAVE` | `SET` | SKIP | 1949 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `SAVE` | `MEM` | READ | 12 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [bounded fixed-555 memory-bank and bundle read-back](formats/save.md); 481 layout covered by format tests | save.md |
+| `SAVE` | `SET` | READ | 1949 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [bounded fixed-555 scalar/array/string snapshots](formats/save.md); images unsupported | save.md |
 | `SOUND` | `E` | READ | 7 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#sound-function-scope) | sound.md:44 |
 | `SOUND` | `END` | READ | 15 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#sound-function-scope) | none |
 | `SOUND` | `FADE` | READ | 121 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [documented instruction path; a separate operand execution receipt is not linked here](#sound-function-scope) | none |
@@ -745,5 +749,5 @@ This static inventory treats global slots below 1000 as possible engine variable
 - All expression/control tokens, private PRODUCT values and unobserved command families.
 - The 50 declared commands unused by this archived corpus.
 - Unrepresented executable branches, including newer commercial-500 command tables.
-- Native registration/file operations, persistent saves, menu/configuration flows and endings.
+- Native registration/file operations, complete game saves, menu/configuration flows and endings.
 - Paired original checkpoints, whole-frame/audio timelines and complete playthroughs for every supported build.

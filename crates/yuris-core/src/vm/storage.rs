@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use crate::ybn::{ScriptIndex, ScriptIndexEntry, VariableInitial, VariableScope, Variables};
 
@@ -9,6 +9,17 @@ use super::value::{self, Bytes, Place, Selection, Value};
 const ZERO: Value<'static> = Value::Integer(0);
 const MAX_RANK: usize = 8;
 
+#[derive(Default)]
+pub(super) struct RuntimeVariables<'a> {
+    pub slots: HashMap<u16, RuntimeVariable<'a>>,
+    pub cached_scripts: HashSet<u32>,
+}
+
+pub(super) struct RuntimeVariable<'a> {
+    pub definition: Option<usize>,
+    pub data: Option<Variable<'a>>,
+}
+
 pub(super) struct Declarations<'a> {
     variables: &'a Variables<'a>,
     folders: HashMap<u32, &'a [u8]>,
@@ -16,6 +27,10 @@ pub(super) struct Declarations<'a> {
 }
 
 impl<'a> Declarations<'a> {
+    pub(super) fn rows(&self) -> &'a [crate::ybn::Variable<'a>] {
+        &self.variables.variables
+    }
+
     pub(super) fn new(
         variables: &'a Variables<'a>,
         scripts: Option<&'a ScriptIndex<'a>>,

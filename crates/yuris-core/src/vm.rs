@@ -536,6 +536,7 @@ struct State<'a> {
     text_stop: Option<Stop>,
     random: random::Mt19937,
     shared: HashMap<usize, Variable<'a>>,
+    runtime_variables: Option<storage::RuntimeVariables<'a>>,
     local_defaults: HashMap<(u32, u16), Value<'static>>,
     frame: Frame<'a>,
     clock_ms: i64,
@@ -598,6 +599,30 @@ fn task_expression_register(layout: RegisterLayout, place: &Place) -> Option<(u1
 }
 
 impl<'a> State<'a> {
+    fn variable_definition(&self, script: u32, slot: u16) -> Result<Option<usize>, Fault> {
+        match self
+            .runtime_variables
+            .as_ref()
+            .and_then(|variables| variables.slots.get(&slot))
+        {
+            Some(variable) => Ok(variable.definition),
+            None => self.declarations.find(script, slot),
+        }
+    }
+
+    fn runtime_variable(&self, slot: u16) -> Result<Option<&Variable<'a>>, Fault> {
+        self.runtime_variables
+            .as_ref()
+            .and_then(|variables| variables.slots.get(&slot))
+            .map(|variable| {
+                variable
+                    .data
+                    .as_ref()
+                    .ok_or(Fault::Unsupported("untyped variable initializer"))
+            })
+            .transpose()
+    }
+
     /// Without a live host no key is down except the left button of a click.
     fn key_count(&self, slot: u16) -> i64 {
         match self.keys.get(&slot) {
@@ -713,6 +738,7 @@ impl<'a> Program<'a> {
             text_stop: None,
             random: random::Mt19937::new(host.random_seed()),
             shared: HashMap::new(),
+            runtime_variables: (version == 555).then(storage::RuntimeVariables::default),
             local_defaults: scalar_defaults(self.scripts, self.commands).map_err(entry)?,
             frame: Frame::default(),
             clock_ms: 0,
@@ -753,6 +779,9 @@ impl<'a> Program<'a> {
             state.clock_ms = input.time.game_ms;
             live.advance(input);
         }
+        self.activate_variables(&mut state, None).map_err(entry)?;
+        self.activate_variables(&mut state, Some(pc.script))
+            .map_err(entry)?;
         let mut words = 0;
         let mut interaction = Interaction::new(self, state.layout);
         let mut presentation_wait: Option<(Pc, Bytes<'static>)> = None;
@@ -790,6 +819,8 @@ impl<'a> Program<'a> {
                 state.presented_at = state.clock_ms;
             }
             if pc.script != script_id {
+                self.activate_variables(&mut state, Some(pc.script))
+                    .map_err(|fault| after(previous, fault))?;
                 script_id = pc.script;
                 script = self
                     .scripts
@@ -1020,6 +1051,8 @@ impl<'a> Program<'a> {
                     }
                     let parameters = self
                         .call_parameters(&state, script, pc.script, command, args, false)
+                        .map_err(at)?;
+                    self.activate_variables(&mut state, Some(destination.script))
                         .map_err(at)?;
                     interaction
                         .entered(destination, state.layout, &parameters)
@@ -1291,6 +1324,8 @@ impl<'a> Program<'a> {
                         let mut parameters = Parameters::default();
                         parameters
                             .put(b"PINT", b"P", state.layout, state.rules, button)
+                            .map_err(at)?;
+                        self.activate_variables(&mut state, Some(destination.script))
                             .map_err(at)?;
                         state.call(pc, destination, parameters).map_err(at)?;
                         pc = destination;
@@ -1966,7 +2001,7 @@ impl<'a> Program<'a> {
                 },
                 Selection::Array => return Err(Fault::Unsupported("address of an entire array")),
             };
-            let declaration = state.declarations.find(script, place.slot)?;
+            let declaration = state.variable_definition(script, place.slot)?;
             return Ok(Value::Integer(file_text::address(
                 place.slot,
                 offset as u32,
@@ -2104,6 +2139,9 @@ impl<'a> Program<'a> {
         if let Some((register, field, count)) = register(state.layout, place) {
             return state.registers(register).get(field, place, count);
         }
+        if let Some(variable) = state.runtime_variable(slot)? {
+            return variable.read(place);
+        }
         if let Some(value) = state.frame.locals.get(&(script, slot)) {
             return value.read(place);
         }
@@ -2130,6 +2168,9 @@ impl<'a> Program<'a> {
         place: &Place,
         depth: u8,
     ) -> Result<Value<'a>, Fault> {
+        if let Some(variable) = state.runtime_variable(place.slot)? {
+            return variable.read(place);
+        }
         if let Some(value) = state.shared.get(&index) {
             return value.read(place);
         }
@@ -2178,12 +2219,24 @@ impl<'a> Program<'a> {
                 _ => value,
             };
             let var = Variable::new(&storage::dimensions(&place)?, default)?;
-            state
-                .frame
-                .locals
-                .try_reserve(1)
-                .map_err(Fault::Allocation)?;
-            state.frame.locals.insert(location, var);
+            if let Some(variables) = &mut state.runtime_variables {
+                variables.slots.try_reserve(1).map_err(Fault::Allocation)?;
+                variables
+                    .slots
+                    .entry(slot)
+                    .or_insert(storage::RuntimeVariable {
+                        definition: None,
+                        data: None,
+                    })
+                    .data = Some(var);
+            } else {
+                state
+                    .frame
+                    .locals
+                    .try_reserve(1)
+                    .map_err(Fault::Allocation)?;
+                state.frame.locals.insert(location, var);
+            }
             return Ok(());
         }
         let value = match assignment {
@@ -2260,6 +2313,18 @@ impl<'a> Program<'a> {
                 "whole-variable operation on a call register",
             ));
         }
+        if state
+            .runtime_variables
+            .as_ref()
+            .is_some_and(|variables| variables.slots.contains_key(&slot))
+        {
+            return state
+                .runtime_variables
+                .as_mut()
+                .and_then(|variables| variables.slots.get_mut(&slot))
+                .and_then(|variable| variable.data.as_mut())
+                .ok_or(Fault::Unsupported("untyped variable initializer"));
+        }
         let location = (script, slot);
         if state.frame.locals.contains_key(&location) {
             return state
@@ -2286,6 +2351,65 @@ impl<'a> Program<'a> {
             state.shared.insert(index, var);
         }
         state.shared.get_mut(&index).ok_or(Fault::Variable(slot))
+    }
+
+    fn activate_variables(&self, state: &mut State<'a>, script: Option<u32>) -> Result<(), Fault> {
+        let Some(variables) = &mut state.runtime_variables else {
+            return Ok(());
+        };
+        if let Some(script) = script {
+            if variables.cached_scripts.contains(&script) {
+                return Ok(());
+            }
+            variables
+                .cached_scripts
+                .try_reserve(1)
+                .map_err(Fault::Allocation)?;
+            variables.cached_scripts.insert(script);
+        }
+        for (index, variable) in state.declarations.rows().iter().enumerate() {
+            use crate::ybn::VariableScope;
+            let applies = match (script, variable.scope) {
+                (None, VariableScope::Global | VariableScope::Folder) => true,
+                (Some(script), VariableScope::Static) => script == u32::from(variable.script_id),
+                _ => false,
+            };
+            if !applies {
+                continue;
+            }
+            self.initialize_variable(state, index)?;
+        }
+        Ok(())
+    }
+
+    fn initialize_variable(&self, state: &mut State<'a>, index: usize) -> Result<(), Fault> {
+        let variable = &state.declarations.rows()[index];
+        let data = if matches!(variable.initial, crate::ybn::VariableInitial::Unused) {
+            None
+        } else {
+            Some(Variable::new(
+                &variable.dimensions,
+                state.declarations.initial(
+                    index,
+                    state.precision,
+                    state.rules,
+                    |source, place| self.read_at(state, source, place, 1),
+                )?,
+            )?)
+        };
+        let variables = state
+            .runtime_variables
+            .as_mut()
+            .ok_or(Fault::Invalid("variable storage"))?;
+        variables.slots.try_reserve(1).map_err(Fault::Allocation)?;
+        variables.slots.insert(
+            variable.slot,
+            storage::RuntimeVariable {
+                definition: Some(index),
+                data,
+            },
+        );
+        Ok(())
     }
 
     /// Every engine applies Z, then the label, E and A, SCRIPTPOS and RESTART
@@ -2355,6 +2479,12 @@ impl<'a> Program<'a> {
                 )?;
                 arguments.put(name, b"T", state.layout, state.rules, value)?;
             }
+        }
+        if let Some(destination) = destination {
+            self.activate_variables(state, Some(destination.script))?;
+        }
+        if let Some(saved) = &saved {
+            self.activate_variables(state, Some(saved.pc.script))?;
         }
 
         let own = state.current.name.get().eq_ignore_ascii_case(id.get());
