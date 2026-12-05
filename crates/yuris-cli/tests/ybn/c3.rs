@@ -1059,6 +1059,100 @@ impl Fixture {
     }
 }
 
+fn declaration_fixture() -> Fixture {
+    Fixture {
+        // Runtime declarations fill slots not initialized by the variable table.
+        variables: Some(vec![0, 0]),
+        binary: std::env::var_os("YURIS_SAVE_TEST_BINARY").map(Into::into),
+        ..Fixture::default()
+    }
+}
+
+fn nested_declarations(command: &'static str, prefix: u8, values: [Vec<u8>; 3]) -> Fixture {
+    let mut vm = declaration_fixture();
+    let place = reference(prefix, 1000);
+    vm.emit(
+        command,
+        &[("SET", place.clone()), ("SET", values[0].clone())],
+    );
+    vm.emit("GOSUB", &[("#", string("middle"))]);
+    vm.emit("_", &[("", place.clone())]);
+    vm.emit("END", &[]);
+    vm.label("middle");
+    vm.emit(
+        command,
+        &[("SET", place.clone()), ("SET", values[1].clone())],
+    );
+    vm.emit("GOSUB", &[("#", string("inner"))]);
+    vm.emit("_", &[("", place.clone())]);
+    vm.emit("RETURN", &[]);
+    vm.label("inner");
+    vm.emit(command, &[("SET", place), ("SET", values[2].clone())]);
+    vm.emit("RETURN", &[]);
+    vm
+}
+
+#[test]
+fn runtime_declaration_integers_survive_nested_returns() {
+    let vm = nested_declarations("INT", b'@', [integer(17), integer(41), integer(73)]);
+    assert_eq!(success(vm.execute_version(555, false).0), "73\n73\n");
+}
+
+#[test]
+fn runtime_declaration_floats_survive_nested_returns() {
+    let float = |value: f64| [b"F\x08\0".as_slice(), &value.to_le_bytes()].concat();
+    let vm = nested_declarations("FLT", b'@', [float(17.5), float(41.75), float(73.125)]);
+    assert_eq!(
+        success(vm.execute_version(555, false).0),
+        "73.125\n73.125\n"
+    );
+}
+
+#[test]
+fn runtime_declaration_strings_survive_nested_returns() {
+    let vm = nested_declarations(
+        "STR",
+        b'$',
+        [string("main"), string("middle"), string("inner")],
+    );
+    assert_eq!(success(vm.execute_version(555, false).0), "inner\ninner\n");
+}
+
+#[test]
+fn runtime_declaration_array_shapes_and_writes_survive_return() {
+    let mut vm = declaration_fixture();
+    vm.emit("INT", &[("SET", cell(b'@', 1000, 2)), ("SET", integer(17))]);
+    vm.emit("GOSUB", &[("#", string("inner"))]);
+    vm.emit("LET", &[("LET", cell(b'@', 1000, 2)), ("SET", integer(84))]);
+    vm.emit("_", &[("", cell(b'@', 1000, 0))]);
+    vm.emit("_", &[("", cell(b'@', 1000, 2))]);
+    vm.emit("END", &[]);
+    vm.label("inner");
+    vm.emit("INT", &[("SET", cell(b'@', 1000, 3)), ("SET", integer(73))]);
+    vm.emit("RETURN", &[]);
+    assert_eq!(success(vm.execute_version(555, false).0), "73\n84\n");
+}
+
+#[test]
+fn runtime_declarations_are_shared_with_another_task() {
+    let mut vm = declaration_fixture();
+    vm.emit(
+        "INT",
+        &[("SET", reference(b'@', 1000)), ("SET", integer(17))],
+    );
+    vm.task("worker", Some("worker"), false, &[("Z", 10)]);
+    vm.emit("WAIT", &[("TIME", integer(16))]);
+    vm.emit("_", &[("", reference(b'@', 1000))]);
+    vm.emit("END", &[]);
+    vm.label("worker");
+    vm.emit(
+        "INT",
+        &[("SET", reference(b'@', 1000)), ("SET", integer(73))],
+    );
+    vm.emit("TASKEND", &[("ID", string("worker"))]);
+    assert_eq!(success(vm.execute_version(555, false).0), "73\n");
+}
+
 #[test]
 fn restoring_a_task_keeps_the_settings_the_command_leaves_out() {
     for version in [247, 290, 500, 481, 555] {
