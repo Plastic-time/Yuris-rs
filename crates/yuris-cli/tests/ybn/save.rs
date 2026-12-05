@@ -35,7 +35,218 @@ fn word(bytes: &[u8], offset: usize) -> u32 {
 fn fixture(folder: &Temp) -> Fixture {
     let mut vm = Fixture::default();
     vm.game_root = Some(folder.0.clone());
+    vm.binary = std::env::var_os("YURIS_SAVE_TEST_BINARY").map(Into::into);
     vm
+}
+
+fn variables(version: u32, kind: u8, dimensions: &[u32]) -> Vec<u8> {
+    let mut bytes = vec![1, 0, 1];
+    if matches!(version, 481 | 555) {
+        bytes.push(0);
+    }
+    bytes.extend(0u16.to_le_bytes());
+    bytes.extend(1000u16.to_le_bytes());
+    bytes.extend([kind, dimensions.len() as u8]);
+    for dimension in dimensions {
+        bytes.extend(dimension.to_le_bytes());
+    }
+    if kind == 3 {
+        bytes.extend(0u16.to_le_bytes());
+    } else {
+        bytes.extend(0u64.to_le_bytes());
+    }
+    bytes
+}
+
+fn array(prefix: u8) -> Vec<u8> {
+    vec![b'v', 3, 0, prefix, 0xe8, 3]
+}
+
+fn cell(prefix: u8, indices: &[i64]) -> Vec<u8> {
+    let mut bytes = vec![b'V', 3, 0, prefix, 0xe8, 3];
+    for &index in indices {
+        bytes.extend(integer(index));
+    }
+    bytes.extend(b")\x01\0\0");
+    bytes
+}
+
+#[test]
+fn ordinary_files_round_trip_in_all_five_script_versions() {
+    for version in [247, 290, 500, 481, 555] {
+        let folder = Temp::new();
+        let mut vm = fixture(&folder);
+        set(&mut vm, -0x1122_3344_5566_7788);
+        stage(&mut vm, 1);
+        flush(&mut vm, "versions.sd");
+        set(&mut vm, 9);
+        load(&mut vm, "versions.sd", 1);
+        vm.emit("_", &[("", scalar())]);
+        assert_eq!(
+            success(vm.execute_version(version, false).0),
+            "-1234605616436508552\n",
+            "version {version}"
+        );
+    }
+}
+
+#[test]
+fn file_load_restores_a_whole_multidimensional_integer_array() {
+    for version in [247, 290, 500, 481, 555] {
+        let folder = Temp::new();
+        let mut vm = fixture(&folder);
+        vm.variables = Some(variables(version, 1, &[2, 3]));
+        vm.emit("LET", &[("LET", array(b'@')), ("SET", integer(17))]);
+        vm.emit("LET", &[("LET", cell(b'@', &[1, 2])), ("SET", integer(41))]);
+        vm.emit("SAVE", &[("DNO", integer(1)), ("SET", array(b'@'))]);
+        flush(&mut vm, "matrix.sd");
+        vm.emit("LET", &[("LET", array(b'@')), ("SET", integer(-1))]);
+        vm.emit(
+            "LOAD",
+            &[
+                ("FILE", string("matrix.sd")),
+                ("DNO", integer(1)),
+                ("LET", array(b'@')),
+            ],
+        );
+        for indices in [[0, 0], [1, 2]] {
+            vm.emit("_", &[("", cell(b'@', &indices))]);
+        }
+        assert_eq!(
+            success(vm.execute_version(version, false).0),
+            "17\n41\n",
+            "version {version}"
+        );
+    }
+}
+
+#[test]
+fn file_load_restores_a_whole_string_array() {
+    for version in [247, 290, 500, 481, 555] {
+        let folder = Temp::new();
+        let mut vm = fixture(&folder);
+        vm.variables = Some(variables(version, 3, &[2]));
+        vm.emit("LET", &[("LET", array(b'$')), ("SET", string("first"))]);
+        vm.emit(
+            "LET",
+            &[("LET", cell(b'$', &[1])), ("SET", string("second"))],
+        );
+        vm.emit("SAVE", &[("DNO", integer(1)), ("SET", array(b'$'))]);
+        flush(&mut vm, "strings.sd");
+        vm.emit("LET", &[("LET", array(b'$')), ("SET", string("changed"))]);
+        vm.emit(
+            "LOAD",
+            &[
+                ("FILE", string("strings.sd")),
+                ("DNO", integer(1)),
+                ("LET", array(b'$')),
+            ],
+        );
+        for index in [0, 1] {
+            vm.emit("_", &[("", cell(b'$', &[index]))]);
+        }
+        assert_eq!(
+            success(vm.execute_version(version, false).0),
+            "first\nsecond\n",
+            "version {version}"
+        );
+    }
+}
+
+#[test]
+fn a_string_cell_load_uses_the_native_flat_zero_destination() {
+    for version in [247, 290, 500, 481, 555] {
+        let folder = Temp::new();
+        let mut vm = fixture(&folder);
+        vm.variables = Some(variables(version, 3, &[2]));
+        vm.emit(
+            "LET",
+            &[("LET", cell(b'$', &[1])), ("SET", string("saved-cell"))],
+        );
+        vm.emit("SAVE", &[("DNO", integer(1)), ("SET", cell(b'$', &[1]))]);
+        flush(&mut vm, "cell.sd");
+        vm.emit("LET", &[("LET", array(b'$')), ("SET", string("changed"))]);
+        vm.emit(
+            "LOAD",
+            &[
+                ("FILE", string("cell.sd")),
+                ("DNO", integer(1)),
+                ("LET", cell(b'$', &[1])),
+            ],
+        );
+        for index in [0, 1] {
+            vm.emit("_", &[("", cell(b'$', &[index]))]);
+        }
+        assert_eq!(
+            success(vm.execute_version(version, false).0),
+            "saved-cell\nchanged\n",
+            "version {version}"
+        );
+    }
+}
+
+#[test]
+fn grouped_load_operands_are_rejected_before_an_ordinary_load() {
+    let folder = Temp::new();
+    let mut vm = fixture(&folder);
+    set(&mut vm, 17);
+    stage(&mut vm, 1);
+    flush(&mut vm, "groups.sd");
+    vm.emit(
+        "LOAD",
+        &[
+            ("FILE", string("groups.sd")),
+            ("DNO", integer(1)),
+            ("LET", scalar()),
+            ("G_INT", integer(1)),
+        ],
+    );
+    let (output, _) = vm.execute_version(555, false);
+    assert!(
+        !output.status.success(),
+        "group operands must not be silently ignored"
+    );
+    assert!(String::from_utf8_lossy(&output.stderr).contains("group save records"));
+}
+
+#[test]
+fn saving_strings_that_the_modern_reader_cannot_load_keeps_the_old_file() {
+    for version in [481, 555] {
+        let folder = Temp::new();
+        let mut vm = fixture(&folder);
+        vm.variables = Some(variables(version, 3, &[]));
+        let text = vec![b'H', 3, 0, b'$', 0xe8, 3];
+        vm.emit("LET", &[("LET", text.clone()), ("SET", string("previous"))]);
+        vm.emit("SAVE", &[("DNO", integer(1)), ("SET", text.clone())]);
+        flush(&mut vm, "long.sd");
+        vm.emit(
+            "LET",
+            &[("LET", text.clone()), ("SET", string(&"x".repeat(256)))],
+        );
+        for _ in 0..4 {
+            let mut double = [text.clone(), text.clone()].concat();
+            double.extend(b"+\0\0");
+            vm.emit("LET", &[("LET", text.clone()), ("SET", double)]);
+        }
+        let mut too_long = [text.clone(), string("x")].concat();
+        too_long.extend(b"+\0\0");
+        vm.emit("LET", &[("LET", text.clone()), ("SET", too_long)]);
+        vm.emit("SAVE", &[("DNO", integer(1)), ("SET", text)]);
+        flush(&mut vm, "long.sd");
+        let (output, _) = vm.execute_version(version, false);
+        assert!(
+            !output.status.success(),
+            "a 4097-byte string must be refused"
+        );
+        assert!(
+            String::from_utf8_lossy(&output.stderr)
+                .contains("save string exceeds the native load limit"),
+            "{}",
+            String::from_utf8_lossy(&output.stderr)
+        );
+        let bytes = fs::read(folder.0.join("save/long.sd")).unwrap();
+        assert!(bytes.ends_with(b"previous"));
+    }
 }
 
 #[test]
@@ -165,7 +376,7 @@ fn saving_another_dno_preserves_an_unknown_record() {
     original.extend(2u32.to_le_bytes());
     original.extend([203, 39, 0x23, 0x81]);
     original.extend(6u32.to_le_bytes());
-    original.extend(57u32.to_le_bytes());
+    original.extend(u32::MAX.to_le_bytes());
     original.extend(b"opaque");
     let folder = Temp::new();
     let mut vm = fixture(&folder);

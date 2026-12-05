@@ -20,6 +20,7 @@ pub(super) struct Fixture {
     pub(super) argument_flags: Vec<(&'static str, &'static str, u8)>,
     pub(super) binary: Option<std::path::PathBuf>,
     pub(super) game_root: Option<std::path::PathBuf>,
+    pub(super) variables: Option<Vec<u8>>,
 }
 
 impl Fixture {
@@ -132,6 +133,7 @@ impl Fixture {
         if !modern {
             variables.remove(3);
         }
+        let variables = self.variables.unwrap_or(variables);
         let mut members = bundle(
             version,
             self.commands.len() as u32,
