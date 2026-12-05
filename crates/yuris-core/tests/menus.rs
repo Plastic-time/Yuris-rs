@@ -169,6 +169,7 @@ fn run(version: u32, mut steps: Vec<Step>) -> (Result<Stop, Error>, Probe) {
     let variables = Variables {
         variables: [
             (1000, VariableInitial::Integer(-991)),
+            (1002, VariableInitial::Float(3.5)),
             (1001, VariableInitial::StringExpression(b"M\x06\0\"seed\"")),
             (131, VariableInitial::StringExpression(b"M\x07\0\"stale\"")),
         ]
@@ -298,6 +299,7 @@ fn menu_namespace_and_raw_identity_resolve_relative_and_absolute_names() {
         (PRINT, vec![reference(0, b'$', 131)]),
         define(b"ns/", b"Namespace", 1),
         (LET, vec![reference(0, b'$', 131), text(1, b"M0/ns")]),
+        (PRINT, vec![reference(0, b'$', 131)]),
         define(b"child/", b"Child", 1),
         define(b"child/item", b"Relative", 2),
         define(b"./child/dot", b"Dot", 3),
@@ -323,6 +325,7 @@ fn menu_namespace_and_raw_identity_resolve_relative_and_absolute_names() {
         steps,
         &[
             b"M0",
+            b"M0/ns",
             b"Relative",
             b"Dot",
             b"Up",
@@ -427,4 +430,70 @@ fn menu_defaults_and_updates_without_z_keep_the_definition() {
     query(&mut steps, b"item", &[4], false);
     query(&mut steps, b":/M0/", &[2], true);
     check(steps, &[b"1", b"256", b"0", b"0", b"Item", b"4", b"M0"]);
+}
+
+#[test]
+fn menu_z_keeps_wide_rhs_until_storage_and_rereads_signed_i32() {
+    let mut steps = vec![define(b"z", b"Z", 10)];
+    for (operation, rhs) in [
+        (2, 0x1_0000_0001),
+        (0, 0xffff_fffe),
+        (1, 5),
+        (4, 0x1_0000_0001),
+        (0, 0x8000_0000),
+    ] {
+        let mut z = number(2, rhs);
+        z.2 = operation;
+        steps.push((MENU, vec![text(0, b"z"), z]));
+        query(&mut steps, b"z", &[4], false);
+    }
+    check(steps, &[b"1", b"-2", b"3", b"1", b"-2147483648"]);
+}
+
+#[test]
+fn menu_info_priority_covers_all_selector_pairs_in_reverse_operand_order() {
+    let mut steps = vec![(
+        MENU,
+        vec![
+            text(0, b"item"),
+            text(1, b"Item"),
+            number(2, 17),
+            number(3, -7),
+            number(4, 1234),
+            number(5, -3),
+            number(6, 9876),
+        ],
+    )];
+    let selectors = [3, 5, 6, 4, 7, 8, 2];
+    let values: [&[u8]; 6] = [b"1", b"-7", b"1234", b"17", b"-3", b"9876"];
+    let mut expected = Vec::new();
+    for (first, &value) in values.iter().enumerate() {
+        for second in first + 1..selectors.len() {
+            query(
+                &mut steps,
+                b"item",
+                &[selectors[second], selectors[first]],
+                false,
+            );
+            expected.push(value);
+        }
+    }
+    check(steps, &expected);
+}
+
+#[test]
+fn menu_name_query_preserves_a_floating_point_target() {
+    let mut destination = reference(0, b'@', 1002);
+    destination.1 = 2;
+    check(
+        vec![
+            define(b"item", b"Item", 1),
+            (
+                INFO,
+                vec![destination.clone(), text(1, b"item"), number(2, 0)],
+            ),
+            (PRINT, vec![destination]),
+        ],
+        &[b"3.5"],
+    );
 }
