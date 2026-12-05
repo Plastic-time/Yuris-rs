@@ -19,6 +19,7 @@ pub(super) struct Fixture {
     pub(super) packed: Vec<(&'static str, Vec<u8>)>,
     pub(super) argument_flags: Vec<(&'static str, &'static str, u8)>,
     pub(super) binary: Option<std::path::PathBuf>,
+    pub(super) game_root: Option<std::path::PathBuf>,
 }
 
 impl Fixture {
@@ -155,12 +156,13 @@ impl Fixture {
         index.extend(b"source/main.ks");
         index.resize(index.len() + if modern { 20 } else { 16 }, 0);
         members.push(("yst_list.ybn", index));
-        let folder = Temp::new();
-        fs::create_dir(folder.0.join("pac")).unwrap();
+        let temporary = Temp::new();
+        let folder = self.game_root.as_deref().unwrap_or(&temporary.0);
+        fs::create_dir(folder.join("pac")).unwrap();
         members.append(&mut self.packed);
-        write_archive(&folder.0.join("pac/bn.ypf"), &members);
+        write_archive(&folder.join("pac/bn.ypf"), &members);
         for (name, bytes) in self.assets {
-            let path = folder.0.join(name);
+            let path = folder.join(name);
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, bytes).unwrap();
         }
@@ -170,8 +172,8 @@ impl Fixture {
         );
         command
             .arg(if render { "render" } else { "run" })
-            .arg(&folder.0);
-        let png = folder.0.join("frame.png");
+            .arg(folder);
+        let png = folder.join("frame.png");
         if render {
             command
                 .arg("--at")
@@ -189,11 +191,11 @@ impl Fixture {
     }
 }
 
-fn integer(value: i64) -> Vec<u8> {
+pub(super) fn integer(value: i64) -> Vec<u8> {
     [b"L\x08\0".as_slice(), &value.to_le_bytes()].concat()
 }
 
-fn string(value: &str) -> Vec<u8> {
+pub(super) fn string(value: &str) -> Vec<u8> {
     string_bytes(value.as_bytes())
 }
 
