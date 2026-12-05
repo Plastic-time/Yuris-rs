@@ -45,7 +45,7 @@ need your own copy of a game.
 |---|---|---|
 | YPF archives | Works | Listing and extraction |
 | YBN scripts | Works | Disassembly for YSTB 247, 290, 481, 500 and 555 |
-| Text mode | Works | Plays the story in a terminal; type a number to make a choice. Ordinary 555 variables retain updates across calls and tasks |
+| Text mode | Works | Plays the story in a terminal; type a number to make a choice. Ordinary 481/555 variables retain updates across calls and tasks |
 | Window | Preview | Windows only, with mouse and keyboard input and 60 Hz pacing |
 | Graphics | Partial | Backgrounds, sprites, transitions, masks, filters, 3D layers, and text with outlines and shadows. A few rarely used operands are still stubs |
 | Sound | Preview | Streams WAV and Ogg Vorbis, covers the sound commands and queries of all five YSTB versions, plays live on Windows and exports WAV with `render --sound`. Volume, fades and resampling match measurements of DirectSound; live playback also has a limiter and softens abrupt cuts. Still being checked by ear |

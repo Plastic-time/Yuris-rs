@@ -14,7 +14,7 @@ system scripts.
 
 The core evaluates signed 64-bit integers, double-precision floats and
 strings in their original Shift-JIS bytes. YSVR supplies initial values for
-global, static and folder variables. For 555, ordinary variables use one runtime
+global, static and folder variables. For 481/555, ordinary variables use one runtime
 slot per variable number. A declaration replaces that slot's type, dimensions
 and contents. Calls, returns and task switches keep the replacement. Startup
 applies global and folder rows in file order. A script's first cache load applies
@@ -55,8 +55,8 @@ The opening `WORD` instructions have raw-text arguments. The host receives
 those bytes in executed order.
 
 **Derived.** `GOSUB` saves the caller's next address and creates a parameter frame.
-`RETURN` restores that frame and publishes the result registers. Ordinary 555
-variable slots remain shared. An
+`RETURN` restores that frame and publishes the result registers. Ordinary
+variable slots remain shared in 481/555. An
 operand-free `END` terminates execution.
 
 **Observed (Drapri 555).** Controlled replay of the original readers, script
@@ -73,6 +73,13 @@ a runtime declaration changed the current type. Zero-valued flags still count
 as present. Archive I/O and resolved command operands were supplied by the
 controls where required. These controls do not establish full game recovery
 or the lifecycle of every 555 executable.
+
+**Derived (three fixed 481 builds).** The complete normal declaration, YSVR
+startup/cache and call/return paths in Erewhon, Maggot baits and Fraternite
+use the same global slot ownership. Their reset helpers also distinguish
+visibility from class and apply the unclassified/untyped-row exception above.
+These are separate static readings of each executable. No 481 process was
+run for this lifecycle comparison.
 
 ## Entry and input
 

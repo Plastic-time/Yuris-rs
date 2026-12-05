@@ -1866,7 +1866,8 @@ fn state_for_sound<'a>(program: &Program<'a>, version: u32) -> State<'a> {
         text_stop: None,
         random: crate::vm::random::Mt19937::new(1),
         shared: HashMap::new(),
-        runtime_variables: (version == 555).then(crate::vm::storage::RuntimeVariables::default),
+        runtime_variables: matches!(version, 481 | 555)
+            .then(crate::vm::storage::RuntimeVariables::default),
         local_defaults: HashMap::new(),
         frame: Default::default(),
         clock_ms: 0,

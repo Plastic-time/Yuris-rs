@@ -738,7 +738,8 @@ impl<'a> Program<'a> {
             text_stop: None,
             random: random::Mt19937::new(host.random_seed()),
             shared: HashMap::new(),
-            runtime_variables: (version == 555).then(storage::RuntimeVariables::default),
+            runtime_variables: matches!(version, 481 | 555)
+                .then(storage::RuntimeVariables::default),
             local_defaults: scalar_defaults(self.scripts, self.commands).map_err(entry)?,
             frame: Frame::default(),
             clock_ms: 0,
