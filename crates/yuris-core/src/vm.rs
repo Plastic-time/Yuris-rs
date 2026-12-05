@@ -5,6 +5,7 @@ use std::collections::{HashMap, HashSet, TryReserveError};
 use std::fmt;
 use std::io;
 use std::num::NonZeroUsize;
+use std::rc::Rc;
 
 use crate::ybn::{
     Argument, ArgumentKind, Command, Commands, Expression, Label, Labels, RegisterLayout, Script,
@@ -142,6 +143,12 @@ pub trait Host {
     /// the host; an unknown natural path is distinct from an empty path.
     fn system_paths(&mut self, _version: u32) -> io::Result<Option<SystemPaths>> {
         Ok(None)
+    }
+
+    /// Optional shared storage for the 555 menu event. Window callbacks write
+    /// the command's low 16 bits; script LET writes the complete integer.
+    fn menu_command_slot(&mut self) -> Option<Rc<Cell<i64>>> {
+        None
     }
 
     /// Optional startup snapshot for the fixed config.sd integer matrix.
@@ -765,7 +772,7 @@ impl<'a> Program<'a> {
             },
             saves: save::Saves::default(),
             menus: (version == 555)
-                .then(menu::Menus::new)
+                .then(|| menu::Menus::new(host.menu_command_slot()))
                 .transpose()
                 .map_err(entry)?,
             sound: sound::Sound::new(version, host.sound_enabled(), host.sound_play_retry())
@@ -2103,6 +2110,13 @@ impl<'a> Program<'a> {
         {
             return Ok(Value::String(menus.namespace.clone()));
         }
+        if place.prefix == b'@'
+            && slot == 132
+            && place.selection == Selection::Scalar
+            && let Some(menus) = &state.menus
+        {
+            return Ok(Value::Integer(menus.command.get()));
+        }
         if place.prefix == b'$'
             && place.selection == Selection::Scalar
             && slot == state.sound.directory_slot()
@@ -2316,6 +2330,16 @@ impl<'a> Program<'a> {
                     .map_err(Fault::Allocation)?;
                 state.frame.locals.insert(location, var);
             }
+            return Ok(());
+        }
+        if place.prefix == b'@'
+            && slot == 132
+            && place.selection == Selection::Scalar
+            && let Some(menus) = &state.menus
+        {
+            // The native kernel setter copies the evaluated RHS. It does not
+            // apply the compound operator used for ordinary variables.
+            menus.command.set(value.int_at(state.rules)?);
             return Ok(());
         }
         let value = match assignment {

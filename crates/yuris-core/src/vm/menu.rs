@@ -1,6 +1,8 @@
 use super::native::{Operands, lead};
 use super::value::{self, Bytes, Value};
 use super::{Fault, Program, State, destination_bytes};
+use std::cell::Cell;
+use std::rc::Rc;
 
 struct Node<'a> {
     path: Vec<u8>,
@@ -15,6 +17,7 @@ struct Node<'a> {
 
 pub(super) struct Menus<'a> {
     pub(super) namespace: Bytes<'a>,
+    pub(super) command: Rc<Cell<i64>>,
     // Filtering this ordered table by parent preserves native sibling order.
     nodes: Vec<Node<'a>>,
 }
@@ -58,7 +61,7 @@ fn separators(bytes: &[u8]) -> Result<Vec<usize>, Fault> {
 }
 
 impl<'a> Menus<'a> {
-    pub(super) fn new() -> Result<Self, Fault> {
+    pub(super) fn new(command: Option<Rc<Cell<i64>>>) -> Result<Self, Fault> {
         let mut nodes = Vec::new();
         nodes.try_reserve_exact(1).map_err(Fault::Allocation)?;
         nodes.push(Node {
@@ -73,6 +76,7 @@ impl<'a> Menus<'a> {
         });
         Ok(Self {
             namespace: Bytes::Borrowed(b"M0"),
+            command: command.unwrap_or_else(|| Rc::new(Cell::new(0))),
             nodes,
         })
     }

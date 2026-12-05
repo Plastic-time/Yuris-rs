@@ -1,3 +1,4 @@
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
@@ -21,6 +22,8 @@ use super::render::graphics::{Graphics, command_id, decode_text, id, int, number
 use super::{Assets, Output, execute};
 use crate::Result;
 
+#[cfg(test)]
+mod menu_events_tests;
 #[cfg(test)]
 mod ymv_tests;
 
@@ -197,6 +200,7 @@ pub(super) struct Play {
     pub(super) graphics: Graphics,
     pub(super) sound_window: super::sound::live::WindowState,
     views: [Option<View>; 4],
+    menu_command_slot: Rc<Cell<i64>>,
     cursors: [(i64, i64, bool); 4],
     clock: FrameClock,
     start: Instant,
@@ -249,6 +253,7 @@ impl Play {
             sound_window,
             graphics: Graphics::new(size, options.substitutes)?,
             views: [Some(view), None, None, None],
+            menu_command_slot: Rc::new(Cell::new(0)),
             cursors: [(0, 0, false); 4],
             clock: FrameClock::new(start),
             start,
@@ -270,6 +275,16 @@ impl Play {
 
     pub(super) fn script_version(&mut self, version: u32) {
         self.graphics.script_version(version);
+        if version == 555 {
+            for view in self.views.iter().flatten() {
+                view.native
+                    .route_menu_commands(self.menu_command_slot.clone());
+            }
+        }
+    }
+
+    pub(super) fn menu_command_slot(&self) -> Rc<Cell<i64>> {
+        self.menu_command_slot.clone()
     }
 
     pub(super) fn invalidate(&mut self) {
@@ -904,6 +919,10 @@ impl Play {
         let view = selected[0]
             .as_mut()
             .ok_or_else(|| io::Error::other("WINDOW does not exist"))?;
+        if self.graphics.version == 555 {
+            view.native
+                .route_menu_commands(self.menu_command_slot.clone());
+        }
         let main = before
             .first()
             .and_then(Option::as_ref)

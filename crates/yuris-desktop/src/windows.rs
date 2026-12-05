@@ -264,6 +264,7 @@ struct Events {
     moved: Cell<bool>,
     key_pressed: Cell<Option<u8>>,
     mouse_pressed: Cell<Option<u8>>,
+    menu_command: RefCell<Option<Rc<Cell<i64>>>>,
     buttons: Cell<u8>,
     /// The last screen position read or set.
     mouse: Cell<POINT>,
@@ -430,6 +431,11 @@ impl Window {
     /// It stays valid after HWND destruction and contains no window pointers.
     pub fn sound_activity(&self) -> Arc<AtomicBool> {
         self.events.sound_active.clone()
+    }
+
+    /// Routes commands from this window to a slot shared by its game windows.
+    pub fn route_menu_commands(&self, slot: Rc<Cell<i64>>) {
+        *self.events.menu_command.borrow_mut() = Some(slot);
     }
 
     pub fn sound_pause(&self) -> Arc<AtomicBool> {
@@ -1240,6 +1246,11 @@ unsafe extern "system" fn window_proc(
                 finish_caption(events, timeGetTime());
             }
             match msg {
+                WM_COMMAND => {
+                    if let Some(slot) = events.menu_command.borrow().as_ref() {
+                        slot.set(i64::from(wparam as u16));
+                    }
+                }
                 WM_ACTIVATE => {
                     events
                         .sound_active
@@ -1877,6 +1888,16 @@ pub mod testing {
     pub fn post_close(window: &Window) {
         unsafe {
             PostMessageW(window.handle, WM_CLOSE, 0, 0);
+        }
+    }
+
+    /// Posts a command to this owned window without global input.
+    pub fn post_menu_command(window: &Window, command: u32) {
+        unsafe {
+            assert_ne!(
+                PostMessageW(window.handle, WM_COMMAND, command as usize, 0),
+                0
+            );
         }
     }
 

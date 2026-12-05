@@ -1,4 +1,4 @@
-use std::{collections::HashMap, io};
+use std::{cell::Cell, collections::HashMap, io, rc::Rc};
 
 use yuris_core::vm::{Effect, Error, Host, Limits, Program, Site, Stop};
 use yuris_core::ybn::{
@@ -67,9 +67,15 @@ fn query(steps: &mut Vec<Step>, id: &[u8], selectors: &[u16], string: bool) {
 struct Probe {
     text: Vec<Vec<u8>>,
     fallbacks: usize,
+    event: Option<Rc<Cell<i64>>>,
+    event_requests: usize,
 }
 
 impl Host for Probe {
+    fn menu_command_slot(&mut self) -> Option<Rc<Cell<i64>>> {
+        self.event_requests += 1;
+        self.event.clone()
+    }
     fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
         Ok(())
     }
@@ -93,7 +99,15 @@ impl Host for Probe {
     }
 }
 
-fn run(version: u32, mut steps: Vec<Step>) -> (Result<Stop, Error>, Probe) {
+fn run(version: u32, steps: Vec<Step>) -> (Result<Stop, Error>, Probe) {
+    run_with_event(version, steps, None)
+}
+
+fn run_with_event(
+    version: u32,
+    mut steps: Vec<Step>,
+    event: Option<Rc<Cell<i64>>>,
+) -> (Result<Stop, Error>, Probe) {
     let definition = |name, fields: &[&'static [u8]]| Command {
         name,
         arguments: fields
@@ -170,6 +184,7 @@ fn run(version: u32, mut steps: Vec<Step>) -> (Result<Stop, Error>, Probe) {
         variables: [
             (1000, VariableInitial::Integer(-991)),
             (1002, VariableInitial::Float(3.5)),
+            (132, VariableInitial::Integer(91)),
             (1001, VariableInitial::StringExpression(b"M\x06\0\"seed\"")),
             (131, VariableInitial::StringExpression(b"M\x07\0\"stale\"")),
         ]
@@ -191,7 +206,10 @@ fn run(version: u32, mut steps: Vec<Step>) -> (Result<Stop, Error>, Probe) {
         variables: &variables,
         script_index: None,
     };
-    let mut host = Probe::default();
+    let mut host = Probe {
+        event,
+        ..Probe::default()
+    };
     let result = program.run(&mut host, Limits::default());
     (result, host)
 }
@@ -479,6 +497,80 @@ fn menu_info_priority_covers_all_selector_pairs_in_reverse_operand_order() {
         }
     }
     check(steps, &expected);
+}
+
+#[test]
+fn menu_event_starts_at_zero_and_keeps_full_let_values_until_reset() {
+    let wide = 0x1234_5678_9abc_def0;
+    check(
+        vec![
+            (PRINT, vec![reference(0, b'@', 132)]),
+            (LET, vec![reference(0, b'@', 132), number(1, wide)]),
+            (PRINT, vec![reference(0, b'@', 132)]),
+            define(b"item", b"Item", 1),
+            (
+                INFO,
+                vec![reference(0, b'@', 1000), text(1, b"item"), number(3, 0)],
+            ),
+            (PRINT, vec![reference(0, b'@', 132)]),
+            (LET, vec![reference(0, b'@', 132), number(1, 0)]),
+            (PRINT, vec![reference(0, b'@', 132)]),
+            (PRINT, vec![reference(0, b'@', 132)]),
+        ],
+        &[
+            b"0",
+            b"1311768467463790320",
+            b"1311768467463790320",
+            b"0",
+            b"0",
+        ],
+    );
+}
+
+#[test]
+fn menu_event_let_uses_the_rhs_even_for_a_compound_operator() {
+    let mut compound = reference(0, b'@', 132);
+    compound.2 = 1;
+    check(
+        vec![
+            (LET, vec![reference(0, b'@', 132), number(1, 100)]),
+            (LET, vec![compound, number(1, 3)]),
+            (PRINT, vec![reference(0, b'@', 132)]),
+        ],
+        &[b"3"],
+    );
+}
+
+#[test]
+fn supplied_menu_event_slot_preserves_pending_commands_and_shares_script_writes() {
+    let slot = Rc::new(Cell::new(321));
+    let (result, host) = run_with_event(
+        555,
+        vec![
+            (PRINT, vec![reference(0, b'@', 132)]),
+            (LET, vec![reference(0, b'@', 132), number(1, i64::MIN)]),
+            (PRINT, vec![reference(0, b'@', 132)]),
+        ],
+        Some(slot.clone()),
+    );
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    assert_eq!(
+        host.text,
+        [b"321".to_vec(), b"-9223372036854775808".to_vec()]
+    );
+    assert_eq!(slot.get(), i64::MIN);
+    assert_eq!(host.event_requests, 1);
+}
+
+#[test]
+fn earlier_versions_do_not_request_a_menu_event_slot() {
+    for version in [481, 500] {
+        let slot = Rc::new(Cell::new(321));
+        let (result, host) = run_with_event(version, vec![], Some(slot.clone()));
+        assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+        assert_eq!(host.event_requests, 0);
+        assert_eq!(slot.get(), 321);
+    }
 }
 
 #[test]

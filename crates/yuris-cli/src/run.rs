@@ -353,6 +353,14 @@ impl<O, E> TextHost<O, E> {
 }
 
 impl<O: Write, E: Write> Host for TextHost<O, E> {
+    fn menu_command_slot(&mut self) -> Option<std::rc::Rc<std::cell::Cell<i64>>> {
+        #[cfg(windows)]
+        if let Some(Display::Desktop(play)) = &self.display {
+            return Some(play.menu_command_slot());
+        }
+        None
+    }
+
     fn system_paths(&mut self, _version: u32) -> io::Result<Option<yuris_core::vm::SystemPaths>> {
         Ok(self.saves.as_ref().and_then(save::Files::system_paths))
     }
