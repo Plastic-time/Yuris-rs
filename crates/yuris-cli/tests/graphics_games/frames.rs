@@ -51,7 +51,7 @@ const EXPECTED: [FrameExpectations; 8] = [
         size: (1152, 720),
         hashes: [
             "6091139e19f9113418599a6beaf60266407f2528d576f8e85cdd5316f0a09385",
-            "5e7fe6f8f843db180893679da4a9363bdb0493361acbab78c6476670a26c162d",
+            "475ed8b5f5420ce50cb07de47bfbba9eb7e25c2078a7ec544cd525a05df9632d",
         ],
         choices: &[],
         faces: [&[], &[DEFAULT, MS_GOTHIC]],
@@ -60,7 +60,7 @@ const EXPECTED: [FrameExpectations; 8] = [
         size: (1728, 1080),
         hashes: [
             "713a6f7ee7d6ff128f5b00d2737ce6cfbbc5fc7ccf01b08d88f4a7e0f34941af",
-            "6ea7724f818b8452ecce382f7ec43d99b8d5070a919987fe020d8a0fcc7e4b6f",
+            "be60670ce753d4ef35f03c7444aaa1e8ed6e673079c2c4798efcb8e6d4541ae0",
         ],
         choices: &[],
         faces: [&[], &[DEFAULT, MS_GOTHIC]],
@@ -87,7 +87,7 @@ const EXPECTED: [FrameExpectations; 8] = [
         size: (1152, 720),
         hashes: [
             "3677a301636a6567e9da9dcc1c498be84fce3bad8bdf9cf2f48ee42985c888d4",
-            "d707edebf4187df5a26ff5b2e1040d590247f4e4bc6184a629263783d60b10e6",
+            "237ea36b10bfd1930eb6273d29c01070f73e62c97adb56d37b1c223afe4d91df",
         ],
         choices: &[],
         faces: [&[], &[MS_GOTHIC]],
@@ -205,7 +205,8 @@ fn sacrifice_street_scene_matches_its_rgba_hash() {
         &EXPECTED[index],
         "line:30",
         // TEXTLINE keeps unread text white; COLOR removes gray placeholders.
-        "fce56b15c62e409cdd98cc786261eddcdddfb66fe4aeb18e60f95a129e8b4f60",
+        // High-Z text production keeps the voice controls enabled at this stop.
+        "d288ceb767c2a216812abe17c0966d6ad953995c63e97c9e816cb3c7df127617",
         EXPECTED[index].faces[1],
         &scratch.0.join("line-30.png"),
     );
