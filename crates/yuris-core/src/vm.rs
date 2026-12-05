@@ -28,6 +28,7 @@ mod observation;
 mod position;
 mod random;
 mod realtime;
+mod save;
 mod saved_tasks;
 mod sound;
 mod storage;
@@ -52,6 +53,7 @@ pub use native_text::{NativeTextActions, NativeTextState};
 pub use observation::{VariableView, WaitCheckpoint};
 use realtime::Live;
 pub use realtime::{INPUT_KEYS, InputFrame, Time};
+pub use save::SaveStorage;
 pub use sound::{
     SoundAsset, SoundBuffer, SoundCursor, SoundDriver, SoundFile, SoundOutput, SoundPlayRetry,
     SoundPosition, SoundReply, SoundRequest, SoundRuntime, SoundSamplePosition, SoundValue,
@@ -135,6 +137,11 @@ pub trait Host {
 
     /// Optional startup snapshot for the fixed config.sd integer matrix.
     fn config_data(&self) -> Option<&[u8]> {
+        None
+    }
+
+    /// Optional writable save directory. Game asset sources remain read-only.
+    fn save_storage(&mut self) -> Option<&mut dyn SaveStorage> {
         None
     }
 
@@ -519,6 +526,7 @@ struct State<'a> {
     rules: value::NumericRules,
     texture_backend: bool,
     text_files: file_text::TextFiles,
+    saves: save::Saves,
     sound: sound::Sound,
     movie: movie::MovieRuntime,
     word_buffer: text::WordBuffer,
@@ -694,6 +702,7 @@ impl<'a> Program<'a> {
             // euphoria 500 at 0x41b06a returns zero even with a device.
             texture_backend: version != 500 && host.uses_texture_backend(),
             text_files: file_text::TextFiles::default(),
+            saves: save::Saves::default(),
             sound: sound::Sound::new(version, host.sound_enabled(), host.sound_play_retry())
                 .map_err(entry)?,
             movie: movie::MovieRuntime::new(version, host.movie_config(version)),
@@ -1683,6 +1692,11 @@ impl<'a> Program<'a> {
                         args,
                     };
                     let font_info = command.name == b"FONTINFO";
+                    if matches!(command.name, b"SAVE" | b"LOAD" | b"SAVEEND")
+                        && save::execute(self, &mut state, &input, host).map_err(at)?
+                    {
+                        continue;
+                    }
                     if command.name == b"LOAD"
                         && config_load::load(self, &mut state, &input, host).map_err(at)?
                     {

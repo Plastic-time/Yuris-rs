@@ -338,6 +338,10 @@ impl<'a> Variable<'a> {
         self.write_flat(index, value)
     }
 
+    pub(super) fn reserve_cells(&mut self, count: usize) -> Result<(), Fault> {
+        self.cells.try_reserve(count).map_err(Fault::Allocation)
+    }
+
     pub(super) fn write_flat(&mut self, index: usize, value: Value<'a>) -> Result<(), Fault> {
         let is_default = match (&value, &self.default) {
             (Value::Float(value), Value::Float(default)) => value.to_bits() == default.to_bits(),

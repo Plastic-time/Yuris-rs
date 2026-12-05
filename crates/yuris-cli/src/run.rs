@@ -23,6 +23,7 @@ pub(crate) mod oracle;
 mod play;
 mod product;
 pub(crate) mod render;
+mod save;
 mod sound;
 mod text_font;
 mod ymv;
@@ -167,6 +168,7 @@ fn execute(
         choices,
         choices_shown: 0,
         product_code: behaviors.product_code,
+        saves: save::Files::from_env(),
         assets,
         fonts: text_font::FontState::new(BTreeMap::new()),
         layers: layer::Layers::default(),
@@ -301,6 +303,7 @@ struct TextHost<O, E> {
     choices: Option<VecDeque<NonZeroUsize>>,
     choices_shown: usize,
     product_code: Option<i64>,
+    saves: Option<save::Files>,
     assets: Assets,
     fonts: text_font::FontState,
     layers: layer::Layers,
@@ -327,6 +330,12 @@ impl<O, E> TextHost<O, E> {
 }
 
 impl<O: Write, E: Write> Host for TextHost<O, E> {
+    fn save_storage(&mut self) -> Option<&mut dyn yuris_core::vm::SaveStorage> {
+        self.saves
+            .as_mut()
+            .map(|store| store as &mut dyn yuris_core::vm::SaveStorage)
+    }
+
     fn movie_window_state(&mut self, _method: u8, _play: bool, _mci_active: bool) {
         #[cfg(windows)]
         if let Some(Display::Desktop(play)) = &mut self.display {

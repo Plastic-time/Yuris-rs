@@ -57,6 +57,7 @@ impl Fixture {
             choices: None,
             choices_shown: 0,
             product_code: None,
+            saves: None,
             assets: Assets::new(&self.0).unwrap(),
             fonts: text_font::FontState::new(BTreeMap::new()),
             layers: layer::Layers::default(),

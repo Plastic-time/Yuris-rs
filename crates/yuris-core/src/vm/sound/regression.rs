@@ -1858,6 +1858,7 @@ fn state_for_sound<'a>(program: &Program<'a>, version: u32) -> State<'a> {
         rules: crate::vm::value::NumericRules::for_version(version),
         texture_backend: version != 500,
         text_files: Default::default(),
+        saves: Default::default(),
         sound: super::Sound::new(version, true, None).unwrap(),
         word_buffer: Default::default(),
         native_text: crate::vm::NativeTextState::for_version(version).unwrap(),
