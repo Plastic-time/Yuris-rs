@@ -1,4 +1,4 @@
-# Ordinary save records
+# Save records
 
 The optional `Host::save_storage` interface keeps writable saves separate from
 read-only game assets. The CLI enables it only when `YURIS_SAVE_DIR` is set to an
@@ -11,9 +11,47 @@ does not change that record. `SAVE FILE` merges the staged records into a file.
 failed read, encoding, write or replacement leaves it available. The host writes
 a temporary file, flushes it and replaces the destination after completion.
 
-Memory saves, grouped variables, image records, menu state and engine settings
-remain unsupported. With a writable store enabled, those operands return an
-error. Without a store, the existing host fallback is used.
+The same opt-in store enables memory saves for 481/555. Grouped variables, image
+records, menu state and engine settings remain unsupported. With a writable
+store enabled, those operands return an error. Without a store, the existing
+host fallback is used.
+
+## Memory banks
+
+Observed: 481/555 have 500 memory slots, numbered 0–499. The handlers use the
+signed low 32 bits of MEM. `SAVE MEM=n` replaces that slot with a new YSSD
+container. It takes staged DNOs 1–1022, then clears all staging, including DNOs
+1023 and 1024. `SAVEEND` clears staging but leaves the slots alive. When both
+MEM and FILE are present, the memory operation takes precedence.
+
+Observed: `SAVE MEM=99999` returns before ordinary DNO or group staging and
+before file writing. It creates or replaces staged DNO 1024 without consuming
+other staged records. Its kind/auxiliary/variable fields are 0/1/0. The payload
+contains 500 consecutive slot entries:
+
+```text
+u32 slot_raw_length
+u32 slot_packed_length
+u8  zlib_bytes[slot_packed_length]  // present only for a nonempty slot
+```
+
+Observed: each nonempty entry encodes the slot's entire YSSD container. The
+outer raw length is the sum of 4000 header bytes and the uncompressed slot
+lengths. There is no compression around the complete bundle. Empty entries
+contain no payload, even if their packed-length field holds a nonzero bound.
+The observed default bundle codec is zlib. The native alternative codec mode
+is not exposed by this host.
+
+`LOAD FILE DNO=1024` restores the bank without requiring LET in 481/555. The
+same DNO remains an ordinary value in older versions. A memory-source LOAD
+has no bundle dispatch. Ordinary SET to reserved DNO 1024 is rejected in
+481/555; the bundle command owns that record.
+
+Observed: restoring an empty entry clears its used length but retains any
+previous buffer. A later memory LOAD can still read that old container. Packing
+the bank ignores that inactive buffer. The host preserves both states. Loading
+an empty slot that has never held a buffer returns an error; the native helper
+does not check its pointer or used length.
 
 ## Observed layouts
 
@@ -49,7 +87,7 @@ store the source variable number; the older indexed writers store zero there.
 Ordinary loading does not use those two fields to choose a destination. A 247
 record instead starts with `u32 DNO, u32 kind`, followed by its uncompressed
 body. DNO ranges are 0–8191 for 247 and 1–1024 for the indexed files. FILE LOAD
-DNO 1024 has a separate memory-bundle route in 481/555, which is not implemented.
+DNO 1024 has the separate memory-bundle route described above in 481/555.
 
 Observed: an ordinary value body is:
 
@@ -78,7 +116,11 @@ proven boundary and prevents rewriting. A damaged or unsupported container is
 left unchanged. Selected indexed reads check the selected record; rewriting
 requires the entire record list and index to agree.
 
-Implementation limits: files and staging are bounded at 64 MiB. Ordinary decoded
+Implementation limits: files, staging and memory-bank bytes are bounded at
+64 MiB, including retained buffers and the bank's 4000 slot-header bytes. Bundle restoration checks
+all lengths and decompresses before replacing the bank. A malformed bundle
+therefore leaves the previous bank intact; native failure paths can modify
+slots before reporting an error. Ordinary decoded
 data is bounded at 40,000,000 bytes and rank at eight. Loading requires exact
 numeric cell counts, types and array dimensions. Native code has unchecked
 copies for malformed lengths; those inputs are rejected here. Filenames are
@@ -96,6 +138,7 @@ omit that word from later offsets; reproducing that malformed output would
 conflict with preserving a readable destination.
 
 Synthetic tests cover the five layouts, typed arrays, selected cells, float bits,
-staging lifetime, unknown-record preservation and failed replacement. Native
+staging lifetime, unknown-record preservation, memory slots, bundles and failed
+replacement. Native
 function-level interoperability and full save/load/continue comparisons are
 separate evidence. Full gameplay saving remains incomplete.

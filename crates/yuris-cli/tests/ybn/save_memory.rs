@@ -116,11 +116,14 @@ fn a_file_bundle_restores_the_memory_bank_without_a_let_operand() {
             load_memory(&mut vm, slot, 1);
             vm.emit("_", &[("", scalar())]);
         }
+        // Unpacking clears slot 27's used length but retains its old buffer.
+        load_memory(&mut vm, 27, 1);
+        vm.emit("_", &[("", scalar())]);
         save_memory(&mut vm, 99999);
         flush(&mut vm, "bank-again.sd");
         assert_eq!(
             success(vm.execute_version(version, false).0),
-            "17\n9223372036854775802\n"
+            "17\n9223372036854775802\n71\n"
         );
         let first = fs::read(folder.0.join("save/bank.sd")).unwrap();
         let second = fs::read(folder.0.join("save/bank-again.sd")).unwrap();

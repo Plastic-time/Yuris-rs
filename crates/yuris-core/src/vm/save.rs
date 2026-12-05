@@ -6,7 +6,8 @@ use super::value::{Bytes, Place, Selection, Value};
 use super::{Fault, Host, Program, State, storage};
 
 mod format;
-use format::{Record, decode_record, merge_file, pack, unpack, value_codec};
+mod memory;
+use format::{Record, decode_record, memory_file, merge_file, pack, unpack, value_codec};
 
 const MAX_DATA: usize = 40_000_000;
 
@@ -21,9 +22,26 @@ pub trait SaveStorage {
 #[derive(Default)]
 pub(super) struct Saves {
     staged: HashMap<u32, Record>,
+    memory: memory::Bank,
 }
 
 impl Saves {
+    fn stage(&mut self, dno: u32, record: Record) -> Result<(), Fault> {
+        self.staged
+            .iter()
+            .filter(|&(&number, _)| number != dno)
+            .try_fold(record.payload.len() + 16, |size, (_, record)| {
+                size.checked_add(record.payload.len() + 16)
+            })
+            .filter(|&size| size <= format::MAX_FILE)
+            .ok_or(Fault::Invalid("save staging byte limit"))?;
+        if !self.staged.contains_key(&dno) {
+            self.staged.try_reserve(1).map_err(Fault::Allocation)?;
+        }
+        self.staged.insert(dno, record);
+        Ok(())
+    }
+
     fn flush(
         &mut self,
         store: &mut dyn SaveStorage,
@@ -52,8 +70,16 @@ pub(super) fn execute<'a>(
         state.saves.staged.clear();
         return Ok(true);
     }
-    if input.argument(b"MEM").is_some() || input.argument(b"ID").is_some() {
-        return Err(Fault::Unsupported("memory or image save records"));
+    if input.argument(b"ID").is_some() {
+        return Err(Fault::Unsupported("image save records"));
+    }
+    let memory = memory_number(program, state, input)?;
+    if input.command.name == b"SAVE" && memory == Some(99999) {
+        // FILE is validated first, but packing returns before DNO or G_* staging.
+        file_name(program, state, input)?;
+        let record = state.saves.memory.pack()?;
+        state.saves.stage(1024, record)?;
+        return Ok(true);
     }
     if input.args.iter().any(|argument| {
         input
@@ -65,13 +91,16 @@ pub(super) fn execute<'a>(
         return Err(Fault::Unsupported("group save records"));
     }
     if input.command.name == b"LOAD" {
-        return load(program, state, input, host);
+        return load(program, state, input, memory, host);
     }
 
     // Resolve a FILE operand before changing the staging window.
     let file = file_name(program, state, input)?;
     if input.argument(b"DNO").is_some() {
         let dno = record_number(program, state, input)?;
+        if dno == 1024 && matches!(version, 481 | 555) {
+            return Err(Fault::Unsupported("reserved memory bundle record"));
+        }
         if state.saves.staged.contains_key(&dno) {
             return Err(Fault::Invalid("duplicate staged save record"));
         }
@@ -83,21 +112,7 @@ pub(super) fn execute<'a>(
         } else {
             pack(&raw, value_codec(version)?)?
         };
-        state
-            .saves
-            .staged
-            .values()
-            .try_fold(payload.len() + 16, |size, record| {
-                size.checked_add(record.payload.len() + 16)
-            })
-            .filter(|&size| size <= format::MAX_FILE)
-            .ok_or(Fault::Invalid("save staging byte limit"))?;
-        state
-            .saves
-            .staged
-            .try_reserve(1)
-            .map_err(Fault::Allocation)?;
-        state.saves.staged.insert(
+        state.saves.stage(
             dno,
             Record {
                 kind: 0,
@@ -110,9 +125,13 @@ pub(super) fn execute<'a>(
                 raw_length,
                 payload,
             },
-        );
+        )?;
     }
-    if let Some(name) = file {
+    if let Some(slot) = memory {
+        let bytes = memory_file(version, &state.saves.staged)?;
+        state.saves.memory.replace(slot, bytes)?;
+        state.saves.staged.clear();
+    } else if let Some(name) = file {
         let store = host
             .save_storage()
             .ok_or(Fault::Unsupported("save storage"))?;
@@ -125,22 +144,37 @@ fn load<'a>(
     program: &Program<'a>,
     state: &mut State<'a>,
     input: &Operands<'a, '_>,
+    memory: Option<usize>,
     host: &mut impl Host,
 ) -> Result<bool, Fault> {
     let version = input.script.header.version;
-    let name = file_name(program, state, input)?.ok_or(Fault::Invalid("missing save filename"))?;
     let dno = record_number(program, state, input)?;
-    let destination = input.place(program, state, b"LET")?;
-    let store = host
-        .save_storage()
-        .ok_or(Fault::Unsupported("save storage"))?;
-    let bytes = store
-        .read(&name, format::MAX_FILE)
-        .map_err(Fault::Host)?
-        .ok_or(Fault::Invalid("missing save file"))?;
-    let Some(record) = decode_record(&bytes, version, dno)? else {
+    let record = if let Some(slot) = memory {
+        let bytes = state
+            .saves
+            .memory
+            .get(slot)
+            .ok_or(Fault::Invalid("empty save memory slot"))?;
+        decode_record(bytes, version, dno)?
+    } else {
+        let name =
+            file_name(program, state, input)?.ok_or(Fault::Invalid("missing save filename"))?;
+        let store = host
+            .save_storage()
+            .ok_or(Fault::Unsupported("save storage"))?;
+        let bytes = store
+            .read(&name, format::MAX_FILE)
+            .map_err(Fault::Host)?
+            .ok_or(Fault::Invalid("missing save file"))?;
+        decode_record(&bytes, version, dno)?
+    };
+    let Some(record) = record else {
         return Ok(true);
     };
+    if memory.is_none() && dno == 1024 && matches!(version, 481 | 555) {
+        state.saves.memory.restore(&record)?;
+        return Ok(true);
+    }
     if record.kind != 0 {
         return Err(Fault::Unsupported("non-value save record"));
     }
@@ -154,6 +188,7 @@ fn load<'a>(
         )?
     };
     let values = SavedValue::read(&raw, version)?;
+    let destination = input.place(program, state, b"LET")?;
     values.apply(
         program.variable_mut(state, input.id, destination.slot)?,
         &destination,
@@ -172,10 +207,27 @@ fn record_number(
     if !valid.contains(&value) {
         return Err(Fault::Invalid("save record number"));
     }
-    if value == 1024 && matches!(version, 481 | 555) {
-        return Err(Fault::Unsupported("saved memory bundle"));
-    }
     Ok(value as u32)
+}
+
+fn memory_number(
+    program: &Program<'_>,
+    state: &State<'_>,
+    input: &Operands<'_, '_>,
+) -> Result<Option<usize>, Fault> {
+    if input.argument(b"MEM").is_none() {
+        return Ok(None);
+    }
+    if !matches!(input.script.header.version, 481 | 555) {
+        return Err(Fault::Unsupported("memory saves in this script version"));
+    }
+    let value = input.int(program, state, b"MEM", 0)? as i32;
+    if (0..memory::SLOTS as i32).contains(&value) || value == 99999 && input.command.name == b"SAVE"
+    {
+        Ok(Some(value as usize))
+    } else {
+        Err(Fault::Invalid("save memory slot"))
+    }
 }
 
 fn file_name(
@@ -592,6 +644,7 @@ mod tests {
         };
         let mut saves = Saves {
             staged: HashMap::from([(1, record)]),
+            ..Saves::default()
         };
         let mut store = Store {
             data: None,

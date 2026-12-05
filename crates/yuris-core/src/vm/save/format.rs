@@ -319,6 +319,19 @@ pub(super) fn merge_file(
     version: u32,
     staged: &HashMap<u32, Record>,
 ) -> Result<Vec<u8>, Fault> {
+    write_file(existing, version, staged, u32::MAX)
+}
+
+pub(super) fn memory_file(version: u32, staged: &HashMap<u32, Record>) -> Result<Vec<u8>, Fault> {
+    write_file(None, version, staged, 1022)
+}
+
+fn write_file(
+    existing: Option<&[u8]>,
+    version: u32,
+    staged: &HashMap<u32, Record>,
+    last_dno: u32,
+) -> Result<Vec<u8>, Fault> {
     let format = format(version)?;
     let entries = existing
         .map(|bytes| existing_entries(bytes, version))
@@ -337,6 +350,9 @@ pub(super) fn merge_file(
     keys.try_reserve_exact(staged.len())
         .map_err(Fault::Allocation)?;
     for (&dno, record) in staged {
+        if dno > last_dno {
+            continue;
+        }
         staged_length(version, dno, record)?;
         keys.push(dno);
     }
