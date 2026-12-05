@@ -91,6 +91,16 @@ fn expected(variable: Variable, restored: bool) -> String {
 }
 
 fn round_trip(memory: bool, flags: &[&'static str], selected: (u8, u8), empty: bool) {
+    round_trip_with_load_flags(memory, flags, selected, empty, &[]);
+}
+
+fn round_trip_with_load_flags(
+    memory: bool,
+    flags: &[&'static str],
+    selected: (u8, u8),
+    empty: bool,
+    load_flags: &[(&'static str, i64)],
+) {
     for version in [481, 555] {
         let folder = Temp::new();
         let mut vm = fixture(&folder);
@@ -120,7 +130,12 @@ fn round_trip(memory: bool, flags: &[&'static str], selected: (u8, u8), empty: b
         } else {
             ("FILE", string("groups.sd"))
         };
-        vm.emit("LOAD", &[source, ("DNO", integer(1))]);
+        let mut fields = vec![source, ("DNO", integer(1))];
+        for &(flag, value) in load_flags {
+            vm.argument_flags.push(("LOAD", flag, 3));
+            fields.push((flag, integer(value)));
+        }
+        vm.emit("LOAD", &fields);
         let mut output = String::new();
         for &variable in &variables {
             let restored = !empty && (variable.kind, variable.class) == selected;
@@ -165,6 +180,52 @@ fn round_trip(memory: bool, flags: &[&'static str], selected: (u8, u8), empty: b
             .map(|var| var.slot)
             .collect();
         assert_eq!(slots, wanted);
+    }
+}
+
+#[test]
+fn file_group_load_flags_do_not_filter_or_initialize_other_slots() {
+    for flag in ["G_INT2", "G_FLT2", "G_STR2", "G_INT3", "G_FLT3", "G_STR3"] {
+        for value in [0, 1] {
+            round_trip_with_load_flags(false, &["G_FLT4"], (2, 4), false, &[(flag, value)]);
+        }
+    }
+}
+
+#[test]
+fn memory_group_load_flags_do_not_filter_or_initialize_other_slots() {
+    for flag in ["G_INT2", "G_FLT2", "G_STR2", "G_INT3", "G_FLT3", "G_STR3"] {
+        for value in [0, 1] {
+            round_trip_with_load_flags(true, &["G_STR"], (3, 1), false, &[(flag, value)]);
+        }
+    }
+}
+
+#[test]
+fn group_load_flag_expressions_are_checked_before_the_file_is_read() {
+    for version in [481, 555] {
+        for (expression, expected) in [
+            (integer(-1), "range"),
+            (integer(2), "range"),
+            (b"H\x03\0@\xe8\xfd".to_vec(), "unresolved variable 65000"),
+        ] {
+            let folder = Temp::new();
+            let mut vm = fixture(&folder);
+            vm.argument_flags.push(("LOAD", "G_INT2", 3));
+            vm.emit(
+                "LOAD",
+                &[
+                    ("FILE", string("missing.sd")),
+                    ("DNO", integer(1)),
+                    ("G_INT2", expression),
+                ],
+            );
+            let output = vm.execute_version(version, false).0;
+            assert!(!output.status.success());
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(error.contains(expected), "{version}: {error}");
+            assert!(!folder.0.join("save").exists());
+        }
     }
 }
 
