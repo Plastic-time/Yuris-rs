@@ -28,8 +28,9 @@ without DNO can flush earlier records without capturing another image.
 the saved dimensions and pixels. Its Z becomes 1, X/Y become 0, E becomes 1,
 and A becomes 256. The new node follows existing equal-Z siblings. Other
 aliases of the old backing keep their image. The saved source properties and
-process pointers are not restored. A missing ID target is reported before
-the handler reads the selected save. Image LOAD continues the current command
+process pointers are not restored. Operand expressions are evaluated before
+the target lookup. A missing ID target is reported before the handler reads
+the selected save. Image LOAD continues the current command
 chain; it does not use group LOAD's pass yield.
 
 Observed in the seven fixed modern builds: kind 1, auxiliary 1, variable 0.
@@ -55,10 +56,18 @@ Erewhon and Drapri accepted an independent writer with this zeroed header.
 Their controlled image operations also restored the values above. The other
 five builds have separate static readings of these fields.
 
+Function-level tests in Erewhon and Drapri read native FILE and MEM images
+through the Rust renderer. Both native readers then accepted the renderer's
+new images and its re-encoded native images. The checks compared all BGRA
+cells and the recreated node's dimensions and defaults. Native argument
+parsing, window dimensions and initial CPU cells used explicit fixtures.
+
 Implementation limits: positive dimensions, width at most 8192, and at most
 40,000,000 pixel bytes. Header size, decoded size and the exact four-byte cell
 count are checked before restoring a target. The original unchecked copies
-for malformed sizes are not reproduced. GPU, texture, YMV and group targets,
+for malformed sizes are not reproduced. Replacement also checks the renderer's
+768 MiB scene budget. Shared old backing still counts; a rejected replacement
+keeps the old node and its properties. GPU, texture, YMV and group targets,
 older image layouts and nondefault compression modes remain unsupported.
 The terminal host has no image renderer. ID combined with group staging is
 rejected; the native size helper can receive a null source in that combination.
