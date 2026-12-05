@@ -861,7 +861,11 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
         {
             return Ok(Some(config.len() as u64));
         }
-        if let Some(size) = self.saves.as_ref().and_then(|saves| saves.size(name, folder)) {
+        if let Some(size) = self
+            .saves
+            .as_ref()
+            .and_then(|saves| saves.size(name, folder))
+        {
             return size;
         }
         self.assets.size(name, folder)

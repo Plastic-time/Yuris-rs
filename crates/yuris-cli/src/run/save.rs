@@ -8,28 +8,105 @@ use yuris_core::vm::{SaveStorage, SystemPaths};
 use super::Partial;
 
 pub(super) struct Files {
-    root: PathBuf,
+    root: Option<PathBuf>,
+    paths: Option<SystemPaths>,
 }
 
 impl Files {
     pub(super) fn for_run(
-        _game: &Path,
-        _version: Option<u32>,
-        _desktop: bool,
+        game: &Path,
+        version: Option<u32>,
+        desktop: bool,
         override_root: Option<PathBuf>,
     ) -> io::Result<Option<Self>> {
-        Ok(override_root.map(|root| Self { root }))
+        let modern = matches!(version, Some(481 | 555));
+        if override_root.is_none() && (!desktop || !modern) {
+            return Ok(None);
+        }
+        let paths = modern.then(|| {
+            let save_mode = save_mode(game);
+            #[cfg(windows)]
+            let (app_data, documents) = yuris_desktop::system_folders();
+            #[cfg(not(windows))]
+            let (app_data, documents) = (None, None);
+            SystemPaths {
+                save_path: (save_mode == 0).then(|| b"save\\".to_vec()),
+                app_data,
+                documents,
+                save_mode,
+            }
+        });
+        let root = override_root
+            .map(std::path::absolute)
+            .transpose()?
+            .or_else(|| {
+                paths
+                    .as_ref()
+                    .filter(|paths| paths.save_mode == 0)
+                    .map(|_| game.join("save"))
+            });
+        Ok(Some(Self { root, paths }))
     }
 
     pub(super) fn system_paths(&self) -> Option<SystemPaths> {
-        None
+        self.paths.clone()
     }
 
-    pub(super) fn size(&self, _name: &[u8], _folder: bool) -> Option<io::Result<Option<u64>>> {
-        None
+    pub(super) fn size(&self, name: &[u8], folder: bool) -> Option<io::Result<Option<u64>>> {
+        if self.paths.as_ref()?.save_path.as_deref()? != b"save\\"
+            || name.len() < 4
+            || !name[..4].eq_ignore_ascii_case(b"save")
+        {
+            return None;
+        }
+        let tail = if name.len() == 4 {
+            &name[4..]
+        } else if matches!(name[4], b'/' | b'\\') {
+            &name[5..]
+        } else {
+            return None;
+        };
+        Some((|| {
+            let root = self.root()?;
+            let path = if tail.is_empty() {
+                if !folder {
+                    return Err(io::Error::new(
+                        io::ErrorKind::Unsupported,
+                        "save directory FILE query",
+                    ));
+                }
+                root.to_path_buf()
+            } else {
+                root.join(Self::filename(tail)?.as_ref())
+            };
+            match fs::symlink_metadata(path) {
+                Ok(metadata) if folder && metadata.is_dir() => Ok(Some(0)),
+                Ok(metadata) if !folder && metadata.file_type().is_file() => {
+                    if metadata.len() > u64::from(u32::MAX) {
+                        return Err(io::Error::new(
+                            io::ErrorKind::Unsupported,
+                            "large save file metadata",
+                        ));
+                    }
+                    Ok(Some(metadata.len()))
+                }
+                Ok(_) => Ok(None),
+                Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+                Err(error) => Err(error),
+            }
+        })())
     }
 
-    fn path(&self, name: &[u8]) -> io::Result<PathBuf> {
+    fn root(&self) -> io::Result<&Path> {
+        self.root.as_deref().ok_or_else(|| {
+            io::Error::new(
+                io::ErrorKind::Unsupported,
+                "save path requires a selected engine image",
+            )
+        })
+    }
+
+    fn filename(name: &[u8]) -> io::Result<std::borrow::Cow<'_, str>> {
         let name = SHIFT_JIS
             .decode_without_bom_handling_and_without_replacement(name)
             .ok_or_else(|| {
@@ -62,7 +139,11 @@ impl Files {
                 "invalid save filename",
             ));
         }
-        let path = self.root.join(name.as_ref());
+        Ok(name)
+    }
+
+    fn path(&self, name: &[u8]) -> io::Result<PathBuf> {
+        let path = self.root()?.join(Self::filename(name)?.as_ref());
         match fs::symlink_metadata(&path) {
             Ok(metadata) if !metadata.file_type().is_file() => {
                 return Err(io::Error::new(
@@ -83,12 +164,29 @@ impl Files {
         write: impl FnOnce(&mut File) -> io::Result<()>,
     ) -> io::Result<()> {
         let target = self.path(name)?;
-        fs::create_dir_all(&self.root)?;
+        fs::create_dir_all(self.root()?)?;
         let partial = Partial::unchecked(target)?;
         let mut file = partial.open()?;
         write(&mut file)?;
         drop(file);
         partial.keep()
+    }
+}
+
+fn save_mode(game: &Path) -> u8 {
+    let mut bytes = [0u8; 128];
+    if let Ok(mut file) = File::open(game.join("yssfs.dat")) {
+        let mut offset = 0;
+        while offset < bytes.len() {
+            match file.read(&mut bytes[offset..]) {
+                Ok(0) | Err(_) => break,
+                Ok(count) => offset += count,
+            }
+        }
+    }
+    match u32::from_le_bytes(bytes[84..88].try_into().unwrap()) {
+        mode @ 0..=3 => mode as u8,
+        _ => 0,
     }
 }
 
@@ -152,7 +250,8 @@ mod tests {
         }
         fn store(&self) -> Files {
             Files {
-                root: self.0.join("save"),
+                root: Some(self.0.join("save")),
+                paths: None,
             }
         }
     }
@@ -305,7 +404,7 @@ mod tests {
         let folder = Folder::new();
         let mut store = folder.store();
         assert_eq!(store.read(b"missing.sd", 8).unwrap(), None);
-        assert!(!store.root.exists());
+        assert!(!store.root().unwrap().exists());
         store.write(b"test.sd", b"123456789").unwrap();
         assert!(store.read(b"test.sd", 8).is_err());
         assert_eq!(store.read(b"test.sd", 9).unwrap().unwrap(), b"123456789");
@@ -324,8 +423,11 @@ mod tests {
                 Err(io::Error::other("injected output failure"))
             });
             assert!(error.is_err());
-            assert_eq!(fs::read(store.root.join("test.sd")).unwrap(), b"previous");
-            assert_eq!(fs::read_dir(&store.root).unwrap().count(), 1);
+            assert_eq!(
+                fs::read(store.root().unwrap().join("test.sd")).unwrap(),
+                b"previous"
+            );
+            assert_eq!(fs::read_dir(store.root().unwrap()).unwrap().count(), 1);
         }
     }
 
@@ -339,12 +441,15 @@ mod tests {
         let locked = fs::OpenOptions::new()
             .read(true)
             .share_mode(0)
-            .open(store.root.join("test.sd"))
+            .open(store.root().unwrap().join("test.sd"))
             .unwrap();
         assert!(store.write(b"test.sd", b"replacement").is_err());
         drop(locked);
-        assert_eq!(fs::read(store.root.join("test.sd")).unwrap(), b"previous");
-        assert_eq!(fs::read_dir(&store.root).unwrap().count(), 1);
+        assert_eq!(
+            fs::read(store.root().unwrap().join("test.sd")).unwrap(),
+            b"previous"
+        );
+        assert_eq!(fs::read_dir(store.root().unwrap()).unwrap().count(), 1);
     }
 
     #[test]
@@ -367,6 +472,6 @@ mod tests {
         // The second byte of this CP932 character is an ASCII backslash.
         store.write(b"\x83\x5c.sd", b"pair").unwrap();
         assert_eq!(store.read(b"\x83\x5c.sd", 4).unwrap().unwrap(), b"pair");
-        assert_eq!(fs::read_dir(&store.root).unwrap().count(), 1);
+        assert_eq!(fs::read_dir(store.root().unwrap()).unwrap().count(), 1);
     }
 }

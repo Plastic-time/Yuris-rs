@@ -18,6 +18,12 @@ pub use files::same_file;
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
+mod paths;
+#[cfg(windows)]
+pub use paths::system_folders;
+
+#[cfg(windows)]
+#[allow(unsafe_code)]
 mod windows;
 #[cfg(all(windows, any(test, feature = "testing")))]
 pub use windows::testing;
