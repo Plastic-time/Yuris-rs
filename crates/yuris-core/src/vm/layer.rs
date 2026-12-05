@@ -317,22 +317,37 @@ pub(super) fn saved_image_name<'a>(
     state: &State<'a>,
     input: &Operands<'a, '_>,
 ) -> Result<Vec<u8>, Fault> {
-    let id = input.value(program, state, b"ID")?.string()?;
+    let mut id = None;
     let mut number = None;
+    // Native SAVE/LOAD parses expressions before entering its image lookup.
+    // SET/LET are descriptors: validate their indices without reading a cell.
     for arg in input.args {
-        if let Some(definition) = input.command.arguments.get(usize::from(arg.id))
-            && definition.name == b"IDNO"
-        {
-            let value = layer_integer(&program.evaluate(
-                state,
-                input.id,
-                arg.value_type,
-                destination_bytes(input.script, arg)?,
-            )?)?;
-            check_layer_number(definition.flags, value)?;
-            number = Some(value);
+        let definition = input
+            .command
+            .arguments
+            .get(usize::from(arg.id))
+            .ok_or(Fault::Invalid("image save/load operand"))?;
+        if matches!(definition.name, b"SET" | b"LET") {
+            input.place(program, state, definition.name)?;
+            continue;
+        }
+        let value = program.evaluate(
+            state,
+            input.id,
+            arg.value_type,
+            super::expression_bytes(input.script, arg)?,
+        )?;
+        match definition.name {
+            b"ID" => id = Some(value.string()?),
+            b"IDNO" => {
+                let value = layer_integer(&value)?;
+                check_layer_number(definition.flags, value)?;
+                number = Some(value);
+            }
+            _ => {}
         }
     }
+    let id = id.ok_or(Fault::Invalid("missing image save/load ID"))?;
     suffixed_name(id.get(), number)
 }
 

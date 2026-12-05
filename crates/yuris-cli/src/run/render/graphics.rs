@@ -214,13 +214,27 @@ impl Graphics {
         }
         let pixels = Pixels::from_raw(image.width, image.height, image.rgba)
             .ok_or_else(|| invalid("saved image pixels"))?;
+        let target = self
+            .scene
+            .get_mut(&name, number, false)?
+            .ok_or_else(|| invalid("missing image load layer"))?;
+        let previous = target
+            .bitmap
+            .replace(Bitmap::with_native_alpha(pixels, false));
+        let budget = self.budget();
+        let target = self
+            .scene
+            .get_mut(&name, number, false)?
+            .ok_or_else(|| invalid("missing image load layer"))?;
+        let replacement = std::mem::replace(&mut target.bitmap, previous);
+        budget?;
         // A new node goes after existing equal-Z nodes; put alone keeps order.
         self.scene.remove(&name, Some(number));
         let layer = self
             .scene
             .get_mut(&name, number, true)?
             .ok_or_else(|| invalid("image layer insertion"))?;
-        layer.bitmap = Some(Bitmap::with_native_alpha(pixels, false));
+        layer.bitmap = replacement;
         layer.z = 1;
         Ok(())
     }
@@ -1871,11 +1885,19 @@ mod tests {
         assert_eq!(pixels.as_raw(), &[5, 7, 11, 13]);
         assert!(layer.bitmap.as_ref().unwrap().has_alpha());
         // Replacement may reclaim the old buffer. Its aliases still count.
-        bench.layer("keep11").bitmap = None;
+        let alias = layer.bitmap.clone();
+        bench.layer("alias").bitmap = alias;
+        assert!(
+            bench
+                .graphics
+                .restore_image(b"dest", SavedImage::new(2, 1).unwrap())
+                .is_err()
+        );
+        bench.graphics.scene.remove("alias", Some(0));
         let mut image = SavedImage::new(2, 1).unwrap();
         image.rgba.fill(29);
         bench.graphics.restore_image(b"dest", image).unwrap();
-        assert!(bench.graphics.scene.bitmap_bytes() < SCENE_BYTES);
+        assert_eq!(bench.graphics.scene.bitmap_bytes(), SCENE_BYTES);
     }
 
     #[test]
