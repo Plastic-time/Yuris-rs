@@ -1,9 +1,11 @@
 # Save records
 
 The optional `Host::save_storage` interface keeps writable saves separate from
-read-only game assets. The CLI enables it only when `YURIS_SAVE_DIR` is set to an
-explicit directory. Reading a missing save does not create that directory. The
-default host still reports save commands as stubs. This is not full game saving.
+read-only game assets. Desktop play enables it for 481/555 mode 0, using the
+selected game directory's `save` subdirectory. `YURIS_SAVE_DIR` overrides the
+physical store. Text, render and oracle modes require that explicit override.
+Reading a missing save does not create a directory. Hosts without a store keep
+the existing fallback. This is not full game saving.
 
 `SAVE DNO SET` encodes a snapshot immediately. Changing the source variable later
 does not change that record. `SAVE FILE` merges the staged records into a file.
@@ -11,11 +13,70 @@ does not change that record. `SAVE FILE` merges the staged records into a file.
 failed read, encoding, write or replacement leaves it available. The host writes
 a temporary file, flushes it and replaces the destination after completion.
 
-The same opt-in store enables memory banks and typed variable groups for
+The same store enables memory banks and typed variable groups for
 481/555. A graphical host also supports their CPU bitmap records. Menu state
 and engine settings remain unsupported.
 With a writable store enabled, those operands return an error. Without a
 store, the existing host fallback is used.
+
+## Startup paths
+
+For 481/555, `Host::system_paths` can supply one startup snapshot before variable
+initialization. Scalar `$105`, `$106`, `$107` and `@112` then read its save path,
+AppData path, Documents path and save mode. Raw string bytes are retained. An
+unknown field returns Unsupported; a known empty string stays empty. A host
+without a snapshot keeps ordinary variable reads. Other versions are unchanged.
+
+The CLI's mode 0 string is exactly `save\`. Its physical root is resolved from
+the selected canonical game directory, independently of the process's current
+directory. This is a host input contract. It does not claim that a particular
+PE was selected from that directory. The original normal startup sets its CWD
+from the module directory; that setter has only been inspected statically.
+
+The startup mode comes from word 21 of `yssfs.dat`. The reader consumes at most
+128 bytes into a zeroed buffer. A partial DWORD retains its bytes. Values 0..3
+are accepted; an invalid value or a failed open keeps the fresh startup default,
+0. An opened empty file selects 0. This snapshot does not implement runtime
+settings changes.
+
+Modes 1..3 need the selected engine's vendor/product identity. The CLI does not
+yet own that selection. It keeps the mode but reports the natural save path as
+unknown. File I/O also returns Unsupported unless an explicit store was given.
+The override does not establish the missing identity or make `$105` known.
+Legacy natural paths remain open.
+
+On Windows, AppData and Documents use `SHGetSpecialFolderPathA` with `fCreate=0`.
+No separator or encoding conversion is added. The host reports failed calls as
+unknown. The original ignores the BOOL; its real failure-buffer contents and
+long-path behavior have not been paired.
+
+`FILEINFO` maps the complete mode 0 `save` path component to the same physical
+store as SAVE/LOAD. It does not redirect bare `config.sd` or `save2`. A CP932
+character's trailing `0x5c` remains part of the filename. Names within the store
+are still flat filenames; nested names and metadata larger than a DWORD remain
+unsupported. An explicit oracle config overlay retains its existing priority.
+The override/oracle combination has not received a complete flow comparison.
+
+For a root named `save`, the bounded filesystem results are `EXIST / SIZE`:
+
+| Input | Missing | Directory | 17-byte file |
+|---|---|---|---|
+| FILE `save` | 0 / 0 | 0 / 0 | 1 / 17 |
+| FILE `save\` | 0 / 0 | 0 / 0 | 555: 1 / 0; 481: 0 / 0 |
+| FOLDER `save` | 0 / 0 | 1 / 0 | 0 / 0 |
+| FOLDER `save\` | 0 / 0 | 0 / 0 | 0 / 0 |
+
+The final row preserves FindFirstFileA's trailing-separator failure. In 555 the
+FILE EXIST resolver removes that separator, while FILE SIZE does not reuse its
+normalized name. These selected original handlers were compared with an empty
+cache/compiler/archive view and resolved parser inputs. Hits in nonempty native
+resource catalogs are outside this filesystem comparison.
+
+Separate original controls cover the initializer, `yssfs.dat` reader and raw
+getters. Synthetic archives also exercise the actual CLI desktop host with no
+override: SAVE, FILEINFO, LOAD and continued execution use the selected root.
+Captured folder bytes match the fixed original getters. These controls do not
+prove a natural original startup or complete game save/load/continue flow.
 
 ## Image records
 
