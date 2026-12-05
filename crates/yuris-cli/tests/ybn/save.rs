@@ -1,6 +1,9 @@
 use super::c3::{Fixture, integer, string};
 use super::{Temp, fs, success};
 
+#[path = "save_memory.rs"]
+mod memory;
+
 fn scalar() -> Vec<u8> {
     b"H\x03\0@\xe8\x03".to_vec()
 }
