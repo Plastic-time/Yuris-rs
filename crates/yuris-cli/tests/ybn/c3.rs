@@ -1094,63 +1094,90 @@ fn nested_declarations(command: &'static str, prefix: u8, values: [Vec<u8>; 3]) 
 
 #[test]
 fn runtime_declaration_integers_survive_nested_returns() {
-    let vm = nested_declarations("INT", b'@', [integer(17), integer(41), integer(73)]);
-    assert_eq!(success(vm.execute_version(555, false).0), "73\n73\n");
+    for version in [481, 555] {
+        let vm = nested_declarations("INT", b'@', [integer(17), integer(41), integer(73)]);
+        assert_eq!(
+            success(vm.execute_version(version, false).0),
+            "73\n73\n",
+            "{version}"
+        );
+    }
 }
 
 #[test]
 fn runtime_declaration_floats_survive_nested_returns() {
     let float = |value: f64| [b"F\x08\0".as_slice(), &value.to_le_bytes()].concat();
-    let vm = nested_declarations("FLT", b'@', [float(17.5), float(41.75), float(73.125)]);
-    assert_eq!(
-        success(vm.execute_version(555, false).0),
-        "73.125\n73.125\n"
-    );
+    for version in [481, 555] {
+        let vm = nested_declarations("FLT", b'@', [float(17.5), float(41.75), float(73.125)]);
+        assert_eq!(
+            success(vm.execute_version(version, false).0),
+            "73.125\n73.125\n",
+            "{version}"
+        );
+    }
 }
 
 #[test]
 fn runtime_declaration_strings_survive_nested_returns() {
-    let vm = nested_declarations(
-        "STR",
-        b'$',
-        [string("main"), string("middle"), string("inner")],
-    );
-    assert_eq!(success(vm.execute_version(555, false).0), "inner\ninner\n");
+    for version in [481, 555] {
+        let vm = nested_declarations(
+            "STR",
+            b'$',
+            [string("main"), string("middle"), string("inner")],
+        );
+        assert_eq!(
+            success(vm.execute_version(version, false).0),
+            "inner\ninner\n",
+            "{version}"
+        );
+    }
 }
 
 #[test]
 fn runtime_declaration_array_shapes_and_writes_survive_return() {
-    let mut vm = declaration_fixture();
-    vm.emit("INT", &[("SET", cell(b'@', 1000, 2)), ("SET", integer(17))]);
-    vm.emit("GOSUB", &[("#", string("inner"))]);
-    vm.emit("LET", &[("LET", cell(b'@', 1000, 2)), ("SET", integer(84))]);
-    vm.emit("_", &[("", cell(b'@', 1000, 0))]);
-    vm.emit("_", &[("", cell(b'@', 1000, 2))]);
-    vm.emit("END", &[]);
-    vm.label("inner");
-    vm.emit("INT", &[("SET", cell(b'@', 1000, 3)), ("SET", integer(73))]);
-    vm.emit("RETURN", &[]);
-    assert_eq!(success(vm.execute_version(555, false).0), "73\n84\n");
+    for version in [481, 555] {
+        let mut vm = declaration_fixture();
+        vm.emit("INT", &[("SET", cell(b'@', 1000, 2)), ("SET", integer(17))]);
+        vm.emit("GOSUB", &[("#", string("inner"))]);
+        vm.emit("LET", &[("LET", cell(b'@', 1000, 2)), ("SET", integer(84))]);
+        vm.emit("_", &[("", cell(b'@', 1000, 0))]);
+        vm.emit("_", &[("", cell(b'@', 1000, 2))]);
+        vm.emit("END", &[]);
+        vm.label("inner");
+        vm.emit("INT", &[("SET", cell(b'@', 1000, 3)), ("SET", integer(73))]);
+        vm.emit("RETURN", &[]);
+        assert_eq!(
+            success(vm.execute_version(version, false).0),
+            "73\n84\n",
+            "{version}"
+        );
+    }
 }
 
 #[test]
 fn runtime_declarations_are_shared_with_another_task() {
-    let mut vm = declaration_fixture();
-    vm.emit(
-        "INT",
-        &[("SET", reference(b'@', 1000)), ("SET", integer(17))],
-    );
-    vm.task("worker", Some("worker"), false, &[("Z", 10)]);
-    vm.emit("WAIT", &[("TIME", integer(16))]);
-    vm.emit("_", &[("", reference(b'@', 1000))]);
-    vm.emit("END", &[]);
-    vm.label("worker");
-    vm.emit(
-        "INT",
-        &[("SET", reference(b'@', 1000)), ("SET", integer(73))],
-    );
-    vm.emit("TASKEND", &[("ID", string("worker"))]);
-    assert_eq!(success(vm.execute_version(555, false).0), "73\n");
+    for version in [481, 555] {
+        let mut vm = declaration_fixture();
+        vm.emit(
+            "INT",
+            &[("SET", reference(b'@', 1000)), ("SET", integer(17))],
+        );
+        vm.task("worker", Some("worker"), false, &[("Z", 10)]);
+        vm.emit("WAIT", &[("TIME", integer(16))]);
+        vm.emit("_", &[("", reference(b'@', 1000))]);
+        vm.emit("END", &[]);
+        vm.label("worker");
+        vm.emit(
+            "INT",
+            &[("SET", reference(b'@', 1000)), ("SET", integer(73))],
+        );
+        vm.emit("TASKEND", &[("ID", string("worker"))]);
+        assert_eq!(
+            success(vm.execute_version(version, false).0),
+            "73\n",
+            "{version}"
+        );
+    }
 }
 
 fn variable_rows(rows: &[(u8, u16, i64)]) -> Vec<u8> {
@@ -1167,117 +1194,151 @@ fn variable_rows(rows: &[(u8, u16, i64)]) -> Vec<u8> {
 
 #[test]
 fn startup_variable_rows_apply_in_file_order_before_script_statics() {
-    for (rows, expected) in [
-        (&[(1, 0, 17), (2, 1, 73), (3, 2, 41)][..], "73\n"),
-        (&[(1, 0, 17), (3, 2, 41)][..], "41\n"),
-        (&[(3, 2, 41), (1, 0, 17)][..], "17\n"),
-        (&[(2, 1, 41), (1, 0, 17), (2, 1, 73)][..], "73\n"),
-    ] {
-        let mut vm = declaration_fixture();
-        vm.variables = Some(variable_rows(rows));
-        vm.emit("_", &[("", reference(b'@', 1000))]);
-        assert_eq!(success(vm.execute_version(555, false).0), expected);
+    for version in [481, 555] {
+        for (rows, expected) in [
+            (&[(1, 0, 17), (2, 1, 73), (3, 2, 41)][..], "73\n"),
+            (&[(1, 0, 17), (3, 2, 41)][..], "41\n"),
+            (&[(3, 2, 41), (1, 0, 17)][..], "17\n"),
+            (&[(2, 1, 41), (1, 0, 17), (2, 1, 73)][..], "73\n"),
+        ] {
+            let mut vm = declaration_fixture();
+            vm.variables = Some(variable_rows(rows));
+            vm.emit("_", &[("", reference(b'@', 1000))]);
+            assert_eq!(
+                success(vm.execute_version(version, false).0),
+                expected,
+                "{version}"
+            );
+        }
     }
 }
 
 #[test]
 fn startup_folder_variables_use_the_activated_global_slot() {
-    let mut vm = declaration_fixture();
-    vm.variables = Some(variable_rows(&[(3, 2, 41)]));
-    vm.emit("_", &[("", reference(b'@', 1000))]);
-    assert_eq!(success(vm.execute_version(555, false).0), "41\n");
+    for version in [481, 555] {
+        let mut vm = declaration_fixture();
+        vm.variables = Some(variable_rows(&[(3, 2, 41)]));
+        vm.emit("_", &[("", reference(b'@', 1000))]);
+        assert_eq!(
+            success(vm.execute_version(version, false).0),
+            "41\n",
+            "{version}"
+        );
+    }
 }
 
 #[test]
 fn runtime_declaration_replaces_the_type_and_shape_of_an_activated_slot() {
-    let mut vm = declaration_fixture();
-    vm.variables = Some(variable_rows(&[(1, 0, 17)]));
-    vm.emit("GOSUB", &[("#", string("inner"))]);
-    vm.emit(
-        "LET",
-        &[("LET", cell(b'$', 1000, 2)), ("SET", string("tail"))],
-    );
-    vm.emit("_", &[("", cell(b'$', 1000, 0))]);
-    vm.emit("_", &[("", cell(b'$', 1000, 2))]);
-    vm.emit("END", &[]);
-    vm.label("inner");
-    vm.emit(
-        "STR",
-        &[("SET", cell(b'$', 1000, 3)), ("SET", string("inner"))],
-    );
-    vm.emit("RETURN", &[]);
-    assert_eq!(success(vm.execute_version(555, false).0), "inner\ntail\n");
+    for version in [481, 555] {
+        let mut vm = declaration_fixture();
+        vm.variables = Some(variable_rows(&[(1, 0, 17)]));
+        vm.emit("GOSUB", &[("#", string("inner"))]);
+        vm.emit(
+            "LET",
+            &[("LET", cell(b'$', 1000, 2)), ("SET", string("tail"))],
+        );
+        vm.emit("_", &[("", cell(b'$', 1000, 0))]);
+        vm.emit("_", &[("", cell(b'$', 1000, 2))]);
+        vm.emit("END", &[]);
+        vm.label("inner");
+        vm.emit(
+            "STR",
+            &[("SET", cell(b'$', 1000, 3)), ("SET", string("inner"))],
+        );
+        vm.emit("RETURN", &[]);
+        assert_eq!(
+            success(vm.execute_version(version, false).0),
+            "inner\ntail\n",
+            "{version}"
+        );
+    }
 }
 
 #[test]
 fn group_initialization_resets_activated_variables() {
-    for (class, flag) in [(1, "G_INT"), (2, "G_INT2"), (3, "G_INT3"), (4, "G_INT4")] {
-        let mut vm = declaration_fixture();
-        let mut rows = variable_rows(&[(1, 0, 17)]);
-        rows[3] = class;
-        vm.variables = Some(rows);
-        vm.emit(
-            "LET",
-            &[("LET", reference(b'@', 1000)), ("SET", integer(41))],
-        );
-        vm.emit("VARACT", &[("INIT", integer(0)), (flag, integer(0))]);
-        vm.emit("_", &[("", reference(b'@', 1000))]);
-        assert_eq!(success(vm.execute_version(555, false).0), "17\n", "{flag}");
+    for version in [481, 555] {
+        for (class, flag) in [(1, "G_INT"), (2, "G_INT2"), (3, "G_INT3"), (4, "G_INT4")] {
+            let mut vm = declaration_fixture();
+            let mut rows = variable_rows(&[(1, 0, 17)]);
+            rows[3] = class;
+            vm.variables = Some(rows);
+            vm.emit(
+                "LET",
+                &[("LET", reference(b'@', 1000)), ("SET", integer(41))],
+            );
+            vm.emit("VARACT", &[("INIT", integer(0)), (flag, integer(0))]);
+            vm.emit("_", &[("", reference(b'@', 1000))]);
+            assert_eq!(
+                success(vm.execute_version(version, false).0),
+                "17\n",
+                "{version} {flag}"
+            );
+        }
     }
 }
 
 #[test]
 fn group_initialization_restores_the_declared_type_and_shape() {
-    let mut vm = declaration_fixture();
-    let mut rows = variable_rows(&[(1, 0, 17)]);
-    rows[3] = 1;
-    vm.variables = Some(rows);
-    vm.emit(
-        "STR",
-        &[("SET", cell(b'$', 1000, 3)), ("SET", string("changed"))],
-    );
-    vm.emit("VARACT", &[("INIT", integer(1)), ("G_INT", integer(1))]);
-    vm.emit("_", &[("", reference(b'@', 1000))]);
-    assert_eq!(success(vm.execute_version(555, false).0), "17\n");
-}
-
-#[test]
-fn group_initialization_without_masks_resets_default_class_globals() {
-    for (class, expected) in [(0, "17\n"), (1, "41\n"), (4, "41\n")] {
+    for version in [481, 555] {
         let mut vm = declaration_fixture();
         let mut rows = variable_rows(&[(1, 0, 17)]);
-        rows[3] = class;
+        rows[3] = 1;
         vm.variables = Some(rows);
         vm.emit(
-            "LET",
-            &[("LET", reference(b'@', 1000)), ("SET", integer(41))],
+            "STR",
+            &[("SET", cell(b'$', 1000, 3)), ("SET", string("changed"))],
         );
-        vm.emit("VARACT", &[("INIT", integer(0))]);
+        vm.emit("VARACT", &[("INIT", integer(1)), ("G_INT", integer(1))]);
         vm.emit("_", &[("", reference(b'@', 1000))]);
         assert_eq!(
-            success(vm.execute_version(555, false).0),
-            expected,
-            "{class}"
+            success(vm.execute_version(version, false).0),
+            "17\n",
+            "{version}"
         );
     }
 }
 
 #[test]
-fn group_initialization_without_masks_restores_an_untyped_global_row() {
-    let mut vm = declaration_fixture();
-    vm.variables = Some(vec![1, 0, 1, 1, 0, 0, 0xe8, 3, 0, 0]);
-    vm.emit(
-        "INT",
-        &[("SET", reference(b'@', 1000)), ("SET", integer(37))],
-    );
-    vm.emit("VARACT", &[("INIT", integer(0))]);
-    vm.emit("_", &[("", reference(b'@', 1000))]);
-    let output = vm.execute_version(555, false).0;
-    assert!(!output.status.success());
-    assert!(String::from_utf8_lossy(&output.stderr).contains("untyped variable initializer"));
+fn group_initialization_without_masks_resets_default_class_globals() {
+    for version in [481, 555] {
+        for (class, expected) in [(0, "17\n"), (1, "41\n"), (4, "41\n")] {
+            let mut vm = declaration_fixture();
+            let mut rows = variable_rows(&[(1, 0, 17)]);
+            rows[3] = class;
+            vm.variables = Some(rows);
+            vm.emit(
+                "LET",
+                &[("LET", reference(b'@', 1000)), ("SET", integer(41))],
+            );
+            vm.emit("VARACT", &[("INIT", integer(0))]);
+            vm.emit("_", &[("", reference(b'@', 1000))]);
+            assert_eq!(
+                success(vm.execute_version(version, false).0),
+                expected,
+                "{version} {class}"
+            );
+        }
+    }
 }
 
-fn cached_script_fixture(disabled_task: bool) -> String {
+#[test]
+fn group_initialization_without_masks_restores_an_untyped_global_row() {
+    for version in [481, 555] {
+        let mut vm = declaration_fixture();
+        vm.variables = Some(vec![1, 0, 1, 1, 0, 0, 0xe8, 3, 0, 0]);
+        vm.emit(
+            "INT",
+            &[("SET", reference(b'@', 1000)), ("SET", integer(37))],
+        );
+        vm.emit("VARACT", &[("INIT", integer(0))]);
+        vm.emit("_", &[("", reference(b'@', 1000))]);
+        let output = vm.execute_version(version, false).0;
+        assert!(!output.status.success());
+        assert!(String::from_utf8_lossy(&output.stderr).contains("untyped variable initializer"));
+    }
+}
+
+fn cached_script_fixture(version: u32, disabled_task: bool) -> String {
     let statements = |items: Vec<(u8, Vec<Vec<u8>>)>| {
         let mut code = Vec::new();
         let mut args = Vec::new();
@@ -1291,7 +1352,7 @@ fn cached_script_fixture(disabled_task: bool) -> String {
             }
         }
         let mut script = script_with_arguments(&code, args.into_iter(), &data);
-        script[4..8].copy_from_slice(&555u32.to_le_bytes());
+        script[4..8].copy_from_slice(&version.to_le_bytes());
         script
     };
     let place = reference(b'@', 1000);
@@ -1308,7 +1369,7 @@ fn cached_script_fixture(disabled_task: bool) -> String {
     main.push((3, vec![]));
     let table = b"_\0\x01\0\0\0GOSUB\0\x01#\0\0\0LET\0\x02LET\0\0\0SET\0\0\0END\0\0RETURN\0\0TASK\0\x03ID\0\0\0#\0\0\0E\0\0\0";
     let mut members = bundle(
-        555,
+        version,
         6,
         table,
         &[("SYSTEM_START", 0)],
@@ -1357,12 +1418,24 @@ fn cached_script_fixture(disabled_task: bool) -> String {
 
 #[test]
 fn cached_scripts_keep_the_latest_global_slot_instead_of_restoring_statics() {
-    assert_eq!(cached_script_fixture(false), "17\n41\n47\n73\n79\n79\n47\n");
+    for version in [481, 555] {
+        assert_eq!(
+            cached_script_fixture(version, false),
+            "17\n41\n47\n73\n79\n79\n47\n",
+            "{version}"
+        );
+    }
 }
 
 #[test]
 fn a_disabled_task_still_initializes_its_uncached_script_statics() {
-    assert_eq!(cached_script_fixture(true), "17\n41\n");
+    for version in [481, 555] {
+        assert_eq!(
+            cached_script_fixture(version, true),
+            "17\n41\n",
+            "{version}"
+        );
+    }
 }
 
 #[test]
