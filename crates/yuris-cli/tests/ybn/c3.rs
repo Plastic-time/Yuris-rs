@@ -1167,10 +1167,17 @@ fn variable_rows(rows: &[(u8, u16, i64)]) -> Vec<u8> {
 
 #[test]
 fn startup_variable_rows_apply_in_file_order_before_script_statics() {
-    let mut vm = declaration_fixture();
-    vm.variables = Some(variable_rows(&[(1, 0, 17), (2, 1, 73), (3, 2, 41)]));
-    vm.emit("_", &[("", reference(b'@', 1000))]);
-    assert_eq!(success(vm.execute_version(555, false).0), "73\n");
+    for (rows, expected) in [
+        (&[(1, 0, 17), (2, 1, 73), (3, 2, 41)][..], "73\n"),
+        (&[(1, 0, 17), (3, 2, 41)][..], "41\n"),
+        (&[(3, 2, 41), (1, 0, 17)][..], "17\n"),
+        (&[(2, 1, 41), (1, 0, 17), (2, 1, 73)][..], "73\n"),
+    ] {
+        let mut vm = declaration_fixture();
+        vm.variables = Some(variable_rows(rows));
+        vm.emit("_", &[("", reference(b'@', 1000))]);
+        assert_eq!(success(vm.execute_version(555, false).0), expected);
+    }
 }
 
 #[test]
