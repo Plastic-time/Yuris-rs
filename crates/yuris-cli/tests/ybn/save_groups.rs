@@ -224,6 +224,31 @@ fn repeated_known_group_load_flags_do_not_select_the_save_group() {
 }
 
 #[test]
+fn ordinary_and_missing_records_remain_unsupported_with_group_flags() {
+    for version in [481, 555] {
+        for record in [1, 2] {
+            let folder = Temp::new();
+            let mut vm = fixture(&folder);
+            super::set(&mut vm, 23);
+            super::stage(&mut vm, 1);
+            super::flush(&mut vm, "ordinary.sd");
+            vm.emit(
+                "LOAD",
+                &[
+                    ("FILE", string("ordinary.sd")),
+                    ("DNO", integer(record)),
+                    ("G_INT", integer(1)),
+                ],
+            );
+            let output = vm.execute_version(version, false).0;
+            assert!(!output.status.success(), "{version} record {record}");
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(error.contains("unsupported"), "{version}: {error}");
+        }
+    }
+}
+
+#[test]
 fn duplicate_destinations_and_unknown_flags_do_not_bypass_group_load_limits() {
     for version in [481, 555] {
         for case in 0..5 {
