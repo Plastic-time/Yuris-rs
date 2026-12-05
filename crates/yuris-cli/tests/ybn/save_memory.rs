@@ -208,6 +208,40 @@ fn memory_numbers_use_the_native_signed_32_bit_width() {
 }
 
 #[test]
+fn memory_file_sentinels_select_file_after_32_bit_narrowing() {
+    for version in [481, 555] {
+        for sentinel in [-1, 0xffff_ffff, 0x1_ffff_ffff] {
+            let folder = Temp::new();
+            let mut vm = fixture(&folder);
+            set(&mut vm, 42);
+            stage(&mut vm, 1);
+            vm.emit(
+                "SAVE",
+                &[("FILE", string("sentinel.sd")), ("MEM", integer(sentinel))],
+            );
+            set(&mut vm, 99);
+            vm.emit(
+                "LOAD",
+                &[
+                    ("FILE", string("sentinel.sd")),
+                    ("MEM", integer(sentinel)),
+                    ("DNO", integer(1)),
+                    ("LET", scalar()),
+                ],
+            );
+            vm.emit("_", &[("", scalar())]);
+            assert_eq!(success(vm.execute_version(version, false).0), "42\n");
+        }
+    }
+    let folder = Temp::new();
+    let mut vm = fixture(&folder);
+    save_memory(&mut vm, -1);
+    let output = vm.execute_version(555, false).0;
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("missing save filename"));
+}
+
+#[test]
 fn memory_saves_restore_nonuniform_string_arrays() {
     for version in [481, 555] {
         let folder = Temp::new();

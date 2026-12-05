@@ -22,7 +22,9 @@ Observed: 481/555 have 500 memory slots, numbered 0–499. The handlers use the
 signed low 32 bits of MEM. `SAVE MEM=n` replaces that slot with a new YSSD
 container. It takes staged DNOs 1–1022, then clears all staging, including DNOs
 1023 and 1024. `SAVEEND` clears staging but leaves the slots alive. When both
-MEM and FILE are present, the memory operation takes precedence.
+MEM and FILE are present, the memory operation takes precedence. A MEM value
+whose signed low 32 bits are -1 selects FILE instead; that route requires a
+filename.
 
 Observed: `SAVE MEM=99999` returns before ordinary DNO or group staging and
 before file writing. It creates or replaces staged DNO 1024 without consuming

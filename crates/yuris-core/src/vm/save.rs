@@ -96,6 +96,9 @@ pub(super) fn execute<'a>(
 
     // Resolve a FILE operand before changing the staging window.
     let file = file_name(program, state, input)?;
+    if memory.is_none() && input.argument(b"MEM").is_some() && file.is_none() {
+        return Err(Fault::Invalid("missing save filename"));
+    }
     if input.argument(b"DNO").is_some() {
         let dno = record_number(program, state, input)?;
         if dno == 1024 && matches!(version, 481 | 555) {
@@ -222,6 +225,9 @@ fn memory_number(
         return Err(Fault::Unsupported("memory saves in this script version"));
     }
     let value = input.int(program, state, b"MEM", 0)? as i32;
+    if value == -1 {
+        return Ok(None);
+    }
     if (0..memory::SLOTS as i32).contains(&value) || value == 99999 && input.command.name == b"SAVE"
     {
         Ok(Some(value as usize))
