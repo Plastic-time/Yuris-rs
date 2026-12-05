@@ -1254,7 +1254,11 @@ fn group_initialization_without_masks_resets_default_class_globals() {
         );
         vm.emit("VARACT", &[("INIT", integer(0))]);
         vm.emit("_", &[("", reference(b'@', 1000))]);
-        assert_eq!(success(vm.execute_version(555, false).0), expected, "{class}");
+        assert_eq!(
+            success(vm.execute_version(555, false).0),
+            expected,
+            "{class}"
+        );
     }
 }
 

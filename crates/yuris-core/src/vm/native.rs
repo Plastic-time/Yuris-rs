@@ -226,7 +226,15 @@ pub(super) fn variables<'a>(
                 .reset(&place);
         }
         let runtime = state.runtime_variables.is_some();
-        let selected = |declarations: &super::storage::Declarations<'_>, index| {
+        let selected = |declarations: &super::storage::Declarations<'_>, index: usize| {
+            let variable = &declarations.rows()[index];
+            if runtime
+                && variable.scope == crate::ybn::VariableScope::Global
+                && (!(1..=4).contains(&variable.extension)
+                    || matches!(variable.initial, crate::ybn::VariableInitial::Unused))
+            {
+                return true;
+            }
             let Some((kind, group)) = declarations.global_kind(index) else {
                 return false;
             };

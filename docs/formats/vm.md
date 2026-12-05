@@ -66,7 +66,9 @@ array shape and contents. Separate controls use synthetic decoded YSVR rows:
 the last applied row wins, a later script can replace the type at the same
 slot, and returning to an already cached script does not restore its old row.
 `VARACT INIT` group flags select the original global YSVR rows by type and
-class. Reinitialization restores their metadata and initial values, even when
+class. Classes 1 through 4 use those masks. Other classes and rows without a
+type reinitialize even when no mask is present. Untyped reads remain unsupported.
+Reinitialization restores their metadata and initial values, even when
 a runtime declaration changed the current type. Zero-valued flags still count
 as present. Archive I/O and resolved command operands were supplied by the
 controls where required. These controls do not establish full game recovery
