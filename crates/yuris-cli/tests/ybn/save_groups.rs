@@ -213,6 +213,17 @@ fn group_load_boolean_ranges_use_the_low_word() {
 }
 
 #[test]
+fn repeated_known_group_load_flags_do_not_select_the_save_group() {
+    round_trip_with_load_flags(
+        false,
+        &["G_FLT2"],
+        (2, 2),
+        false,
+        &[("G_INT", 0), ("G_INT", 1)],
+    );
+}
+
+#[test]
 fn duplicate_destinations_and_unknown_flags_do_not_bypass_group_load_limits() {
     for version in [481, 555] {
         for case in 0..5 {
