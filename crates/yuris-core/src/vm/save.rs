@@ -6,10 +6,17 @@ use super::value::{Bytes, Place, Selection, Value};
 use super::{Fault, Host, Program, State, storage};
 
 mod format;
+mod group;
 mod memory;
 use format::{Record, decode_record, memory_file, merge_file, pack, unpack, value_codec};
 
 const MAX_DATA: usize = 40_000_000;
+
+pub(super) enum Outcome {
+    Unhandled,
+    Continue,
+    Yield,
+}
 
 /// Save files belong to a writable host store, separately from game assets.
 pub trait SaveStorage {
@@ -61,14 +68,14 @@ pub(super) fn execute<'a>(
     state: &mut State<'a>,
     input: &Operands<'a, '_>,
     host: &mut impl Host,
-) -> Result<bool, Fault> {
+) -> Result<Outcome, Fault> {
     if host.save_storage().is_none() {
-        return Ok(false);
+        return Ok(Outcome::Unhandled);
     }
     let version = input.script.header.version;
     if input.command.name == b"SAVEEND" {
         state.saves.staged.clear();
-        return Ok(true);
+        return Ok(Outcome::Continue);
     }
     if input.argument(b"ID").is_some() {
         return Err(Fault::Unsupported("image save records"));
@@ -79,17 +86,9 @@ pub(super) fn execute<'a>(
         file_name(program, state, input)?;
         let record = state.saves.memory.pack()?;
         state.saves.stage(1024, record)?;
-        return Ok(true);
+        return Ok(Outcome::Continue);
     }
-    if input.args.iter().any(|argument| {
-        input
-            .command
-            .arguments
-            .get(usize::from(argument.id))
-            .is_some_and(|definition| definition.name.starts_with(b"G_"))
-    }) {
-        return Err(Fault::Unsupported("group save records"));
-    }
+    let group = group::selection(input)?;
     if input.command.name == b"LOAD" {
         return load(program, state, input, memory, host);
     }
@@ -107,16 +106,17 @@ pub(super) fn execute<'a>(
         if state.saves.staged.contains_key(&dno) {
             return Err(Fault::Invalid("duplicate staged save record"));
         }
-        let place = input.place(program, state, b"SET")?;
-        let raw = encode(program, state, input.id, version, &place)?;
-        let raw_length = raw.len() as u32;
-        let payload = if version == 247 {
-            raw
+        let record = if let Some(selected) = group {
+            group::encode(state, version, selected)?
         } else {
-            pack(&raw, value_codec(version)?)?
-        };
-        state.saves.stage(
-            dno,
+            let place = input.place(program, state, b"SET")?;
+            let raw = encode(program, state, input.id, version, &place)?;
+            let raw_length = raw.len() as u32;
+            let payload = if version == 247 {
+                raw
+            } else {
+                pack(&raw, value_codec(version)?)?
+            };
             Record {
                 kind: 0,
                 aux: 1,
@@ -127,8 +127,9 @@ pub(super) fn execute<'a>(
                 },
                 raw_length,
                 payload,
-            },
-        )?;
+            }
+        };
+        state.saves.stage(dno, record)?;
     }
     if let Some(slot) = memory {
         let bytes = memory_file(version, &state.saves.staged)?;
@@ -140,7 +141,7 @@ pub(super) fn execute<'a>(
             .ok_or(Fault::Unsupported("save storage"))?;
         state.saves.flush(store, &name, version)?;
     }
-    Ok(true)
+    Ok(Outcome::Continue)
 }
 
 fn load<'a>(
@@ -149,7 +150,7 @@ fn load<'a>(
     input: &Operands<'a, '_>,
     memory: Option<usize>,
     host: &mut impl Host,
-) -> Result<bool, Fault> {
+) -> Result<Outcome, Fault> {
     let version = input.script.header.version;
     let dno = record_number(program, state, input)?;
     let record = if let Some(slot) = memory {
@@ -172,11 +173,15 @@ fn load<'a>(
         decode_record(&bytes, version, dno)?
     };
     let Some(record) = record else {
-        return Ok(true);
+        return Ok(Outcome::Continue);
     };
     if memory.is_none() && dno == 1024 && matches!(version, 481 | 555) {
         state.saves.memory.restore(&record)?;
-        return Ok(true);
+        return Ok(Outcome::Continue);
+    }
+    if record.kind == 2 {
+        group::apply(state, version, record)?;
+        return Ok(Outcome::Yield);
     }
     if record.kind != 0 {
         return Err(Fault::Unsupported("non-value save record"));
@@ -196,7 +201,7 @@ fn load<'a>(
         program.variable_mut(state, input.id, destination.slot)?,
         &destination,
     )?;
-    Ok(true)
+    Ok(Outcome::Continue)
 }
 
 fn record_number(
@@ -455,7 +460,7 @@ impl SavedValue {
         })
     }
 
-    fn apply<'a>(self, target: &mut super::Variable<'a>, place: &Place) -> Result<(), Fault> {
+    fn validate(&self, target: &super::Variable<'_>, place: &Place) -> Result<usize, Fault> {
         if self.kind != kind(target.flat_value(0)) {
             return Err(Fault::Invalid("saved value target type"));
         }
@@ -476,6 +481,11 @@ impl SavedValue {
         {
             return Err(Fault::Invalid("saved value target range"));
         }
+        Ok(first)
+    }
+
+    fn apply<'a>(self, target: &mut super::Variable<'a>, place: &Place) -> Result<(), Fault> {
+        let first = self.validate(target, place)?;
         target.reserve_cells(self.values.len())?;
         for (index, value) in self.values.into_iter().enumerate() {
             target.write_flat(first + index, value)?;

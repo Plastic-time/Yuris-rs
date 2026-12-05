@@ -1338,7 +1338,7 @@ fn group_initialization_without_masks_restores_an_untyped_global_row() {
     }
 }
 
-fn cached_script_fixture(version: u32, disabled_task: bool) -> String {
+fn cached_script_fixture(version: u32, disabled_task: bool, capture_group: bool) -> String {
     let statements = |items: Vec<(u8, Vec<Vec<u8>>)>| {
         let mut code = Vec::new();
         let mut args = Vec::new();
@@ -1366,14 +1366,32 @@ fn cached_script_fixture(version: u32, disabled_task: bool) -> String {
             main.push((0, vec![place.clone()]));
         }
     }
+    if capture_group {
+        main.push((6, vec![integer(1), integer(0), integer(0)]));
+        main.push((2, vec![reference(b'@', 1004), integer(97)]));
+        main.push((7, vec![integer(0), integer(1)]));
+        main.push((0, vec![reference(b'@', 1004)]));
+    }
     main.push((3, vec![]));
-    let table = b"_\0\x01\0\0\0GOSUB\0\x01#\0\0\0LET\0\x02LET\0\0\0SET\0\0\0END\0\0RETURN\0\0TASK\0\x03ID\0\0\0#\0\0\0E\0\0\0";
+    let table = b"_\0\x01\0\0\0GOSUB\0\x01#\0\0\0LET\0\x02LET\0\0\0SET\0\0\0END\0\0RETURN\0\0TASK\0\x03ID\0\0\0#\0\0\0E\0\0\0SAVE\0\x03DNO\0\0\0G_INT\0\0\0MEM\0\0\0LOAD\0\x02MEM\0\0\0DNO\0\0\0";
+    let mut variables = variable_rows(&[(1, 0, 17), (2, 2, 41), (2, 3, 73)]);
+    if capture_group {
+        variables[..2].copy_from_slice(&4u16.to_le_bytes());
+        for offset in [3, 19, 35] {
+            variables[offset] = 1;
+        }
+        variables.extend([2, 1]);
+        variables.extend(2u16.to_le_bytes());
+        variables.extend(1004u16.to_le_bytes());
+        variables.extend([1, 0]);
+        variables.extend(84i64.to_le_bytes());
+    }
     let mut members = bundle(
         version,
-        6,
+        8,
         table,
         &[("SYSTEM_START", 0)],
-        &variable_rows(&[(1, 0, 17), (2, 2, 41), (2, 3, 73)]),
+        &variables,
         statements(main),
     );
     let labels = &mut members
@@ -1402,25 +1420,26 @@ fn cached_script_fixture(version: u32, disabled_task: bool) -> String {
     let folder = Temp::new();
     fs::create_dir(folder.0.join("pac")).unwrap();
     write_archive(&folder.0.join("pac/bn.ypf"), &members);
-    success(
-        Command::new(
-            std::env::var_os("YURIS_SAVE_TEST_BINARY")
-                .map(std::path::PathBuf::from)
-                .unwrap_or_else(|| env!("CARGO_BIN_EXE_yuris").into()),
-        )
+    let mut command = Command::new(
+        std::env::var_os("YURIS_SAVE_TEST_BINARY")
+            .map(std::path::PathBuf::from)
+            .unwrap_or_else(|| env!("CARGO_BIN_EXE_yuris").into()),
+    );
+    command
         .arg("run")
         .arg(&folder.0)
-        .env_remove("YURIS_SAVE_DIR")
-        .output()
-        .unwrap(),
-    )
+        .env_remove("YURIS_SAVE_DIR");
+    if capture_group {
+        command.env("YURIS_SAVE_DIR", folder.0.join("save"));
+    }
+    success(command.output().unwrap())
 }
 
 #[test]
 fn cached_scripts_keep_the_latest_global_slot_instead_of_restoring_statics() {
     for version in [481, 555] {
         assert_eq!(
-            cached_script_fixture(version, false),
+            cached_script_fixture(version, false, false),
             "17\n41\n47\n73\n79\n79\n47\n",
             "{version}"
         );
@@ -1431,8 +1450,19 @@ fn cached_scripts_keep_the_latest_global_slot_instead_of_restoring_statics() {
 fn a_disabled_task_still_initializes_its_uncached_script_statics() {
     for version in [481, 555] {
         assert_eq!(
-            cached_script_fixture(version, true),
+            cached_script_fixture(version, true, false),
             "17\n41\n",
+            "{version}"
+        );
+    }
+}
+
+#[test]
+fn group_saves_include_statics_of_an_earlier_cached_script() {
+    for version in [481, 555] {
+        assert_eq!(
+            cached_script_fixture(version, false, true),
+            "17\n41\n47\n73\n79\n79\n47\n84\n",
             "{version}"
         );
     }

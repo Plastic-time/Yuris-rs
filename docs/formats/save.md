@@ -11,10 +11,56 @@ does not change that record. `SAVE FILE` merges the staged records into a file.
 failed read, encoding, write or replacement leaves it available. The host writes
 a temporary file, flushes it and replaces the destination after completion.
 
-The same opt-in store enables memory saves for 481/555. Grouped variables, image
-records, menu state and engine settings remain unsupported. With a writable
-store enabled, those operands return an error. Without a store, the existing
-host fallback is used.
+The same opt-in store enables memory banks and typed variable groups for
+481/555. Image records, menu state and engine settings remain unsupported.
+With a writable store enabled, those operands return an error. Without a
+store, the existing host fallback is used.
+
+## Variable groups
+
+Observed: a present `G_INT`, `G_FLT` or `G_STR` selects class 1 of that type.
+The suffixes `2`, `3` and `4` select the corresponding class. Zero-valued
+operands still count as present. Multiple flags independently select the
+highest class and highest type, with INT before FLT before STR. For example,
+`G_INT4 G_FLT` selects only FLT class 4. A group flag takes precedence over SET.
+
+Observed: the group scans current ordinary descriptors by increasing slot
+number. It uses their current type and retained YSVR class, including slots
+activated by other scripts. It saves each complete scalar or array. YSVR
+visibility is independent of class; class 0 is never selected by these flags.
+
+Observed: the outer record has kind 2, auxiliary 1 and variable 0. Its payload
+is a sequence of inner records, without another compression layer:
+
+```text
+u8  kind = 0
+u8  auxiliary = 1
+i16 destination_slot
+u32 packed_length
+u32 raw_length
+u8  compressed_value[packed_length]
+```
+
+Each inner body uses the ordinary value format and versioned codec below.
+The outer packed length includes each inner header and compressed body; its
+raw length includes each inner header and decoded body. An empty group has
+both lengths zero. LOAD reads destinations from the inner headers and needs
+no LET. Matching current types and dimensions are required.
+
+Observed: a successful group LOAD ends the current task's command chain in
+that scheduler pass, including for an empty group. Its next instruction is
+already selected. Other tasks can run, and a pending TASK RESTART can start
+another pass within the same live frame. It does not create a FRAME or TIME
+wait. The terminal host resumes it at its next virtual frame.
+
+Implementation limits: negative signed slots and duplicate inner destinations
+are rejected. Decoding, target validation and allocation complete before any
+cells change. Malformed records therefore cannot partially restore a group.
+The aggregate decoded size, including inner headers, is bounded at 64 MiB;
+the outer length hint is not used to allocate memory. These checks do not
+reproduce unchecked native failure paths. Numeric groups copy backing cells
+without calling system getters. Saving a selected system string slot below
+1000 remains unsupported because its native refresh path is not yet closed.
 
 ## Memory banks
 
@@ -140,7 +186,7 @@ omit that word from later offsets; reproducing that malformed output would
 conflict with preserving a readable destination.
 
 Synthetic tests cover the five layouts, typed arrays, selected cells, float bits,
-staging lifetime, unknown-record preservation, memory slots, bundles and failed
-replacement. Native
+staging lifetime, unknown-record preservation, memory slots, bundles, typed
+groups, group-load scheduling and failed replacement. Native
 function-level interoperability and full save/load/continue comparisons are
 separate evidence. Full gameplay saving remains incomplete.

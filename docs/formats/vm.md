@@ -115,7 +115,8 @@ Every engine applies `Z`, then the label, `E` and `A`, then `SCRIPTPOS` and
 `RESTART`. An operand the command leaves out keeps the task's old value.
 `Z` takes assignment operators. Every operator except addition raises a
 result below 1 to 1. In 247, 290, 481 and 500, `RESTART` applies the operand
-a second time. In 555, a present `RESTART`, including zero, uses `Z` as a
+a second time. In 481/555, RESTART checks presence, including zero. In 555,
+a present `RESTART` uses `Z` as a
 pass cutoff instead of assigning the task's priority. Both host modes use
 this presence check. 247
 and 290 reject a label for an existing task and append `NO` to the task
@@ -123,19 +124,26 @@ name. `TASKEND` and a `TASK` without a label need an existing task. `TASKINFO`
 about a missing one clears its destination. A `TASK` that pauses the last
 runnable task stops the program.
 
-**Observed (555 task walker).** Normal input passes use the same traversal
+**Observed (Drapri 555; separately derived for Erewhon 481).** Normal input passes use the same traversal
 from startup. Disabled or inactive tasks are skipped before their FRAME
 count is decremented, so a frame wait pauses while the task is disabled.
 An earlier `RESTART` does not select a different rule. The inspected 555
 entry calls the walker at `0x404253..0x404258`; its E/A checks are at
-`0x40451f..0x40452c`, before FRAME at `0x40456f..0x404577`.
+`0x40451f..0x40452c`, before FRAME at `0x40456f..0x404577`. The 481 entry
+calls its walker at `0x40414d..0x404152`; its E/A gate also precedes FRAME.
 
-The inspected 555 loop has no fixed limit on restart passes within one
+The inspected 481/555 loops have no fixed limit on restart passes within one
 input tick. At `0x404237..0x404284`, a pending request clears the request
 flags, increments the pass generation and visits the task list again.
+The corresponding 481 loop is `0x404135..0x40417a`.
 It does not return to the message pump. Error and user-abort paths can
 still stop execution. The VM's `IDLE_LIMIT` is its own instruction guard,
 not an observed native restart-pass budget.
+
+A successful typed group LOAD ends only the current task's command chain
+in that pass. It advances no frame clock. A pending RESTART can resume its
+next instruction in another pass during the same live input tick. These
+paths do not establish parity for every folder, text-wait or callback state.
 
 `WAIT` advances a virtual clock and schedules the next runnable task.
 At the same millisecond, both live and fast-forward execution visit higher
@@ -772,7 +780,7 @@ retains its stubs; the twelve-archive census found no uses.
 | `CGINFO ONMOUSE`, `ONMOUSE2` | Return -1 for a miss. The terminal synthesises a hit for the selected legacy button. |
 | `CGINFO`, `FONTINFO`, `TEXTINFO` | Return neutral values outside the supported layer queries. |
 | `FILEINFO` | Check supported file and folder queries against the game data. Other queries return a neutral result. |
-| `SAVEINFO`, `LOAD`, `SAVE`, `SAVEEND` | Use empty save state. |
+| `SAVEINFO`, `LOAD`, `SAVE`, `SAVEEND` | Use empty save state by default. An explicit writable host supports ordinary values and 481/555 memory banks and typed groups. See [save records](save.md). |
 | `DIALOG` | Accept confirmation. INPUT writes DEFSTR to LETSTR and 1 to LET; this is a headless replay policy. |
 | `PRODUCT` | Use zero, an empty string or no effect for private subcommands without a confirmed result. |
 | `ERROR` | Store the low byte of each COM_* flag. The graphics host applies COM_CG to the confirmed absent-IDNO path. YMV file-load diagnostics bypass COM_YMV in 481, 500 and 555 and stop the scheduler; the host returns an error. See [YMV](ymv.md). Other command-specific diagnostic consumers remain open. |

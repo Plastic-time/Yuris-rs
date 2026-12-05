@@ -1,6 +1,8 @@
 use super::c3::{Fixture, integer, string};
 use super::{Temp, fs, success};
 
+#[path = "save_groups.rs"]
+mod groups;
 #[path = "save_memory.rs"]
 mod memory;
 
