@@ -110,17 +110,14 @@ pub(super) fn selection(input: &Operands<'_, '_>) -> Result<Option<(u8, u32)>, F
     if !has_flags(input) {
         return Ok(None);
     }
+    if input.command.name != b"SAVE" {
+        return Err(Fault::Unsupported("group save records"));
+    }
     if !matches!(input.script.header.version, 481 | 555) {
         return Err(Fault::Unsupported("group saves in this script version"));
     }
     if selected.0 == 0 {
         return Err(Fault::Unsupported("group save selector"));
-    }
-    if input.command.name == b"LOAD" {
-        return Ok(None);
-    }
-    if input.command.name != b"SAVE" {
-        return Err(Fault::Unsupported("group save records"));
     }
     Ok(Some(selected))
 }

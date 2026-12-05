@@ -96,7 +96,11 @@ pub(super) fn execute<'a>(
         state.saves.stage(1024, record)?;
         return Ok(Outcome::Continue);
     }
-    let group = group::selection(input)?;
+    let group = if group_load {
+        None
+    } else {
+        group::selection(input)?
+    };
     if image.is_some() && group.is_some() && input.argument(b"DNO").is_some() {
         return Err(Fault::Unsupported("combined image and group save"));
     }
