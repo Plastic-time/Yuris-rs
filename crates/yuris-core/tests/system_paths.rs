@@ -66,7 +66,7 @@ fn run(
     bytes.extend(version.to_le_bytes());
     if version == 290 {
         let mut inline = Vec::new();
-        for descriptor in args.chunks_exact(12) {
+        for descriptor in args.as_chunks::<12>().0 {
             inline.extend([0, 1]);
             inline.extend(0u32.to_le_bytes());
             inline.extend(descriptor);
