@@ -259,3 +259,26 @@ fn a_missing_image_load_target_is_reported_before_reading_the_file() {
         assert!(!folder.0.join("save").exists());
     }
 }
+
+#[test]
+fn image_operands_are_evaluated_before_the_handler_looks_up_the_target() {
+    for version in [481, 555] {
+        for command in ["SAVE", "LOAD"] {
+            for field in ["FILE", "DNO", "MEM"] {
+                let folder = Temp::new();
+                let mut vm = fixture(&folder);
+                let mut missing = b"H\x03\0@".to_vec();
+                missing.extend(65000u16.to_le_bytes());
+                vm.emit(command, &[("ID", string("missing")), (field, missing)]);
+                let (output, _) = vm.execute_version(version, true);
+                assert!(!output.status.success());
+                let error = String::from_utf8_lossy(&output.stderr);
+                assert!(
+                    error.contains("unresolved variable 65000"),
+                    "{version} {command} {field}: {error}"
+                );
+                assert!(!folder.0.join("save").exists());
+            }
+        }
+    }
+}

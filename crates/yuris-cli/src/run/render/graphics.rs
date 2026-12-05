@@ -1845,6 +1845,40 @@ mod tests {
     }
 
     #[test]
+    fn image_restoration_checks_scene_storage_and_keeps_the_old_node_on_failure() {
+        let mut bench = Bench::new(555);
+        for index in 0..12 {
+            let length = 64 * 1024 * 1024 - if index == 11 { 8 } else { 0 };
+            let pixels = Pixels::from_raw(1, 1, vec![0; length]).unwrap();
+            bench.layer(&format!("keep{index}")).bitmap =
+                Some(Bitmap::with_native_alpha(pixels, false));
+        }
+        let old = Pixels::from_raw(1, 1, vec![5, 7, 11, 13]).unwrap();
+        let layer = bench.layer("dest");
+        layer.bitmap = Some(Bitmap::with_native_alpha(old, true));
+        layer.position = (23, -17);
+        layer.z = 41;
+        assert_eq!(bench.graphics.scene.bitmap_bytes(), SCENE_BYTES - 4);
+        let mut image = SavedImage::new(3, 1).unwrap();
+        image.rgba.fill(19);
+        assert!(bench.graphics.restore_image(b"dest", image).is_err());
+        assert_eq!(bench.graphics.scene.bitmap_bytes(), SCENE_BYTES - 4);
+        let layer = bench.graphics.scene.get("dest", 0).unwrap();
+        assert_eq!((layer.position, layer.z), ((23, -17), 41));
+        let Bitmap::Image { pixels, .. } = layer.bitmap.as_ref().unwrap() else {
+            panic!("old bitmap changed kind")
+        };
+        assert_eq!(pixels.as_raw(), &[5, 7, 11, 13]);
+        assert!(layer.bitmap.as_ref().unwrap().has_alpha());
+        // Replacement may reclaim the old buffer. Its aliases still count.
+        bench.layer("keep11").bitmap = None;
+        let mut image = SavedImage::new(2, 1).unwrap();
+        image.rgba.fill(29);
+        bench.graphics.restore_image(b"dest", image).unwrap();
+        assert!(bench.graphics.scene.bitmap_bytes() < SCENE_BYTES);
+    }
+
+    #[test]
     fn a_real_file_normalizes_zero_alpha_rgb_only_on_modern_engines() {
         let directory =
             std::env::temp_dir().join(format!("yuris-cg-decoded-{}", std::process::id()));
