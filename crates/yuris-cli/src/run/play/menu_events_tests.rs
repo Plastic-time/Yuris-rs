@@ -181,6 +181,8 @@ fn menu_commands_from_all_game_windows_reach_the_vm_in_message_order() {
                     command,
                 );
             }
+            // Dispatch before Program can route existing windows again.
+            play.pump().unwrap();
             print_event_in_caption(&mut host);
             assert_eq!(desktop(&host).views[0].as_ref().unwrap().caption, expected);
         }
