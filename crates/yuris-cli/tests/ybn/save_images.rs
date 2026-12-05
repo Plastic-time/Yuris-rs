@@ -4,7 +4,7 @@ use yuris_host::{Pixel, save_png, surface};
 fn round_trip(version: u32, memory: bool) {
     let folder = Temp::new();
     let colors = [
-        [0x17, 0x39, 0x5b, 0],
+        [128, 128, 128, 0],
         [0x83, 0xa5, 0xc7, 37],
         [0x29, 0x4b, 0x6d, 128],
         [0x95, 0xb7, 0xd9, 255],
@@ -52,7 +52,15 @@ fn round_trip(version: u32, memory: bool) {
     } else {
         ("FILE", string("image.sd"))
     };
-    vm.emit("SAVE", std::slice::from_ref(&transport));
+    // No DNO bypasses selection/capture even with both ID and a group flag.
+    vm.emit(
+        "SAVE",
+        &[
+            transport.clone(),
+            ("ID", string("source")),
+            ("G_INT", integer(0)),
+        ],
+    );
     vm.emit(
         "CG",
         &[
@@ -69,7 +77,10 @@ fn round_trip(version: u32, memory: bool) {
         "LOAD",
         &[transport, ("DNO", integer(1)), ("ID", string("target"))],
     );
-    for field in ["SX", "SY", "X", "Y", "E", "A", "Z"] {
+    for (index, field) in ["SX", "SY", "X", "Y", "E", "A", "Z"]
+        .into_iter()
+        .enumerate()
+    {
         vm.emit(
             "CGINFO",
             &[
@@ -78,11 +89,37 @@ fn round_trip(version: u32, memory: bool) {
                 ("LET", scalar()),
             ],
         );
-        vm.emit("_", &[("", scalar())]);
+        vm.emit(
+            "SAVE",
+            &[("DNO", integer(10 + index as i64)), ("SET", scalar())],
+        );
     }
+    vm.emit("SAVE", &[("FILE", string("properties.sd"))]);
     let (output, pixels) = vm.execute_version(version, true);
+    assert!(success(output).is_empty());
+    // Capture does not print expressions. Read its saved query results in a
+    // separate terminal fixture through the already supported value route.
+    let reader_folder = Temp::new();
+    fs::create_dir(reader_folder.0.join("save")).unwrap();
+    fs::copy(
+        folder.0.join("save/properties.sd"),
+        reader_folder.0.join("save/properties.sd"),
+    )
+    .unwrap();
+    let mut reader = fixture(&reader_folder);
+    for index in 0..7 {
+        reader.emit(
+            "LOAD",
+            &[
+                ("FILE", string("properties.sd")),
+                ("DNO", integer(10 + index)),
+                ("LET", scalar()),
+            ],
+        );
+        reader.emit("_", &[("", scalar())]);
+    }
     assert_eq!(
-        success(output),
+        success(reader.execute_version(version, false).0),
         "2\n3\n0\n0\n1\n256\n1\n",
         "{version} memory={memory}"
     );
@@ -123,4 +160,102 @@ fn version_481_memory_images_keep_staged_pixels_and_restore_defaults() {
 #[test]
 fn version_555_memory_images_keep_staged_pixels_and_restore_defaults() {
     round_trip(555, true);
+}
+
+#[test]
+fn image_idno_zero_selects_the_suffixed_source_and_destination() {
+    for version in [481, 555] {
+        let folder = Temp::new();
+        let red = [177, 23, 41, 255];
+        let green = [31, 193, 79, 255];
+        for (name, color) in [("red.png", red), ("green.png", green)] {
+            save_png(&folder.0.join(name), &surface(1, 1, color).unwrap()).unwrap();
+        }
+        let mut vm = fixture(&folder);
+        for command in ["CG", "SAVE", "LOAD"] {
+            vm.argument_flags.push((command, "IDNO", 1));
+        }
+        vm.emit(
+            "CG",
+            &[
+                ("ID", string("src")),
+                ("FILE", string("red.png")),
+                ("E", integer(0)),
+            ],
+        );
+        vm.emit(
+            "CG",
+            &[
+                ("ID", string("src")),
+                ("IDNO", integer(0)),
+                ("FILE", string("green.png")),
+                ("E", integer(0)),
+            ],
+        );
+        vm.emit(
+            "SAVE",
+            &[
+                ("DNO", integer(1)),
+                ("ID", string("src")),
+                ("IDNO", integer(0)),
+            ],
+        );
+        vm.emit("SAVE", &[("FILE", string("zero.sd"))]);
+        vm.emit(
+            "CG",
+            &[
+                ("ID", string("dst")),
+                ("FILE", string("red.png")),
+                ("X", integer(1)),
+                ("Z", integer(2)),
+            ],
+        );
+        vm.emit(
+            "CG",
+            &[
+                ("ID", string("dst")),
+                ("IDNO", integer(0)),
+                ("FILE", string("red.png")),
+                ("E", integer(0)),
+            ],
+        );
+        vm.emit(
+            "LOAD",
+            &[
+                ("FILE", string("zero.sd")),
+                ("DNO", integer(1)),
+                ("ID", string("dst")),
+                ("IDNO", integer(0)),
+            ],
+        );
+        let (output, pixels) = vm.execute_version(version, true);
+        success(output);
+        let pixels = pixels.unwrap();
+        assert_eq!(pixels.get_pixel(0, 0).0, green, "{version}");
+        assert_eq!(pixels.get_pixel(1, 0).0, red, "{version}");
+    }
+}
+
+#[test]
+fn a_missing_image_load_target_is_reported_before_reading_the_file() {
+    for version in [481, 555] {
+        let folder = Temp::new();
+        let mut vm = fixture(&folder);
+        vm.emit(
+            "LOAD",
+            &[
+                ("ID", string("missing")),
+                ("FILE", string("absent.sd")),
+                ("DNO", integer(1)),
+            ],
+        );
+        let (output, _) = vm.execute_version(version, true);
+        assert!(!output.status.success());
+        let error = String::from_utf8_lossy(&output.stderr);
+        assert!(
+            error.contains("missing image save/load layer"),
+            "{version}: {error}"
+        );
+        assert!(!folder.0.join("save").exists());
+    }
 }

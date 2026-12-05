@@ -12,9 +12,60 @@ failed read, encoding, write or replacement leaves it available. The host writes
 a temporary file, flushes it and replaces the destination after completion.
 
 The same opt-in store enables memory banks and typed variable groups for
-481/555. Image records, menu state and engine settings remain unsupported.
+481/555. A graphical host also supports their CPU bitmap records. Menu state
+and engine settings remain unsupported.
 With a writable store enabled, those operands return an error. Without a
 store, the existing host fallback is used.
+
+## Image records
+
+`SAVE DNO ID` captures the selected bitmap immediately. FILE and MEM use the
+same staged record. ID takes precedence over a valid SET operand. An IDNO is
+appended even when it is zero; IDNO alone does not select an image. A SAVE
+without DNO can flush earlier records without capturing another image.
+
+`LOAD FILE/MEM DNO ID` requires an existing bitmap. It recreates that node with
+the saved dimensions and pixels. Its Z becomes 1, X/Y become 0, E becomes 1,
+and A becomes 256. The new node follows existing equal-Z siblings. Other
+aliases of the old backing keep their image. The saved source properties and
+process pointers are not restored. A missing ID target is reported before
+the handler reads the selected save. Image LOAD continues the current command
+chain; it does not use group LOAD's pass yield.
+
+Observed in the seven fixed modern builds: kind 1, auxiliary 1, variable 0.
+The default image codec is zlib, independently of ordinary value compression.
+Its decoded body is:
+
+```text
+u32 header_length
+u32 pixel_length
+u8  opaque_header[header_length]
+u8  BGRA_pixels[pixel_length]
+```
+
+| YSTB | Header length | Width / height in header |
+|---|---:|---|
+| 481 | `0x640` | `0x78` / `0x7c` |
+| 555 | `0x690` | `0x88` / `0x8c` |
+
+The reader uses only the two dimensions from the opaque header. The writer
+zeros its other bytes. Pixel rows remain in order. Stored alpha bytes survive,
+but the recreated bitmap's alpha flag is false. The original handlers in
+Erewhon and Drapri accepted an independent writer with this zeroed header.
+Their controlled image operations also restored the values above. The other
+five builds have separate static readings of these fields.
+
+Implementation limits: positive dimensions, width at most 8192, and at most
+40,000,000 pixel bytes. Header size, decoded size and the exact four-byte cell
+count are checked before restoring a target. The original unchecked copies
+for malformed sizes are not reproduced. GPU, texture, YMV and group targets,
+older image layouts and nondefault compression modes remain unsupported.
+The terminal host has no image renderer. ID combined with group staging is
+rejected; the native size helper can receive a null source in that combination.
+
+These are bitmap operations. Full game recovery and original frame timing
+remain open. The original helper also refreshes an internal timeGetTime sample;
+its effect on complete save/load/continue timing has not been paired.
 
 ## Variable groups
 

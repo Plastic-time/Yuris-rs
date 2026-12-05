@@ -53,7 +53,7 @@ pub use native_text::{NativeTextActions, NativeTextState};
 pub use observation::{VariableView, WaitCheckpoint};
 use realtime::Live;
 pub use realtime::{INPUT_KEYS, InputFrame, Time};
-pub use save::SaveStorage;
+pub use save::{SaveStorage, SavedImage};
 pub use sound::{
     SoundAsset, SoundBuffer, SoundCursor, SoundDriver, SoundFile, SoundOutput, SoundPlayRetry,
     SoundPosition, SoundReply, SoundRequest, SoundRuntime, SoundSamplePosition, SoundValue,
@@ -143,6 +143,22 @@ pub trait Host {
     /// Optional writable save directory. Game asset sources remain read-only.
     fn save_storage(&mut self) -> Option<&mut dyn SaveStorage> {
         None
+    }
+
+    /// Copy a bitmap's untransformed RGBA cells, including stored alpha bytes.
+    fn capture_image(&mut self, _id: &[u8]) -> io::Result<SavedImage> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "image snapshots",
+        ))
+    }
+
+    /// Recreate an existing bitmap with native defaults and an opaque flag.
+    fn restore_image(&mut self, _id: &[u8], _image: SavedImage) -> io::Result<()> {
+        Err(io::Error::new(
+            io::ErrorKind::Unsupported,
+            "image restoration",
+        ))
     }
 
     fn movie_config(&mut self, _version: u32) -> MovieConfig {

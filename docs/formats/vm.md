@@ -780,7 +780,7 @@ retains its stubs; the twelve-archive census found no uses.
 | `CGINFO ONMOUSE`, `ONMOUSE2` | Return -1 for a miss. The terminal synthesises a hit for the selected legacy button. |
 | `CGINFO`, `FONTINFO`, `TEXTINFO` | Return neutral values outside the supported layer queries. |
 | `FILEINFO` | Check supported file and folder queries against the game data. Other queries return a neutral result. |
-| `SAVEINFO`, `LOAD`, `SAVE`, `SAVEEND` | Use empty save state by default. An explicit writable host supports ordinary values and 481/555 memory banks and typed groups. See [save records](save.md). |
+| `SAVEINFO`, `LOAD`, `SAVE`, `SAVEEND` | Use empty save state by default. An explicit writable host supports ordinary values and 481/555 memory banks and typed groups. Graphical hosts also support their CPU bitmap records. See [save records](save.md). |
 | `DIALOG` | Accept confirmation. INPUT writes DEFSTR to LETSTR and 1 to LET; this is a headless replay policy. |
 | `PRODUCT` | Use zero, an empty string or no effect for private subcommands without a confirmed result. |
 | `ERROR` | Store the low byte of each COM_* flag. The graphics host applies COM_CG to the confirmed absent-IDNO path. YMV file-load diagnostics bypass COM_YMV in 481, 500 and 555 and stop the scheduler; the host returns an error. See [YMV](ymv.md). Other command-specific diagnostic consumers remain open. |

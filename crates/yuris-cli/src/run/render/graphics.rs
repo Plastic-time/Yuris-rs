@@ -3,7 +3,7 @@ use std::collections::{BTreeMap, HashMap};
 use std::io;
 
 use encoding_rs::SHIFT_JIS;
-use yuris_core::vm::{Site, VisualCommand, cgact_field, cgact_operations};
+use yuris_core::vm::{SavedImage, Site, VisualCommand, cgact_field, cgact_operations};
 use yuris_host::{
     Bitmap, BitmapFade, Blend, Blur5, Layer, PixelEffect, Pixels, Rect, ResizeAxes, ResizeFilter,
     ResizePass, Scene, Stacking, Texture, dimensions, merge_native,
@@ -163,6 +163,66 @@ impl Graphics {
                 )));
             }
         })
+    }
+
+    pub fn capture_image(&self, name: &[u8]) -> io::Result<SavedImage> {
+        let id = id(name)?;
+        let (name, number) = self.layer_key(&id, None);
+        let layer = self
+            .scene
+            .get(&name, number.unwrap_or_default())
+            .ok_or_else(|| invalid("missing image save layer"))?;
+        if layer.ymv.is_some() || layer.texture.is_some() || name.ends_with('/') {
+            return Err(invalid("image save requires a plain bitmap"));
+        }
+        let bitmap = layer
+            .bitmap
+            .as_ref()
+            .ok_or_else(|| invalid("image save requires a bitmap"))?;
+        let (width, height) = bitmap.size();
+        let width = u32::try_from(width).map_err(|_| invalid("saved image width"))?;
+        let height = u32::try_from(height).map_err(|_| invalid("saved image height"))?;
+        let mut image = SavedImage::new(width, height)?;
+        match bitmap {
+            Bitmap::Image { pixels, .. } => {
+                let logical = pixels
+                    .as_raw()
+                    .get(..image.rgba.len())
+                    .ok_or_else(|| invalid("image backing is shorter than its dimensions"))?;
+                image.rgba.copy_from_slice(logical);
+            }
+            Bitmap::Solid { color, .. } => {
+                for pixel in image.rgba.as_chunks_mut::<4>().0 {
+                    pixel.copy_from_slice(color);
+                }
+            }
+        }
+        Ok(image)
+    }
+
+    pub fn restore_image(&mut self, name: &[u8], image: SavedImage) -> io::Result<()> {
+        let id = id(name)?;
+        let (name, number) = self.layer_key(&id, None);
+        let number = number.unwrap_or_default();
+        let old = self
+            .scene
+            .get(&name, number)
+            .ok_or_else(|| invalid("missing image load layer"))?;
+        if old.bitmap.is_none() || old.ymv.is_some() || old.texture.is_some() || name.ends_with('/')
+        {
+            return Err(invalid("image load requires a plain bitmap target"));
+        }
+        let pixels = Pixels::from_raw(image.width, image.height, image.rgba)
+            .ok_or_else(|| invalid("saved image pixels"))?;
+        // A new node goes after existing equal-Z nodes; put alone keeps order.
+        self.scene.remove(&name, Some(number));
+        let layer = self
+            .scene
+            .get_mut(&name, number, true)?
+            .ok_or_else(|| invalid("image layer insertion"))?;
+        layer.bitmap = Some(Bitmap::with_native_alpha(pixels, false));
+        layer.z = 1;
+        Ok(())
     }
 
     pub fn color_query(&self, cmd: &VisualCommand<'_>) -> io::Result<i64> {
@@ -1768,6 +1828,19 @@ mod tests {
 
         fn layer(&mut self, name: &str) -> &mut yuris_host::Layer {
             self.graphics.scene.get_mut(name, 0, true).unwrap().unwrap()
+        }
+    }
+
+    #[test]
+    fn image_snapshot_ignores_storage_retained_after_a_shrink() {
+        for version in [481, 555] {
+            let mut bench = Bench::new(version);
+            let pixels = Pixels::from_raw(1, 1, (0..24u8).collect()).unwrap();
+            assert_eq!(pixels.as_raw().len(), 24);
+            bench.layer("source").bitmap = Some(Bitmap::with_native_alpha(pixels, false));
+            let image = bench.graphics.capture_image(b"source").unwrap();
+            assert_eq!((image.width, image.height), (1, 1));
+            assert_eq!(image.rgba, [0, 1, 2, 3]);
         }
     }
 

@@ -6,8 +6,8 @@ use std::path::Path;
 
 use encoding_rs::SHIFT_JIS;
 use yuris_core::vm::{
-    Effect, Host, InputFrame, LayerOperation, Limits, Program, Site, SoundAsset, Stop, Time,
-    VisualCommand, VisualResult,
+    Effect, Host, InputFrame, LayerOperation, Limits, Program, SavedImage, Site, SoundAsset, Stop,
+    Time, VisualCommand, VisualResult,
 };
 use yuris_core::ybn::{
     Argument, ArgumentKind, Command, Commands, Config, Labels, Script, ScriptIndex, Variables,
@@ -320,6 +320,18 @@ struct TextHost<O, E> {
 }
 
 impl<O, E> TextHost<O, E> {
+    fn graphics_mut(&mut self) -> io::Result<&mut render::graphics::Graphics> {
+        match &mut self.display {
+            Some(Display::Capture(capture)) => Ok(&mut capture.graphics),
+            #[cfg(windows)]
+            Some(Display::Desktop(play)) => Ok(&mut play.graphics),
+            None => Err(io::Error::new(
+                io::ErrorKind::Unsupported,
+                "image save renderer",
+            )),
+        }
+    }
+
     fn record_stub(&mut self, name: &[u8]) {
         if let Some(count) = self.stubs.get_mut(name) {
             *count += 1;
@@ -334,6 +346,14 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
         self.saves
             .as_mut()
             .map(|store| store as &mut dyn yuris_core::vm::SaveStorage)
+    }
+
+    fn capture_image(&mut self, id: &[u8]) -> io::Result<SavedImage> {
+        self.graphics_mut()?.capture_image(id)
+    }
+
+    fn restore_image(&mut self, id: &[u8], image: SavedImage) -> io::Result<()> {
+        self.graphics_mut()?.restore_image(id, image)
     }
 
     fn movie_window_state(&mut self, _method: u8, _play: bool, _mci_active: bool) {

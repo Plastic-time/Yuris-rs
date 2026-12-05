@@ -312,6 +312,30 @@ fn act<'a>(
     Ok(())
 }
 
+pub(super) fn saved_image_name<'a>(
+    program: &Program<'a>,
+    state: &State<'a>,
+    input: &Operands<'a, '_>,
+) -> Result<Vec<u8>, Fault> {
+    let id = input.value(program, state, b"ID")?.string()?;
+    let mut number = None;
+    for arg in input.args {
+        if let Some(definition) = input.command.arguments.get(usize::from(arg.id))
+            && definition.name == b"IDNO"
+        {
+            let value = layer_integer(&program.evaluate(
+                state,
+                input.id,
+                arg.value_type,
+                destination_bytes(input.script, arg)?,
+            )?)?;
+            check_layer_number(definition.flags, value)?;
+            number = Some(value);
+        }
+    }
+    suffixed_name(id.get(), number)
+}
+
 fn resolved_name<'a>(
     program: &Program<'a>,
     state: &State<'a>,
@@ -344,6 +368,10 @@ fn resolved_name<'a>(
             )?)
         })
         .transpose()?;
+    suffixed_name(id, number)
+}
+
+fn suffixed_name(id: &[u8], number: Option<i64>) -> Result<Vec<u8>, Fault> {
     let mut resolved = Vec::new();
     resolved.try_reserve(id.len()).map_err(Fault::Allocation)?;
     resolved.extend_from_slice(id);

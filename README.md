@@ -51,7 +51,7 @@ need your own copy of a game.
 | Sound | Preview | Streams WAV and Ogg Vorbis, covers the sound commands and queries of all five YSTB versions, plays live on Windows and exports WAV with `render --sound`. Volume, fades and resampling match measurements of DirectSound; live playback also has a limiter and softens abrupt cuts. Still being checked by ear |
 | YMV animations | Works | The frame-by-frame animations of YSTB 481, 500 and 555. Only the frames the script shows are decoded |
 | Movies | Preview | Windows plays MPEG-1 and WMV/WMA files with picture and sound, above the game as the original shows them. Text mode and `render` follow the real running time. MPEG-2 is not supported. Not yet checked by ear and eye in the games |
-| Saves, menus, settings | Partial | Ordinary variable FILE saves and 481/555 memory banks and typed groups can use an explicit `YURIS_SAVE_DIR`. Full game saves, images, menus and settings are unfinished; see the [save format notes](docs/formats/save.md) |
+| Saves, menus, settings | Partial | Explicit `YURIS_SAVE_DIR` supports variable FILE saves and 481/555 memory banks and typed groups. Graphical hosts also support CPU bitmap records. Full game saves, menus and settings are unfinished; see the [save format notes](docs/formats/save.md) |
 | Other platforms | Not yet | Only the preview window is tied to Windows. Archives, scripts, text mode and headless rendering don't depend on it |
 
 Unfinished image operations are counted and listed when the program exits. See

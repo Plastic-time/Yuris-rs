@@ -7,8 +7,10 @@ use super::{Fault, Host, Program, State, storage};
 
 mod format;
 mod group;
+mod image;
 mod memory;
 use format::{Record, decode_record, memory_file, merge_file, pack, unpack, value_codec};
+pub use image::SavedImage;
 
 const MAX_DATA: usize = 40_000_000;
 
@@ -77,8 +79,13 @@ pub(super) fn execute<'a>(
         state.saves.staged.clear();
         return Ok(Outcome::Continue);
     }
-    if input.argument(b"ID").is_some() {
-        return Err(Fault::Unsupported("image save records"));
+    let image = image::target(program, state, input, host)?;
+    if image.is_some() && input.command.name == b"SAVE" && input.argument(b"SET").is_some() {
+        let place = input.place(program, state, b"SET")?;
+        let variable = program.variable_mut(state, input.id, place.slot)?;
+        if place.selection != Selection::Array {
+            storage::cell(variable.sizes(), &place)?;
+        }
     }
     let memory = memory_number(program, state, input)?;
     if input.command.name == b"SAVE" && memory == Some(99999) {
@@ -89,8 +96,11 @@ pub(super) fn execute<'a>(
         return Ok(Outcome::Continue);
     }
     let group = group::selection(input)?;
+    if image.is_some() && group.is_some() && input.argument(b"DNO").is_some() {
+        return Err(Fault::Unsupported("combined image and group save"));
+    }
     if input.command.name == b"LOAD" {
-        return load(program, state, input, memory, host);
+        return load(program, state, input, memory, image.as_deref(), host);
     }
 
     // Resolve a FILE operand before changing the staging window.
@@ -106,7 +116,9 @@ pub(super) fn execute<'a>(
         if state.saves.staged.contains_key(&dno) {
             return Err(Fault::Invalid("duplicate staged save record"));
         }
-        let record = if let Some(selected) = group {
+        let record = if let Some(name) = &image {
+            image::encode(version, &host.capture_image(name).map_err(Fault::Host)?)?
+        } else if let Some(selected) = group {
             group::encode(state, version, selected)?
         } else {
             let place = input.place(program, state, b"SET")?;
@@ -149,6 +161,7 @@ fn load<'a>(
     state: &mut State<'a>,
     input: &Operands<'a, '_>,
     memory: Option<usize>,
+    image: Option<&[u8]>,
     host: &mut impl Host,
 ) -> Result<Outcome, Fault> {
     let version = input.script.header.version;
@@ -179,12 +192,21 @@ fn load<'a>(
         state.saves.memory.restore(&record)?;
         return Ok(Outcome::Continue);
     }
+    if record.kind == 1 {
+        let name = image.ok_or(Fault::Invalid("image load requires ID"))?;
+        let pixels = image::decode(version, record)?;
+        host.restore_image(name, pixels).map_err(Fault::Host)?;
+        return Ok(Outcome::Continue);
+    }
     if record.kind == 2 {
         group::apply(state, version, record)?;
         return Ok(Outcome::Yield);
     }
     if record.kind != 0 {
         return Err(Fault::Unsupported("non-value save record"));
+    }
+    if image.is_some() {
+        return Err(Fault::Invalid("image load selected a value record"));
     }
     let raw = if version == 247 {
         record.payload
