@@ -164,6 +164,143 @@ mod tests {
     }
 
     #[test]
+    fn modern_desktop_mode_zero_uses_one_lazy_game_save_root() {
+        for version in [481, 555] {
+            let folder = Folder::new();
+            let root = folder.0.join("save");
+            let mut store = Files::for_run(&folder.0, Some(version), true, None)
+                .unwrap()
+                .expect("natural desktop storage");
+            let paths = store.system_paths().unwrap();
+            assert_eq!(paths.save_path.as_deref(), Some(b"save\\".as_slice()));
+            assert_eq!(paths.save_mode, 0);
+            assert!(!root.exists());
+            assert_eq!(store.read(b"missing.sd", 8).unwrap(), None);
+            assert_eq!(
+                store.size(b"save\\missing.sd", false).unwrap().unwrap(),
+                None
+            );
+            assert!(!root.exists());
+            store.write(b"test.sd", b"saved").unwrap();
+            assert_eq!(fs::read(root.join("test.sd")).unwrap(), b"saved");
+            assert_eq!(store.read(b"test.sd", 5).unwrap().unwrap(), b"saved");
+            assert_eq!(
+                store.size(b"save\\test.sd", false).unwrap().unwrap(),
+                Some(5)
+            );
+            assert_eq!(store.size(b"SAVE/", true).unwrap().unwrap(), Some(0));
+        }
+    }
+
+    #[test]
+    fn headless_and_legacy_runs_do_not_enable_natural_storage() {
+        let folder = Folder::new();
+        for version in [247, 290, 481, 500, 555] {
+            assert!(
+                Files::for_run(&folder.0, Some(version), false, None)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        for version in [None, Some(247), Some(290), Some(500)] {
+            assert!(
+                Files::for_run(&folder.0, version, true, None)
+                    .unwrap()
+                    .is_none()
+            );
+        }
+        assert!(!folder.0.join("save").exists());
+    }
+
+    #[test]
+    fn explicit_storage_and_fileinfo_share_the_native_prefix() {
+        let folder = Folder::new();
+        fs::create_dir(folder.0.join("save")).unwrap();
+        fs::write(folder.0.join("save/config.sd"), b"other").unwrap();
+        let root = folder.0.join("isolated");
+        let mut store = Files::for_run(&folder.0, Some(555), false, Some(root.clone()))
+            .unwrap()
+            .unwrap();
+        store.write(b"config.sd", b"isolated").unwrap();
+        store.write(b"\x83\x5c.sd", b"pair").unwrap();
+        assert_eq!(
+            store.size(b"save\\config.sd", false).unwrap().unwrap(),
+            Some(8)
+        );
+        assert_eq!(
+            store.size(b"SaVe/\x83\x5c.sd", false).unwrap().unwrap(),
+            Some(4)
+        );
+        assert_eq!(store.size(b"save", true).unwrap().unwrap(), Some(0));
+        for name in [
+            b"config.sd".as_slice(),
+            b"save2/config.sd",
+            b"saves/config.sd",
+        ] {
+            assert!(store.size(name, false).is_none(), "{name:?}");
+        }
+        assert_eq!(fs::read(folder.0.join("save/config.sd")).unwrap(), b"other");
+        assert_eq!(fs::read(root.join("config.sd")).unwrap(), b"isolated");
+    }
+
+    #[test]
+    fn identity_dependent_modes_remain_unknown_without_a_selected_image() {
+        for version in [481, 555] {
+            for mode in 1..=3u32 {
+                let folder = Folder::new();
+                let mut bytes = vec![0; 128];
+                bytes[84..88].copy_from_slice(&mode.to_le_bytes());
+                fs::write(folder.0.join("yssfs.dat"), bytes).unwrap();
+                let mut store = Files::for_run(&folder.0, Some(version), true, None)
+                    .unwrap()
+                    .expect("unknown storage context");
+                let paths = store.system_paths().unwrap();
+                assert_eq!(paths.save_mode, mode as u8);
+                assert!(paths.save_path.is_none());
+                assert_eq!(
+                    store.write(b"test.sd", b"data").unwrap_err().kind(),
+                    io::ErrorKind::Unsupported
+                );
+                assert!(!folder.0.join("save").exists());
+            }
+        }
+    }
+
+    #[test]
+    fn save_mode_uses_zero_padded_word_21_and_ignores_invalid_values() {
+        let cases = [
+            (0, 0u32, 0u8),
+            (85, 1, 1),
+            (86, 2, 2),
+            (87, 3, 3),
+            (88, 4, 0),
+            (86, 256, 0),
+            (160, 3, 3),
+        ];
+        for version in [481, 555] {
+            for (len, word, expected) in cases {
+                let folder = Folder::new();
+                let mut bytes = vec![0; len];
+                for (offset, byte) in word.to_le_bytes().into_iter().enumerate() {
+                    if let Some(target) = bytes.get_mut(84 + offset) {
+                        *target = byte;
+                    }
+                }
+                fs::write(folder.0.join("yssfs.dat"), bytes).unwrap();
+                let store = Files::for_run(&folder.0, Some(version), true, None)
+                    .unwrap()
+                    .unwrap();
+                assert_eq!(
+                    store.system_paths().unwrap().save_mode,
+                    expected,
+                    "{version}/{len}/{word}"
+                );
+                assert!(!folder.0.join("save").exists());
+            }
+        }
+    }
+
+    #[test]
     fn bounded_reads_do_not_create_the_save_directory() {
         let folder = Folder::new();
         let mut store = folder.store();
