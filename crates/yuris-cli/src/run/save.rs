@@ -19,14 +19,18 @@ impl Files {
         desktop: bool,
         override_root: Option<PathBuf>,
     ) -> io::Result<Option<Self>> {
-        let modern = version.filter(|version| matches!(version, 481 | 555));
-        if override_root.is_none() && (!desktop || modern.is_none()) {
+        let supported = version.filter(|version| matches!(version, 290 | 481 | 555));
+        if override_root.is_none() && (!desktop || supported.is_none()) {
             return Ok(None);
         }
-        let paths = modern.map(|version| {
-            let save_mode = save_mode(game);
+        let paths = supported.map(|version| {
+            let save_mode = if version == 290 { 0 } else { save_mode(game) };
             #[cfg(windows)]
-            let (app_data, documents) = yuris_desktop::system_folders();
+            let (app_data, documents) = if version == 290 {
+                (None, None)
+            } else {
+                yuris_desktop::system_folders()
+            };
             #[cfg(not(windows))]
             let (app_data, documents) = (None, None);
             let paths = SystemPaths {
@@ -325,7 +329,7 @@ mod tests {
     }
 
     #[test]
-    fn headless_and_legacy_runs_do_not_enable_natural_storage() {
+    fn headless_and_unsupported_legacy_runs_do_not_enable_natural_storage() {
         let folder = Folder::new();
         for version in [247, 290, 481, 500, 555] {
             assert!(
@@ -334,13 +338,52 @@ mod tests {
                     .is_none()
             );
         }
-        for version in [None, Some(247), Some(290), Some(500)] {
+        for version in [None, Some(247), Some(500)] {
             assert!(
                 Files::for_run(&folder.0, version, true, None)
                     .unwrap()
                     .is_none()
             );
         }
+        assert!(!folder.0.join("save").exists());
+    }
+
+    #[test]
+    fn version_290_desktop_uses_its_fixed_save_directory() {
+        let folder = Folder::new();
+        let root = folder.0.join("save");
+        let mut store = Files::for_run(&folder.0, Some(290), true, None)
+            .unwrap()
+            .expect("version 290 desktop storage");
+        assert_eq!(
+            store.system_paths().unwrap().save_path.as_deref(),
+            Some(b"save\\".as_slice())
+        );
+        assert!(!root.exists());
+        assert_eq!(store.read(b"settings.sd", 8).unwrap(), None);
+        assert!(!root.exists());
+        store.write(b"settings.sd", b"settings").unwrap();
+        assert_eq!(fs::read(root.join("settings.sd")).unwrap(), b"settings");
+        assert_eq!(
+            store.size(b"save\\settings.sd", false).unwrap().unwrap(),
+            Some(8)
+        );
+        assert_eq!(store.read(b"settings.sd", 8).unwrap().unwrap(), b"settings");
+    }
+
+    #[test]
+    fn version_290_explicit_storage_supplies_the_same_fileinfo_namespace() {
+        let folder = Folder::new();
+        let root = folder.0.join("isolated");
+        let mut store = Files::for_run(&folder.0, Some(290), false, Some(root.clone()))
+            .unwrap()
+            .unwrap();
+        store.write(b"settings.sd", b"isolated").unwrap();
+        assert_eq!(
+            store.size(b"save\\settings.sd", false).unwrap().unwrap(),
+            Some(8)
+        );
+        assert_eq!(store.read(b"settings.sd", 8).unwrap().unwrap(), b"isolated");
         assert!(!folder.0.join("save").exists());
     }
 

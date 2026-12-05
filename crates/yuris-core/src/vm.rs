@@ -752,10 +752,10 @@ impl<'a> Program<'a> {
             // euphoria 500 at 0x41b06a returns zero even with a device.
             texture_backend: version != 500 && host.uses_texture_backend(),
             text_files: file_text::TextFiles::default(),
-            paths: if matches!(version, 481 | 555) {
+            paths: if matches!(version, 290 | 481 | 555) {
                 host.system_paths(version)
                     .map_err(|error| entry(Fault::Host(error)))?
-                    .map(paths::Paths::new)
+                    .map(|paths| paths::Paths::new(version, paths))
                     .transpose()
                     .map_err(entry)?
             } else {

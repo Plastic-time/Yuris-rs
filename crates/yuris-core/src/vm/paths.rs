@@ -12,6 +12,7 @@ pub struct SystemPaths {
 }
 
 pub(super) struct Paths<'a> {
+    version: u32,
     save_path: Option<Bytes<'a>>,
     app_data: Option<Bytes<'a>>,
     documents: Option<Bytes<'a>>,
@@ -19,8 +20,9 @@ pub(super) struct Paths<'a> {
 }
 
 impl<'a> Paths<'a> {
-    pub(super) fn new(paths: SystemPaths) -> Result<Self, Fault> {
+    pub(super) fn new(version: u32, paths: SystemPaths) -> Result<Self, Fault> {
         Ok(Self {
+            version,
             save_path: paths.save_path.map(Bytes::owned).transpose()?,
             app_data: paths.app_data.map(Bytes::owned).transpose()?,
             documents: paths.documents.map(Bytes::owned).transpose()?,
@@ -32,11 +34,11 @@ impl<'a> Paths<'a> {
         if place.selection != Selection::Scalar {
             return None;
         }
-        let path = match (place.prefix, place.slot) {
-            (b'$', 105) => &self.save_path,
-            (b'$', 106) => &self.app_data,
-            (b'$', 107) => &self.documents,
-            (b'@', 112) => return Some(Ok(Value::Integer(i64::from(self.save_mode)))),
+        let path = match (self.version, place.prefix, place.slot) {
+            (290, b'$', 52) | (481 | 555, b'$', 105) => &self.save_path,
+            (481 | 555, b'$', 106) => &self.app_data,
+            (481 | 555, b'$', 107) => &self.documents,
+            (481 | 555, b'@', 112) => return Some(Ok(Value::Integer(i64::from(self.save_mode)))),
             _ => return None,
         };
         Some(

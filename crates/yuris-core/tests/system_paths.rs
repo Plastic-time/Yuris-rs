@@ -64,20 +64,43 @@ fn run(
     let count = (queries.len() + 1) as u32;
     let mut bytes = b"YSTB".to_vec();
     bytes.extend(version.to_le_bytes());
-    for word in [
-        count,
-        code.len() as u32,
-        args.len() as u32,
-        data.len() as u32,
-        count * 4,
-        0,
-    ] {
-        bytes.extend(word.to_le_bytes());
+    if version == 290 {
+        let mut inline = Vec::new();
+        for descriptor in args.chunks_exact(12) {
+            inline.extend([0, 1]);
+            inline.extend(0u32.to_le_bytes());
+            inline.extend(descriptor);
+        }
+        inline.extend([1, 0]);
+        inline.extend(0u32.to_le_bytes());
+        for word in [
+            inline.len() as u32,
+            data.len() as u32,
+            32 + inline.len() as u32,
+            0,
+            0,
+            0,
+        ] {
+            bytes.extend(word.to_le_bytes());
+        }
+        bytes.extend(inline);
+        bytes.extend(data);
+    } else {
+        for word in [
+            count,
+            code.len() as u32,
+            args.len() as u32,
+            data.len() as u32,
+            count * 4,
+            0,
+        ] {
+            bytes.extend(word.to_le_bytes());
+        }
+        bytes.extend(code);
+        bytes.extend(args);
+        bytes.extend(data);
+        bytes.resize(bytes.len() + count as usize * 4, 0);
     }
-    bytes.extend(code);
-    bytes.extend(args);
-    bytes.extend(data);
-    bytes.resize(bytes.len() + count as usize * 4, 0);
     let scripts = HashMap::from([(1, Script::read(bytes, &commands, Some(0)).unwrap())]);
     let labels = Labels {
         buckets: [0; 256],
@@ -153,6 +176,32 @@ fn modern_path_getters_use_one_host_snapshot_and_keep_raw_bytes() {
         );
         assert_eq!(probe.versions, [version]);
     }
+}
+
+#[test]
+fn version_290_reads_its_save_path_without_modern_slot_aliases() {
+    let (result, probe) = run(
+        290,
+        Some(snapshot(Some(b"save\\".to_vec()), 3)),
+        &[(b'$', 52), (b'$', 105), (b'@', 112)],
+    );
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    // Slot 112 remains a legacy key counter, not the modern save mode.
+    assert_eq!(
+        probe.words,
+        [b"save\\".to_vec(), b"stale".to_vec(), b"-1".to_vec()]
+    );
+    assert_eq!(probe.versions, [290]);
+}
+
+#[test]
+fn version_290_does_not_treat_an_unknown_save_path_as_empty() {
+    let (result, probe) = run(290, Some(snapshot(None, 0)), &[(b'$', 52)]);
+    assert!(matches!(
+        result.unwrap_err().fault,
+        yuris_core::vm::Fault::Unsupported(_)
+    ));
+    assert!(probe.words.is_empty());
 }
 
 #[test]
