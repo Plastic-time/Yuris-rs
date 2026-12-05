@@ -287,7 +287,36 @@ mod tests {
                 store.size(b"save\\test.sd", false).unwrap().unwrap(),
                 Some(5)
             );
-            assert_eq!(store.size(b"SAVE/", true).unwrap().unwrap(), Some(0));
+            assert_eq!(store.size(b"SAVE/", true).unwrap().unwrap(), None);
+        }
+    }
+
+    #[test]
+    fn save_root_queries_keep_native_version_and_trailing_separator_rules() {
+        for version in [481, 555] {
+            let folder = Folder::new();
+            let store = Files::for_run(&folder.0, Some(version), true, None)
+                .unwrap()
+                .unwrap();
+            for name in [b"save".as_slice(), b"save\\", b"SAVE/"] {
+                for is_folder in [false, true] {
+                    assert_eq!(store.size(name, is_folder).unwrap().unwrap(), None);
+                }
+            }
+            let root = folder.0.join("save");
+            fs::create_dir(&root).unwrap();
+            assert_eq!(store.size(b"save", true).unwrap().unwrap(), Some(0));
+            for name in [b"save".as_slice(), b"save\\", b"SAVE/"] {
+                assert_eq!(store.size(name, false).unwrap().unwrap(), None);
+            }
+            assert_eq!(store.size(b"save\\", true).unwrap().unwrap(), None);
+            fs::remove_dir(&root).unwrap();
+            fs::write(&root, [b'x'; 17]).unwrap();
+            assert_eq!(store.size(b"save", false).unwrap().unwrap(), Some(17));
+            let trailing = if version == 555 { Some(0) } else { None };
+            assert_eq!(store.size(b"save\\", false).unwrap().unwrap(), trailing);
+            assert_eq!(store.size(b"save", true).unwrap().unwrap(), None);
+            assert_eq!(store.size(b"save\\", true).unwrap().unwrap(), None);
         }
     }
 
