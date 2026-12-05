@@ -193,7 +193,7 @@ fn a_string_cell_load_uses_the_native_flat_zero_destination() {
 }
 
 #[test]
-fn grouped_load_operands_are_rejected_before_an_ordinary_load() {
+fn group_flags_with_a_value_destination_remain_unsupported() {
     let folder = Temp::new();
     let mut vm = fixture(&folder);
     set(&mut vm, 17);
@@ -213,7 +213,10 @@ fn grouped_load_operands_are_rejected_before_an_ordinary_load() {
         !output.status.success(),
         "group operands must not be silently ignored"
     );
-    assert!(String::from_utf8_lossy(&output.stderr).contains("group save records"));
+    assert!(
+        String::from_utf8_lossy(&output.stderr)
+            .contains("unsupported destination operands with group load flags")
+    );
 }
 
 #[test]
