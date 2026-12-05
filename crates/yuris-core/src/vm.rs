@@ -21,6 +21,7 @@ mod headless_tests;
 mod interaction;
 mod layer;
 mod math3d;
+mod menu;
 mod movie;
 mod native;
 mod native_text;
@@ -551,6 +552,7 @@ struct State<'a> {
     texture_backend: bool,
     text_files: file_text::TextFiles,
     paths: Option<paths::Paths<'a>>,
+    menus: Option<menu::Menus<'a>>,
     saves: save::Saves,
     sound: sound::Sound,
     movie: movie::MovieRuntime,
@@ -762,6 +764,10 @@ impl<'a> Program<'a> {
                 None
             },
             saves: save::Saves::default(),
+            menus: (version == 555)
+                .then(menu::Menus::new)
+                .transpose()
+                .map_err(entry)?,
             sound: sound::Sound::new(version, host.sound_enabled(), host.sound_play_retry())
                 .map_err(entry)?,
             movie: movie::MovieRuntime::new(version, host.movie_config(version)),
@@ -1740,6 +1746,19 @@ impl<'a> Program<'a> {
                         pc = next;
                     }
                 }
+                b"MENU" | b"MENUINFO" | b"MENUEND" if version == 555 => {
+                    menu::execute(
+                        self,
+                        &mut state,
+                        &Operands {
+                            script,
+                            id: pc.script,
+                            command,
+                            args,
+                        },
+                    )
+                    .map_err(at)?;
+                }
                 b"DEBUGLIST" => {}
                 b"ERROR" => {
                     let input = Operands {
@@ -2078,6 +2097,13 @@ impl<'a> Program<'a> {
             return value;
         }
         if place.prefix == b'$'
+            && slot == 131
+            && place.selection == Selection::Scalar
+            && let Some(menus) = &state.menus
+        {
+            return Ok(Value::String(menus.namespace.clone()));
+        }
+        if place.prefix == b'$'
             && place.selection == Selection::Scalar
             && slot == state.sound.directory_slot()
         {
@@ -2319,6 +2345,16 @@ impl<'a> Program<'a> {
             };
             state.keys.insert(slot, (state.clock_ms, value));
             return Ok(());
+        }
+        if place.prefix == b'$'
+            && slot == 131
+            && place.selection == Selection::Scalar
+            && let Some(menus) = &mut state.menus
+        {
+            if assignment != 0 {
+                return Err(Fault::Unsupported("compound menu namespace assignment"));
+            }
+            return menus.set_namespace(value.string()?);
         }
         self.store(state, script, &place, value)
     }

@@ -1,0 +1,430 @@
+use std::{collections::HashMap, io};
+
+use yuris_core::vm::{Effect, Error, Host, Limits, Program, Site, Stop};
+use yuris_core::ybn::{
+    Argument, Command, CommandArgument, Commands, Label, Labels, Script, Variable, VariableInitial,
+    VariableScope, Variables,
+};
+
+type Field = (u16, u8, u8, Vec<u8>);
+type Step = (u8, Vec<Field>);
+const MENU: u8 = 0;
+const INFO: u8 = 1;
+const REMOVE: u8 = 2;
+const LET: u8 = 3;
+const PRINT: u8 = 4;
+
+fn token(kind: u8, payload: &[u8]) -> Vec<u8> {
+    [
+        vec![kind],
+        (payload.len() as u16).to_le_bytes().to_vec(),
+        payload.to_vec(),
+    ]
+    .concat()
+}
+
+fn number(field: u16, value: i64) -> Field {
+    (field, 1, 0, token(b'L', &value.to_le_bytes()))
+}
+
+fn text(field: u16, value: &[u8]) -> Field {
+    (field, 3, 0, token(b'M', &[b"\"", value, b"\""].concat()))
+}
+
+fn reference(field: u16, prefix: u8, slot: u16) -> Field {
+    (
+        field,
+        if prefix == b'$' { 3 } else { 1 },
+        0,
+        token(b'H', &[vec![prefix], slot.to_le_bytes().to_vec()].concat()),
+    )
+}
+
+fn define(id: &[u8], name: &[u8], z: i64) -> Step {
+    (MENU, vec![text(0, id), text(1, name), number(2, z)])
+}
+
+fn query(steps: &mut Vec<Step>, id: &[u8], selectors: &[u16], string: bool) {
+    let (prefix, slot) = if string { (b'$', 1001) } else { (b'@', 1000) };
+    steps.push((
+        LET,
+        vec![
+            reference(0, prefix, slot),
+            if string {
+                text(1, b"seed")
+            } else {
+                number(1, -991)
+            },
+        ],
+    ));
+    let mut fields = vec![reference(0, prefix, slot), text(1, id)];
+    fields.extend(selectors.iter().map(|&field| number(field, 0)));
+    steps.push((INFO, fields));
+    steps.push((PRINT, vec![reference(0, prefix, slot)]));
+}
+
+#[derive(Default)]
+struct Probe {
+    text: Vec<Vec<u8>>,
+    fallbacks: usize,
+}
+
+impl Host for Probe {
+    fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
+    fn draws(&self) -> bool {
+        true
+    }
+    fn text_stream(&mut self, _: Site, value: &[u8]) -> io::Result<()> {
+        self.text.push(value.to_vec());
+        Ok(())
+    }
+    fn effect(&mut self, command: &Command<'_>, _: &Script, args: &[Argument]) -> Effect {
+        self.fallbacks += 1;
+        match command.name {
+            b"MENU" | b"MENUEND" => Effect::Ignore,
+            b"MENUINFO" if args.iter().any(|a| a.id == 0 && a.value_type == 3) => {
+                Effect::EmptyStringResult
+            }
+            b"MENUINFO" => Effect::IntegerResult(0),
+            _ => Effect::Unsupported,
+        }
+    }
+}
+
+fn run(version: u32, mut steps: Vec<Step>) -> (Result<Stop, Error>, Probe) {
+    let definition = |name, fields: &[&'static [u8]]| Command {
+        name,
+        arguments: fields
+            .iter()
+            .map(|&name| CommandArgument {
+                name,
+                type_code: 0,
+                flags: 0,
+            })
+            .collect(),
+    };
+    let commands = Commands {
+        reserved: 0,
+        commands: vec![
+            definition(
+                b"MENU",
+                &[b"ID", b"NAME", b"Z", b"E", b"A", b"CHECK", b"CODE"],
+            ),
+            definition(
+                b"MENUINFO",
+                &[
+                    b"LET", b"ID", b"NAME", b"EXIST", b"Z", b"E", b"A", b"CHECK", b"CODE",
+                ],
+            ),
+            definition(b"MENUEND", &[b"ID"]),
+            definition(b"LET", &[b"", b""]),
+            definition(b"_", &[b""]),
+            definition(b"END", &[]),
+        ],
+        trailing: &[],
+    };
+    steps.push((5, vec![]));
+    let count = steps.len() as u32;
+    let (mut code, mut args, mut data) = (Vec::new(), Vec::new(), Vec::new());
+    for (opcode, fields) in steps {
+        code.extend([opcode, fields.len() as u8, 0, 0]);
+        for (id, kind, assignment, payload) in fields {
+            args.extend(id.to_le_bytes());
+            args.extend([kind, assignment]);
+            args.extend((payload.len() as u32).to_le_bytes());
+            args.extend((data.len() as u32).to_le_bytes());
+            data.extend(payload);
+        }
+    }
+    let mut bytes = b"YSTB".to_vec();
+    bytes.extend(version.to_le_bytes());
+    for value in [
+        count,
+        code.len() as u32,
+        args.len() as u32,
+        data.len() as u32,
+        count * 4,
+        0,
+    ] {
+        bytes.extend(value.to_le_bytes());
+    }
+    bytes.extend(code);
+    bytes.extend(args);
+    bytes.extend(data);
+    bytes.resize(bytes.len() + count as usize * 4, 0);
+    let scripts = HashMap::from([(1, Script::read(bytes, &commands, Some(0)).unwrap())]);
+    let labels = Labels {
+        buckets: [0; 256],
+        labels: vec![Label {
+            name: b"SYSTEM_START",
+            checksum: 0,
+            instruction: 0,
+            script_id: 1,
+            if_depth: 0,
+            loop_depth: 0,
+        }],
+    };
+    let variables = Variables {
+        variables: [
+            (1000, VariableInitial::Integer(-991)),
+            (1001, VariableInitial::StringExpression(b"M\x06\0\"seed\"")),
+            (131, VariableInitial::StringExpression(b"M\x07\0\"stale\"")),
+        ]
+        .into_iter()
+        .map(|(slot, initial)| Variable {
+            scope: VariableScope::Global,
+            extension: 0,
+            script_id: 0,
+            slot,
+            dimensions: vec![],
+            initial,
+        })
+        .collect(),
+    };
+    let program = Program {
+        scripts: &scripts,
+        commands: &commands,
+        labels: &labels,
+        variables: &variables,
+        script_index: None,
+    };
+    let mut host = Probe::default();
+    let result = program.run(&mut host, Limits::default());
+    (result, host)
+}
+
+fn check(steps: Vec<Step>, expected: &[&[u8]]) {
+    let (result, host) = run(555, steps);
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    assert_eq!(host.text, expected);
+    assert_eq!(host.fallbacks, 0);
+}
+
+#[test]
+fn menu_fields_keep_native_widths_and_apply_together() {
+    let mut steps = vec![(
+        MENU,
+        vec![
+            text(0, b"wide"),
+            text(1, b"Wide"),
+            number(2, 6),
+            number(3, 255),
+            number(4, 65535),
+            number(5, 257),
+            number(6, 0x1234_5678_9abc_def0),
+        ],
+    )];
+    for field in [3, 5, 6, 4, 7, 8] {
+        query(&mut steps, b"wide", &[field], false);
+    }
+    query(&mut steps, b"wide", &[2], true);
+    steps.push((
+        MENU,
+        vec![
+            text(0, b"wide"),
+            text(1, b"Renamed"),
+            number(3, 0),
+            number(4, 0),
+            number(5, 0),
+            number(6, 0),
+        ],
+    ));
+    for field in [5, 6, 7, 8] {
+        query(&mut steps, b"wide", &[field], false);
+    }
+    query(&mut steps, b"wide", &[2], true);
+    check(
+        steps,
+        &[
+            b"1",
+            b"-1",
+            b"-1",
+            b"6",
+            b"1",
+            b"1311768467463790320",
+            b"Wide",
+            b"0",
+            b"0",
+            b"0",
+            b"0",
+            b"Renamed",
+        ],
+    );
+}
+
+#[test]
+fn menu_info_uses_selector_presence_and_preserves_an_unselected_target() {
+    let mut steps = vec![
+        define(b"item", b"Item", 9),
+        (
+            MENU,
+            vec![
+                text(0, b"item"),
+                number(3, 7),
+                number(4, 8),
+                number(5, 2),
+                number(6, 19),
+            ],
+        ),
+    ];
+    for fields in [
+        &[3, 5][..],
+        &[5, 6],
+        &[6, 4],
+        &[4, 7],
+        &[7, 8],
+        &[8, 2],
+        &[],
+        &[2],
+    ] {
+        query(&mut steps, b"item", fields, false);
+    }
+    query(&mut steps, b"item", &[], true);
+    query(&mut steps, b"missing", &[], false);
+    query(&mut steps, b"missing", &[], true);
+    check(
+        steps,
+        &[
+            b"1", b"7", b"8", b"9", b"2", b"19", b"-991", b"-991", b"seed", b"0", b"",
+        ],
+    );
+}
+
+#[test]
+fn menu_namespace_and_raw_identity_resolve_relative_and_absolute_names() {
+    let mut steps = vec![
+        (PRINT, vec![reference(0, b'$', 131)]),
+        define(b"ns/", b"Namespace", 1),
+        (LET, vec![reference(0, b'$', 131), text(1, b"M0/ns")]),
+        define(b"child/", b"Child", 1),
+        define(b"child/item", b"Relative", 2),
+        define(b"./child/dot", b"Dot", 3),
+        define(b"child/../up", b"Up", 4),
+        define(b":/absolute", b"Absolute", 5),
+        define(b":M0/ns/rooted", b"Rooted", 6),
+        define(b"/leading", b"Leading", 7),
+        define(b"\x81\x5cID", b"CP932", 8),
+    ];
+    for id in [
+        b"child/item".as_slice(),
+        b"./child/dot",
+        b"up",
+        b":/absolute",
+        b"rooted",
+        b"leading",
+        b"\x81\x5cID",
+    ] {
+        query(&mut steps, id, &[2], true);
+    }
+    query(&mut steps, b"child/Item", &[3], false);
+    check(
+        steps,
+        &[
+            b"M0",
+            b"Relative",
+            b"Dot",
+            b"Up",
+            b"Absolute",
+            b"Rooted",
+            b"Leading",
+            b"CP932",
+            b"0",
+        ],
+    );
+}
+
+#[test]
+fn menu_directory_identity_and_recursive_removal_are_separate_from_a_leaf() {
+    let mut steps = vec![
+        define(b"same", b"Leaf", 3),
+        define(b"same/", b"Directory", 4),
+        define(b"same/child/", b"Nested", 1),
+        define(b"same/child/item", b"Item", 2),
+    ];
+    query(&mut steps, b"same", &[2], true);
+    query(&mut steps, b"same/", &[2], true);
+    steps.push((REMOVE, vec![text(0, b"same/")]));
+    query(&mut steps, b"same", &[2], true);
+    for id in [b"same/".as_slice(), b"same/child/", b"same/child/item"] {
+        query(&mut steps, id, &[3], false);
+    }
+    check(steps, &[b"Leaf", b"Directory", b"Leaf", b"0", b"0", b"0"]);
+}
+
+#[test]
+fn menu_z_operations_narrow_after_the_native_signed_calculation() {
+    let mut steps = vec![define(b"z", b"Z", 10)];
+    for (operation, operand) in [
+        (1, 3),
+        (2, 20),
+        (3, 0),
+        (0, 9),
+        (4, 2),
+        (4, 0),
+        (0, 0x1_0000_0001),
+        (0, i64::from(i32::MAX)),
+        (1, 1),
+    ] {
+        let mut z = number(2, operand);
+        z.2 = operation;
+        steps.push((MENU, vec![text(0, b"z"), z]));
+        query(&mut steps, b"z", &[4], false);
+    }
+    check(
+        steps,
+        &[
+            b"13",
+            b"1",
+            b"1",
+            b"9",
+            b"4",
+            b"4",
+            b"1",
+            b"2147483647",
+            b"-2147483648",
+        ],
+    );
+}
+
+#[test]
+fn earlier_menu_versions_keep_the_existing_host_contract() {
+    let (result, host) = run(481, vec![define(b"item", b"Item", 1)]);
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    assert_eq!(host.fallbacks, 1);
+}
+
+#[test]
+fn menu_repeated_fields_use_the_last_operand() {
+    // The native parser overwrites its field-to-argument index on each visit.
+    let mut steps = vec![(
+        MENU,
+        vec![
+            text(0, b"ignored"),
+            text(0, b"item"),
+            text(1, b"Ignored"),
+            text(1, b"Last"),
+            number(2, 5),
+            number(6, 1),
+            number(6, 9),
+        ],
+    )];
+    query(&mut steps, b"item", &[2], true);
+    query(&mut steps, b"item", &[8], false);
+    query(&mut steps, b"ignored", &[3], false);
+    check(steps, &[b"Last", b"9", b"0"]);
+}
+
+#[test]
+fn menu_defaults_and_updates_without_z_keep_the_definition() {
+    let mut steps = vec![define(b"item", b"Item", 4)];
+    for field in [5, 6, 7, 8] {
+        query(&mut steps, b"item", &[field], false);
+    }
+    steps.push((MENU, vec![text(0, b"item"), number(3, 0)]));
+    query(&mut steps, b"item", &[2], true);
+    query(&mut steps, b"item", &[4], false);
+    query(&mut steps, b":/M0/", &[2], true);
+    check(steps, &[b"1", b"256", b"0", b"0", b"Item", b"4", b"M0"]);
+}

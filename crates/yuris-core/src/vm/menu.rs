@@ -1,0 +1,370 @@
+use super::native::{Operands, lead};
+use super::value::{self, Bytes, Value};
+use super::{Fault, Program, State, destination_bytes};
+
+struct Node<'a> {
+    path: Vec<u8>,
+    directory: bool,
+    name: Bytes<'a>,
+    z: i64,
+    enabled: i8,
+    active: i16,
+    checked: i8,
+    code: i64,
+}
+
+pub(super) struct Menus<'a> {
+    pub(super) namespace: Bytes<'a>,
+    // Filtering this ordered table by parent preserves native sibling order.
+    nodes: Vec<Node<'a>>,
+}
+
+fn copy(bytes: &[u8]) -> Result<Vec<u8>, Fault> {
+    let mut result = Vec::new();
+    result
+        .try_reserve_exact(bytes.len())
+        .map_err(Fault::Allocation)?;
+    result.extend_from_slice(bytes);
+    Ok(result)
+}
+
+fn c_string<'a>(value: Bytes<'a>, capacity: usize) -> Result<Bytes<'a>, Fault> {
+    let bytes = value.get();
+    let end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    if end >= capacity {
+        return Err(Fault::Unsupported("menu string exceeds native buffer"));
+    }
+    if end == bytes.len() {
+        Ok(value)
+    } else {
+        Bytes::owned(copy(&bytes[..end])?)
+    }
+}
+
+fn separators(bytes: &[u8]) -> Result<Vec<usize>, Fault> {
+    let mut result = Vec::new();
+    let mut index = 0;
+    while index < bytes.len() {
+        if bytes[index] == b'/' {
+            result.try_reserve(1).map_err(Fault::Allocation)?;
+            result.push(index);
+        }
+        index += if lead(bytes[index]) { 2 } else { 1 };
+    }
+    if index != bytes.len() {
+        return Err(Fault::Unsupported("incomplete menu character"));
+    }
+    Ok(result)
+}
+
+impl<'a> Menus<'a> {
+    pub(super) fn new() -> Result<Self, Fault> {
+        let mut nodes = Vec::new();
+        nodes.try_reserve_exact(1).map_err(Fault::Allocation)?;
+        nodes.push(Node {
+            path: copy(b"M0")?,
+            directory: true,
+            name: Bytes::Borrowed(b"M0"),
+            z: 0,
+            enabled: 1,
+            active: 256,
+            checked: 0,
+            code: 0,
+        });
+        Ok(Self {
+            namespace: Bytes::Borrowed(b"M0"),
+            nodes,
+        })
+    }
+
+    pub(super) fn set_namespace(&mut self, value: Bytes<'a>) -> Result<(), Fault> {
+        self.namespace = c_string(value, 256)?;
+        Ok(())
+    }
+
+    fn resolve(&self, id: Bytes<'a>) -> Result<(Vec<u8>, bool), Fault> {
+        let id = c_string(id, 256)?;
+        let id = id.get();
+        if id.is_empty() {
+            return Err(Fault::Unsupported("empty menu ID"));
+        }
+        let mut index = 0;
+        let mut special = false;
+        while index < id.len() {
+            special |= matches!(id[index], b'.' | b':' | b'/');
+            index += if lead(id[index]) { 2 } else { 1 };
+        }
+        if index != id.len() {
+            return Err(Fault::Unsupported("incomplete menu character"));
+        }
+        let (namespace, id) = if let Some(rest) = id.strip_prefix(b":") {
+            (b"".as_slice(), rest.strip_prefix(b"/").unwrap_or(rest))
+        } else {
+            (self.namespace.get(), id.strip_prefix(b"/").unwrap_or(id))
+        };
+        let length = namespace.len() + usize::from(!namespace.is_empty()) + id.len();
+        if length >= 256 {
+            return Err(Fault::Unsupported("menu path exceeds native buffer"));
+        }
+        let mut path = Vec::new();
+        path.try_reserve_exact(length).map_err(Fault::Allocation)?;
+        path.extend_from_slice(namespace);
+        if !namespace.is_empty() {
+            path.push(b'/');
+        }
+        path.extend_from_slice(id);
+        if !special {
+            return Ok((path, false));
+        }
+
+        let slashes = separators(&path)?;
+        let mut components = Vec::new();
+        components
+            .try_reserve_exact(slashes.len() + 1)
+            .map_err(Fault::Allocation)?;
+        let mut start = 0;
+        for end in slashes.iter().copied().chain([path.len()]) {
+            let part = &path[start..end];
+            let followed = end < path.len();
+            if part.is_empty() {
+                if followed {
+                    return Err(Fault::Unsupported("empty menu path component"));
+                }
+            } else if part == b"." && followed {
+                // The native resolver removes ./, but preserves a final dot.
+            } else if part == b".." && followed {
+                components.pop();
+            } else {
+                if part.contains(&b' ') {
+                    return Err(Fault::Invalid("space in menu path"));
+                }
+                components.push(part);
+            }
+            start = end + 1;
+        }
+        let mut result = Vec::new();
+        result
+            .try_reserve_exact(path.len())
+            .map_err(Fault::Allocation)?;
+        for part in components {
+            if !result.is_empty() {
+                result.push(b'/');
+            }
+            result.extend_from_slice(part);
+        }
+        let directory = slashes.last() == path.len().checked_sub(1).as_ref() && !result.is_empty();
+        Ok((result, directory))
+    }
+
+    fn find(&self, path: &[u8], directory: bool) -> Option<usize> {
+        self.nodes
+            .iter()
+            .position(|node| node.directory == directory && node.path == path)
+    }
+
+    fn insert(&mut self, node: Node<'a>) -> Result<(), Fault> {
+        self.nodes.try_reserve(1).map_err(Fault::Allocation)?;
+        let index = self.nodes.partition_point(|old| old.z <= node.z);
+        self.nodes.insert(index, node);
+        Ok(())
+    }
+}
+
+fn z_value(old: i64, rhs: i64, assignment: u8) -> i64 {
+    let value = match assignment {
+        0 => rhs,
+        1 => old.wrapping_add(rhs),
+        2 => old.wrapping_sub(rhs).max(1),
+        3 => old.wrapping_mul(rhs).max(1),
+        4 if rhs != 0 => old.wrapping_div(rhs).max(1),
+        _ => old,
+    };
+    i64::from(value as i32)
+}
+
+pub(super) fn execute<'a>(
+    program: &Program<'a>,
+    state: &mut State<'a>,
+    input: &Operands<'a, '_>,
+) -> Result<(), Fault> {
+    // Parse every operand once, in script order. Repeated fields replace the
+    // earlier field index, after evaluating the earlier expression as well.
+    let mut arguments = Vec::new();
+    arguments
+        .try_reserve_exact(input.args.len())
+        .map_err(Fault::Allocation)?;
+    let mut target = None;
+    for arg in input.args {
+        let name = input
+            .command
+            .arguments
+            .get(usize::from(arg.id))
+            .ok_or(Fault::Invalid("menu operand ID"))?
+            .name;
+        if name == b"LET" {
+            target = Some(
+                value::evaluate(
+                    state.precision,
+                    state.rules,
+                    destination_bytes(input.script, arg)?,
+                    |place| program.read(state, input.id, place),
+                )?
+                .place()?,
+            );
+        } else {
+            let value = program.evaluate(
+                state,
+                input.id,
+                arg.value_type,
+                destination_bytes(input.script, arg)?,
+            )?;
+            arguments.push((name, value, arg.assignment));
+        }
+    }
+    let argument = |name: &[u8]| arguments.iter().rev().find(|entry| entry.0 == name);
+    let id = argument(b"ID")
+        .ok_or(Fault::Unsupported("omitted menu ID"))?
+        .1
+        .clone()
+        .string()?;
+    let (path, directory) = state.menus.as_ref().unwrap().resolve(id)?;
+    match input.command.name {
+        b"MENU" => {
+            let name = argument(b"NAME")
+                .map(|entry| entry.1.clone().string().and_then(|s| c_string(s, 261)))
+                .transpose()?;
+            let z = argument(b"Z")
+                .map(|entry| Ok((entry.1.int_at(state.rules)?, entry.2)))
+                .transpose()?;
+            let mut fields = [None; 4];
+            for (field, name) in fields
+                .iter_mut()
+                .zip([b"E".as_slice(), b"A", b"CHECK", b"CODE"])
+            {
+                *field = argument(name)
+                    .map(|entry| entry.1.int_at(state.rules))
+                    .transpose()?;
+            }
+            let menus = state.menus.as_mut().unwrap();
+            let found = menus.find(&path, directory);
+            let mut node = if let Some(index) = found {
+                menus.nodes.remove(index)
+            } else {
+                let name = name.clone().ok_or(Fault::Invalid("new menu needs NAME"))?;
+                let (rhs, assignment) = z.ok_or(Fault::Invalid("new menu needs Z"))?;
+                let z = z_value(1, rhs, assignment);
+                if z == -1 {
+                    return Err(Fault::Invalid("new menu Z sentinel"));
+                }
+                if let Some(&slash) = separators(&path)?.last()
+                    && menus.find(&path[..slash], true).is_none()
+                {
+                    return Err(Fault::Invalid("missing menu parent"));
+                }
+                Node {
+                    path,
+                    directory,
+                    name,
+                    z,
+                    enabled: 1,
+                    active: 256,
+                    checked: 0,
+                    code: 0,
+                }
+            };
+            if found.is_some()
+                && let Some((rhs, assignment)) = z
+            {
+                node.z = z_value(node.z, rhs, assignment);
+            }
+            if let Some(name) = name {
+                node.name = name;
+            }
+            if let Some(value) = fields[0] {
+                node.enabled = value as i8;
+            }
+            if let Some(value) = fields[1] {
+                node.active = value as i16;
+            }
+            if let Some(value) = fields[2] {
+                node.checked = value as i8;
+            }
+            if let Some(value) = fields[3] {
+                node.code = value;
+            }
+            // Without Z the node keeps its position among equal-Z siblings.
+            if let Some(index) = found
+                && z.is_none()
+            {
+                menus.nodes.insert(index, node);
+                Ok(())
+            } else {
+                menus.insert(node)
+            }
+        }
+        b"MENUEND" => {
+            let menus = state.menus.as_mut().unwrap();
+            if let Some(index) = menus.find(&path, directory) {
+                if !directory && separators(&path)?.is_empty() {
+                    return Err(Fault::Unsupported(
+                        "native root menu deletion leaves a stale index",
+                    ));
+                }
+                menus.nodes.remove(index);
+                if directory {
+                    menus.nodes.retain(|node| {
+                        !node
+                            .path
+                            .strip_prefix(path.as_slice())
+                            .is_some_and(|tail| tail.starts_with(b"/"))
+                    });
+                }
+            }
+            Ok(())
+        }
+        b"MENUINFO" => {
+            let place = target.ok_or(Fault::Unsupported("omitted MENUINFO target"))?;
+            let current = program.read(state, input.id, &place)?;
+            let menus = state.menus.as_ref().unwrap();
+            let Some(index) = menus.find(&path, directory) else {
+                let empty = match current {
+                    Value::String(_) => Value::EMPTY,
+                    Value::Float(_) => Value::Float(0.0),
+                    Value::Integer(_) => Value::Integer(0),
+                };
+                return program.store(state, input.id, &place, empty);
+            };
+            let node = &menus.nodes[index];
+            let selected = [
+                b"EXIST".as_slice(),
+                b"E",
+                b"A",
+                b"Z",
+                b"CHECK",
+                b"CODE",
+                b"NAME",
+            ]
+            .into_iter()
+            .find(|name| argument(name).is_some());
+            let Some(selected) = selected else {
+                return Ok(());
+            };
+            let result = match selected {
+                b"NAME" if matches!(current, Value::String(_)) => Value::String(node.name.clone()),
+                b"NAME" => return Ok(()),
+                _ if matches!(current, Value::String(_)) => {
+                    return Err(Fault::Invalid("numeric MENUINFO target"));
+                }
+                b"EXIST" => Value::Integer(1),
+                b"E" => Value::Integer(i64::from(node.enabled)),
+                b"A" => Value::Integer(i64::from(node.active)),
+                b"Z" => Value::Integer(node.z),
+                b"CHECK" => Value::Integer(i64::from(node.checked)),
+                b"CODE" => Value::Integer(node.code),
+                _ => unreachable!(),
+            };
+            program.store(state, input.id, &place, result)
+        }
+        _ => unreachable!(),
+    }
+}
