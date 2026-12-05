@@ -26,15 +26,24 @@ pub(super) fn load_arguments<'a>(
     if !matches!(input.script.header.version, 481 | 555) {
         return Err(Fault::Unsupported("group loads in this script version"));
     }
+    let present = |name: &[u8]| {
+        input.args.iter().any(|arg| {
+            input
+                .command
+                .arguments
+                .get(usize::from(arg.id))
+                .is_some_and(|definition| definition.name == name)
+        })
+    };
     if [b"ID".as_slice(), b"IDNO", b"LET"]
         .iter()
-        .any(|name| input.argument(name).is_some())
+        .any(|name| present(name))
     {
         return Err(Fault::Unsupported(
             "destination operands with group load flags",
         ));
     }
-    if input.argument(b"FILE").is_some() && input.argument(b"MEM").is_some() {
+    if present(b"FILE") && present(b"MEM") {
         return Err(Fault::Unsupported("combined FILE and MEM group load"));
     }
     // These flags still pass through the parser, even though kind2 already
@@ -45,6 +54,25 @@ pub(super) fn load_arguments<'a>(
             .arguments
             .get(usize::from(arg.id))
             .ok_or(Fault::Invalid("group load operand"))?;
+        if definition.name.starts_with(b"G_")
+            && !matches!(
+                definition.name,
+                b"G_INT"
+                    | b"G_INT2"
+                    | b"G_INT3"
+                    | b"G_INT4"
+                    | b"G_FLT"
+                    | b"G_FLT2"
+                    | b"G_FLT3"
+                    | b"G_FLT4"
+                    | b"G_STR"
+                    | b"G_STR2"
+                    | b"G_STR3"
+                    | b"G_STR4"
+            )
+        {
+            return Err(Fault::Unsupported("group load selector"));
+        }
         if matches!(definition.name, b"SET" | b"LET") {
             input.place(program, state, definition.name)?;
             continue;

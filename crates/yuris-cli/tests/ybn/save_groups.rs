@@ -248,10 +248,7 @@ fn duplicate_destinations_and_unknown_flags_do_not_bypass_group_load_limits() {
                     ("FILE", string("bounded.sd")),
                     ("FILE", string("bounded.sd")),
                 ]),
-                _ => fields.extend([
-                    ("FILE", string("bounded.sd")),
-                    ("G_UNKNOWN", integer(1)),
-                ]),
+                _ => fields.extend([("FILE", string("bounded.sd")), ("G_UNKNOWN", integer(1))]),
             }
             vm.emit("LOAD", &fields);
             let output = vm.execute_version(version, false).0;
@@ -260,7 +257,10 @@ fn duplicate_destinations_and_unknown_flags_do_not_bypass_group_load_limits() {
                 "{version} case {case} bypassed the supported group-load input domain"
             );
             let error = String::from_utf8_lossy(&output.stderr);
-            assert!(error.contains("unsupported"), "{version} case {case}: {error}");
+            assert!(
+                error.contains("unsupported"),
+                "{version} case {case}: {error}"
+            );
         }
     }
 }
