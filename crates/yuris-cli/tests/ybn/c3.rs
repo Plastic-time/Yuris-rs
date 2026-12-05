@@ -1241,6 +1241,38 @@ fn group_initialization_restores_the_declared_type_and_shape() {
     assert_eq!(success(vm.execute_version(555, false).0), "17\n");
 }
 
+#[test]
+fn group_initialization_without_masks_resets_default_class_globals() {
+    for (class, expected) in [(0, "17\n"), (1, "41\n"), (4, "41\n")] {
+        let mut vm = declaration_fixture();
+        let mut rows = variable_rows(&[(1, 0, 17)]);
+        rows[3] = class;
+        vm.variables = Some(rows);
+        vm.emit(
+            "LET",
+            &[("LET", reference(b'@', 1000)), ("SET", integer(41))],
+        );
+        vm.emit("VARACT", &[("INIT", integer(0))]);
+        vm.emit("_", &[("", reference(b'@', 1000))]);
+        assert_eq!(success(vm.execute_version(555, false).0), expected, "{class}");
+    }
+}
+
+#[test]
+fn group_initialization_without_masks_restores_an_untyped_global_row() {
+    let mut vm = declaration_fixture();
+    vm.variables = Some(vec![1, 0, 1, 1, 0, 0, 0xe8, 3, 0, 0]);
+    vm.emit(
+        "INT",
+        &[("SET", reference(b'@', 1000)), ("SET", integer(37))],
+    );
+    vm.emit("VARACT", &[("INIT", integer(0))]);
+    vm.emit("_", &[("", reference(b'@', 1000))]);
+    let output = vm.execute_version(555, false).0;
+    assert!(!output.status.success());
+    assert!(String::from_utf8_lossy(&output.stderr).contains("untyped variable initializer"));
+}
+
 fn cached_script_fixture(disabled_task: bool) -> String {
     let statements = |items: Vec<(u8, Vec<Vec<u8>>)>| {
         let mut code = Vec::new();
