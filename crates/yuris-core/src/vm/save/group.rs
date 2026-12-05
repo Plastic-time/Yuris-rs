@@ -1,9 +1,69 @@
 use std::collections::HashSet;
 
 use super::{
-    Fault, Operands, Record, SavedValue, State, encode_values, format, kind, pack, take, unpack,
-    value_codec,
+    Fault, Operands, Program, Record, SavedValue, State, encode_values, format, kind, pack, take,
+    unpack, value_codec,
 };
+
+pub(super) fn has_flags(input: &Operands<'_, '_>) -> bool {
+    input.args.iter().any(|arg| {
+        input
+            .command
+            .arguments
+            .get(usize::from(arg.id))
+            .is_some_and(|definition| definition.name.starts_with(b"G_"))
+    })
+}
+
+pub(super) fn load_arguments<'a>(
+    program: &Program<'a>,
+    state: &State<'a>,
+    input: &Operands<'a, '_>,
+) -> Result<bool, Fault> {
+    if input.command.name != b"LOAD" || !has_flags(input) {
+        return Ok(false);
+    }
+    if !matches!(input.script.header.version, 481 | 555) {
+        return Err(Fault::Unsupported("group loads in this script version"));
+    }
+    if [b"ID".as_slice(), b"IDNO", b"LET"]
+        .iter()
+        .any(|name| input.argument(name).is_some())
+    {
+        return Err(Fault::Unsupported(
+            "destination operands with group load flags",
+        ));
+    }
+    if input.argument(b"FILE").is_some() && input.argument(b"MEM").is_some() {
+        return Err(Fault::Unsupported("combined FILE and MEM group load"));
+    }
+    // These flags still pass through the parser, even though kind2 already
+    // carries its destination slots. Keep descriptor order before any I/O.
+    for arg in input.args {
+        let definition = input
+            .command
+            .arguments
+            .get(usize::from(arg.id))
+            .ok_or(Fault::Invalid("group load operand"))?;
+        if matches!(definition.name, b"SET" | b"LET") {
+            input.place(program, state, definition.name)?;
+            continue;
+        }
+        let value = program.evaluate(
+            state,
+            input.id,
+            arg.value_type,
+            super::super::expression_bytes(input.script, arg)?,
+        )?;
+        if definition.name.starts_with(b"G_") && definition.flags == 3 {
+            let value = super::super::value::numeric_value(1, value).int()?;
+            if value as u32 > 1 {
+                return Err(Fault::Invalid("group load flag range"));
+            }
+        }
+    }
+    Ok(true)
+}
 
 pub(super) fn selection(input: &Operands<'_, '_>) -> Result<Option<(u8, u32)>, Fault> {
     let mut selected = (0, 0);
@@ -19,24 +79,20 @@ pub(super) fn selection(input: &Operands<'_, '_>) -> Result<Option<(u8, u32)>, F
             }
         }
     }
-    let any = input.args.iter().any(|arg| {
-        input
-            .command
-            .arguments
-            .get(usize::from(arg.id))
-            .is_some_and(|definition| definition.name.starts_with(b"G_"))
-    });
-    if !any {
+    if !has_flags(input) {
         return Ok(None);
-    }
-    if input.command.name != b"SAVE" {
-        return Err(Fault::Unsupported("group save records"));
     }
     if !matches!(input.script.header.version, 481 | 555) {
         return Err(Fault::Unsupported("group saves in this script version"));
     }
     if selected.0 == 0 {
         return Err(Fault::Unsupported("group save selector"));
+    }
+    if input.command.name == b"LOAD" {
+        return Ok(None);
+    }
+    if input.command.name != b"SAVE" {
+        return Err(Fault::Unsupported("group save records"));
     }
     Ok(Some(selected))
 }

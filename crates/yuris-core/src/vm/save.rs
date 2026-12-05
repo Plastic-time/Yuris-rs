@@ -79,6 +79,7 @@ pub(super) fn execute<'a>(
         state.saves.staged.clear();
         return Ok(Outcome::Continue);
     }
+    let group_load = group::load_arguments(program, state, input)?;
     let image = image::target(program, state, input, host)?;
     if image.is_some() && input.command.name == b"SAVE" && input.argument(b"SET").is_some() {
         let place = input.place(program, state, b"SET")?;
@@ -100,7 +101,15 @@ pub(super) fn execute<'a>(
         return Err(Fault::Unsupported("combined image and group save"));
     }
     if input.command.name == b"LOAD" {
-        return load(program, state, input, memory, image.as_deref(), host);
+        return load(
+            program,
+            state,
+            input,
+            memory,
+            image.as_deref(),
+            group_load,
+            host,
+        );
     }
 
     // Resolve a FILE operand before changing the staging window.
@@ -162,6 +171,7 @@ fn load<'a>(
     input: &Operands<'a, '_>,
     memory: Option<usize>,
     image: Option<&[u8]>,
+    group_load: bool,
     host: &mut impl Host,
 ) -> Result<Outcome, Fault> {
     let version = input.script.header.version;
@@ -186,8 +196,18 @@ fn load<'a>(
         decode_record(&bytes, version, dno)?
     };
     let Some(record) = record else {
+        if group_load {
+            return Err(Fault::Unsupported(
+                "group load flags without a group record",
+            ));
+        }
         return Ok(Outcome::Continue);
     };
+    if group_load && (record.kind != 2 || memory.is_none() && dno == 1024) {
+        return Err(Fault::Unsupported(
+            "group load flags for a non-group record",
+        ));
+    }
     if memory.is_none() && dno == 1024 && matches!(version, 481 | 555) {
         state.saves.memory.restore(&record)?;
         return Ok(Outcome::Continue);
