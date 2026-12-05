@@ -39,6 +39,17 @@ fn fixture(folder: &Temp) -> Fixture {
 }
 
 #[test]
+fn save_fixture_reads_nonzero_integers_before_any_io() {
+    let folder = Temp::new();
+    let mut vm = fixture(&folder);
+    set(&mut vm, 0x1122_3344_5566_7788);
+    vm.emit("_", &[("", scalar())]);
+    let (output, _) = vm.execute_version(555, false);
+    assert_eq!(success(output), "1234605616436508552\n");
+    assert!(!folder.0.join("save").exists());
+}
+
+#[test]
 fn save_file_keeps_the_value_at_the_save_instruction() {
     let folder = Temp::new();
     let mut vm = fixture(&folder);
@@ -142,4 +153,55 @@ fn loading_a_synthetic_save_updates_the_script_variable() {
     vm.emit("_", &[("", scalar())]);
     let (output, _) = vm.execute_version(555, false);
     assert_eq!(success(output), "1234605616436508552\n");
+}
+
+#[test]
+fn saving_another_dno_preserves_an_unknown_record() {
+    let mut original = vec![0; 0x1010];
+    original[..4].copy_from_slice(b"YSSD");
+    for (at, value) in [(4, 0x1e0u32), (8, 1), (12, 1024), (20, 0x1010)] {
+        original[at..at + 4].copy_from_slice(&value.to_le_bytes());
+    }
+    original.extend(2u32.to_le_bytes());
+    original.extend([203, 39, 0x23, 0x81]);
+    original.extend(6u32.to_le_bytes());
+    original.extend(57u32.to_le_bytes());
+    original.extend(b"opaque");
+    let folder = Temp::new();
+    let mut vm = fixture(&folder);
+    vm.assets.push(("save/keep.sd".into(), original.clone()));
+    set(&mut vm, 19);
+    stage(&mut vm, 1);
+    flush(&mut vm, "keep.sd");
+    let (output, _) = vm.execute_version(555, false);
+    assert!(
+        output.status.success(),
+        "{}",
+        String::from_utf8_lossy(&output.stderr)
+    );
+    let changed = fs::read(folder.0.join("save/keep.sd")).unwrap();
+    assert!(word(&changed, 16) >= 0x1010, "the new DNO must be indexed");
+    let kept = word(&changed, 20) as usize;
+    assert_eq!(&changed[kept..kept + 22], &original[0x1010..]);
+}
+
+#[test]
+fn saving_refuses_an_unknown_container_without_changing_it() {
+    let original = b"synthetic-unknown-container";
+    let folder = Temp::new();
+    let mut vm = fixture(&folder);
+    vm.assets
+        .push(("save/foreign.sd".into(), original.to_vec()));
+    set(&mut vm, 19);
+    stage(&mut vm, 1);
+    flush(&mut vm, "foreign.sd");
+    let (output, _) = vm.execute_version(555, false);
+    assert!(
+        !output.status.success(),
+        "an unknown container must be refused"
+    );
+    assert_eq!(
+        fs::read(folder.0.join("save/foreign.sd")).unwrap(),
+        original
+    );
 }

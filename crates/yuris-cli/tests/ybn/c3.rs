@@ -173,6 +173,10 @@ impl Fixture {
         command
             .arg(if render { "render" } else { "run" })
             .arg(folder);
+        command.env_remove("YURIS_SAVE_DIR");
+        if self.game_root.is_some() {
+            command.env("YURIS_SAVE_DIR", folder.join("save"));
+        }
         let png = folder.join("frame.png");
         if render {
             command
