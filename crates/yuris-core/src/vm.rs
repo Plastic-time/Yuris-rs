@@ -25,6 +25,7 @@ mod movie;
 mod native;
 mod native_text;
 mod observation;
+mod paths;
 mod position;
 mod random;
 mod realtime;
@@ -51,6 +52,7 @@ pub use movie::{
 use native::Operands;
 pub use native_text::{NativeTextActions, NativeTextState};
 pub use observation::{VariableView, WaitCheckpoint};
+pub use paths::SystemPaths;
 use realtime::Live;
 pub use realtime::{INPUT_KEYS, InputFrame, Time};
 pub use save::{SaveStorage, SavedImage};
@@ -134,6 +136,12 @@ pub enum VisualResult {
 
 pub trait Host {
     fn word(&mut self, site: Site, text: &[u8]) -> io::Result<()>;
+
+    /// Optional raw startup path getters. Selection and I/O roots belong to
+    /// the host; an unknown natural path is distinct from an empty path.
+    fn system_paths(&mut self, _version: u32) -> io::Result<Option<SystemPaths>> {
+        Ok(None)
+    }
 
     /// Optional startup snapshot for the fixed config.sd integer matrix.
     fn config_data(&self) -> Option<&[u8]> {
