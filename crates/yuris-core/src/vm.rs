@@ -550,6 +550,7 @@ struct State<'a> {
     rules: value::NumericRules,
     texture_backend: bool,
     text_files: file_text::TextFiles,
+    paths: Option<paths::Paths<'a>>,
     saves: save::Saves,
     sound: sound::Sound,
     movie: movie::MovieRuntime,
@@ -751,6 +752,15 @@ impl<'a> Program<'a> {
             // euphoria 500 at 0x41b06a returns zero even with a device.
             texture_backend: version != 500 && host.uses_texture_backend(),
             text_files: file_text::TextFiles::default(),
+            paths: if matches!(version, 481 | 555) {
+                host.system_paths(version)
+                    .map_err(|error| entry(Fault::Host(error)))?
+                    .map(paths::Paths::new)
+                    .transpose()
+                    .map_err(entry)?
+            } else {
+                None
+            },
             saves: save::Saves::default(),
             sound: sound::Sound::new(version, host.sound_enabled(), host.sound_play_retry())
                 .map_err(entry)?,
@@ -2064,6 +2074,9 @@ impl<'a> Program<'a> {
         depth: u8,
     ) -> Result<Value<'a>, Fault> {
         let slot = place.slot;
+        if let Some(value) = state.paths.as_ref().and_then(|paths| paths.read(place)) {
+            return value;
+        }
         if place.prefix == b'$'
             && place.selection == Selection::Scalar
             && slot == state.sound.directory_slot()

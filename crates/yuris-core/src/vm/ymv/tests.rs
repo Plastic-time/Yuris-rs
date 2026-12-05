@@ -167,6 +167,7 @@ pub(in crate::vm) fn state<'a>(program: &Program<'a>, version: u32) -> State<'a>
         rules: crate::vm::value::NumericRules::for_version(version),
         texture_backend: version != 500,
         text_files: Default::default(),
+        paths: None,
         saves: Default::default(),
         sound: crate::vm::sound::Sound::new(version, true, None).unwrap(),
         movie: crate::vm::movie::MovieRuntime::new(version, Default::default()),
