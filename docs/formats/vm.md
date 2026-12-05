@@ -118,6 +118,10 @@ finish. A pending click capture lets already-due scene tasks finish while
 holding the clock and synthetic input. Title readiness compares completed
 layer states, so a higher-Z input task cannot settle the picture before
 its lower-Z animator runs.
+For mode-zero text with a recognised script click path, a line capture records
+the task that emits its target text. After that task queues `RETURNCODE`, it
+stays available to task queries but stops producing more text. The scripted
+consumer continues to the click wait before capture finishes the scene.
 `SYSTEMINFO SCRIPTNUM` and `SCRIPTFILE` use the indexed source paths.
 The E-ris scripts read a file index starting at 1.
 [YU-RIS TASK](https://yu-ris.net/manual/yu-ris/html/control/task.html)

@@ -41,6 +41,8 @@ pub(super) struct Scheduler<'a> {
     pass_cutoff: Option<i64>,
     walking: bool,
     repeated: bool,
+    text_capture: Option<Bytes<'static>>,
+    text_held: bool,
 }
 
 impl<'a> Scheduler<'a> {
@@ -92,8 +94,34 @@ impl<'a> Scheduler<'a> {
             context.task.enabled
                 && context.task.active
                 && !context.task.text_wait
+                && !self.text_is_held(&context.task)
                 && context.wake.millis <= millis
         })
+    }
+
+    /// Record the task that emitted the requested dialogue record.
+    pub(super) fn capture_text(&mut self, task: Bytes<'static>) {
+        self.text_capture.get_or_insert(task);
+    }
+
+    /// Hold the captured line's producer after it has queued its text.
+    /// The task remains available to TASKINFO and task setters.
+    pub(super) fn hold_text(&mut self, task: &[u8]) {
+        if self
+            .text_capture
+            .as_ref()
+            .is_some_and(|owner| owner.get().eq_ignore_ascii_case(task))
+        {
+            self.text_held = true;
+        }
+    }
+
+    fn text_is_held(&self, task: &Task) -> bool {
+        self.text_held
+            && self
+                .text_capture
+                .as_ref()
+                .is_some_and(|held| held.get().eq_ignore_ascii_case(task.name.get()))
     }
 
     pub(super) fn only_text_waits(&self) -> bool {
@@ -109,7 +137,12 @@ impl<'a> Scheduler<'a> {
         let runnable = |waiting| {
             self.contexts
                 .iter()
-                .filter(move |c| c.task.enabled && c.task.active && c.task.text_wait == waiting)
+                .filter(move |c| {
+                    c.task.enabled
+                        && c.task.active
+                        && c.task.text_wait == waiting
+                        && !self.text_is_held(&c.task)
+                })
                 .map(|c| c.wake.millis)
         };
         let visit = runnable(true)
@@ -125,13 +158,22 @@ impl<'a> Scheduler<'a> {
     }
 
     pub(super) fn text_wait_due(&self, now: Wake) -> bool {
-        self.contexts.iter().any(|c| c.text_wait_due(now))
+        self.contexts
+            .iter()
+            .any(|c| !self.text_is_held(&c.task) && c.text_wait_due(now))
     }
 
     /// The text is complete. Only the tasks this frame visits continue.
     pub(super) fn release_text(&mut self, now: Wake) {
+        let held = if self.text_held {
+            self.text_capture.as_ref()
+        } else {
+            None
+        };
         for context in &mut self.contexts {
-            if context.text_wait_due(now) {
+            if context.text_wait_due(now)
+                && held.is_none_or(|held| !held.get().eq_ignore_ascii_case(context.task.name.get()))
+            {
                 context.task.text_wait = false;
             }
         }
@@ -179,6 +221,7 @@ impl<'a> Scheduler<'a> {
             .iter()
             .enumerate()
             .filter(|(_, c)| c.task.enabled && c.task.active && !c.task.text_wait)
+            .filter(|(_, c)| !self.text_is_held(&c.task))
             .filter(|(_, c)| {
                 round.is_none_or(|now| c.wake.frame <= now.frame && c.wake.millis <= now.millis)
             })
@@ -781,6 +824,41 @@ mod tests {
                 expected
             );
         }
+    }
+
+    #[test]
+    fn a_captured_text_task_stays_visible_without_driving_the_headless_clock() {
+        let mut scheduler = Scheduler::default();
+        scheduler
+            .start(text_wait_context(b"producer", 100, true))
+            .unwrap();
+        scheduler.capture_text(Bytes::Borrowed(b"PRODUCER"));
+        assert_eq!(scheduler.text_visit(0, 250), Some(50));
+        scheduler.hold_text(b"producer");
+        let due = Wake {
+            frame: 4,
+            millis: 50,
+        };
+        scheduler.release_text(due);
+        let task = &scheduler.get(b"producer").unwrap().task;
+        assert!(task.enabled && task.active && task.text_wait);
+        assert!(!scheduler.text_wait_due(due));
+        assert_eq!(scheduler.text_visit(0, 250), None);
+
+        // A task setter can replace the saved context; capture still holds
+        // this producer without hiding it from task queries.
+        scheduler.get_mut(b"producer").unwrap().task.text_wait = false;
+        assert!(!scheduler.has_ready_at(50));
+        assert!(scheduler.next(None).is_none());
+        scheduler
+            .start(text_wait_context(b"consumer", 1, true))
+            .unwrap();
+        assert_eq!(scheduler.text_visit(0, 250), Some(50));
+        assert!(scheduler.text_wait_due(due));
+        scheduler.release_text(due);
+        assert_eq!(scheduler.next(None).unwrap().task.name.get(), b"consumer");
+        assert!(scheduler.get(b"producer").is_some());
+        assert!(scheduler.next(None).is_none());
     }
 
     #[test]

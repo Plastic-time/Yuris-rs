@@ -195,6 +195,12 @@ impl<'a> Interaction<'a> {
         self.button_waits.contains(&Some(pc))
     }
 
+    pub(super) fn has_scripted_text_click(&self) -> bool {
+        self.dialogue_click.is_some()
+            || self.text_click.is_some()
+            || self.button_waits[..3].iter().any(Option::is_some)
+    }
+
     pub(super) fn requests_movie_button(&self, pc: Pc) -> bool {
         self.button_waits[3] == Some(pc)
     }

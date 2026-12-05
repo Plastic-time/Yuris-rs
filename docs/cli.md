@@ -113,6 +113,11 @@ choices for you, and `--font-substitute requested=installed` replaces one font w
 another. The fonts actually used and any stubbed graphics operands are printed to
 stderr.
 
+Line captures wait for the click checkpoint after the requested text record.
+When scripts draw the text, capture holds its producing task after `RETURNCODE`
+queues that record. The text consumer continues to its click wait. The capture
+then finishes the other scene tasks due at that timestamp.
+
 `--sound` also writes everything mixed from the start up to the captured moment of
 virtual time, as a 44.1 kHz 16-bit stereo WAV file. It doesn't open a sound device.
 The PNG and the WAV need different paths, and if rendering fails, an existing WAV

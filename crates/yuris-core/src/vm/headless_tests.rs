@@ -174,6 +174,34 @@ fn run_mixed_headless_round(host: &mut MixedHeadlessRound) -> Stop {
             (2, vec![]),
         ]);
     }
+    let mut entries = vec![
+        (b"SYSTEM_START".as_slice(), 0),
+        (b"PAINT", if host.legacy_button { 4 } else { 3 }),
+    ];
+    if host.legacy_button {
+        entries.push((b"es.CLICKWAIT", 2));
+    }
+    if host.long_paint_290 {
+        entries = vec![
+            (b"SYSTEM_START".as_slice(), 0),
+            (b"PAINT", 4),
+            (b"FUTURE", 1_107),
+        ];
+    }
+    let idle_limit = if host.long_paint_290 { 2_048 } else { 128 };
+    run_serialized_headless(host, version, &commands, steps, entries, idle_limit)
+}
+
+type HeadlessSteps = Vec<(u8, Vec<(u16, Vec<u8>)>)>;
+
+fn run_serialized_headless(
+    host: &mut impl Host,
+    version: u32,
+    commands: &Commands<'_>,
+    steps: HeadlessSteps,
+    entries: Vec<(&[u8], u32)>,
+    idle_limit: usize,
+) -> Stop {
     let count = steps.len() as u32;
     let mut code = Vec::new();
     let mut arguments = Vec::new();
@@ -192,7 +220,16 @@ fn run_mixed_headless_round(host: &mut MixedHeadlessRound) -> Stop {
                 &mut arguments
             };
             descriptors.extend(id.to_le_bytes());
-            descriptors.extend([if bytes[0] == b'M' { 3 } else { 1 }, 0]);
+            descriptors.extend([
+                if commands.commands[usize::from(opcode)].name == b"WORD" {
+                    0
+                } else if bytes[0] == b'M' || bytes.starts_with(b"H\x03\0$") {
+                    3
+                } else {
+                    1
+                },
+                0,
+            ]);
             descriptors.extend((bytes.len() as u32).to_le_bytes());
             descriptors.extend((data.len() as u32).to_le_bytes());
             data.extend(bytes);
@@ -225,21 +262,11 @@ fn run_mixed_headless_round(host: &mut MixedHeadlessRound) -> Stop {
         bytes.extend(data);
         bytes.resize(bytes.len() + 4 * count as usize, 0);
     }
-    let scripts = HashMap::from([(1, Script::read(bytes, &commands, Some(0)).unwrap())]);
-    let mut entries = vec![
-        (b"SYSTEM_START".as_slice(), 0),
-        (b"PAINT", if host.legacy_button { 4 } else { 3 }),
-    ];
-    if host.legacy_button {
-        entries.push((b"es.CLICKWAIT", 2));
-    }
-    if host.long_paint_290 {
-        entries = vec![
-            (b"SYSTEM_START".as_slice(), 0),
-            (b"PAINT", 4),
-            (b"FUTURE", 1_107),
-        ];
-    }
+    let scripts = HashMap::from([(1, Script::read(bytes, commands, Some(0)).unwrap())]);
+    let scripted_wait = entries
+        .iter()
+        .find(|(name, _)| *name == b"es.CLICKWAIT")
+        .map(|(_, index)| *index);
     let labels = Labels {
         buckets: [0; 256],
         labels: entries
@@ -258,15 +285,24 @@ fn run_mixed_headless_round(host: &mut MixedHeadlessRound) -> Stop {
             })
             .collect(),
     };
-    let idle_limit = if host.long_paint_290 { 2_048 } else { 128 };
     let variables = Variables { variables: vec![] };
     let program = Program {
         scripts: &scripts,
-        commands: &commands,
+        commands,
         labels: &labels,
         variables: &variables,
         script_index: None,
     };
+    if let Some(index) = scripted_wait {
+        let interaction = Interaction::new(&program, registers(version).unwrap());
+        assert!(
+            interaction.requests_button(Pc {
+                script: 1,
+                index: index as usize
+            }),
+            "fixture must expose a recognised scripted WAIT/LOOPEND hook"
+        );
+    }
     program
         .run(
             host,
@@ -338,5 +374,403 @@ fn a_290_pending_click_drain_keeps_250ms_and_does_not_run_251ms_tasks() {
             host.future_paints
         ),
         (Stop::ClickWait, 1_100, vec![FRAME_MS], 0),
+    );
+}
+
+struct ScriptedTextConsumer {
+    words: Vec<Vec<u8>>,
+    paints: Vec<Vec<u8>>,
+    polls: usize,
+    markers: usize,
+    marker_sites: Vec<u64>,
+    ownership_case: bool,
+    completed_frames: usize,
+    input_frames: usize,
+    output_mode: i64,
+    goal: usize,
+    scripted_hook: bool,
+    live: bool,
+}
+
+impl Default for ScriptedTextConsumer {
+    fn default() -> Self {
+        Self {
+            words: Vec::new(),
+            paints: Vec::new(),
+            polls: 0,
+            markers: 0,
+            marker_sites: Vec::new(),
+            ownership_case: false,
+            completed_frames: 0,
+            input_frames: 0,
+            output_mode: 0,
+            goal: 1,
+            scripted_hook: true,
+            live: false,
+        }
+    }
+}
+
+impl Host for ScriptedTextConsumer {
+    fn real_time(&self) -> bool {
+        self.live
+    }
+
+    fn poll_time(&mut self) -> io::Result<Option<Time>> {
+        let clock = (self.input_frames.saturating_sub(1) as i64) * FRAME_MS;
+        Ok(Some(Time {
+            elapsed_ms: clock,
+            game_ms: clock,
+            system_ms: clock,
+        }))
+    }
+
+    fn headless_frame(&mut self, _: i64) -> io::Result<bool> {
+        self.completed_frames += 1;
+        assert!(
+            self.completed_frames <= 16,
+            "capture must not spin between tasks"
+        );
+        Ok(false)
+    }
+
+    fn next_frame(&mut self) -> io::Result<Option<InputFrame>> {
+        self.input_frames += 1;
+        assert!(
+            self.input_frames <= 8,
+            "live positive control must progress"
+        );
+        let clock = (self.input_frames as i64 - 1) * FRAME_MS;
+        Ok(Some(InputFrame {
+            time: Time {
+                elapsed_ms: clock,
+                game_ms: clock,
+                system_ms: clock,
+            },
+            display_size: (800, 600),
+            cursors: [(0, 0, false); 4],
+            keys: [false; INPUT_KEYS],
+            key_pressed: None,
+            mouse_pressed: None,
+            close_requested: false,
+            maximize_requested: None,
+            minimize_requested: None,
+        }))
+    }
+
+    fn instruction(&mut self, site: Site, command: &Command<'_>) -> io::Result<()> {
+        if command.name == b"DEBUGLIST" {
+            self.markers += 1;
+            self.marker_sites.push(site.offset);
+        }
+        Ok(())
+    }
+
+    fn draws(&self) -> bool {
+        true
+    }
+
+    fn word(&mut self, _: Site, text: &[u8]) -> io::Result<()> {
+        self.words.push(text.to_vec());
+        Ok(())
+    }
+
+    fn native_text_frame(&mut self, _: i64, _: bool, _: bool) -> io::Result<u8> {
+        self.polls += 1;
+        assert!(self.polls <= 8, "ready mode-zero text must not spin");
+        Ok(0)
+    }
+
+    fn stop_at_click(&self) -> bool {
+        self.words.len() >= self.goal
+    }
+
+    fn visual(&mut self, _: Site, command: VisualCommand<'_>) -> io::Result<()> {
+        if command.name == b"CGACT" {
+            self.paints
+                .push(command.operand(b"SETSTR").unwrap().text().unwrap().to_vec());
+        }
+        Ok(())
+    }
+}
+
+fn run_scripted_text_consumer(host: &mut ScriptedTextConsumer, consumer: bool) -> Stop {
+    let definition = |name, fields: &[&'static [u8]]| Command {
+        name,
+        arguments: fields
+            .iter()
+            .map(|&name| CommandArgument {
+                name,
+                type_code: 0,
+                flags: 0,
+            })
+            .collect(),
+    };
+    let trailing = [0; 37 + 256];
+    let commands = Commands {
+        reserved: 0,
+        commands: vec![
+            definition(b"TASK", &[b"ID", b"#", b"Z"]),
+            definition(b"WAIT", &[b"TIME"]),
+            definition(b"CGACT", &[b"ID", b"TEXT", b"SETSTR"]),
+            definition(b"LOOPEND", &[]),
+            definition(b"WORD", &[b""]),
+            definition(b"RETURNCODE", &[]),
+            definition(b"END", &[]),
+            definition(b"TEXT", &[b"OUTPUTMODE"]),
+            definition(b"DEBUGLIST", &[]),
+        ],
+        trailing: &trailing,
+    };
+    let integer = |n: i64| [b"L\x08\0".as_slice(), &n.to_le_bytes()].concat();
+    let string = |s: &[u8]| {
+        [
+            vec![b'M'],
+            ((s.len() + 2) as u16).to_le_bytes().to_vec(),
+            vec![b'"'],
+            s.to_vec(),
+            vec![b'"'],
+        ]
+        .concat()
+    };
+    let mut steps = vec![
+        (7, vec![(0, integer(host.output_mode))]),
+        (
+            0,
+            vec![
+                (0, string(b"producer")),
+                (1, string(b"PRODUCER")),
+                (2, integer(2)),
+            ],
+        ),
+        (1, vec![(0, integer(FRAME_MS))]),
+        (
+            2,
+            vec![
+                (0, string(b"canvas")),
+                (1, integer(1)),
+                (2, b"H\x03\0$\x7a\0".to_vec()),
+            ],
+        ),
+        (1, vec![(0, integer(FRAME_MS))]),
+        (3, vec![]),
+        (6, vec![]),
+        (4, vec![(0, b"target".to_vec())]),
+        (5, vec![]),
+        (8, vec![]),
+        (4, vec![(0, b"next".to_vec())]),
+        (5, vec![]),
+        (6, vec![]),
+    ];
+    let mut entries = if consumer {
+        vec![(b"SYSTEM_START".as_slice(), 0), (b"PRODUCER".as_slice(), 7)]
+    } else {
+        steps = [
+            vec![(7, vec![(0, integer(host.output_mode))])],
+            steps.split_off(7),
+        ]
+        .concat();
+        vec![(b"SYSTEM_START".as_slice(), 0)]
+    };
+    if host.ownership_case {
+        assert!(consumer);
+        // The target producer first yields with an ordinary WAIT. Another
+        // task reaches RETURNCODE before the target's own queue is finished.
+        steps = vec![
+            (7, vec![(0, integer(0))]),
+            (
+                0,
+                vec![
+                    (0, string(b"other")),
+                    (1, string(b"OTHER")),
+                    (2, integer(3)),
+                ],
+            ),
+            (
+                0,
+                vec![
+                    (0, string(b"producer")),
+                    (1, string(b"PRODUCER")),
+                    (2, integer(2)),
+                ],
+            ),
+            (1, vec![(0, integer(3 * FRAME_MS))]),
+            (
+                2,
+                vec![
+                    (0, string(b"canvas")),
+                    (1, integer(1)),
+                    (2, b"H\x03\0$\x7a\0".to_vec()),
+                ],
+            ),
+            (1, vec![(0, integer(FRAME_MS))]),
+            (3, vec![]),
+            (6, vec![]),
+            (4, vec![(0, b"target".to_vec())]),
+            (1, vec![(0, integer(2 * FRAME_MS))]),
+            (8, vec![]),
+            (5, vec![]),
+            (8, vec![]),
+            (4, vec![(0, b"next".to_vec())]),
+            (5, vec![]),
+            (6, vec![]),
+            (1, vec![(0, integer(FRAME_MS))]),
+            (5, vec![]),
+            (8, vec![]),
+            (1, vec![(0, integer(8 * FRAME_MS))]),
+            (6, vec![]),
+        ];
+        entries = vec![(b"SYSTEM_START", 0), (b"PRODUCER", 8), (b"OTHER", 16)];
+    }
+    if !consumer && host.scripted_hook {
+        // Recognised but unreachable: no ordinary context ever runs this waiter.
+        steps.extend([(1, vec![(0, integer(FRAME_MS))]), (3, vec![])]);
+    }
+    if host.scripted_hook {
+        entries.push((
+            b"es.CLICKWAIT",
+            if host.ownership_case {
+                5
+            } else if consumer {
+                4
+            } else {
+                (steps.len() - 2) as u32
+            },
+        ));
+    } else if consumer {
+        steps[5] = (6, vec![]);
+    }
+    run_serialized_headless(host, 481, &commands, steps, entries, 128)
+}
+
+#[test]
+fn a_capture_holds_its_target_word_until_the_scripted_consumer_paints_it() {
+    let mut host = ScriptedTextConsumer::default();
+    let stop = run_scripted_text_consumer(&mut host, true);
+    eprintln!(
+        "consumer capture: stop={stop:?}, words={:?}, paints={:?}, marker={}",
+        host.words, host.paints, host.markers
+    );
+    assert_eq!(
+        (stop, host.words, host.paints, host.markers),
+        (
+            Stop::ClickWait,
+            vec![b"target".to_vec()],
+            vec![b"target".to_vec()],
+            0
+        ),
+    );
+}
+
+#[test]
+fn a_ready_text_stream_without_a_scripted_consumer_still_completes() {
+    let mut host = ScriptedTextConsumer {
+        scripted_hook: false,
+        ..ScriptedTextConsumer::default()
+    };
+    let stop = run_scripted_text_consumer(&mut host, false);
+    assert_eq!(stop, Stop::End);
+    assert_eq!(host.words, vec![b"target".to_vec(), b"next".to_vec()]);
+    assert!(host.paints.is_empty());
+    assert!(host.polls <= 8);
+}
+
+#[test]
+fn mode_one_ready_text_is_not_held_for_a_legacy_capture() {
+    let mut host = ScriptedTextConsumer {
+        output_mode: 1,
+        ..ScriptedTextConsumer::default()
+    };
+    let stop = run_scripted_text_consumer(&mut host, true);
+    assert_eq!(stop, Stop::ClickWait);
+    assert_eq!(host.words, vec![b"target".to_vec(), b"next".to_vec()]);
+    assert_eq!(host.markers, 1);
+}
+
+#[test]
+fn a_ready_capture_without_a_scripted_hook_keeps_its_producer_running() {
+    let mut host = ScriptedTextConsumer {
+        scripted_hook: false,
+        ..ScriptedTextConsumer::default()
+    };
+    let stop = run_scripted_text_consumer(&mut host, true);
+    assert_eq!(stop, Stop::End);
+    assert_eq!(host.words, vec![b"target".to_vec(), b"next".to_vec()]);
+    assert_eq!(host.markers, 1);
+}
+
+#[test]
+fn a_ready_capture_before_its_target_keeps_its_producer_running() {
+    let mut host = ScriptedTextConsumer {
+        goal: 3,
+        ..ScriptedTextConsumer::default()
+    };
+    let stop = run_scripted_text_consumer(&mut host, true);
+    assert_eq!(stop, Stop::End);
+    assert_eq!(host.words, vec![b"target".to_vec(), b"next".to_vec()]);
+    assert_eq!(host.markers, 1);
+}
+
+#[test]
+fn a_live_ready_producer_is_not_held_for_headless_capture() {
+    let mut host = ScriptedTextConsumer {
+        live: true,
+        ..ScriptedTextConsumer::default()
+    };
+    let _stop = run_scripted_text_consumer(&mut host, true);
+    assert_eq!(host.words, vec![b"target".to_vec(), b"next".to_vec()]);
+    assert_eq!(host.markers, 1);
+}
+
+#[test]
+fn a_recognized_scripted_hook_without_an_ordinary_consumer_does_not_spin() {
+    let mut host = ScriptedTextConsumer::default();
+    let stop = run_scripted_text_consumer(&mut host, false);
+    assert_eq!(stop, Stop::End);
+    assert_eq!(
+        host.words.first().map(Vec::as_slice),
+        Some(b"target".as_slice())
+    );
+    assert!(host.completed_frames <= 16);
+}
+
+#[test]
+fn a_target_word_waits_for_its_own_returncode_before_capture_holds_it() {
+    let mut host = ScriptedTextConsumer {
+        ownership_case: true,
+        ..ScriptedTextConsumer::default()
+    };
+    let stop = run_scripted_text_consumer(&mut host, true);
+    eprintln!(
+        "owner wait: stop={stop:?}, words={:?}, marker_sites={:?}",
+        host.words, host.marker_sites
+    );
+    assert_eq!(stop, Stop::ClickWait);
+    assert!(
+        host.marker_sites.contains(&0x48),
+        "WORD then WAIT must reach its own RETURNCODE"
+    );
+    assert!(
+        !host.marker_sites.contains(&0x50),
+        "the completed target producer must stay held"
+    );
+    assert_eq!(host.words, vec![b"target".to_vec()]);
+}
+
+#[test]
+fn an_unrelated_returncode_after_the_target_word_remains_runnable() {
+    let mut host = ScriptedTextConsumer {
+        ownership_case: true,
+        ..ScriptedTextConsumer::default()
+    };
+    let stop = run_scripted_text_consumer(&mut host, true);
+    assert_eq!(stop, Stop::ClickWait);
+    assert!(
+        host.marker_sites.contains(&0x68),
+        "another task must not inherit capture ownership"
+    );
+    assert!(
+        host.marker_sites.contains(&0x48),
+        "the target can finish its command queue after WAIT"
     );
 }

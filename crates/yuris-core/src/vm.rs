@@ -883,8 +883,7 @@ impl<'a> Program<'a> {
                     }
                     host.text_stream(site, text)
                         .map_err(|error| at(Fault::Host(error)))?;
-                    host.word(site, text)
-                        .map_err(|error| at(Fault::Host(error)))?;
+                    state.emit_word(host, site, text).map_err(at)?;
                     words += 1;
                     if words == max_lines.get() {
                         return Ok(Stop::LineLimit);
@@ -911,24 +910,25 @@ impl<'a> Program<'a> {
                         .map_err(|error| at(Fault::Host(error)))?;
                     }
                     state.current.text_wait = true;
-                    if state.layout.word_text.is_none() {
-                        let wake = state.frame_wait(1);
-                        let Some(next) = state.switch(pc, Some(wake), host).map_err(at)? else {
-                            return Ok(state.stop());
-                        };
-                        pc = next;
-                        continue;
+                    if state.layout.word_text.is_some() {
+                        for &flag in state.native_text.returncode().controls() {
+                            state.word_buffer.control(flag).map_err(at)?;
+                        }
+                        if state.native_text.output_mode() == 0 {
+                            state.word_buffer.arm_clear();
+                        }
+                        state
+                            .word_buffer
+                            .finish(state.current.name.clone())
+                            .map_err(at)?;
                     }
-                    for &flag in state.native_text.returncode().controls() {
-                        state.word_buffer.control(flag).map_err(at)?;
+                    if state.live.is_none()
+                        && state.native_text.output_mode() == 0
+                        && host.stop_at_click()
+                        && interaction.has_scripted_text_click()
+                    {
+                        state.scheduler.hold_text(state.current.name.get());
                     }
-                    if state.native_text.output_mode() == 0 {
-                        state.word_buffer.arm_clear();
-                    }
-                    state
-                        .word_buffer
-                        .finish(state.current.name.clone())
-                        .map_err(at)?;
                     let wake = state.frame_wait(1);
                     let Some(next) = state.switch(pc, Some(wake), host).map_err(at)? else {
                         return Ok(state.stop());
@@ -972,8 +972,7 @@ impl<'a> Program<'a> {
                     }
                     let printable = text::printable(text).map_err(at)?;
                     if !printable.is_empty() {
-                        host.word(site, &printable)
-                            .map_err(|error| at(Fault::Host(error)))?;
+                        state.emit_word(host, site, &printable).map_err(at)?;
                         words += 1;
                         if words == max_lines.get() {
                             return Ok(Stop::LineLimit);
@@ -1028,8 +1027,7 @@ impl<'a> Program<'a> {
                         .narrative(&state.frame, state.layout)
                         .map_err(at)?
                     {
-                        host.word(site, text.get())
-                            .map_err(|error| at(Fault::Host(error)))?;
+                        state.emit_word(host, site, text.get()).map_err(at)?;
                         words += 1;
                         if words == max_lines.get() {
                             return Ok(Stop::LineLimit);
@@ -2604,6 +2602,14 @@ impl<'a> Program<'a> {
 }
 
 impl<'a> State<'a> {
+    fn emit_word(&mut self, host: &mut impl Host, site: Site, text: &[u8]) -> Result<(), Fault> {
+        host.word(site, text).map_err(Fault::Host)?;
+        if self.live.is_none() && host.stop_at_click() {
+            self.scheduler.capture_text(self.current.name.clone());
+        }
+        Ok(())
+    }
+
     fn stop_after_scene(&mut self, pc: Pc, host: &mut impl Host) -> Result<Option<Pc>, Fault> {
         self.text_stop = Some(Stop::ClickWait);
         self.switch(pc, None, host)

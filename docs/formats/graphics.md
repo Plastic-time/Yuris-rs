@@ -88,7 +88,15 @@ the linked node's Z fields in 247. Each X/Y entry starts a 64-bit value.
 | euphoria 500 | `0x248 / 0x250` | `0x269 / 0x260 / 0x262 / 0x264 / 0x267` | |
 | Drapri 555 | `0x70 / 0x78` | `0xab / 0xa2 / 0xa4 / 0xa6 / 0xa9` | |
 
-**Capture policy, not engine behavior.** The engine accepts title input at any time. The renderer takes the title frame once every layer's visibility, opacity, position, Z and clip are unchanged after the game clock advances. Several tasks can reach the title wait at the same clock, so those checks do not count as a frame. A title that keeps changing for 512 checks is an error. Bitmap contents are not compared. **Observed**, Drapri `yst00142.ybn:0x634`: `ES.TITLE.LOOPDIRECTION` lowers the `ES.TITLE.TIP.FADE` button layers by 6 each title loop until they reach zero, so its title frame is taken after that fade.
+**Capture policy.** The engine accepts title input at any time. The renderer
+waits for two equal completed scenes at different virtual timestamps. It
+compares each layer's visibility, opacity, position, Z, clip and transition
+state after the tasks at that timestamp finish. Several input tasks at one
+timestamp cannot settle the title before its animator runs. More than 512
+changing completed scenes is an error. Bitmap contents are not compared.
+**Observed**, Drapri `yst00142.ybn:0x634`: `ES.TITLE.LOOPDIRECTION` lowers the
+`ES.TITLE.TIP.FADE` button layers by 6 each title loop until they reach zero,
+so its title frame is taken after that fade.
 
 **Derived.** The render scene is the only layer state in a render run. `CGINFO` reads `EXIST`, `X`, `Y`, `SX`, `SY`, `E`, `A`, `Z`, `LINT` and `LINT2` from it. A missing layer reads 0 in every field, as in the text VM. On all 18 sample frames, every query that found no scene layer also read 0 from the text VM's layer table.
 
