@@ -202,6 +202,17 @@ fn memory_group_load_flags_do_not_filter_or_initialize_other_slots() {
 }
 
 #[test]
+fn group_load_boolean_ranges_use_the_low_word() {
+    round_trip_with_load_flags(
+        false,
+        &["G_INT3"],
+        (1, 3),
+        false,
+        &[("G_STR2", i64::MIN), ("G_FLT3", 0x1_0000_0001)],
+    );
+}
+
+#[test]
 fn group_load_flag_expressions_are_checked_before_the_file_is_read() {
     for version in [481, 555] {
         for (expression, expected) in [
