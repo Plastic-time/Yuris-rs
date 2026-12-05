@@ -35,7 +35,7 @@ need your own copy of a game.
 > [!NOTE]
 > Yuris-rs is at an early stage. All nine games we test get from the title screen
 > into the story, and sound plays on Windows, though it is still being checked by
-> ear. YMV animations work, and movies play on Windows. Saves don't work yet, so it
+> ear. YMV animations work, and movies play on Windows. Full game saves don't work yet, so it
 > isn't ready for a full playthrough. It is ready if you want to unpack archives, read scripts,
 > follow along or help out.
 
