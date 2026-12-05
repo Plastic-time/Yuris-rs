@@ -23,6 +23,8 @@ The suffixes `2`, `3` and `4` select the corresponding class. Zero-valued
 operands still count as present. Multiple flags independently select the
 highest class and highest type, with INT before FLT before STR. For example,
 `G_INT4 G_FLT` selects only FLT class 4. A group flag takes precedence over SET.
+These selectors are implemented for SAVE. Configuration LOAD G_* operands
+remain outside this typed-record route.
 
 Observed: the group scans current ordinary descriptors by increasing slot
 number. It uses their current type and retained YSVR class, including slots
