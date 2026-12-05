@@ -34,7 +34,7 @@ The other gap rows and static corpus counts retain their stated audit scope.
 
 | Area | Current gap | Native evidence | M |
 |---|---|---|---|
-| Saves and loads | Ordinary variable FILE saves and 481/555 memory banks and typed groups use explicit storage. Graphical hosts also implement their CPU bitmap records. Older/GPU/YMV images, natural save paths, configuration LOAD groups and complete game recovery remain open. | Bidirectional ordinary, typed-group and CPU bitmap FILE/MEM comparisons execute original handlers, codecs, file I/O and apply with resolved parser/descriptor fixtures; bitmap comparisons cover fixed 481/555 builds; complete game recovery remains open | M5 |
+| Saves and loads | Ordinary variable FILE saves and 481/555 memory banks and typed groups use explicit storage. Graphical hosts also implement their CPU bitmap records. Older/GPU/YMV images, natural save paths, configuration flows and complete game recovery remain open. Kind2 FILE/MEM LOAD accepts parsed G flags within the documented scope. | Bidirectional ordinary, typed-group and CPU bitmap FILE/MEM comparisons execute original handlers, codecs, file I/O and apply with resolved parser/descriptor fixtures; bitmap comparisons cover fixed 481/555 builds; complete game recovery remains open | M5 |
 | Menus and configuration | MENU/MENUINFO remain stubbed. Nonempty native menu trees, configuration UI and exclusive display-mode switching are not exposed. | Disassembly only for selected window branches; complete menu/configuration flow open | M5 |
 | File and registered resources | FILEACT remains a stub. Selected native registration/cache branches are documented; registration, eviction, ownership and dependent readers must be implemented together. | Disassembly only; selected TEXT-handler comparison uses resource/writer stand-ins | M5 |
 | Extended timers | SYSTEM TIMECOUNT2/3/4 and reads of @1[2..4] retain a warning and zero/ignored behavior. | Not inspected (complete four-timer contract) | M5 |
@@ -216,7 +216,7 @@ The default handling applies unless an operand override is listed below. A row m
 | `INT` | M2 | 9 | 17376 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | math3d.md:19 |
 | `LABELINFO` | M2 | 9 | 9 | READ | vm.rs; supported EXIST query | Not inspected (no scoped entry in this ledger) | none |
 | `LET` | M2 | 9 | 122888 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Disassembly only: [getter/arithmetic instructions and bounded hardware instruction sequences; not a complete VM call](formats/vm.md#expression-evaluation) | graphics.md:366 |
-| `LOAD` | M5 | 9 | 3189 | READ | vm/save.rs with explicit storage; ordinary variable FILE/MEM records, memory-bank bundles and 481/555 typed groups and graphical CPU bitmaps; configuration LOAD groups remain open | Function comparison: [bounded fixed-555 variable apply and FILE/MEM read-back](formats/save.md); complete recovery open | save.md |
+| `LOAD` | M5 | 9 | 3189 | READ | vm/save.rs with explicit storage; ordinary variable FILE/MEM records, memory-bank bundles and 481/555 typed groups and graphical CPU bitmaps; kind2 LOAD group flags are supported; other configuration flows remain open | Function comparison: [bounded fixed-555 variable apply and FILE/MEM read-back](formats/save.md); complete recovery open | save.md |
 | `LOOP` | M2 | 9 | 6165 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Not inspected (no scoped entry in this ledger) | sound.md:25 |
 | `LOOPBREAK` | M2 | 9 | 2086 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Not inspected (no scoped entry in this ledger) | none |
 | `LOOPCONTINUE` | M2 | 9 | 642 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Not inspected (no scoped entry in this ledger) | vm.md:503 |
@@ -490,12 +490,12 @@ Each row has a separate native-evidence entry. Missing entries are work to audit
 | `LABELINFO` | `LET` | READ | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
 | `LOAD` | `DNO` | FIXED | 3189 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
 | `LOAD` | `FILE` | FIXED | 2041 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
-| `LOAD` | `G_FLT2` | FIXED | 3 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
-| `LOAD` | `G_FLT3` | FIXED | 6 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
-| `LOAD` | `G_INT2` | FIXED | 3 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
-| `LOAD` | `G_INT3` | FIXED | 6 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
-| `LOAD` | `G_STR2` | FIXED | 3 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
-| `LOAD` | `G_STR3` | FIXED | 6 | erewhon, maggot, sacrifice | Not inspected (no scoped entry in this ledger) | none |
+| `LOAD` | `G_FLT2` | PART | 3 | erewhon, maggot, sacrifice | Function comparison: [fixed Erewhon compiled kind2 FILE/MEM loads; fixtures and limits](formats/save.md#load-group-flags); other builds and kinds open | save.md |
+| `LOAD` | `G_FLT3` | PART | 6 | erewhon, maggot, sacrifice | Function comparison: [fixed Erewhon compiled kind2 FILE/MEM loads; fixtures and limits](formats/save.md#load-group-flags); other builds and kinds open | save.md |
+| `LOAD` | `G_INT2` | PART | 3 | erewhon, maggot, sacrifice | Function comparison: [fixed Erewhon compiled kind2 FILE/MEM loads; fixtures and limits](formats/save.md#load-group-flags); other builds and kinds open | save.md |
+| `LOAD` | `G_INT3` | PART | 6 | erewhon, maggot, sacrifice | Function comparison: [fixed Erewhon compiled kind2 FILE/MEM loads; fixtures and limits](formats/save.md#load-group-flags); other builds and kinds open | save.md |
+| `LOAD` | `G_STR2` | PART | 3 | erewhon, maggot, sacrifice | Function comparison: [fixed Erewhon compiled kind2 FILE/MEM loads; fixtures and limits](formats/save.md#load-group-flags); other builds and kinds open | save.md |
+| `LOAD` | `G_STR3` | PART | 6 | erewhon, maggot, sacrifice | Function comparison: [fixed Erewhon compiled kind2 FILE/MEM loads; fixtures and limits](formats/save.md#load-group-flags); other builds and kinds open | save.md |
 | `LOAD` | `ID` | PART | 23 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Bidirectional comparison: [fixed Erewhon/Drapri CPU bitmap FILE/MEM read-back and recreation defaults](formats/save.md#image-records); full recovery pending | save.md |
 | `LOAD` | `LET` | FIXED | 3139 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | vm.md:596 |
 | `LOAD` | `MEM` | FIXED | 1148 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |

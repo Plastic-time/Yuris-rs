@@ -83,8 +83,7 @@ The suffixes `2`, `3` and `4` select the corresponding class. Zero-valued
 operands still count as present. Multiple flags independently select the
 highest class and highest type, with INT before FLT before STR. For example,
 `G_INT4 G_FLT` selects only FLT class 4. A group flag takes precedence over SET.
-These selectors are implemented for SAVE. Configuration LOAD G_* operands
-remain outside this typed-record route.
+These selectors apply to SAVE. LOAD's group arguments are described below.
 
 Observed: the group scans current ordinary descriptors by increasing slot
 number. It uses their current type and retained YSVR class, including slots
@@ -123,6 +122,37 @@ the outer length hint is not used to allocate memory. These checks do not
 reproduce unchecked native failure paths. Numeric groups copy backing cells
 without calling system getters. Saving a selected system string slot below
 1000 remains unsupported because its native refresh path is not yet closed.
+
+### LOAD group flags
+
+Observed: the fixed Erewhon system scripts pass `G_INT2`, `G_FLT2`, `G_STR2`
+and their class-3 counterparts to the ordinary LOAD handler. These are script
+helpers called through GOSUB. They are not separate native configuration
+commands, and the handler does not special-case their filenames.
+
+For a kind2 record, these flags do not filter the inner destinations by class
+or type. They do not initialize slots omitted from that record. Native FILE
+and MEM controls restored mixed types and classes through those compiled
+helpers. A zero-valued G_INT2 and an omitted flag gave the same result.
+
+The flags still undergo parameter parsing. In the fixed 481/555 parsers,
+range code 3 compares only the low unsigned DWORD with 0 and 1. The high
+DWORD does not participate. Floating inputs first truncate to signed i64;
+an invalid conversion produces i64::MIN. Those conversion and high-word
+boundaries have static evidence; this batch ran native controls for 0 and 1.
+
+Implementation: 481/555 FILE or MEM kind2 loads accept the declared G flags.
+On this route, expressions are checked in descriptor order before I/O.
+Restoration and pass yielding use the same path as a group LOAD without G.
+Unknown G names remain unsupported, including beside a known flag.
+
+Other record kinds, missing records, FILE DNO1024 bundles, destination
+operands ID/IDNO/LET, and combined FILE/MEM inputs with G remain unsupported.
+These combinations have no paired original runs. The successful native
+controls covered Erewhon with real resource readers, cache, GOSUB, parser
+and LOAD. Startup callbacks, the script key, selected PCs and independent
+kind2 input containers were explicit fixtures. They do not establish a
+complete configuration flow or a full game save/load/continue comparison.
 
 ## Memory banks
 

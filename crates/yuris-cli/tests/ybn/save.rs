@@ -211,7 +211,7 @@ fn group_flags_with_a_value_destination_remain_unsupported() {
     let (output, _) = vm.execute_version(555, false);
     assert!(
         !output.status.success(),
-        "group operands must not be silently ignored"
+        "an unverified destination form must be rejected"
     );
     assert!(
         String::from_utf8_lossy(&output.stderr)
