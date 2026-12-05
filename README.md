@@ -75,7 +75,11 @@ the [graphics notes](docs/formats/graphics.md#stubs-and-open-checks) for details
 option at every choice. No game has been played to the end yet. Six title screens
 have been compared pixel by pixel with the original engine: five match exactly,
 and the sixth has three pixels that are off by one level. Story scenes haven't
-been compared that way yet. Some of these games are for adults only. The files and
+been compared that way yet. For 竜姫ぐーたらいふ, both engines ran from startup
+on the same fixed clock and the same input. At each of the first 200 dialogue
+pauses, the script position, timing, text and all script variables match the
+original. Layers, pixels and sound at those pauses aren't compared yet. Some of
+these games are for adults only. The files and
 hashes of the tested builds are listed in [`docs/games/`](docs/games/).
 
 Builds of YU-RIS can share a YSTB number and still differ. A game whose command
