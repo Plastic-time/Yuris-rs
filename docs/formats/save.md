@@ -19,7 +19,7 @@ host fallback is used.
 ## Memory banks
 
 Observed: 481/555 have 500 memory slots, numbered 0–499. The handlers use the
-signed low 32 bits of MEM. `SAVE MEM=n` replaces that slot with a new YSSD
+signed low 32 bits of MEM and DNO. `SAVE MEM=n` replaces that slot with a new YSSD
 container. It takes staged DNOs 1–1022, then clears all staging, including DNOs
 1023 and 1024. `SAVEEND` clears staging but leaves the slots alive. When both
 MEM and FILE are present, the memory operation takes precedence. A MEM value

@@ -242,6 +242,27 @@ fn memory_file_sentinels_select_file_after_32_bit_narrowing() {
 }
 
 #[test]
+fn memory_record_numbers_use_the_native_signed_32_bit_width() {
+    for version in [481, 555] {
+        let folder = Temp::new();
+        let mut vm = fixture(&folder);
+        set(&mut vm, 42);
+        stage(&mut vm, 0x1_0000_0001);
+        save_memory(&mut vm, 3);
+        set(&mut vm, 99);
+        load_memory(&mut vm, 3, 0x2_0000_0001);
+        vm.emit("_", &[("", scalar())]);
+        set(&mut vm, 73);
+        stage(&mut vm, 0x3_0000_0002);
+        flush(&mut vm, "narrow-dno.sd");
+        set(&mut vm, 99);
+        load(&mut vm, "narrow-dno.sd", -0xffff_fffe);
+        vm.emit("_", &[("", scalar())]);
+        assert_eq!(success(vm.execute_version(version, false).0), "42\n73\n");
+    }
+}
+
+#[test]
 fn memory_saves_restore_nonuniform_string_arrays() {
     for version in [481, 555] {
         let folder = Temp::new();

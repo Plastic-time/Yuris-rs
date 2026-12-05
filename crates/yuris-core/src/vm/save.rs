@@ -206,6 +206,11 @@ fn record_number(
 ) -> Result<u32, Fault> {
     let value = input.int(program, state, b"DNO", 0)?;
     let version = input.script.header.version;
+    let value = if matches!(version, 481 | 555) {
+        i64::from(value as i32)
+    } else {
+        value
+    };
     let valid = if version == 247 { 0..=8191 } else { 1..=1024 };
     if !valid.contains(&value) {
         return Err(Fault::Invalid("save record number"));
