@@ -68,6 +68,117 @@ pub struct DragMask {
     pixels: Vec<bool>,
 }
 
+/// One materialized ANSI menu entry. An empty name denotes a separator.
+pub struct MenuItem {
+    pub name: Vec<u8>,
+    pub enabled: bool,
+    pub checked: bool,
+    pub code: u32,
+    pub children: Option<Vec<MenuItem>>,
+}
+
+/// The menu bank is shared by a game's windows. Replacing it destroys the
+/// previous menu even when a different HWND still holds that old handle.
+#[derive(Default)]
+pub struct MenuBank {
+    root: HMENU,
+}
+
+impl Drop for MenuBank {
+    fn drop(&mut self) {
+        self.clear();
+    }
+}
+
+impl MenuBank {
+    fn clear(&mut self) {
+        if !self.root.is_null() {
+            unsafe { DestroyMenu(self.root) };
+            self.root = null_mut();
+        }
+    }
+
+    fn fill(handle: HMENU, items: &[MenuItem]) -> io::Result<()> {
+        for (index, item) in items.iter().enumerate() {
+            let child = if item.children.is_some() {
+                let child = unsafe { CreateMenu() };
+                if child.is_null() {
+                    return Err(io::Error::last_os_error());
+                }
+                child
+            } else {
+                null_mut()
+            };
+            let mut name = item.name.clone();
+            name.push(0);
+            let info = MENUITEMINFOA {
+                cbSize: std::mem::size_of::<MENUITEMINFOA>() as u32,
+                fMask: MIIM_FTYPE
+                    | MIIM_STATE
+                    | MIIM_ID
+                    | if child.is_null() { 0 } else { MIIM_SUBMENU }
+                    | if item.name.is_empty() { 0 } else { MIIM_STRING },
+                fType: if item.name.is_empty() {
+                    MFT_SEPARATOR
+                } else {
+                    MFT_STRING
+                },
+                fState: if item.enabled {
+                    MFS_ENABLED
+                } else {
+                    MFS_DISABLED
+                } | if item.checked {
+                    MFS_CHECKED
+                } else {
+                    MFS_UNCHECKED
+                },
+                wID: item.code,
+                hSubMenu: child,
+                dwTypeData: name.as_mut_ptr(),
+                cch: (name.len() - 1) as u32,
+                ..Default::default()
+            };
+            if unsafe { InsertMenuItemA(handle, index as u32, 1, &info) } == 0 {
+                let error = io::Error::last_os_error();
+                if !child.is_null() {
+                    unsafe { DestroyMenu(child) };
+                }
+                return Err(error);
+            }
+            if let Some(children) = &item.children {
+                Self::fill(child, children)?;
+            }
+        }
+        Ok(())
+    }
+
+    /// A partial native rebuild replaces the bank but leaves the previous
+    /// HWND attachment alone. An empty association detaches this HWND.
+    pub fn bind(
+        &mut self,
+        window: &Window,
+        items: Option<&[MenuItem]>,
+        complete: bool,
+    ) -> io::Result<()> {
+        self.clear();
+        let Some(items) = items else {
+            return window.clear_menu();
+        };
+        self.root = unsafe { CreateMenu() };
+        if self.root.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Self::fill(self.root, items)?;
+        if complete {
+            unsafe {
+                ok(SetMenu(window.handle, self.root))?;
+                ok(DrawMenuBar(window.handle))?;
+            }
+        }
+        Ok(())
+    }
+}
+
 impl DragMask {
     pub fn new(size: (u32, u32), origin: (i32, i32), rgba: &[u8]) -> io::Result<Self> {
         if size.0 > i32::MAX as u32
@@ -1899,6 +2010,66 @@ pub mod testing {
                 0
             );
         }
+    }
+
+    #[derive(Debug)]
+    pub struct MenuItem {
+        pub name: String,
+        pub kind: u32,
+        pub state: u32,
+        pub code: u32,
+        pub children: Option<Vec<MenuItem>>,
+    }
+
+    #[derive(Debug)]
+    pub struct MenuState {
+        pub handle: usize,
+        pub valid: bool,
+        pub items: Vec<MenuItem>,
+    }
+
+    /// Reads the real menu attached to this owned window.
+    pub fn menu(window: &Window) -> io::Result<MenuState> {
+        fn items(handle: HMENU, depth: usize) -> io::Result<Vec<MenuItem>> {
+            if depth > 128 {
+                return Err(io::Error::other("test menu exceeds recursion bound"));
+            }
+            let count = unsafe { GetMenuItemCount(handle) };
+            if !(0..=4096).contains(&count) {
+                return Err(io::Error::other("test menu exceeds item bound"));
+            }
+            let mut result = Vec::new();
+            for index in 0..count {
+                let mut text = [0u16; 512];
+                let mut item = MENUITEMINFOW {
+                    cbSize: std::mem::size_of::<MENUITEMINFOW>() as u32,
+                    fMask: MIIM_FTYPE | MIIM_STATE | MIIM_ID | MIIM_SUBMENU | MIIM_STRING,
+                    dwTypeData: text.as_mut_ptr(),
+                    cch: (text.len() - 1) as u32,
+                    ..Default::default()
+                };
+                unsafe { ok(GetMenuItemInfoW(handle, index as u32, 1, &mut item))? };
+                result.push(MenuItem {
+                    name: String::from_utf16_lossy(&text[..(item.cch as usize).min(text.len())]),
+                    kind: item.fType,
+                    state: item.fState,
+                    code: item.wID,
+                    children: if item.hSubMenu.is_null() {
+                        None
+                    } else {
+                        Some(items(item.hSubMenu, depth + 1)?)
+                    },
+                });
+            }
+            Ok(result)
+        }
+        let handle = unsafe { GetMenu(window.handle) };
+        let valid = unsafe { IsMenu(handle) != 0 };
+        Ok(MenuState {
+            handle: handle as usize,
+            valid,
+            items: if valid { items(handle, 0)? } else { Vec::new() },
+        })
     }
 
     /// Sends what the minimize button of the caption sends.

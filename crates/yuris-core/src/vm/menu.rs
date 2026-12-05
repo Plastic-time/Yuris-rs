@@ -1,13 +1,13 @@
 use super::native::{Operands, lead};
 use super::value::{self, Bytes, Value};
 use super::{Fault, Program, State, destination_bytes};
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
-struct Node<'a> {
+struct Node {
     path: Vec<u8>,
     directory: bool,
-    name: Bytes<'a>,
+    name: Bytes<'static>,
     z: i64,
     enabled: i8,
     active: i16,
@@ -18,8 +18,28 @@ struct Node<'a> {
 pub(super) struct Menus<'a> {
     pub(super) namespace: Bytes<'a>,
     pub(super) command: Rc<Cell<i64>>,
+    pub(super) definitions: Rc<RefCell<MenuDefinitions>>,
+}
+
+/// Mutable menu definitions, independent of any displayed Windows menu.
+pub struct MenuDefinitions {
     // Filtering this ordered table by parent preserves native sibling order.
-    nodes: Vec<Node<'a>>,
+    nodes: Vec<Node>,
+}
+
+/// The materialized entries of one menu-bar rebuild.
+pub struct MenuSnapshot {
+    pub items: Vec<MenuItem>,
+    /// False when the original builder would stop at its 128th call.
+    pub complete: bool,
+}
+
+pub struct MenuItem {
+    pub name: Vec<u8>,
+    pub enabled: bool,
+    pub checked: bool,
+    pub code: u32,
+    pub children: Option<Vec<MenuItem>>,
 }
 
 fn copy(bytes: &[u8]) -> Result<Vec<u8>, Fault> {
@@ -77,13 +97,22 @@ impl<'a> Menus<'a> {
         Ok(Self {
             namespace: Bytes::Borrowed(b"M0"),
             command: command.unwrap_or_else(|| Rc::new(Cell::new(0))),
-            nodes,
+            definitions: Rc::new(RefCell::new(MenuDefinitions { nodes })),
         })
     }
 
     pub(super) fn set_namespace(&mut self, value: Bytes<'a>) -> Result<(), Fault> {
         self.namespace = c_string(value, 256)?;
         Ok(())
+    }
+
+    pub(super) fn window_id(&self, value: Bytes<'a>) -> Result<Vec<u8>, Fault> {
+        let value = c_string(value, 256)?;
+        if value.get().is_empty() {
+            Ok(Vec::new())
+        } else {
+            self.resolve(value).map(|(path, _)| path)
+        }
     }
 
     fn resolve(&self, id: Bytes<'a>) -> Result<(Vec<u8>, bool), Fault> {
@@ -159,18 +188,84 @@ impl<'a> Menus<'a> {
         let directory = slashes.last() == path.len().checked_sub(1).as_ref() && !result.is_empty();
         Ok((result, directory))
     }
+}
 
+impl MenuDefinitions {
     fn find(&self, path: &[u8], directory: bool) -> Option<usize> {
         self.nodes
             .iter()
             .position(|node| node.directory == directory && node.path == path)
     }
 
-    fn insert(&mut self, node: Node<'a>) -> Result<(), Fault> {
+    fn insert(&mut self, node: Node) -> Result<(), Fault> {
         self.nodes.try_reserve(1).map_err(Fault::Allocation)?;
         let index = self.nodes.partition_point(|old| old.z <= node.z);
         self.nodes.insert(index, node);
         Ok(())
+    }
+
+    /// Uses an already canonical ID. Reapplying the namespace changes its meaning.
+    pub fn bar_snapshot(&self, canonical: &[u8]) -> Result<MenuSnapshot, Fault> {
+        let index = self
+            .nodes
+            .iter()
+            .position(|node| node.path == canonical)
+            .ok_or(Fault::Invalid("missing window menu"))?;
+        let mut calls = 0;
+        let (items, complete) = self.build(index, &mut calls)?;
+        Ok(MenuSnapshot { items, complete })
+    }
+
+    fn child(&self, index: usize, parent: &[u8]) -> bool {
+        let path = &self.nodes[index].path;
+        let mut slash = None;
+        let mut offset = 0;
+        while offset < path.len() {
+            if path[offset] == b'/' {
+                slash = Some(offset);
+            }
+            offset += if lead(path[offset]) { 2 } else { 1 };
+        }
+        slash.is_some_and(|end| &path[..end] == parent)
+    }
+
+    fn build(&self, index: usize, calls: &mut usize) -> Result<(Vec<MenuItem>, bool), Fault> {
+        *calls += 1;
+        let mut items = Vec::new();
+        if *calls > 127 {
+            return Ok((items, false));
+        }
+        let parent = &self.nodes[index];
+        if !parent.directory {
+            return Ok((items, true));
+        }
+        for index in 0..self.nodes.len() {
+            let node = &self.nodes[index];
+            if !self.child(index, &parent.path) || node.enabled == 0 {
+                continue;
+            }
+            let submenu = node.directory
+                && !node.name.get().is_empty()
+                && (0..self.nodes.len()).any(|child| self.child(child, &node.path));
+            let (children, complete) = if submenu {
+                let (children, complete) = self.build(index, calls)?;
+                (Some(children), complete)
+            } else {
+                (None, true)
+            };
+            items.try_reserve(1).map_err(Fault::Allocation)?;
+            items.push(MenuItem {
+                name: copy(node.name.get())?,
+                enabled: node.active != 0 && !node.name.get().is_empty(),
+                checked: node.checked == 1,
+                code: node.code as u32,
+                children,
+            });
+            if !complete {
+                return Ok((items, false));
+            }
+        }
+        Ok((items, true))
     }
 }
 
@@ -234,8 +329,11 @@ pub(super) fn execute<'a>(
     let (path, directory) = state.menus.as_ref().unwrap().resolve(id)?;
     match input.command.name {
         b"MENU" => {
-            let name = argument(b"NAME")
-                .map(|entry| entry.1.clone().string().and_then(|s| c_string(s, 261)))
+            let name: Option<Bytes<'static>> = argument(b"NAME")
+                .map(|entry| {
+                    let value = c_string(entry.1.clone().string()?, 261)?;
+                    Bytes::owned(copy(value.get())?)
+                })
                 .transpose()?;
             let z = argument(b"Z")
                 .map(|entry| Ok((entry.1.int_at(state.rules)?, entry.2)))
@@ -249,7 +347,7 @@ pub(super) fn execute<'a>(
                     .map(|entry| entry.1.int_at(state.rules))
                     .transpose()?;
             }
-            let menus = state.menus.as_mut().unwrap();
+            let mut menus = state.menus.as_ref().unwrap().definitions.borrow_mut();
             let found = menus.find(&path, directory);
             let mut node = if let Some(index) = found {
                 menus.nodes.remove(index)
@@ -307,7 +405,7 @@ pub(super) fn execute<'a>(
             }
         }
         b"MENUEND" => {
-            let menus = state.menus.as_mut().unwrap();
+            let mut menus = state.menus.as_ref().unwrap().definitions.borrow_mut();
             if let Some(index) = menus.find(&path, directory) {
                 if !directory && separators(&path)?.is_empty() {
                     return Err(Fault::Unsupported(
@@ -329,13 +427,14 @@ pub(super) fn execute<'a>(
         b"MENUINFO" => {
             let place = target.ok_or(Fault::Unsupported("omitted MENUINFO target"))?;
             let current = program.read(state, input.id, &place)?;
-            let menus = state.menus.as_ref().unwrap();
+            let menus = state.menus.as_ref().unwrap().definitions.borrow();
             let Some(index) = menus.find(&path, directory) else {
                 let empty = match current {
                     Value::String(_) => Value::EMPTY,
                     Value::Float(_) => Value::Float(0.0),
                     Value::Integer(_) => Value::Integer(0),
                 };
+                drop(menus);
                 return program.store(state, input.id, &place, empty);
             };
             let node = &menus.nodes[index];
@@ -367,6 +466,7 @@ pub(super) fn execute<'a>(
                 b"CODE" => Value::Integer(node.code),
                 _ => unreachable!(),
             };
+            drop(menus);
             program.store(state, input.id, &place, result)
         }
         _ => unreachable!(),

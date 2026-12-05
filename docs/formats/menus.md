@@ -1,9 +1,9 @@
-# Menu definitions
+# Menus
 
 The 555 VM handles `MENU`, `MENUINFO` and `MENUEND`. Native function checks
 cover the pinned Drapri build. On Windows, command messages reach integer
-`@132`. Desktop menu bars and popup selection are unfinished. Other script
-versions retain the host fallback.
+`@132`. Desktop play binds menu bars through `WINDOW MENUID`. Popup selection
+is unfinished. Other script versions retain the host fallback.
 
 Definitions keep raw byte identities. A leaf and directory may have the same
 name. A trailing slash selects the directory. Parents must already exist.
@@ -40,6 +40,39 @@ targets. Numeric queries support integer and floating-point targets.
 `MENUEND` removes the selected definition and a directory's descendants.
 Definition changes do not update an existing native menu snapshot.
 
+## Desktop menu bars
+
+`WINDOW MENUID` resolves the supplied name once against the current namespace.
+The window retains that canonical association. Later namespace changes do not
+rewrite it. Binding an empty string detaches the target window's menu.
+A missing nonempty definition fails before destroying the previous bank; the
+stored association has already changed.
+
+The bar uses the first matching leaf or directory in sibling order. A selected
+leaf produces an empty bar. Entries with `E=0` are omitted. `A=0` disables an
+entry, and only `CHECK=1` checks it. `CODE` supplies the low 32 bits of the menu
+ID. Labels use the Windows ANSI menu API without re-encoding. An empty label
+produces a disabled separator and suppresses its children. A directory with
+raw children creates a submenu even when all those children are omitted by E.
+
+All game windows share one bar bank. Rebinding destroys the previous bank.
+Another HWND can retain its now-invalid old handle. Empty detachment also
+destroys the shared bank and detaches only the requested window. Definition
+edits leave existing OS snapshots alone until an explicit rebuild.
+
+The builder permits 127 calls, including the root. This is not an item limit:
+130 ordinary leaf entries use one call. At the 128th call the partial bank
+remains allocated, the old HWND attachment is retained, and the binder returns
+normally without attaching the new root. `MenuSnapshot::complete` marks that
+cutoff.
+
+`Host::menu_definitions` receives shared 555 definitions. Their names own their
+bytes and can outlive the parsed scripts. `MenuDefinitions::bar_snapshot`
+accepts an already canonical ID. Desktop display changes rebuild from the
+stored association and current definitions. In fullscreen mode, bar bindings
+target the main window. Complete native main-window and display-recovery
+paths remain unverified.
+
 ## Command events
 
 The 555 integer `@132` starts at zero. Reads and menu definition commands keep
@@ -59,7 +92,7 @@ consume an event. Popup dispatch timing, window close notifications and full
 native frame consumption remain open checks.
 
 The implementation rejects boundaries that would exceed the native string
-buffers. Empty IDs, repeated path separators, compound namespace assignments,
+buffers. Empty definition/query/deletion IDs, repeated path separators, compound namespace assignments,
 omitted INFO targets and root-leaf deletion remain unsupported. The native
 root deletion path leaves stale index entries; subsequent access has no safe
 contract established here. This support does not establish full window or

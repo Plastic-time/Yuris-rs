@@ -1,6 +1,6 @@
 //! Execution of decoded YBN scripts.
 
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::{HashMap, HashSet, TryReserveError};
 use std::fmt;
 use std::io;
@@ -47,6 +47,7 @@ pub use layer::{
     CgActPlan, LayerChange, LayerOperation, VisualCommand, VisualOperand, cgact_field,
     cgact_operations,
 };
+pub use menu::{MenuDefinitions, MenuItem, MenuSnapshot};
 pub use movie::{
     MovieBackend, MovieCompletion, MovieCompletionReason, MovieConfig, MovieEvent, MovieFailure,
     MovieFile, MovieRect, MovieReply,
@@ -150,6 +151,9 @@ pub trait Host {
     fn menu_command_slot(&mut self) -> Option<Rc<Cell<i64>>> {
         None
     }
+
+    /// Shares the current 555 definitions for explicit menu rebuilds.
+    fn menu_definitions(&mut self, _definitions: Rc<RefCell<MenuDefinitions>>) {}
 
     /// Optional startup snapshot for the fixed config.sd integer matrix.
     fn config_data(&self) -> Option<&[u8]> {
@@ -815,6 +819,9 @@ impl<'a> Program<'a> {
             scheduler: Scheduler::new(version),
             callers: Vec::new(),
         };
+        if let Some(menus) = &state.menus {
+            host.menu_definitions(menus.definitions.clone());
+        }
         state.movie.publish_window(host);
         if let Some(live) = &mut state.live {
             let Some(mut input) = host

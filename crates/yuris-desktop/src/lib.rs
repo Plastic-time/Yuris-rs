@@ -29,7 +29,8 @@ mod windows;
 pub use windows::testing;
 #[cfg(windows)]
 pub use windows::{
-    DragMask, Gamepads, MovieWindow, Window, keyboard, messages, messages_but_input, system_time,
+    DragMask, Gamepads, MenuBank, MenuItem, MovieWindow, Window, keyboard, messages,
+    messages_but_input, system_time,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

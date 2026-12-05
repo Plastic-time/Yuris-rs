@@ -123,12 +123,26 @@ pub(super) fn visual<'a>(
             }
             operands.retain(|operand: &VisualOperand<'_>| operand.name != name);
         }
+        if input.command.name == b"WINDOW" && name == b"MENUID" && state.menus.is_some() {
+            operands.retain(|operand: &VisualOperand<'_>| operand.name != name);
+        }
         operands.push(VisualOperand {
             name,
             assignment: arg.assignment,
             value,
             rules: state.rules,
         });
+    }
+    if input.command.name == b"WINDOW"
+        && let Some(menus) = &state.menus
+        && let Some(operand) = operands
+            .iter_mut()
+            .find(|operand| operand.name == b"MENUID")
+        && let Some(Value::String(value)) = &operand.value
+    {
+        operand.value = Some(Value::String(Bytes::owned(
+            menus.window_id(value.clone())?,
+        )?));
     }
     Ok(VisualCommand {
         name: input.command.name,

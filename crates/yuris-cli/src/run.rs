@@ -353,6 +353,18 @@ impl<O, E> TextHost<O, E> {
 }
 
 impl<O: Write, E: Write> Host for TextHost<O, E> {
+    fn menu_definitions(
+        &mut self,
+        definitions: std::rc::Rc<std::cell::RefCell<yuris_core::vm::MenuDefinitions>>,
+    ) {
+        #[cfg(windows)]
+        if let Some(Display::Desktop(play)) = &mut self.display {
+            play.menu_definitions(definitions);
+        }
+        #[cfg(not(windows))]
+        let _ = definitions;
+    }
+
     fn menu_command_slot(&mut self) -> Option<std::rc::Rc<std::cell::Cell<i64>>> {
         #[cfg(windows)]
         if let Some(Display::Desktop(play)) = &self.display {

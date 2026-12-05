@@ -1,4 +1,4 @@
-use std::cell::Cell;
+use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
@@ -8,12 +8,12 @@ use std::time::{Duration, Instant};
 
 use encoding_rs::SHIFT_JIS;
 use yuris_core::vm::{
-    INPUT_KEYS, InputFrame, Limits, MovieBackend, MovieRect, Site, Time, VisualCommand,
-    VisualResult,
+    INPUT_KEYS, InputFrame, Limits, MenuDefinitions, MovieBackend, MovieRect, Site, Time,
+    VisualCommand, VisualResult,
 };
 use yuris_desktop::{
-    DragMask, FrameClock, Gamepads, MovieWindow, Viewport, Window, keyboard, messages,
-    messages_but_input, system_time,
+    DragMask, FrameClock, Gamepads, MenuBank, MenuItem, MovieWindow, Viewport, Window, keyboard,
+    messages, messages_but_input, system_time,
 };
 use yuris_host::dimensions;
 
@@ -22,6 +22,8 @@ use super::render::graphics::{Graphics, command_id, decode_text, id, int, number
 use super::{Assets, Output, execute};
 use crate::Result;
 
+#[cfg(test)]
+mod menu_bars_tests;
 #[cfg(test)]
 mod menu_events_tests;
 #[cfg(test)]
@@ -67,6 +69,7 @@ struct View {
     close_mode: i64,
     max_mode: i64,
     min_mode: i64,
+    menu_id: Vec<u8>,
 }
 
 impl View {
@@ -85,6 +88,7 @@ impl View {
             close_mode: 1,
             max_mode: i64::from(secondary.is_none()),
             min_mode: 1,
+            menu_id: Vec::new(),
         })
     }
 
@@ -128,6 +132,35 @@ impl View {
         }
         Ok(())
     }
+}
+
+fn bind_menu(
+    bank: &mut MenuBank,
+    definitions: Option<&Rc<RefCell<MenuDefinitions>>>,
+    window: &Window,
+    id: &[u8],
+) -> io::Result<()> {
+    fn entries(items: Vec<yuris_core::vm::MenuItem>) -> Vec<MenuItem> {
+        items
+            .into_iter()
+            .map(|item| MenuItem {
+                name: item.name,
+                enabled: item.enabled,
+                checked: item.checked,
+                code: item.code,
+                children: item.children.map(entries),
+            })
+            .collect()
+    }
+    if id.first().is_none_or(|&byte| byte == 0) {
+        return bank.bind(window, None, true);
+    }
+    let definitions = definitions.ok_or_else(|| io::Error::other("missing menu definitions"))?;
+    let snapshot = definitions
+        .borrow()
+        .bar_snapshot(id)
+        .map_err(|error| io::Error::other(format!("{error:?}")))?;
+    bank.bind(window, Some(&entries(snapshot.items)), snapshot.complete)
 }
 
 struct Pointer {
@@ -201,6 +234,8 @@ pub(super) struct Play {
     pub(super) sound_window: super::sound::live::WindowState,
     views: [Option<View>; 4],
     menu_command_slot: Rc<Cell<i64>>,
+    menu_definitions: Option<Rc<RefCell<MenuDefinitions>>>,
+    menu_bank: MenuBank,
     cursors: [(i64, i64, bool); 4],
     clock: FrameClock,
     start: Instant,
@@ -254,6 +289,8 @@ impl Play {
             graphics: Graphics::new(size, options.substitutes)?,
             views: [Some(view), None, None, None],
             menu_command_slot: Rc::new(Cell::new(0)),
+            menu_definitions: None,
+            menu_bank: MenuBank::default(),
             cursors: [(0, 0, false); 4],
             clock: FrameClock::new(start),
             start,
@@ -285,6 +322,10 @@ impl Play {
 
     pub(super) fn menu_command_slot(&self) -> Rc<Cell<i64>> {
         self.menu_command_slot.clone()
+    }
+
+    pub(super) fn menu_definitions(&mut self, definitions: Rc<RefCell<MenuDefinitions>>) {
+        self.menu_definitions = Some(definitions);
     }
 
     pub(super) fn invalidate(&mut self) {
@@ -997,8 +1038,22 @@ impl Play {
             let set = target.set_region_image(pixels.dimensions(), pixels.as_raw());
             warn("WINDOW REGIONID", set);
         }
-        if raw(command, b"MENUID").is_some() && empty_menu {
-            view.native.clear_menu()?;
+        if let Some(menu_id) = raw(command, b"MENUID") {
+            if self.graphics.version == 555 {
+                view.menu_id = menu_id.to_vec();
+                bind_menu(
+                    &mut self.menu_bank,
+                    self.menu_definitions.as_ref(),
+                    if main_fullscreen {
+                        main.unwrap_or(&view.native)
+                    } else {
+                        &view.native
+                    },
+                    &view.menu_id,
+                )?;
+            } else if empty_menu {
+                view.native.clear_menu()?;
+            }
         }
         if let Some(name) = raw(command, b"DRAGID") {
             let name = id(name)?;
@@ -1026,7 +1081,19 @@ impl Play {
             if !(0..=1).contains(&enabled) {
                 return Err(io::Error::other("WINDOW FULLSCREEN must be 0 or 1"));
             }
+            let changed = view.native.fullscreen() != (enabled == 1);
+            if changed && self.graphics.version == 555 {
+                view.native.clear_menu()?;
+            }
             view.native.set_fullscreen(enabled == 1)?;
+            if changed && self.graphics.version == 555 {
+                bind_menu(
+                    &mut self.menu_bank,
+                    self.menu_definitions.as_ref(),
+                    &view.native,
+                    &view.menu_id,
+                )?;
+            }
         }
         if command.operand(b"MAXIMIZE").is_some() && !view.native.fullscreen() {
             view.native.toggle_maximize()?;
@@ -1078,12 +1145,10 @@ impl Play {
             b"FLASHTIME",
             b"MENUID",
         ];
-        // Native menu definitions belong to M5. No menu object exists yet for
-        // a nonempty association; native lookup failure leaves this HWND alone.
         self.graphics.unused(
             site,
             command,
-            if empty_menu {
+            if empty_menu || self.graphics.version == 555 {
                 used
             } else {
                 &used[..used.len() - 1]
