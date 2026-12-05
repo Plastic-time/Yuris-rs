@@ -213,6 +213,59 @@ fn group_load_boolean_ranges_use_the_low_word() {
 }
 
 #[test]
+fn duplicate_destinations_and_unknown_flags_do_not_bypass_group_load_limits() {
+    for version in [481, 555] {
+        for case in 0..5 {
+            let folder = Temp::new();
+            let mut vm = fixture(&folder);
+            let (bytes, _) = variables(false);
+            vm.variables = Some(bytes);
+            for output in [("FILE", string("bounded.sd")), ("MEM", integer(0))] {
+                vm.emit(
+                    "SAVE",
+                    &[("DNO", integer(1)), ("G_INT", integer(1)), output],
+                );
+            }
+            let mut fields = vec![("DNO", integer(1)), ("G_INT", integer(1))];
+            match case {
+                0 => fields.extend([
+                    ("FILE", string("bounded.sd")),
+                    ("ID", string("a")),
+                    ("ID", string("b")),
+                ]),
+                1 => fields.extend([
+                    ("FILE", string("bounded.sd")),
+                    ("IDNO", integer(0)),
+                    ("IDNO", integer(1)),
+                ]),
+                2 => fields.extend([
+                    ("FILE", string("bounded.sd")),
+                    ("MEM", integer(0)),
+                    ("MEM", integer(0)),
+                ]),
+                3 => fields.extend([
+                    ("MEM", integer(0)),
+                    ("FILE", string("bounded.sd")),
+                    ("FILE", string("bounded.sd")),
+                ]),
+                _ => fields.extend([
+                    ("FILE", string("bounded.sd")),
+                    ("G_UNKNOWN", integer(1)),
+                ]),
+            }
+            vm.emit("LOAD", &fields);
+            let output = vm.execute_version(version, false).0;
+            assert!(
+                !output.status.success(),
+                "{version} case {case} bypassed the supported group-load input domain"
+            );
+            let error = String::from_utf8_lossy(&output.stderr);
+            assert!(error.contains("unsupported"), "{version} case {case}: {error}");
+        }
+    }
+}
+
+#[test]
 fn group_load_flag_expressions_are_checked_before_the_file_is_read() {
     for version in [481, 555] {
         for (expression, expected) in [
