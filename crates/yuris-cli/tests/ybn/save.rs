@@ -3,6 +3,8 @@ use super::{Temp, fs, success};
 
 #[path = "save_groups.rs"]
 mod groups;
+#[path = "save_images.rs"]
+mod images;
 #[path = "save_memory.rs"]
 mod memory;
 
