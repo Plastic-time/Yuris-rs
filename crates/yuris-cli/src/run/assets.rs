@@ -47,7 +47,6 @@ impl Assets {
         })
     }
 
-    #[cfg(windows)]
     pub(super) fn root(&self) -> &Path {
         &self.root
     }

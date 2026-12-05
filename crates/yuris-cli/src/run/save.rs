@@ -3,7 +3,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use encoding_rs::SHIFT_JIS;
-use yuris_core::vm::SaveStorage;
+use yuris_core::vm::{SaveStorage, SystemPaths};
 
 use super::Partial;
 
@@ -12,8 +12,21 @@ pub(super) struct Files {
 }
 
 impl Files {
-    pub(super) fn from_env() -> Option<Self> {
-        std::env::var_os("YURIS_SAVE_DIR").map(|root| Self { root: root.into() })
+    pub(super) fn for_run(
+        _game: &Path,
+        _version: Option<u32>,
+        _desktop: bool,
+        override_root: Option<PathBuf>,
+    ) -> io::Result<Option<Self>> {
+        Ok(override_root.map(|root| Self { root }))
+    }
+
+    pub(super) fn system_paths(&self) -> Option<SystemPaths> {
+        None
+    }
+
+    pub(super) fn size(&self, _name: &[u8], _folder: bool) -> Option<io::Result<Option<u64>>> {
+        None
     }
 
     fn path(&self, name: &[u8]) -> io::Result<PathBuf> {

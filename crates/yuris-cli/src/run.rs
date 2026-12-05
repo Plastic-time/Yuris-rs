@@ -160,6 +160,17 @@ fn execute(
     let behaviors = assets.engine_behaviors(program.version().unwrap_or_default())?;
     sound.play_retry = behaviors.sound_play_retry;
     let movie = movie::MovieHost::new(&assets)?;
+    let desktop = match &output {
+        #[cfg(windows)]
+        Output::Desktop(_) => true,
+        _ => false,
+    };
+    let saves = save::Files::for_run(
+        assets.root(),
+        program.version(),
+        desktop,
+        std::env::var_os("YURIS_SAVE_DIR").map(Into::into),
+    )?;
     let mut oracle = None;
     let mut host = TextHost {
         stdout: BufWriter::new(io::stdout().lock()),
@@ -168,7 +179,7 @@ fn execute(
         choices,
         choices_shown: 0,
         product_code: behaviors.product_code,
-        saves: save::Files::from_env(),
+        saves,
         assets,
         fonts: text_font::FontState::new(BTreeMap::new()),
         layers: layer::Layers::default(),
@@ -342,6 +353,10 @@ impl<O, E> TextHost<O, E> {
 }
 
 impl<O: Write, E: Write> Host for TextHost<O, E> {
+    fn system_paths(&mut self, _version: u32) -> io::Result<Option<yuris_core::vm::SystemPaths>> {
+        Ok(self.saves.as_ref().and_then(save::Files::system_paths))
+    }
+
     fn save_storage(&mut self) -> Option<&mut dyn yuris_core::vm::SaveStorage> {
         self.saves
             .as_mut()
@@ -845,6 +860,9 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
                 .and_then(|session| session.config.as_ref())
         {
             return Ok(Some(config.len() as u64));
+        }
+        if let Some(size) = self.saves.as_ref().and_then(|saves| saves.size(name, folder)) {
+            return size;
         }
         self.assets.size(name, folder)
     }
