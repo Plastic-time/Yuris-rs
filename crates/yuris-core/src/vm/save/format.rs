@@ -256,6 +256,10 @@ fn existing_entries(bytes: &[u8], version: u32) -> Result<Vec<Entry<'_>>, Fault>
     }
     if version != 247 {
         for (index, offset) in offsets.into_iter().enumerate() {
+            // The 290 writer leaves unused stack index entries untouched.
+            if version == 290 && offset == 0 {
+                continue;
+            }
             if word(bytes, 16 + index * 4)? as usize != offset {
                 return Err(Fault::Invalid("save index does not match its records"));
             }
@@ -730,6 +734,37 @@ mod tests {
         assert!(decode_record(&old, 555, 1).unwrap().is_some());
         assert!(decode_record(&old, 555, 2).is_err());
         assert!(merge_file(Some(&old), 555, &HashMap::new()).is_err());
+    }
+
+    #[test]
+    fn version_290_rewrites_ignore_unused_index_bytes() {
+        let retained = record(290, 13);
+        let mut old = merge_file(
+            None,
+            290,
+            &HashMap::from([(1, record(290, 1)), (13, retained.clone())]),
+        )
+        .unwrap();
+        for dno in [6, 1024] {
+            let at = 12 + dno * 4;
+            old[at..at + 4].copy_from_slice(&0xa5a5_5a5au32.to_le_bytes());
+        }
+        let replacement = record(290, 2);
+        let appended = record(290, 11);
+        let next = merge_file(
+            Some(&old),
+            290,
+            &HashMap::from([(1, replacement.clone()), (11, appended.clone())]),
+        )
+        .unwrap();
+        for (dno, expected) in [(1, replacement), (11, appended), (13, retained)] {
+            assert_eq!(decode_record(&next, 290, dno).unwrap(), Some(expected));
+        }
+        for dno in [6, 1024] {
+            assert!(decode_record(&next, 290, dno).unwrap().is_none());
+        }
+        old[16..20].copy_from_slice(&0xa5a5_5a5au32.to_le_bytes());
+        assert!(merge_file(Some(&old), 290, &HashMap::new()).is_err());
     }
 
     #[test]

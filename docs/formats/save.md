@@ -315,7 +315,10 @@ keeps unknown indexed records byte for byte, including uninterpreted fields.
 Known 247 image records can be located and preserved; an unknown 247 kind has no
 proven boundary and prevents rewriting. A damaged or unsupported container is
 left unchanged. Selected indexed reads check the selected record; rewriting
-requires the entire record list and index to agree.
+requires the entire record list and its used index entries to agree. Version
+290 can leave unrelated bytes in unused index entries. Rewriting ignores those
+entries and clears them in the new index. Other indexed versions still require
+unused entries to be zero.
 
 Implementation limits: files, staging and memory-bank bytes are bounded at
 64 MiB, including retained buffers and the bank's 4000 slot-header bytes. Bundle restoration checks
