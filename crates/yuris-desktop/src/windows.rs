@@ -425,6 +425,10 @@ struct Events {
     sound_pause: Arc<AtomicBool>,
     caption_sound_pause: AtomicBool,
     close: Cell<bool>,
+    close_mode: Cell<Option<u8>>,
+    close_requested: Cell<bool>,
+    exit_requested: Cell<bool>,
+    destroyed: Cell<bool>,
     script_minimize: Cell<bool>,
     script_maximize: Cell<bool>,
     minimize_requested: Cell<Option<bool>>,
@@ -962,6 +966,29 @@ impl Window {
         self.events.close.get()
     }
 
+    /// Enables the verified 555 game-window close routing.
+    pub fn set_close_mode(&self, mode: u8) {
+        self.events.close_mode.set(Some(mode));
+    }
+
+    pub fn take_close_request(&self) -> bool {
+        self.events.close_requested.replace(false)
+    }
+
+    pub fn destroyed(&self) -> bool {
+        self.events.destroyed.get()
+    }
+
+    pub fn exit_requested(&self) -> bool {
+        self.events.exit_requested.get()
+    }
+
+    pub fn destroy(&self) {
+        if !self.destroyed() {
+            unsafe { DestroyWindow(self.handle) };
+        }
+    }
+
     pub fn take_wheel(&self) -> i16 {
         self.events.wheel.replace(0)
     }
@@ -1262,8 +1289,10 @@ impl Window {
 impl Drop for Window {
     fn drop(&mut self) {
         // Destruction completes before the Box storing GWLP_USERDATA is freed.
+        // Releasing a host is not a request to quit this thread's next game.
+        self.events.close_mode.set(None);
+        self.destroy();
         unsafe {
-            DestroyWindow(self.handle);
             let custom = self.events.custom_cursor.get();
             if !custom.is_null() {
                 DestroyCursor(custom);
@@ -1488,7 +1517,19 @@ unsafe extern "system" fn window_proc(
                         .store(wparam as u16 != 0, Ordering::Relaxed);
                 }
                 WM_CLOSE => {
-                    events.close.set(true);
+                    if events.close_mode.get().is_some() {
+                        DestroyWindow(hwnd);
+                    } else {
+                        events.close.set(true);
+                    }
+                    return 0;
+                }
+                WM_DESTROY => {
+                    events.destroyed.set(true);
+                    if events.close_mode.get().is_some_and(|mode| mode != 3) {
+                        events.exit_requested.set(true);
+                        PostQuitMessage(0);
+                    }
                     return 0;
                 }
                 WM_SETCURSOR if lparam as u16 == HTCLIENT as u16 => {
@@ -1504,6 +1545,18 @@ unsafe extern "system" fn window_proc(
                     }
                 }
                 WM_SYSCOMMAND => match (wparam as u32) & 0xfff0 {
+                    SC_CLOSE => match events.close_mode.get() {
+                        Some(0) => {
+                            events.close_requested.set(true);
+                            return 0;
+                        }
+                        Some(1) => {
+                            events.close.set(true);
+                            return 0;
+                        }
+                        Some(2) => events.exit_requested.set(true),
+                        _ => {}
+                    },
                     SC_MAXIMIZE => {
                         events.maximize_requested.set(true);
                         if events.script_maximize.get() {
@@ -2186,11 +2239,18 @@ pub mod testing {
         assert_hidden_desktop();
     }
 
-    /// Sends what closing from the taskbar ends in.
+    /// Posts a direct close message to the owned window.
     pub fn post_close(window: &Window) {
+        assert_hidden_desktop();
         unsafe {
             PostMessageW(window.handle, WM_CLOSE, 0, 0);
         }
+    }
+
+    /// Queries the owned HWND without dispatching or creating a window.
+    pub fn window_exists(window: &Window) -> bool {
+        assert_hidden_desktop();
+        unsafe { IsWindow(window.handle) != 0 }
     }
 
     /// Posts a command to this owned window without global input.

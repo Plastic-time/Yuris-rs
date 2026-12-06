@@ -156,8 +156,38 @@ its unsigned 16-bit menu command or the exact size-reset system command.
 callbacks. Headless hosts may omit it. Desktop play shares one slot across its
 game windows. The VM reads this storage directly; advancing a frame does not
 consume an event. The context-menu ordering above is derived from the native
-frame consumer. Window close notifications and full native frame consumption
-remain open checks.
+frame consumer. Full native frame consumption remains an open check.
+
+## Closing game windows
+
+**Observed, pinned Drapri 555:** A direct `WM_CLOSE` destroys the initialized
+main HWND in modes 0, 1 and 2. It bypasses the `CLOSEMODE` system-command gate,
+marks the native registration slot absent and posts `WM_QUIT` during destruction.
+Mode 1 does not open a confirmation for this direct message.
+
+**Observed:** `SC_CLOSE` uses `wParam & 0xfff0`. Mode 0 sets the script's close
+request and keeps the HWND alive. Mode 2 sets a separate process-exit flag before
+forwarding to `DefWindowProc`. High 16 bits can make Windows keep the HWND even
+though this exit flag is set.
+
+**Derived:** The request and exit flags survive a later change of the window's
+close mode.
+
+**Derived:** The common callback applies these rules to secondary game windows.
+Mode 3 forwards `SC_CLOSE` and destroys the secondary HWND on direct `WM_CLOSE`
+without posting `WM_QUIT`. Its view is retired before the next input frame.
+The secondary native construction experiment stopped at an unresolved system
+breakpoint; its dynamic close behavior remains unverified.
+
+Desktop play enables this routing for 555 game windows. Exit requests also end
+movie-opening waits. Direct destruction of any mode other than 3 ends the game;
+destroying a mode-3 secondary window leaves it running. Releasing host resources
+does not post a quit message for the next host on the same thread.
+
+Mode 1 system-command confirmation keeps the existing deferred host dialog.
+Its native timing, text, icon, sound/input pause effects and non-IDNO return
+handling remain open. Close-mode operand truncation, complete native shutdown,
+display recovery and other versions' native close behavior are also unverified.
 
 The implementation rejects boundaries that would exceed the native string
 buffers. Empty definition/query/deletion IDs, repeated path separators, compound namespace assignments,

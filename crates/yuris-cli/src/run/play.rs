@@ -23,6 +23,8 @@ use super::{Assets, Output, execute};
 use crate::Result;
 
 #[cfg(test)]
+mod close_tests;
+#[cfg(test)]
 mod menu_bars_tests;
 #[cfg(test)]
 mod menu_events_tests;
@@ -325,6 +327,7 @@ impl Play {
             for view in self.views.iter().flatten() {
                 view.native
                     .route_menu_commands(self.menu_command_slot.clone());
+                view.native.set_close_mode(view.close_mode as u8);
             }
             if let Some(main) = &self.views[0] {
                 main.native.enable_size_reset_menu();
@@ -486,7 +489,10 @@ impl Play {
     /// Opening blocks the script, not the window. Keys and buttons stay in the
     /// system queue, so afterwards they arrive as if nothing had waited.
     pub(super) fn movie_wait(&mut self) -> io::Result<bool> {
-        if !messages_but_input()
+        let running = messages_but_input();
+        self.collect_close_events();
+        if !running
+            || self.closed
             || self
                 .views
                 .iter()
@@ -566,10 +572,17 @@ impl Play {
         if !messages() {
             self.closed = true;
         }
-        self.present_movies()?;
+        self.collect_close_events();
+        let modern = self.graphics.version == 555;
+        if !modern {
+            self.present_movies()?;
+        }
         for (index, slot) in self.views.iter_mut().enumerate() {
             let Some(view) = slot.as_ref() else { continue };
-            if !view.native.take_close() {
+            if view.native.destroyed() {
+                continue;
+            }
+            if self.closed || !view.native.take_close() {
                 continue;
             }
             match view.close_mode {
@@ -580,6 +593,10 @@ impl Play {
                         .dialog("アプリケーションを終了しますか？", "終了確認", 4)
                         == 6
                     {
+                        if modern {
+                            view.native.destroy();
+                            messages();
+                        }
                         self.closed = true;
                     }
                 }
@@ -588,10 +605,32 @@ impl Play {
                 _ => return Err(io::Error::other("invalid WINDOW CLOSEMODE")),
             }
         }
+        if modern && !self.closed {
+            self.present_movies()?;
+        }
         Ok(())
     }
 
+    fn collect_close_events(&mut self) {
+        if self.graphics.version != 555 {
+            return;
+        }
+        for (index, slot) in self.views.iter_mut().enumerate() {
+            let Some(view) = slot.as_ref() else {
+                continue;
+            };
+            self.close_requested |= view.native.take_close_request();
+            self.closed |= view.native.exit_requested();
+            if index != 0 && view.native.destroyed() {
+                *slot = None;
+            }
+        }
+    }
+
     pub(super) fn next_frame(&mut self) -> io::Result<Option<InputFrame>> {
+        if self.closed {
+            return Ok(None);
+        }
         if self.dirty && self.drag_id.is_some() {
             self.refresh_drag_mask()?;
         }
@@ -1047,6 +1086,9 @@ impl Play {
                 return Err(io::Error::other("invalid WINDOW CLOSEMODE for this window"));
             }
             view.close_mode = mode;
+        }
+        if self.graphics.version == 555 {
+            view.native.set_close_mode(view.close_mode as u8);
         }
         if let Some(mode) = int(command, b"MAXMODE") {
             view.max_mode = i64::from(mode as i8);
@@ -1652,13 +1694,13 @@ mod tests {
     }
 
     #[test]
-    fn only_a_window_that_closes_the_game_ends_the_wait_for_a_movie() {
+    fn only_a_system_close_that_closes_the_game_ends_the_wait_for_a_movie() {
         yuris_desktop::testing::on_hidden_desktop(move || {
             for (mode, ends) in [(0, false), (2, true)] {
                 let mut play = play_on_hidden_desktop(555, "YU-RIS movie close");
                 run(&mut play, b"WINDOW", &[("CLOSEMODE", mode)]).unwrap();
                 let native = &play.views[0].as_ref().unwrap().native;
-                yuris_desktop::testing::post_close(native);
+                yuris_desktop::testing::post_system_command(native, 0xf060);
                 assert_eq!(play.movie_wait().unwrap(), !ends, "{mode}");
                 assert_eq!(play.movie_cancelled(), ends);
                 let round = play.next_frame().unwrap();
@@ -1669,7 +1711,7 @@ mod tests {
             for mode in [0, 3] {
                 run(&mut play, b"WINDOW", &[("NO", 1), ("CLOSEMODE", mode)]).unwrap();
                 let native = &play.views[1].as_ref().unwrap().native;
-                yuris_desktop::testing::post_close(native);
+                yuris_desktop::testing::post_system_command(native, 0xf060);
                 assert!(play.movie_wait().unwrap());
                 let round = play.next_frame().unwrap().unwrap();
                 assert_eq!(round.close_requested, mode == 0);

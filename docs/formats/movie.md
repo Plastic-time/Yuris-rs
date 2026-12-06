@@ -424,8 +424,11 @@ ordinary canvas repainting. See "Playback window" for the measured native rules.
 Opening preserves the synchronous command reply. During the wait the host only
 handles paints, timers and posted messages. Keys and buttons stay in the system
 queue, as they do while the native engine opens a file. Game time goes on. The
-host does not run script tasks or deliver completions. A window with `CLOSEMODE=2`
-cancels the wait without joining a decoder; other modes answer after it.
+host does not run script tasks or deliver completions. For 555, direct `WM_CLOSE`
+cancels the wait unless it only destroys a mode-3 secondary window. A mode-2
+`SC_CLOSE` also cancels it, even when Windows keeps the HWND. Mode-0 script close
+requests and mode-1 confirmations are handled after the wait. Older versions
+retain their mode-2 cancellation path. Cancellation does not join a decoder.
 
 Voiced movies use the shared device's consumed frame count at 44,100 Hz. Their
 anchors include the common limiter's delay. Silent movies use monotonic time.

@@ -770,6 +770,12 @@ This does not implement the remaining native tokenizer categories.
 completion. See [movie commands](movie.md). The separate 555 MOVIE2 family
 retains its stubs; the twelve-archive census found no uses.
 
+The 555 desktop host distinguishes system close requests from direct window
+destruction. Mode 0 publishes the script close flag; mode 2 ends the game.
+Direct `WM_CLOSE` bypasses that gate. Mode-3 secondary destruction only retires
+that view. Mode-1 confirmation and complete native shutdown remain open.
+See [window close routing](menus.md#closing-game-windows).
+
 | Command or query | Headless behavior |
 | --- | --- |
 | `CG`, `CGACT`, `CGEND` | Track layer state and skip drawing. |
