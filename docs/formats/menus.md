@@ -243,6 +243,14 @@ and stops at the first NUL before decoding CP932. It avoids the native producer'
 unchecked temporary-buffer copy. Other versions retain their existing caption
 fallback and confirmation parameters.
 
+Runtime `WINDOW CAPTION` and `DIALOG STR/CAPTION` stop at the first NUL
+before CP932 decoding. `WINDOWINFO CAPTION` returns the same prefix stored
+in the window. Bytes after that terminator cannot make an otherwise valid
+caption or message fail decoding. Invalid bytes before it still produce an
+error. This follows the native C-string boundary used by
+[`WM_SETTEXT`](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-settext)
+and [`MessageBoxA`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-messageboxa).
+
 The dialog remains deferred. Further runtime title/message overrides, native
 modal timing, sound/input pause effects, close-mode changes
 during the dialog, close-mode operand truncation, complete native shutdown,

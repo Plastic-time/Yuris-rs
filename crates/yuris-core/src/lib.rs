@@ -9,6 +9,7 @@
 
 #![forbid(unsafe_code)]
 
+pub mod math;
 pub mod vm;
 pub mod x87;
 pub mod ybn;
