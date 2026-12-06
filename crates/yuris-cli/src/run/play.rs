@@ -366,6 +366,9 @@ impl Play {
             .native;
         let command = self.popup_bank.track_popup(main, point);
         self.popup_point = None;
+        if main.destroyed() {
+            return Ok(());
+        }
         main.post_menu_command(command)
     }
 

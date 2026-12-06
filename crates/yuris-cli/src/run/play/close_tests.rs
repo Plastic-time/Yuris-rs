@@ -285,3 +285,28 @@ fn closing_the_main_window_during_a_declined_confirmation_ends_cleanly() {
         assert!(play(555).next_frame().unwrap().is_some());
     });
 }
+
+#[test]
+fn closing_the_main_window_during_a_popup_ends_without_posting_to_a_dead_hwnd() {
+    testing::on_hidden_desktop(|| {
+        for value in 0..=2 {
+            let mut play = play(555);
+            mode(&mut play, 0, value);
+            let main = &play.views[0].as_ref().unwrap().native;
+            testing::close_during_next_popup(main, (10, 10), 0);
+            play.menu_popup(yuris_core::vm::MenuSnapshot {
+                items: vec![yuris_core::vm::MenuItem {
+                    name: b"Close test".to_vec(),
+                    enabled: true,
+                    checked: false,
+                    code: 42,
+                    children: None,
+                }],
+                complete: true,
+            })
+            .unwrap();
+            assert!(play.next_frame().unwrap().is_none(), "mode {value}");
+            assert!(messages(), "mode {value} left a quit message");
+        }
+    });
+}

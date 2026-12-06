@@ -134,6 +134,9 @@ impl MenuBank {
                         .as_ref()
                         .map(|image| image.size),
                 });
+            if window.events.popup_close.replace(false) {
+                testing::close_owned_window(window.handle);
+            }
             return command;
         }
         unsafe {
@@ -444,6 +447,8 @@ struct Events {
     popup_pointer: Cell<Option<(i32, i32)>>,
     #[cfg(any(test, feature = "testing"))]
     popup_result: Cell<Option<u32>>,
+    #[cfg(any(test, feature = "testing"))]
+    popup_close: Cell<bool>,
     #[cfg(any(test, feature = "testing"))]
     popup_calls: RefCell<Vec<testing::PopupCall>>,
     buttons: Cell<u8>,
@@ -1891,22 +1896,26 @@ pub mod testing {
 
     pub(super) fn answer_dialog() -> Option<i32> {
         DIALOG_CLOSE.with(Cell::take).map(|(window, answer)| {
-            assert_hidden_desktop();
-            unsafe {
-                let mut process = 0;
-                let thread = GetWindowThreadProcessId(window, &mut process);
-                assert_eq!(
-                    thread,
-                    windows_sys::Win32::System::Threading::GetCurrentThreadId()
-                );
-                assert_eq!(
-                    process,
-                    windows_sys::Win32::System::Threading::GetCurrentProcessId()
-                );
-                SendMessageW(window, WM_CLOSE, 0, 0);
-            }
+            close_owned_window(window);
             answer
         })
+    }
+
+    pub(super) fn close_owned_window(window: HWND) {
+        assert_hidden_desktop();
+        unsafe {
+            let mut process = 0;
+            let thread = GetWindowThreadProcessId(window, &mut process);
+            assert_eq!(
+                thread,
+                windows_sys::Win32::System::Threading::GetCurrentThreadId()
+            );
+            assert_eq!(
+                process,
+                windows_sys::Win32::System::Threading::GetCurrentProcessId()
+            );
+            SendMessageW(window, WM_CLOSE, 0, 0);
+        }
     }
 
     pub struct FixedGamepads(bool);
@@ -2386,6 +2395,14 @@ pub mod testing {
     pub fn popup_input(window: &Window, point: (i32, i32), command: u32) {
         window.events.popup_pointer.set(Some(point));
         window.events.popup_result.set(Some(command));
+    }
+
+    /// Closes this owned fixture at the next popup API boundary.
+    pub fn close_during_next_popup(window: &Window, point: (i32, i32), command: u32) {
+        assert_hidden_desktop();
+        assert!(!window.destroyed());
+        popup_input(window, point, command);
+        window.events.popup_close.set(true);
     }
 
     pub fn take_popup_calls(window: &Window) -> Vec<PopupCall> {

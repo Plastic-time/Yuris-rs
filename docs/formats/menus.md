@@ -186,6 +186,9 @@ does not post a quit message for the next host on the same thread.
 Close messages delivered during a confirmation are collected again when it
 returns. Destroyed secondary views are retired before input queries, and quit
 messages from that call are consumed before another host starts.
+If the main HWND is destroyed during a popup, the queued popup is consumed and
+its result is not posted to that dead owner. The native frame consumer attempts
+the post and ignores its failure; complete shutdown tracing remains unverified.
 
 Mode 1 system-command confirmation keeps the existing deferred host dialog.
 Its native timing, text, icon, sound/input pause effects and non-IDNO return
