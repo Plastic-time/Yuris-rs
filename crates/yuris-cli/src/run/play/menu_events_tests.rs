@@ -8,6 +8,10 @@ use yuris_core::ybn::{
 };
 
 fn host() -> TextHost<Vec<u8>, Vec<u8>> {
+    host_for_version(555)
+}
+
+fn host_for_version(version: u32) -> TextHost<Vec<u8>, Vec<u8>> {
     let play = Play::new(
         Options {
             muted: true,
@@ -40,7 +44,7 @@ fn host() -> TextHost<Vec<u8>, Vec<u8>> {
         commands: [false; 256],
         stubs: BTreeMap::new(),
     };
-    host.script_version(555);
+    host.script_version(version);
     host
 }
 
@@ -185,6 +189,120 @@ fn menu_commands_from_all_game_windows_reach_the_vm_in_message_order() {
             play.pump().unwrap();
             print_event_in_caption(&mut host);
             assert_eq!(desktop(&host).views[0].as_ref().unwrap().caption, expected);
+        }
+    });
+}
+
+fn open_secondary(host: &mut TextHost<Vec<u8>, Vec<u8>>) {
+    let Some(Display::Desktop(play)) = &mut host.display else {
+        unreachable!()
+    };
+    play.visual(
+        Site {
+            script: 0,
+            offset: 0,
+            line: 0,
+            opcode: 0,
+        },
+        &VisualCommand {
+            name: b"WINDOW",
+            operands: vec![
+                VisualOperand::new(b"NO", VisualResult::Integer(1)),
+                VisualOperand::new(
+                    b"CAPTION",
+                    VisualResult::Text(b"Secondary system menu".to_vec()),
+                ),
+                VisualOperand::new(b"E", VisualResult::Integer(0)),
+            ],
+        },
+        &mut host.assets,
+    )
+    .unwrap();
+}
+
+#[test]
+fn system_menu_installs_size_reset_once_on_the_main_window() {
+    yuris_desktop::testing::on_hidden_desktop(|| {
+        let mut host = host();
+        open_secondary(&mut host);
+        for _ in 0..3 {
+            host.script_version(555);
+        }
+        let play = desktop(&host);
+        let main =
+            yuris_desktop::testing::system_menu(&play.views[0].as_ref().unwrap().native).unwrap();
+        assert!(main.valid);
+        assert_eq!(main.items[0].code, 30001);
+        assert_eq!(main.items[1].kind & 0x800, 0x800);
+        assert_eq!(
+            main.items.iter().filter(|item| item.code == 30001).count(),
+            1
+        );
+        assert!(!main.items[0].name.is_empty());
+        let secondary =
+            yuris_desktop::testing::system_menu(&play.views[1].as_ref().unwrap().native).unwrap();
+        assert!(secondary.items.iter().all(|item| item.code != 30001));
+    });
+}
+
+#[test]
+fn system_menu_size_reset_reaches_the_script_after_dispatch() {
+    yuris_desktop::testing::on_hidden_desktop(|| {
+        let mut host = host();
+        let Some(Display::Desktop(play)) = &mut host.display else {
+            unreachable!()
+        };
+        play.menu_command_slot().set(0x1122_3344_5566_7788);
+        yuris_desktop::testing::post_system_command(&play.views[0].as_ref().unwrap().native, 30001);
+        assert_eq!(play.menu_command_slot().get(), 0x1122_3344_5566_7788);
+        play.pump().unwrap();
+        print_event_in_caption(&mut host);
+        assert_eq!(desktop(&host).views[0].as_ref().unwrap().caption, b"30001");
+    });
+}
+
+#[test]
+fn system_menu_size_reset_routes_from_a_new_secondary_game_window() {
+    yuris_desktop::testing::on_hidden_desktop(|| {
+        let mut host = host();
+        open_secondary(&mut host);
+        let Some(Display::Desktop(play)) = &mut host.display else {
+            unreachable!()
+        };
+        yuris_desktop::testing::post_system_command(&play.views[1].as_ref().unwrap().native, 30001);
+        play.pump().unwrap();
+        print_event_in_caption(&mut host);
+        assert_eq!(desktop(&host).views[0].as_ref().unwrap().caption, b"30001");
+    });
+}
+
+#[test]
+fn system_menu_requires_the_exact_native_command_and_supported_version() {
+    yuris_desktop::testing::on_hidden_desktop(|| {
+        let mut host = host();
+        let Some(Display::Desktop(play)) = &mut host.display else {
+            unreachable!()
+        };
+        for command in [30000, 30002, 0x1000_7531, 0xf123_7531] {
+            play.menu_command_slot().set(0x1122_3344_5566_7788);
+            yuris_desktop::testing::post_system_command(
+                &play.views[0].as_ref().unwrap().native,
+                command,
+            );
+            play.pump().unwrap();
+            assert_eq!(play.menu_command_slot().get(), 0x1122_3344_5566_7788);
+        }
+        for version in [247, 290, 481, 500, 554] {
+            let mut legacy = host_for_version(version);
+            let Some(Display::Desktop(play)) = &mut legacy.display else {
+                unreachable!()
+            };
+            let native = &play.views[0].as_ref().unwrap().native;
+            let menu = yuris_desktop::testing::system_menu(native).unwrap();
+            assert!(menu.items.iter().all(|item| item.code != 30001));
+            yuris_desktop::testing::post_system_command(native, 30001);
+            play.pump().unwrap();
+            assert_eq!(play.menu_command_slot().get(), 0);
         }
     });
 }

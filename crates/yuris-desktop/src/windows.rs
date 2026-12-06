@@ -434,6 +434,7 @@ struct Events {
     key_pressed: Cell<Option<u8>>,
     mouse_pressed: Cell<Option<u8>>,
     menu_command: RefCell<Option<Rc<Cell<i64>>>>,
+    size_reset_menu: Cell<bool>,
     menu_offset: Cell<(i32, i32)>,
     #[cfg(any(test, feature = "testing"))]
     popup_pointer: Cell<Option<(i32, i32)>>,
@@ -614,6 +615,31 @@ impl Window {
     /// Routes commands from this window to a slot shared by its game windows.
     pub fn route_menu_commands(&self, slot: Rc<Cell<i64>>) {
         *self.events.menu_command.borrow_mut() = Some(slot);
+    }
+
+    /// Adds the main window's ANSI size-reset item once. Win32 owns this menu.
+    /// The original creation path ignores insertion and redraw failures.
+    pub fn enable_size_reset_menu(&self) {
+        if self.events.size_reset_menu.replace(true) {
+            return;
+        }
+        // The original passes this CP932 label to InsertMenuItemA.
+        let mut name = b"\x83\x45\x83\x42\x83\x93\x83\x68\x83\x45\x83\x54\x83\x43\x83\x59\x8f\x89\x8a\xfa\x89\xbb\0".to_vec();
+        let mut item = MENUITEMINFOA {
+            cbSize: std::mem::size_of::<MENUITEMINFOA>() as u32,
+            fMask: MIIM_TYPE,
+            fType: MFT_SEPARATOR,
+            ..Default::default()
+        };
+        unsafe {
+            InsertMenuItemA(GetSystemMenu(self.handle, 0), 0, 1, &item);
+            item.fMask = MIIM_TYPE | MIIM_ID | MIIM_DATA;
+            item.fType = MFT_STRING;
+            item.wID = 30001;
+            item.dwTypeData = name.as_mut_ptr();
+            InsertMenuItemA(GetSystemMenu(self.handle, 0), 0, 1, &item);
+            DrawMenuBar(self.handle);
+        }
     }
 
     pub fn sound_pause(&self) -> Arc<AtomicBool> {
@@ -1471,6 +1497,12 @@ unsafe extern "system" fn window_proc(
                 }
                 // Caption buttons and moving/sizing use the native modal loop.
                 // It supplies the system's pressed appearance and edge snapping.
+                WM_SYSCOMMAND if wparam as u32 == 30001 => {
+                    if let Some(slot) = events.menu_command.borrow().as_ref() {
+                        slot.set(30001);
+                        return 0;
+                    }
+                }
                 WM_SYSCOMMAND => match (wparam as u32) & 0xfff0 {
                     SC_MAXIMIZE => {
                         events.maximize_requested.set(true);
@@ -2166,6 +2198,20 @@ pub mod testing {
         window.post_menu_command(command).unwrap();
     }
 
+    /// Posts a system command to an owned fixture without global input.
+    pub fn post_system_command(window: &Window, command: u32) {
+        assert_hidden_desktop();
+        unsafe {
+            ok(PostMessageW(
+                window.handle,
+                WM_SYSCOMMAND,
+                command as usize,
+                0,
+            ))
+        }
+        .unwrap();
+    }
+
     #[derive(Debug)]
     pub struct MenuItem {
         pub name: String,
@@ -2227,6 +2273,10 @@ pub mod testing {
 
     pub fn menu(window: &Window) -> io::Result<MenuState> {
         menu_state(unsafe { GetMenu(window.handle) })
+    }
+
+    pub fn system_menu(window: &Window) -> io::Result<MenuState> {
+        menu_state(unsafe { GetSystemMenu(window.handle, 0) })
     }
 
     pub fn menu_bank(bank: &MenuBank) -> io::Result<MenuState> {

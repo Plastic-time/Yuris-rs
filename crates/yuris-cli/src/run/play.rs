@@ -326,6 +326,9 @@ impl Play {
                 view.native
                     .route_menu_commands(self.menu_command_slot.clone());
             }
+            if let Some(main) = &self.views[0] {
+                main.native.enable_size_reset_menu();
+            }
         }
     }
 

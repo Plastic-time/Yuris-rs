@@ -126,10 +126,31 @@ its value. Every game window publishes `LOWORD(wParam)` from `WM_COMMAND` to
 the same slot. The latest dispatched message wins, including a command of zero.
 The upper bits of the published integer are cleared.
 
+**Observed, pinned Drapri 555:** Window creation at `0x4573c0` adds a
+size-reset entry to the main window's system menu. It inserts a separator at
+position zero, then item 30001 at position zero. The label uses the ANSI menu
+API with CP932 bytes. The native insertion and redraw return values are ignored.
+
+**Observed:** The normally initialized main HWND publishes 30001 for an exact
+32-bit `WM_SYSCOMMAND` value of 30001. The handler compares this value before
+masking standard system commands. Values such as `0x10007531` leave the previous
+64-bit event unchanged, even though their low 16 bits are 30001.
+The exact command clears the previous upper bits.
+
+**Derived:** The common game-window callback at `0x45c9c8` reaches the same
+`0x45d2e8` handler for secondary game windows. The special event branch does not
+test the window number. Desktop play installs the menu entry once on the 555
+main window and routes this system command from all its game windows to the
+shared slot. The script handles the resulting size-reset event.
+
+The native branch also requests device recovery for two graphics-backend
+flags. Full native device recovery remains unverified. The unused native
+menu-item data is not reproduced; the host initializes that field to zero.
+
 `LET @132` stores the complete evaluated integer RHS. The native kernel setter
 ignores the compound operator: `LET @132 += 3` stores 3. This differs from
 ordinary variable assignment. A later window message replaces that value with
-its unsigned 16-bit command.
+its unsigned 16-bit menu command or the exact size-reset system command.
 
 `Host::menu_command_slot` can supply an `Rc<Cell<i64>>` shared with its window
 callbacks. Headless hosts may omit it. Desktop play shares one slot across its
