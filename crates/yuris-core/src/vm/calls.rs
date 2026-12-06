@@ -1,7 +1,7 @@
 use crate::ybn::RegisterLayout;
 
 use super::Fault;
-use super::value::{Place, Selection, Value};
+use super::value::{Place, Selection, Value, WriteValue};
 
 #[derive(Default)]
 pub(super) struct Parameters<'a>([[Option<Value<'a>>; 16]; 3]);
@@ -56,8 +56,9 @@ impl<'a> Parameters<'a> {
         place: &Place,
         count: usize,
         rules: crate::vm::value::NumericRules,
-        value: Value<'a>,
+        value: impl Into<WriteValue<'a>>,
     ) -> Result<(), Fault> {
+        let value = value.into();
         let index = cell(place, count)?;
         let (lane, value) = match field {
             0 => (0, Value::Integer(value.int_at(rules)?)),

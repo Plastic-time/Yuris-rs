@@ -71,6 +71,50 @@ pub(super) enum Value<'a> {
     String(Bytes<'a>),
 }
 
+/// A command result lives only until the actual destination type is known.
+pub(super) enum WriteValue<'a> {
+    Value(Value<'a>),
+    Math(crate::math::Result),
+}
+
+impl<'a> From<Value<'a>> for WriteValue<'a> {
+    fn from(value: Value<'a>) -> Self {
+        Self::Value(value)
+    }
+}
+
+impl From<crate::math::Result> for WriteValue<'_> {
+    fn from(value: crate::math::Result) -> Self {
+        Self::Math(value)
+    }
+}
+
+impl<'a> WriteValue<'a> {
+    pub(super) fn int_at(&self, rules: NumericRules) -> Result<i64, Fault> {
+        match self {
+            Self::Value(value) => value.int_at(rules),
+            Self::Math(value) => value
+                .integer
+                .map(Ok)
+                .unwrap_or_else(|| Value::Float(value.float).int_at(rules)),
+        }
+    }
+
+    pub(super) fn float(&self) -> Result<f64, Fault> {
+        match self {
+            Self::Value(value) => value.float(),
+            Self::Math(value) => Ok(value.float),
+        }
+    }
+
+    pub(super) fn string(self) -> Result<Bytes<'a>, Fault> {
+        match self {
+            Self::Value(value) => value.string(),
+            Self::Math(value) => Value::Float(value.float).string(),
+        }
+    }
+}
+
 impl<'a> Value<'a> {
     pub(super) const EMPTY: Self = Self::String(Bytes::Borrowed(b""));
 

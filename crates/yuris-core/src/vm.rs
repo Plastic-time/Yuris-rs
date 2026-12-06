@@ -12,6 +12,7 @@ use crate::ybn::{
     ScriptIndex, Token, VariableForm, Variables, registers,
 };
 
+mod calendar;
 mod calls;
 mod clocks;
 mod config_load;
@@ -22,6 +23,8 @@ mod headless_tests;
 mod interaction;
 mod layer;
 mod math3d;
+#[cfg(test)]
+mod math_tests;
 mod menu;
 mod movie;
 mod native;
@@ -39,6 +42,7 @@ mod tasks;
 mod text;
 mod value;
 mod ymv;
+pub use calendar::CalendarSource;
 use calls::Parameters;
 use clocks::Clocks;
 use control::Blocks;
@@ -66,7 +70,7 @@ pub use sound::{
 use storage::{Declarations, Variable};
 use tasks::{Context, Scheduler, Task, Wake};
 pub use text::normalize_expression;
-use value::{Bytes, Place, Selection, Value};
+use value::{Bytes, Place, Selection, Value, WriteValue};
 
 pub use ymv::{YmvInfo, YmvOperation, YmvTarget};
 
@@ -144,6 +148,23 @@ pub enum VisualResult {
 
 pub trait Host {
     fn word(&mut self, site: Site, text: &[u8]) -> io::Result<()>;
+
+    /// Optional local clock for the calendar getter. Absent clocks leave the
+    /// declared shadow storage available to deterministic or minimal hosts.
+    fn calendar_source(&mut self, _version: u32) -> Option<Rc<dyn CalendarSource>> {
+        None
+    }
+
+    /// Evaluates a MATH command before its typed destination consumes it.
+    fn math(
+        &mut self,
+        op: crate::math::Operation,
+        precision: crate::x87::Precision,
+        lhs: crate::math::Operand,
+        rhs: f64,
+    ) -> crate::math::Result {
+        crate::math::Backend::evaluate(&crate::math::Software, op, precision, lhs, rhs)
+    }
 
     /// Optional raw startup path getters. Selection and I/O roots belong to
     /// the host; an unknown natural path is distinct from an empty path.
@@ -573,6 +594,7 @@ struct State<'a> {
     texture_backend: bool,
     text_files: file_text::TextFiles,
     paths: Option<paths::Paths<'a>>,
+    calendar: Option<calendar::Calendar>,
     menus: Option<menu::Menus<'a>>,
     saves: save::Saves,
     sound: sound::Sound,
@@ -775,6 +797,7 @@ impl<'a> Program<'a> {
             // euphoria 500 at 0x41b06a returns zero even with a device.
             texture_backend: version != 500 && host.uses_texture_backend(),
             text_files: file_text::TextFiles::default(),
+            calendar: host.calendar_source(version).map(calendar::Calendar::new),
             paths: if matches!(version, 290 | 481 | 555) {
                 host.system_paths(version)
                     .map_err(|error| entry(Fault::Host(error)))?
@@ -1511,7 +1534,7 @@ impl<'a> Program<'a> {
                         args,
                     };
                     match command.name {
-                        b"MATH" => native::math(self, &mut state, &input),
+                        b"MATH" => native::math(self, &mut state, &input, host),
                         b"MATH3D" => math3d::execute(self, &mut state, &input),
                         _ => native::variables(self, &mut state, &input),
                     }
@@ -2119,6 +2142,13 @@ impl<'a> Program<'a> {
         depth: u8,
     ) -> Result<Value<'a>, Fault> {
         let slot = place.slot;
+        if let Some(value) = state
+            .calendar
+            .as_ref()
+            .and_then(|calendar| calendar.read(place))
+        {
+            return Ok(Value::Integer(value));
+        }
         if let Some(value) = state.paths.as_ref().and_then(|paths| paths.read(place)) {
             return value;
         }
@@ -2409,15 +2439,16 @@ impl<'a> Program<'a> {
         state: &mut State<'a>,
         script: u32,
         place: &Place,
-        value: Value<'a>,
+        value: impl Into<WriteValue<'a>>,
     ) -> Result<(), Fault> {
+        let value = value.into();
         let rules = state.rules;
         if place.slot == 10 && place.prefix == b'@' && place.selection == Selection::Scalar {
             return Ok(());
         }
         if place.prefix == b'@'
             && let Some(live) = &mut state.live
-            && live.write(place.slot, &place.selection, rules, &value)?
+            && live.write_integer(place.slot, &place.selection, || value.int_at(rules))?
         {
             return Ok(());
         }
