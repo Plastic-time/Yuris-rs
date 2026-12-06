@@ -23,6 +23,8 @@ mod headless_tests;
 mod interaction;
 mod layer;
 mod math3d;
+#[cfg(test)]
+mod math_tests;
 mod menu;
 mod movie;
 mod native;
@@ -68,7 +70,7 @@ pub use sound::{
 use storage::{Declarations, Variable};
 use tasks::{Context, Scheduler, Task, Wake};
 pub use text::normalize_expression;
-use value::{Bytes, Place, Selection, Value};
+use value::{Bytes, Place, Selection, Value, WriteValue};
 
 pub use ymv::{YmvInfo, YmvOperation, YmvTarget};
 
@@ -151,6 +153,17 @@ pub trait Host {
     /// declared shadow storage available to deterministic or minimal hosts.
     fn calendar_source(&mut self, _version: u32) -> Option<Rc<dyn CalendarSource>> {
         None
+    }
+
+    /// Evaluates a MATH command before its typed destination consumes it.
+    fn math(
+        &mut self,
+        op: crate::math::Operation,
+        precision: crate::x87::Precision,
+        lhs: crate::math::Operand,
+        rhs: f64,
+    ) -> crate::math::Result {
+        crate::math::Backend::evaluate(&crate::math::Software, op, precision, lhs, rhs)
     }
 
     /// Optional raw startup path getters. Selection and I/O roots belong to
@@ -1521,7 +1534,7 @@ impl<'a> Program<'a> {
                         args,
                     };
                     match command.name {
-                        b"MATH" => native::math(self, &mut state, &input),
+                        b"MATH" => native::math(self, &mut state, &input, host),
                         b"MATH3D" => math3d::execute(self, &mut state, &input),
                         _ => native::variables(self, &mut state, &input),
                     }
@@ -2426,15 +2439,16 @@ impl<'a> Program<'a> {
         state: &mut State<'a>,
         script: u32,
         place: &Place,
-        value: Value<'a>,
+        value: impl Into<WriteValue<'a>>,
     ) -> Result<(), Fault> {
+        let value = value.into();
         let rules = state.rules;
         if place.slot == 10 && place.prefix == b'@' && place.selection == Selection::Scalar {
             return Ok(());
         }
         if place.prefix == b'@'
             && let Some(live) = &mut state.live
-            && live.write(place.slot, &place.selection, rules, &value)?
+            && live.write_integer(place.slot, &place.selection, || value.int_at(rules))?
         {
             return Ok(());
         }

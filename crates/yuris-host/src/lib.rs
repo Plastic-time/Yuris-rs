@@ -13,6 +13,7 @@ mod fixed_resize;
 mod font;
 mod jpeg;
 mod layer_key;
+mod math;
 #[cfg(test)]
 mod matrix;
 mod mixer;
@@ -44,6 +45,7 @@ pub use effects::PixelEffect;
 pub use fixed_resize::{ResizeAxes, ResizePass};
 pub use font::{FontCharset, FontEntry, Fonts, GlyphPaint, TextStyle, TextVersion};
 pub use layer_key::{layer_key, main_layer_name};
+pub use math::NativeMath;
 pub use mixer::{AudioMixer, AudioSink, PcmWaveWriter};
 pub use resample::ResizeFilter;
 pub use scene::{Bitmap, Layer, Scene, Stacking};
