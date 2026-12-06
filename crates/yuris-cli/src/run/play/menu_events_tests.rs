@@ -7,7 +7,7 @@ use yuris_core::ybn::{
     VariableScope, Variables,
 };
 
-fn host() -> TextHost<Vec<u8>, Vec<u8>> {
+pub(super) fn host() -> TextHost<Vec<u8>, Vec<u8>> {
     host_for_version(555)
 }
 

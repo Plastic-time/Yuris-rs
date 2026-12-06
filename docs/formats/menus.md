@@ -189,6 +189,10 @@ messages from that call are consumed before another host starts.
 If the main HWND is destroyed during a popup, the queued popup is consumed and
 its result is not posted to that dead owner. The native frame consumer attempts
 the post and ignores its failure; complete shutdown tracing remains unverified.
+Script `DIALOG` calls also collect close events before returning a value.
+If the application closed, the host returns `VisualResult::Closed`; the VM
+stops before assigning dialog outputs or executing another command. This also
+applies to input dialogs and consumes their pending quit message.
 
 Mode 1 system-command confirmation keeps the existing deferred host dialog.
 Its native timing, text, icon, sound/input pause effects and non-IDNO return

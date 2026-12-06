@@ -58,7 +58,7 @@ impl<'a> VisualOperand<'a> {
                 VisualResult::Unchanged => None,
                 VisualResult::Integer(value) => Some(Value::Integer(value)),
                 VisualResult::Text(bytes) => Some(Value::String(Bytes::Owned(bytes.into()))),
-                VisualResult::DialogInput { .. } => None,
+                VisualResult::DialogInput { .. } | VisualResult::Closed => None,
             },
         }
     }

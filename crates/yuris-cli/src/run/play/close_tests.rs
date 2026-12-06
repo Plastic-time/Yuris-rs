@@ -310,3 +310,113 @@ fn closing_the_main_window_during_a_popup_ends_without_posting_to_a_dead_hwnd() 
         }
     });
 }
+
+fn script_dialog_close(input: bool) {
+    use std::collections::HashMap;
+    use yuris_core::vm::{Program, Stop};
+    use yuris_core::ybn::{Command, CommandArgument, Commands, Label, Labels, Script, Variables};
+
+    for query in [true, false] {
+        let mut host = super::menu_events_tests::host();
+        let Some(crate::run::Display::Desktop(play)) = &host.display else {
+            unreachable!()
+        };
+        testing::close_during_next_dialog(
+            &play.views[0].as_ref().unwrap().native,
+            if input { 0 } else { 7 },
+        );
+        let definition = |name, fields: &[&'static [u8]]| Command {
+            name,
+            arguments: fields
+                .iter()
+                .map(|&name| CommandArgument {
+                    name,
+                    type_code: 0,
+                    flags: 0,
+                })
+                .collect(),
+        };
+        let tail = [0; 37 + 256];
+        let commands = Commands {
+            reserved: 0,
+            commands: vec![
+                definition(b"DIALOG", &[b"INPUT", b"YESNO"]),
+                definition(b"WINDOWINFO", &[b"WSX"]),
+                definition(b"END", &[]),
+            ],
+            trailing: &tail,
+        };
+        let mut steps = vec![(0u8, if input { 0u16 } else { 1u16 })];
+        if query {
+            steps.push((1, 0));
+        }
+        let count = steps.len() + 1;
+        let (mut code, mut args, mut data) = (Vec::new(), Vec::new(), Vec::new());
+        for (opcode, field) in steps {
+            code.extend([opcode, 1, 0, 0]);
+            let payload = [vec![b'L', 8, 0], 0i64.to_le_bytes().to_vec()].concat();
+            args.extend(field.to_le_bytes());
+            args.extend([1, 0]);
+            args.extend((payload.len() as u32).to_le_bytes());
+            args.extend((data.len() as u32).to_le_bytes());
+            data.extend(payload);
+        }
+        code.extend([2, 0, 0, 0]);
+        let mut bytes = b"YSTB".to_vec();
+        bytes.extend(555u32.to_le_bytes());
+        for value in [
+            count as u32,
+            code.len() as u32,
+            args.len() as u32,
+            data.len() as u32,
+            count as u32 * 4,
+            0,
+        ] {
+            bytes.extend(value.to_le_bytes());
+        }
+        bytes.extend(code);
+        bytes.extend(args);
+        bytes.extend(data);
+        bytes.resize(bytes.len() + count * 4, 0);
+        let scripts = HashMap::from([(1, Script::read(bytes, &commands, Some(0)).unwrap())]);
+        let labels = Labels {
+            buckets: [0; 256],
+            labels: vec![Label {
+                name: b"SYSTEM_START",
+                checksum: 0,
+                instruction: 0,
+                script_id: 1,
+                if_depth: 0,
+                loop_depth: 0,
+            }],
+        };
+        let variables = Variables { variables: vec![] };
+        let program = Program {
+            scripts: &scripts,
+            commands: &commands,
+            labels: &labels,
+            variables: &variables,
+            script_index: None,
+        };
+        let result = program.run(&mut host, Limits::default());
+        assert!(
+            matches!(result, Ok(Stop::Closed)),
+            "input={input}, query={query}: {result:?}"
+        );
+        drop(host);
+        assert!(
+            messages(),
+            "input={input}, query={query} left a quit message"
+        );
+    }
+}
+
+#[test]
+fn closing_during_a_script_message_dialog_stops_before_the_next_command() {
+    testing::on_hidden_desktop(|| script_dialog_close(false));
+}
+
+#[test]
+fn closing_during_a_script_input_dialog_stops_before_the_next_command() {
+    testing::on_hidden_desktop(|| script_dialog_close(true));
+}

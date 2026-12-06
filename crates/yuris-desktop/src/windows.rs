@@ -1231,6 +1231,11 @@ impl Window {
     ) -> io::Result<Option<String>> {
         #[cfg(any(test, feature = "testing"))]
         testing::assert_hidden_desktop();
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(answer) = testing::answer_dialog() {
+            assert_eq!(answer, 0, "input dialog fixture declares cancellation");
+            return Ok(None);
+        }
         let terminated = |text: &str| text.encode_utf16().chain([0]).collect();
         let mut state = InputDialog {
             caption: terminated(caption),
@@ -1887,7 +1892,7 @@ pub mod testing {
         static FIXED_GAMEPADS: Cell<bool> = const { Cell::new(false) };
     }
 
-    /// Closes an owned fixture at the next confirmation API boundary.
+    /// Closes an owned fixture at the next dialog API boundary.
     pub fn close_during_next_dialog(window: &Window, answer: i32) {
         assert_hidden_desktop();
         assert!(!window.destroyed());

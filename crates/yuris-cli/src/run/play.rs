@@ -1418,8 +1418,11 @@ impl Play {
                 &text(b"CAPTION")?,
                 &text(b"DEFSTR")?,
                 limit,
-            )?;
-            return match answer {
+            );
+            if self.dialog_closed() {
+                return Ok(VisualResult::Closed);
+            }
+            return match answer? {
                 Some(text) => Ok(VisualResult::DialogInput {
                     result: 1,
                     text: input_bytes(&text, default.len(), limit),
@@ -1454,7 +1457,11 @@ impl Play {
             _ => 0,
         };
         let flags = buttons | default | icon;
-        let result = match view.native.dialog(&text, &caption, flags) {
+        let answer = view.native.dialog(&text, &caption, flags);
+        if self.dialog_closed() {
+            return Ok(VisualResult::Closed);
+        }
+        let result = match answer {
             1 | 6 => 1,
             7 => 2,
             2 if buttons == 3 => 3,
@@ -1462,6 +1469,14 @@ impl Play {
             _ => return Err(io::Error::last_os_error()),
         };
         Ok(VisualResult::Integer(result))
+    }
+
+    fn dialog_closed(&mut self) -> bool {
+        self.collect_close_events();
+        if self.closed {
+            messages();
+        }
+        self.closed
     }
 
     pub(super) fn finish(self, words: usize) {

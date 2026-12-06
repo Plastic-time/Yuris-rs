@@ -775,6 +775,9 @@ destruction. Mode 0 publishes the script close flag; mode 2 ends the game.
 Direct `WM_CLOSE` bypasses that gate. Mode-3 secondary destruction only retires
 that view. Mode-1 confirmation and complete native shutdown remain open.
 See [window close routing](menus.md#closing-game-windows).
+`VisualResult::Closed` ends execution with `Stop::Closed` before the query's
+result is assigned. A dialog that closes its host cannot fall through to the
+next window query or script instruction.
 
 | Command or query | Headless behavior |
 | --- | --- |

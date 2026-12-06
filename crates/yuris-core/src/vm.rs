@@ -132,9 +132,14 @@ pub enum Effect {
 
 pub enum VisualResult {
     Unchanged,
+    /// The host closed during the query; stop before consuming its result.
+    Closed,
     Integer(i64),
     Text(Vec<u8>),
-    DialogInput { result: i64, text: Vec<u8> },
+    DialogInput {
+        result: i64,
+        text: Vec<u8>,
+    },
 }
 
 pub trait Host {
@@ -1862,6 +1867,7 @@ impl<'a> Program<'a> {
                         }
                         let value = match answer {
                             VisualResult::Unchanged => continue,
+                            VisualResult::Closed => return Ok(Stop::Closed),
                             VisualResult::Integer(value) => Value::Integer(value),
                             VisualResult::Text(bytes) => {
                                 Value::String(Bytes::owned(bytes).map_err(at)?)
