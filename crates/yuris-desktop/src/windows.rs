@@ -2090,6 +2090,20 @@ pub mod testing {
         window.events.cursor.get() as usize
     }
 
+    /// Reads the cursor selected by the owned window's client-area handler.
+    pub fn client_cursor(window: &Window) -> usize {
+        assert_hidden_desktop();
+        unsafe {
+            SendMessageW(
+                window.handle,
+                WM_SETCURSOR,
+                window.handle as usize,
+                HTCLIENT as isize,
+            );
+            GetCursor() as usize
+        }
+    }
+
     pub fn has_focus(window: &Window) -> bool {
         unsafe { windows_sys::Win32::UI::Input::KeyboardAndMouse::GetFocus() == window.handle }
     }
@@ -3165,6 +3179,23 @@ mod tests {
                 assert!(same_rect(&rect, &expected));
             }
             assert!(!same_rect(&rect, &original));
+        });
+    }
+
+    #[test]
+    fn client_cursor_follows_visibility_and_keeps_the_selected_shape() {
+        testing::on_hidden_desktop(|| {
+            let window = Window::open("YU-RIS client cursor", (64, 48)).unwrap();
+            for shape in [0, 1, 2] {
+                window.set_cursor_shape(shape).unwrap();
+                let expected = testing::cursor_handle(&window);
+                assert_ne!(expected, 0);
+                assert_eq!(testing::client_cursor(&window), expected);
+                window.hide_cursor(true);
+                assert_eq!(testing::client_cursor(&window), 0);
+                window.hide_cursor(false);
+                assert_eq!(testing::client_cursor(&window), expected);
+            }
         });
     }
 

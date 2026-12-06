@@ -25,6 +25,8 @@ use crate::Result;
 #[cfg(test)]
 mod caption_tests;
 #[cfg(test)]
+mod close_cursor_tests;
+#[cfg(test)]
 mod close_tests;
 #[cfg(test)]
 mod menu_bars_tests;
@@ -605,6 +607,10 @@ impl Play {
             match view.close_mode {
                 0 => self.close_requested = true,
                 1 => {
+                    if modern && self.pointer.hidden {
+                        self.pointer.idle_since = None;
+                        self.pointer.hidden = false;
+                    }
                     let (text, flags) = if modern {
                         ("終了します。よろしいですか？", 0x44)
                     } else {

@@ -198,7 +198,7 @@ applies to input dialogs and consumes their pending quit message.
 Yes/No buttons and the information icon flag. Its static default prompt is
 `終了します。よろしいですか？`. Only `IDNO` (7) cancels closing. Other results,
 including zero on API failure, follow the exit/default branch after clearing
-the temporary pause bytes and reloading the window's close mode.
+the temporary flags and reloading the window's close mode.
 
 | Build | System-command function | MessageBoxA call |
 | --- | --- | --- |
@@ -206,6 +206,19 @@ the temporary pause bytes and reloading the window's close mode.
 | NEKO-NIN disc | `0x45d2a4` | `0x45d50c` |
 | NEKO-NIN Steam | `0x45d15c` | `0x45d3c4` |
 | SACRIFICE VILLAINS | `0x45d678` | `0x45d8e0` |
+
+**Derived, pinned 555 builds:** Before the mode-1 confirmation, the caller
+requests cursor recovery. If the cursor is hidden, its helper clears the main
+window's idle-start flag and queues a show operation. An already visible cursor
+keeps its existing idle interval. The helpers are Drapri `0x43d1d8`, NEKO-NIN disc
+`0x43cf58`, NEKO-NIN Steam `0x43cf54` and SACRIFICE VILLAINS `0x43d44c`.
+Drapri's input update `0x40fef0` consumes the queued operation through `0x43d200`.
+
+Desktop play restores this state for 555 confirmations from either game window.
+The next input update restores the selected cursor in every open view. The
+mouse mode, timeout and event settings remain intact. Other close routes and
+older versions keep their existing cursor behavior. Tests declare dialog results;
+cursor appearance during a real modal loop remains unverified.
 
 Desktop play uses these default parameters and return handling for 555.
 Its confirmation caption is the application title loaded from `ysbin\yscfg.ybn`,
