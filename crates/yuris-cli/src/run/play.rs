@@ -140,18 +140,6 @@ fn bind_menu(
     window: &Window,
     id: &[u8],
 ) -> io::Result<()> {
-    fn entries(items: Vec<yuris_core::vm::MenuItem>) -> Vec<MenuItem> {
-        items
-            .into_iter()
-            .map(|item| MenuItem {
-                name: item.name,
-                enabled: item.enabled,
-                checked: item.checked,
-                code: item.code,
-                children: item.children.map(entries),
-            })
-            .collect()
-    }
     if id.first().is_none_or(|&byte| byte == 0) {
         return bank.bind(window, None, true);
     }
@@ -160,7 +148,24 @@ fn bind_menu(
         .borrow()
         .bar_snapshot(id)
         .map_err(|error| io::Error::other(format!("{error:?}")))?;
-    bank.bind(window, Some(&entries(snapshot.items)), snapshot.complete)
+    bank.bind(
+        window,
+        Some(&menu_entries(snapshot.items)),
+        snapshot.complete,
+    )
+}
+
+fn menu_entries(items: Vec<yuris_core::vm::MenuItem>) -> Vec<MenuItem> {
+    items
+        .into_iter()
+        .map(|item| MenuItem {
+            name: item.name,
+            enabled: item.enabled,
+            checked: item.checked,
+            code: item.code,
+            children: item.children.map(menu_entries),
+        })
+        .collect()
 }
 
 struct Pointer {
@@ -236,6 +241,9 @@ pub(super) struct Play {
     menu_command_slot: Rc<Cell<i64>>,
     menu_definitions: Option<Rc<RefCell<MenuDefinitions>>>,
     menu_bank: MenuBank,
+    popup_bank: MenuBank,
+    popup_point: Option<(i32, i32)>,
+    menu_offset: (i32, i32),
     cursors: [(i64, i64, bool); 4],
     clock: FrameClock,
     start: Instant,
@@ -291,6 +299,9 @@ impl Play {
             menu_command_slot: Rc::new(Cell::new(0)),
             menu_definitions: None,
             menu_bank: MenuBank::default(),
+            popup_bank: MenuBank::default(),
+            popup_point: None,
+            menu_offset: (0, 0),
             cursors: [(0, 0, false); 4],
             clock: FrameClock::new(start),
             start,
@@ -326,6 +337,32 @@ impl Play {
 
     pub(super) fn menu_definitions(&mut self, definitions: Rc<RefCell<MenuDefinitions>>) {
         self.menu_definitions = Some(definitions);
+    }
+
+    pub(super) fn menu_popup(&mut self, menu: yuris_core::vm::MenuSnapshot) -> io::Result<()> {
+        // Unlike a menu-bar rebuild, a partial popup remains eligible to open.
+        self.popup_bank.prepare_popup(menu_entries(menu.items))?;
+        self.popup_point = Some(
+            self.views[0]
+                .as_ref()
+                .ok_or_else(|| io::Error::other("main WINDOW missing"))?
+                .native
+                .popup_point(self.menu_offset)?,
+        );
+        Ok(())
+    }
+
+    fn finish_menu(&mut self) -> io::Result<()> {
+        let Some(point) = self.popup_point else {
+            return Ok(());
+        };
+        let main = &self.views[0]
+            .as_ref()
+            .ok_or_else(|| io::Error::other("main WINDOW missing"))?
+            .native;
+        let command = self.popup_bank.track_popup(main, point);
+        self.popup_point = None;
+        main.post_menu_command(command)
     }
 
     pub(super) fn invalidate(&mut self) {
@@ -581,11 +618,17 @@ impl Play {
         for (index, logical, frame) in frames {
             if let Some(view) = &self.views[index] {
                 view.native.present(logical, frame.as_raw())?;
+                if index == 0 {
+                    self.menu_offset = view
+                        .viewport(logical)?
+                        .map_or((0, 0), |port| (port.x, port.y));
+                }
             }
         }
         if redraw {
             self.dirty = false;
         }
+        self.finish_menu()?;
         let Some(time) = self.poll()? else {
             return Ok(None);
         };

@@ -365,6 +365,15 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
         let _ = definitions;
     }
 
+    fn menu_popup(&mut self, menu: yuris_core::vm::MenuSnapshot) -> io::Result<()> {
+        #[cfg(windows)]
+        if let Some(Display::Desktop(play)) = &mut self.display {
+            return play.menu_popup(menu);
+        }
+        let _ = menu;
+        Ok(())
+    }
+
     fn menu_command_slot(&mut self) -> Option<std::rc::Rc<std::cell::Cell<i64>>> {
         #[cfg(windows)]
         if let Some(Display::Desktop(play)) = &self.display {

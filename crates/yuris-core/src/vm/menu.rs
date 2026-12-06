@@ -1,6 +1,6 @@
 use super::native::{Operands, lead};
 use super::value::{self, Bytes, Value};
-use super::{Fault, Program, State, destination_bytes};
+use super::{Fault, Host, Program, State, destination_bytes};
 use std::cell::{Cell, RefCell};
 use std::rc::Rc;
 
@@ -27,7 +27,7 @@ pub struct MenuDefinitions {
     nodes: Vec<Node>,
 }
 
-/// The materialized entries of one menu-bar rebuild.
+/// The materialized entries of one explicit Windows menu rebuild.
 pub struct MenuSnapshot {
     pub items: Vec<MenuItem>,
     /// False when the original builder would stop at its 128th call.
@@ -285,6 +285,7 @@ pub(super) fn execute<'a>(
     program: &Program<'a>,
     state: &mut State<'a>,
     input: &Operands<'a, '_>,
+    host: &mut impl Host,
 ) -> Result<(), Fault> {
     // Parse every operand once, in script order. Repeated fields replace the
     // earlier field index, after evaluating the earlier expression as well.
@@ -403,6 +404,27 @@ pub(super) fn execute<'a>(
             } else {
                 menus.insert(node)
             }
+        }
+        b"MENUACT" => {
+            let menu = {
+                let menus = state.menus.as_ref().unwrap().definitions.borrow();
+                let Some(index) = menus.nodes.iter().position(|node| node.path == path) else {
+                    return Ok(());
+                };
+                let context = argument(b"CONTEXT")
+                    .map(|entry| entry.1.int_at(state.rules))
+                    .transpose()?
+                    .unwrap_or(0);
+                if context != 1 {
+                    return Ok(());
+                }
+                // The popup bank reserves its dummy MENUSET root first. A
+                // partial builder result is still queued by the handler.
+                let mut calls = 1;
+                let (items, complete) = menus.build(index, &mut calls)?;
+                MenuSnapshot { items, complete }
+            };
+            host.menu_popup(menu).map_err(Fault::Host)
         }
         b"MENUEND" => {
             let mut menus = state.menus.as_ref().unwrap().definitions.borrow_mut();

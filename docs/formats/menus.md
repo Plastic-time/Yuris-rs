@@ -1,9 +1,9 @@
 # Menus
 
-**Derived:** The 555 VM handles `MENU`, `MENUINFO` and `MENUEND`.
+**Derived:** The 555 VM handles `MENU`, `MENUINFO`, `MENUEND` and `MENUACT`.
 On Windows, command messages reach integer
-`@132`. Desktop play binds menu bars through `WINDOW MENUID`. Popup selection
-is unfinished. Other script versions retain the host fallback.
+`@132`. Desktop play binds menu bars through `WINDOW MENUID` and queues
+`MENUACT CONTEXT=1` for the frame tail. Other script versions retain the host fallback.
 
 **Observed:** Native function checks cover the pinned Drapri build with
 synthetic decoded operands. They do not establish full parser or game behavior.
@@ -79,6 +79,45 @@ stored association and current definitions. In fullscreen mode, bar bindings
 target the main window. Complete native main-window and display-recovery
 paths remain unverified.
 
+## Context menus
+
+**Observed:** The pinned 555 `MENUACT` handler resolves ID against the current
+namespace and selects the first matching leaf or directory. Only an existing
+definition with an exactly equal signed 64-bit `CONTEXT=1` rebuilds and queues
+the popup. A missing definition, omitted CONTEXT or another value returns
+normally and preserves any previous queued popup.
+
+**Observed:** The popup uses a separate shared bank with a dummy `MENUSET`
+root and submenu. Its counter starts at one before building the requested
+tree. A root with 125 nonempty child directories completes at counter 127;
+the next directory reaches 128 and leaves a partial submenu. Both results
+remain queued. A flat tree of 130 leaves uses one builder call after the dummy
+root. Definition edits leave this snapshot unchanged until another request.
+
+**Observed:** Request coordinates subtract the stored presenter offsets from
+the screen pointer, with 32-bit wrapping. The function-level checks provide
+declared cursor API inputs and seed those offset globals. They do not measure
+a complete display-mode transition.
+
+**Derived:** The native frame tail calls `TrackPopupMenu` with
+`TPM_RETURNCMD | TPM_RIGHTBUTTON`, clears the pending flag after it returns,
+then posts `WM_COMMAND` to the main HWND even for a zero cancellation result.
+The main message pump publishes the low 16 bits on its next dispatch. This
+ordering follows the inspected frame consumer; its complete native main-window
+path has not been executed by these checks.
+
+**Derived:** `Host::menu_popup` receives an owned snapshot. Desktop play
+materializes it immediately, captures the pointer using its last presented
+main viewport offset, and opens it after presentation before the next input
+poll. A replacement request overwrites the queued snapshot. The menu bank
+survives selection or cancellation until another request or shutdown.
+Headless and capture hosts accept snapshots without opening a menu.
+
+A failed desktop pointer query returns an I/O error. The native handler
+ignores that API failure; an initialized-coordinate contract for that case
+has not been established. Complete native frame, main-window shutdown and
+display-recovery equivalence remain unverified.
+
 ## Command events
 
 The 555 integer `@132` starts at zero. Reads and menu definition commands keep
@@ -94,8 +133,9 @@ its unsigned 16-bit command.
 `Host::menu_command_slot` can supply an `Rc<Cell<i64>>` shared with its window
 callbacks. Headless hosts may omit it. Desktop play shares one slot across its
 game windows. The VM reads this storage directly; advancing a frame does not
-consume an event. Popup dispatch timing, window close notifications and full
-native frame consumption remain open checks.
+consume an event. The context-menu ordering above is derived from the native
+frame consumer. Window close notifications and full native frame consumption
+remain open checks.
 
 The implementation rejects boundaries that would exceed the native string
 buffers. Empty definition/query/deletion IDs, repeated path separators, compound namespace assignments,

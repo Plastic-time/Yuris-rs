@@ -39,6 +39,8 @@ use tests::tracked_flash_window_ex as FlashWindowEx;
 use tests::tracked_joy_get_num_devs as joyGetNumDevs;
 #[cfg(test)]
 use tests::tracked_send_message as SendMessageW;
+#[cfg(test)]
+use tests::tracked_track_popup as TrackPopupMenu;
 
 const EM_LIMITTEXT: u32 = 0xc5;
 #[cfg(any(test, feature = "testing"))]
@@ -93,6 +95,60 @@ impl Drop for MenuBank {
 }
 
 impl MenuBank {
+    /// Rebuilds the separate popup bank, including its dummy MENUSET root.
+    pub fn prepare_popup(&mut self, items: Vec<MenuItem>) -> io::Result<()> {
+        self.clear();
+        self.root = unsafe { CreateMenu() };
+        if self.root.is_null() {
+            return Err(io::Error::last_os_error());
+        }
+        Self::fill(
+            self.root,
+            &[MenuItem {
+                name: b"MENUSET".to_vec(),
+                enabled: true,
+                checked: false,
+                code: 1,
+                children: Some(items),
+            }],
+        )
+    }
+
+    /// Returns the full command, including zero when the popup is cancelled.
+    pub fn track_popup(&self, window: &Window, point: (i32, i32)) -> u32 {
+        #[cfg(any(test, feature = "testing"))]
+        testing::assert_hidden_desktop();
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(command) = window.events.popup_result.get() {
+            window
+                .events
+                .popup_calls
+                .borrow_mut()
+                .push(testing::PopupCall {
+                    point,
+                    command,
+                    presented_size: window
+                        .events
+                        .image
+                        .borrow()
+                        .as_ref()
+                        .map(|image| image.size),
+                });
+            return command;
+        }
+        unsafe {
+            TrackPopupMenu(
+                GetSubMenu(self.root, 0),
+                TPM_RETURNCMD | TPM_RIGHTBUTTON,
+                point.0,
+                point.1,
+                0,
+                window.handle,
+                null(),
+            ) as u32
+        }
+    }
+
     fn clear(&mut self) {
         if !self.root.is_null() {
             unsafe { DestroyMenu(self.root) };
@@ -378,6 +434,12 @@ struct Events {
     key_pressed: Cell<Option<u8>>,
     mouse_pressed: Cell<Option<u8>>,
     menu_command: RefCell<Option<Rc<Cell<i64>>>>,
+    #[cfg(any(test, feature = "testing"))]
+    popup_pointer: Cell<Option<(i32, i32)>>,
+    #[cfg(any(test, feature = "testing"))]
+    popup_result: Cell<Option<u32>>,
+    #[cfg(any(test, feature = "testing"))]
+    popup_calls: RefCell<Vec<testing::PopupCall>>,
     buttons: Cell<u8>,
     /// The last screen position read or set.
     mouse: Cell<POINT>,
@@ -887,6 +949,27 @@ impl Window {
 
     pub fn take_button(&self) -> Option<u8> {
         self.events.mouse_pressed.take()
+    }
+
+    /// MENUACT subtracts the last presenter offset from the screen pointer.
+    pub fn popup_point(&self, offset: (i32, i32)) -> io::Result<(i32, i32)> {
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(point) = self.events.popup_pointer.get() {
+            return Ok((
+                point.0.wrapping_sub(offset.0),
+                point.1.wrapping_sub(offset.1),
+            ));
+        }
+        let mut point = POINT::default();
+        unsafe { ok(GetCursorPos(&mut point))? };
+        Ok((
+            point.x.wrapping_sub(offset.0),
+            point.y.wrapping_sub(offset.1),
+        ))
+    }
+
+    pub fn post_menu_command(&self, command: u32) -> io::Result<()> {
+        unsafe { ok(PostMessageW(self.handle, WM_COMMAND, command as usize, 0)) }
     }
 
     pub fn mouse_position(&self) -> io::Result<(i32, i32)> {
@@ -2065,12 +2148,7 @@ pub mod testing {
 
     /// Posts a command to this owned window without global input.
     pub fn post_menu_command(window: &Window, command: u32) {
-        unsafe {
-            assert_ne!(
-                PostMessageW(window.handle, WM_COMMAND, command as usize, 0),
-                0
-            );
-        }
+        window.post_menu_command(command).unwrap();
     }
 
     #[derive(Debug)]
@@ -2090,7 +2168,7 @@ pub mod testing {
     }
 
     /// Reads the real menu attached to this owned window.
-    pub fn menu(window: &Window) -> io::Result<MenuState> {
+    fn menu_state(handle: HMENU) -> io::Result<MenuState> {
         fn items(handle: HMENU, depth: usize) -> io::Result<Vec<MenuItem>> {
             if depth > 128 {
                 return Err(io::Error::other("test menu exceeds recursion bound"));
@@ -2124,13 +2202,37 @@ pub mod testing {
             }
             Ok(result)
         }
-        let handle = unsafe { GetMenu(window.handle) };
         let valid = unsafe { IsMenu(handle) != 0 };
         Ok(MenuState {
             handle: handle as usize,
             valid,
             items: if valid { items(handle, 0)? } else { Vec::new() },
         })
+    }
+
+    pub fn menu(window: &Window) -> io::Result<MenuState> {
+        menu_state(unsafe { GetMenu(window.handle) })
+    }
+
+    pub fn menu_bank(bank: &MenuBank) -> io::Result<MenuState> {
+        menu_state(bank.root)
+    }
+
+    #[derive(Debug)]
+    pub struct PopupCall {
+        pub point: (i32, i32),
+        pub command: u32,
+        pub presented_size: Option<(u32, u32)>,
+    }
+
+    /// Supplies this test window's pointer and modal result without global input.
+    pub fn popup_input(window: &Window, point: (i32, i32), command: u32) {
+        window.events.popup_pointer.set(Some(point));
+        window.events.popup_result.set(Some(command));
+    }
+
+    pub fn take_popup_calls(window: &Window) -> Vec<PopupCall> {
+        window.events.popup_calls.take()
     }
 
     /// Sends what the minimize button of the caption sends.
@@ -2153,6 +2255,81 @@ mod tests {
         static JOY_DEVICE_COUNT: Cell<Option<u32>> = const { Cell::new(None) };
         static EDIT_LIMIT_CALLS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
         static FORBID_WINDOW_CREATION: Cell<bool> = const { Cell::new(false) };
+        static POPUP_TIMER: Cell<(u8, bool)> = const { Cell::new((0, false)) };
+        static POPUP_API_CALLS: RefCell<Vec<(u32, i32, i32, usize)>> = const { RefCell::new(Vec::new()) };
+    }
+
+    pub(super) unsafe fn tracked_track_popup(
+        menu: HMENU,
+        flags: TRACK_POPUP_MENU_FLAGS,
+        x: i32,
+        y: i32,
+        reserved: i32,
+        window: HWND,
+        rect: *const RECT,
+    ) -> BOOL {
+        assert!(
+            !FORBID_WINDOW_CREATION.get(),
+            "popup creation reached the guard probe"
+        );
+        POPUP_API_CALLS.with_borrow_mut(|calls| calls.push((flags, x, y, window as usize)));
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::TrackPopupMenu(
+                menu, flags, x, y, reserved, window, rect,
+            )
+        }
+    }
+
+    unsafe extern "system" fn popup_timer(window: HWND, _: u32, timer: usize, _: u32) {
+        let (stage, choose) = POPUP_TIMER.get();
+        POPUP_TIMER.set((stage + 1, choose));
+        unsafe {
+            if choose && stage < 2 {
+                PostMessageW(window, WM_KEYDOWN, if stage == 0 { 0x28 } else { 0x0d }, 0);
+            } else {
+                KillTimer(window, timer);
+                EndMenu();
+            }
+        }
+    }
+
+    fn native_popup(choose: bool) {
+        testing::on_hidden_desktop(move || {
+            let window = Window::open("Hidden popup", (64, 48)).unwrap();
+            let mut menu = MenuBank::default();
+            menu.prepare_popup(vec![MenuItem {
+                name: b"Item".to_vec(),
+                enabled: true,
+                checked: false,
+                code: 0x1234_9876,
+                children: None,
+            }])
+            .unwrap();
+            POPUP_TIMER.set((0, choose));
+            POPUP_API_CALLS.with_borrow_mut(Vec::clear);
+            let timer = unsafe { SetTimer(window.handle, 0, 20, Some(popup_timer)) };
+            assert_ne!(timer, 0);
+            let command = menu.track_popup(&window, (100, 100));
+            unsafe { KillTimer(window.handle, timer) };
+            assert!(
+                POPUP_TIMER.get().0 > 0,
+                "the real popup modal loop did not run"
+            );
+            assert_eq!(command, if choose { 0x1234_9876 } else { 0 });
+            POPUP_API_CALLS.with_borrow(|calls| {
+                assert_eq!(*calls, [(0x102, 100, 100, window.handle as usize)])
+            });
+        });
+    }
+
+    #[test]
+    fn popup_native_cancel_returns_zero_without_global_input() {
+        native_popup(false);
+    }
+
+    #[test]
+    fn popup_native_selection_returns_the_full_command_without_global_input() {
+        native_popup(true);
     }
 
     // The default-desktop regression must never reach the real window API,
@@ -2184,7 +2361,7 @@ mod tests {
         }
     }
 
-    fn default_desktop_guard_probe(open_window: bool) -> Option<String> {
+    fn default_desktop_guard_probe(owner: u8) -> Option<String> {
         let (desktop, message) = std::thread::spawn(move || {
             let desktop = unsafe { testing::OpenDesktopW(w!("Default"), 0, 0, 0x01ff) };
             assert!(!desktop.is_null());
@@ -2192,7 +2369,15 @@ mod tests {
             assert_eq!(testing::current_desktop_name().as_deref(), Some("Default"));
             FORBID_WINDOW_CREATION.set(true);
             let result = std::panic::catch_unwind(|| {
-                if open_window {
+                if owner == 2 {
+                    let window = std::mem::ManuallyDrop::new(Window {
+                        handle: null_mut(),
+                        events: Box::default(),
+                        normal_style: 0,
+                        fullscreen: None,
+                    });
+                    MenuBank::default().track_popup(&window, (0, 0));
+                } else if owner == 1 {
                     let _ = Window::open("Guard probe", (1, 1));
                 } else {
                     testing::assert_hidden_desktop();
@@ -2214,7 +2399,7 @@ mod tests {
 
     #[test]
     fn hidden_desktop_guard_rejects_default_without_creating_a_window() {
-        let message = default_desktop_guard_probe(false);
+        let message = default_desktop_guard_probe(0);
         assert!(
             message
                 .as_deref()
@@ -2225,13 +2410,19 @@ mod tests {
 
     #[test]
     fn hidden_desktop_guard_reaches_the_window_creation_owner() {
-        let message = default_desktop_guard_probe(true);
+        let message = default_desktop_guard_probe(1);
         assert!(
             message
                 .as_deref()
                 .is_some_and(|s| s.contains("testdesk.py")),
             "{message:?}"
         );
+    }
+
+    #[test]
+    fn popup_default_desktop_is_rejected_before_the_native_modal_api() {
+        let message = default_desktop_guard_probe(2).unwrap_or_default();
+        assert!(message.contains("testdesk.py"), "{message}");
     }
 
     pub(super) unsafe fn tracked_joy_get_num_devs() -> u32 {

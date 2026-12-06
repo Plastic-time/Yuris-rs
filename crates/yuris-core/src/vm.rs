@@ -155,6 +155,11 @@ pub trait Host {
     /// Shares the current 555 definitions for explicit menu rebuilds.
     fn menu_definitions(&mut self, _definitions: Rc<RefCell<MenuDefinitions>>) {}
 
+    /// Queues an owned 555 context-menu snapshot for the frame tail.
+    fn menu_popup(&mut self, _menu: MenuSnapshot) -> io::Result<()> {
+        Ok(())
+    }
+
     /// Optional startup snapshot for the fixed config.sd integer matrix.
     fn config_data(&self) -> Option<&[u8]> {
         None
@@ -1760,7 +1765,7 @@ impl<'a> Program<'a> {
                         pc = next;
                     }
                 }
-                b"MENU" | b"MENUINFO" | b"MENUEND" if version == 555 => {
+                b"MENU" | b"MENUINFO" | b"MENUEND" | b"MENUACT" if version == 555 => {
                     menu::execute(
                         self,
                         &mut state,
@@ -1770,6 +1775,7 @@ impl<'a> Program<'a> {
                             command,
                             args,
                         },
+                        host,
                     )
                     .map_err(at)?;
                 }

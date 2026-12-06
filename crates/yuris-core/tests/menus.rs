@@ -1,6 +1,13 @@
-use std::{cell::Cell, collections::HashMap, io, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashMap,
+    io,
+    rc::Rc,
+};
 
-use yuris_core::vm::{Effect, Error, Host, Limits, Program, Site, Stop};
+use yuris_core::vm::{
+    Effect, Error, Host, Limits, MenuDefinitions, MenuSnapshot, Program, Site, Stop,
+};
 use yuris_core::ybn::{
     Argument, Command, CommandArgument, Commands, Label, Labels, Script, Variable, VariableInitial,
     VariableScope, Variables,
@@ -13,6 +20,7 @@ const INFO: u8 = 1;
 const REMOVE: u8 = 2;
 const LET: u8 = 3;
 const PRINT: u8 = 4;
+const ACT: u8 = 6;
 
 fn token(kind: u8, payload: &[u8]) -> Vec<u8> {
     [
@@ -69,9 +77,20 @@ struct Probe {
     fallbacks: usize,
     event: Option<Rc<Cell<i64>>>,
     event_requests: usize,
+    definitions: Option<Rc<RefCell<MenuDefinitions>>>,
+    popups: Vec<MenuSnapshot>,
 }
 
 impl Host for Probe {
+    fn menu_definitions(&mut self, definitions: Rc<RefCell<MenuDefinitions>>) {
+        self.definitions = Some(definitions);
+    }
+    fn menu_popup(&mut self, menu: MenuSnapshot) -> io::Result<()> {
+        // A host can access the shared definitions while accepting the snapshot.
+        let _definitions = self.definitions.as_ref().unwrap().borrow_mut();
+        self.popups.push(menu);
+        Ok(())
+    }
     fn menu_command_slot(&mut self) -> Option<Rc<Cell<i64>>> {
         self.event_requests += 1;
         self.event.clone()
@@ -89,7 +108,7 @@ impl Host for Probe {
     fn effect(&mut self, command: &Command<'_>, _: &Script, args: &[Argument]) -> Effect {
         self.fallbacks += 1;
         match command.name {
-            b"MENU" | b"MENUEND" => Effect::Ignore,
+            b"MENU" | b"MENUEND" | b"MENUACT" => Effect::Ignore,
             b"MENUINFO" if args.iter().any(|a| a.id == 0 && a.value_type == 3) => {
                 Effect::EmptyStringResult
             }
@@ -136,6 +155,7 @@ fn run_with_event(
             definition(b"LET", &[b"", b""]),
             definition(b"_", &[b""]),
             definition(b"END", &[]),
+            definition(b"MENUACT", &[b"ID", b"CONTEXT"]),
         ],
         trailing: &[],
     };
@@ -588,4 +608,159 @@ fn menu_name_query_preserves_a_floating_point_target() {
         ],
         &[b"3.5"],
     );
+}
+
+fn popup(id: &[u8], context: Option<i64>) -> Step {
+    let mut fields = vec![text(0, id)];
+    if let Some(context) = context {
+        fields.push(number(1, context));
+    }
+    (ACT, fields)
+}
+
+#[test]
+fn menu_popup_requires_exact_context_and_preserves_existing_request() {
+    let mut steps = vec![
+        define(b"popup/", b"Popup", 1),
+        define(b"popup/item", b"First", 1),
+        popup(b"popup/", Some(1)),
+    ];
+    for context in [
+        None,
+        Some(0),
+        Some(-1),
+        Some(2),
+        Some(256),
+        Some(0x1_0000_0001),
+    ] {
+        steps.push(popup(b"popup/", context));
+    }
+    steps.push(popup(b"missing/", Some(1)));
+    let (result, host) = run(555, steps);
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    assert_eq!(host.popups.len(), 1);
+    assert_eq!(host.popups[0].items[0].name, b"First");
+    assert_eq!(host.fallbacks, 0);
+}
+
+#[test]
+fn menu_popup_owns_ansi_snapshot_before_later_definition_changes() {
+    let (result, host) = run(
+        555,
+        vec![
+            define(b"popup/", b"Popup", 1),
+            (
+                MENU,
+                vec![
+                    text(0, b"popup/item"),
+                    text(1, b"\x82\xa0"),
+                    number(2, 1),
+                    number(4, 65536),
+                    number(5, 2),
+                    number(6, 0x1234_5678_9abc_def0),
+                ],
+            ),
+            (
+                MENU,
+                vec![
+                    text(0, b"popup/hidden"),
+                    text(1, b"Hidden"),
+                    number(2, 2),
+                    number(3, 256),
+                ],
+            ),
+            popup(b"popup/", Some(1)),
+            define(b"popup/item", b"Changed", 1),
+            popup(b"popup/", Some(1)),
+            (REMOVE, vec![text(0, b"popup/")]),
+        ],
+    );
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    assert_eq!(host.popups.len(), 2);
+    let first = &host.popups[0];
+    assert!(first.complete);
+    assert_eq!(first.items.len(), 1);
+    assert_eq!(first.items[0].name, b"\x82\xa0");
+    assert!(!first.items[0].enabled);
+    assert!(!first.items[0].checked);
+    assert_eq!(first.items[0].code, 0x9abc_def0);
+    assert_eq!(host.popups[1].items[0].name, b"Changed");
+    assert_eq!(host.fallbacks, 0);
+}
+
+#[test]
+fn menu_popup_resolves_the_namespace_once_and_accepts_leaf_identity() {
+    let (result, host) = run(
+        555,
+        vec![
+            define(b"N/", b"Namespace", 1),
+            (LET, vec![reference(0, b'$', 131), text(1, b"M0/N")]),
+            define(b"same", b"Leaf", 1),
+            define(b"same/", b"Directory", 2),
+            define(b"same/item", b"Child", 1),
+            popup(b"./same/", Some(1)),
+            popup(b":M0/N/same", Some(1)),
+        ],
+    );
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    assert_eq!(host.popups.len(), 2);
+    assert!(
+        host.popups
+            .iter()
+            .all(|menu| menu.complete && menu.items.is_empty())
+    );
+    assert_eq!(host.fallbacks, 0);
+}
+
+#[test]
+fn menu_popup_counts_the_dummy_root_before_the_recursive_budget() {
+    for directories in [125, 126] {
+        let mut steps = vec![define(b"budget/", b"Budget", 1)];
+        for index in 0..directories {
+            let id = format!("budget/d{index:03}/");
+            steps.push(define(id.as_bytes(), b"Directory", index + 1));
+            steps.push(define(format!("{id}item").as_bytes(), b"Leaf", 1));
+        }
+        steps.push(popup(b"budget/", Some(1)));
+        let (result, host) = run(555, steps);
+        assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+        assert_eq!(host.popups.len(), 1);
+        let menu = &host.popups[0];
+        assert_eq!(menu.complete, directories == 125);
+        assert_eq!(menu.items.len(), directories as usize);
+        assert_eq!(
+            menu.items.last().unwrap().children.as_ref().unwrap().len(),
+            usize::from(directories == 125)
+        );
+        assert_eq!(host.fallbacks, 0);
+    }
+}
+
+#[test]
+fn menu_popup_keeps_flat_130_items_in_one_builder_call() {
+    let mut steps = vec![define(b"flat/", b"Flat", 1)];
+    for index in 0..130 {
+        steps.push(define(
+            format!("flat/item{index:03}").as_bytes(),
+            b"Item",
+            index + 1,
+        ));
+    }
+    steps.push(popup(b"flat/", Some(1)));
+    let (result, host) = run(555, steps);
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    assert_eq!(host.popups.len(), 1);
+    assert!(host.popups[0].complete);
+    assert_eq!(host.popups[0].items.len(), 130);
+    assert_eq!(host.fallbacks, 0);
+}
+
+#[test]
+fn earlier_versions_keep_menuact_on_the_host_fallback() {
+    for version in [481, 500] {
+        let (result, host) = run(version, vec![popup(b"missing/", Some(1))]);
+        assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+        assert!(host.popups.is_empty());
+        assert_eq!(host.fallbacks, 1);
+    }
 }

@@ -1,7 +1,7 @@
 use super::*;
 use crate::run::{Display, TextHost, layer, sound, text_font, ymv};
 use std::collections::HashMap;
-use yuris_core::vm::{Program, Stop};
+use yuris_core::vm::{Host, Program, Stop};
 use yuris_core::ybn::{Command, CommandArgument, Commands, Label, Labels, Script, Variables};
 
 type Field = (u16, u8, Vec<u8>);
@@ -9,6 +9,7 @@ type Step = (u8, Vec<Field>);
 const MENU: u8 = 0;
 const WINDOW: u8 = 1;
 const LET: u8 = 2;
+const ACT: u8 = 4;
 
 fn token(kind: u8, bytes: &[u8]) -> Vec<u8> {
     [
@@ -84,6 +85,7 @@ fn run_result(
             ),
             definition(b"LET", &[b"", b""]),
             definition(b"END", &[]),
+            definition(b"MENUACT", &[b"ID", b"CONTEXT"]),
         ],
         trailing: &tail,
     };
@@ -171,6 +173,13 @@ fn run_result(
         variables: &variables,
         script_index: None,
     };
+    if let Some(Display::Desktop(play)) = &host.display {
+        yuris_desktop::testing::popup_input(
+            &play.views[0].as_ref().unwrap().native,
+            (1003, -1007),
+            0,
+        );
+    }
     (program.run(&mut host, Limits::default()), host)
 }
 
@@ -179,6 +188,161 @@ fn menu(host: &TextHost<Vec<u8>, Vec<u8>>, index: usize) -> yuris_desktop::testi
         panic!("missing desktop")
     };
     yuris_desktop::testing::menu(&play.views[index].as_ref().unwrap().native).unwrap()
+}
+
+fn popup_request(id: &[u8], context: i64) -> Step {
+    (ACT, vec![text(0, id), number(1, context)])
+}
+
+fn desktop(host: &mut TextHost<Vec<u8>, Vec<u8>>) -> &mut Play {
+    let Some(Display::Desktop(play)) = &mut host.display else {
+        panic!("missing desktop")
+    };
+    play
+}
+
+#[test]
+fn menu_popup_keeps_its_snapshot_and_separate_bank_until_the_frame_tail() {
+    yuris_desktop::testing::on_hidden_desktop(|| {
+        let mut host = run(vec![
+            define(b"bar/", b"Bar", 1),
+            define(b"bar/item", b"Bar item", 1),
+            bind(0, b"bar/"),
+            define(b"popup/", b"Popup", 2),
+            define(b"popup/item", b"First", 1),
+            popup_request(b"popup/", 1),
+            define(b"popup/item", b"Changed", 1),
+            popup_request(b"popup/", 0),
+            popup_request(b"missing/", 1),
+        ]);
+        assert!(!host.stubs.contains_key(b"MENUACT".as_slice()));
+        let play = desktop(&mut host);
+        assert_eq!(play.popup_point, Some((1003, -1007)));
+        let popup = yuris_desktop::testing::menu_bank(&play.popup_bank).unwrap();
+        assert!(popup.valid);
+        assert_eq!(popup.items[0].name, "MENUSET");
+        assert_eq!(popup.items[0].code, 1);
+        assert_eq!(popup.items[0].children.as_ref().unwrap()[0].name, "First");
+        let main = &play.views[0].as_ref().unwrap().native;
+        let bar = yuris_desktop::testing::menu(main).unwrap();
+        assert!(bar.valid && bar.handle != popup.handle);
+        assert_eq!(bar.items[0].name, "Bar item");
+        assert!(yuris_desktop::testing::take_popup_calls(main).is_empty());
+    });
+}
+
+#[test]
+fn menu_popup_replaces_the_pending_snapshot_on_each_valid_request() {
+    yuris_desktop::testing::on_hidden_desktop(|| {
+        let mut host = run(vec![
+            define(b"popup/", b"Popup", 1),
+            define(b"popup/item", b"First", 1),
+            popup_request(b"popup/", 1),
+            define(b"popup/item", b"Second", 1),
+            popup_request(b"popup/", 1),
+        ]);
+        let play = desktop(&mut host);
+        assert_eq!(play.popup_point, Some((1003, -1007)));
+        let popup = yuris_desktop::testing::menu_bank(&play.popup_bank).unwrap();
+        assert_eq!(popup.items[0].children.as_ref().unwrap()[0].name, "Second");
+    });
+}
+
+#[test]
+fn menu_popup_posts_selected_and_cancelled_commands_after_the_modal_result() {
+    yuris_desktop::testing::on_hidden_desktop(|| {
+        for command in [0, 0xabcd_9876] {
+            let mut host = run(vec![
+                define(b"popup/", b"Popup", 1),
+                define(b"popup/item", b"Item", 1),
+                popup_request(b"popup/", 1),
+            ]);
+            let play = desktop(&mut host);
+            let slot = play.menu_command_slot();
+            slot.set(777);
+            yuris_desktop::testing::popup_input(
+                &play.views[0].as_ref().unwrap().native,
+                (9, 11),
+                command,
+            );
+            play.finish_menu().unwrap();
+            assert!(play.popup_point.is_none());
+            let main = &play.views[0].as_ref().unwrap().native;
+            let calls = yuris_desktop::testing::take_popup_calls(main);
+            assert_eq!(calls.len(), 1);
+            assert_eq!(calls[0].point, (1003, -1007));
+            assert_eq!(calls[0].command, command);
+            assert_eq!(
+                slot.get(),
+                777,
+                "the result must be posted, not stored synchronously"
+            );
+            assert!(yuris_desktop::messages());
+            assert_eq!(slot.get(), i64::from(command as u16));
+            slot.set(888);
+            play.finish_menu().unwrap();
+            assert!(yuris_desktop::messages());
+            assert_eq!(slot.get(), 888);
+            assert!(
+                yuris_desktop::testing::take_popup_calls(&play.views[0].as_ref().unwrap().native)
+                    .is_empty()
+            );
+        }
+    });
+}
+
+#[test]
+fn menu_popup_frame_tail_follows_presentation_and_precedes_the_next_input() {
+    yuris_desktop::testing::on_hidden_desktop(|| {
+        let mut host = run(vec![
+            define(b"popup/", b"Popup", 1),
+            define(b"popup/item", b"Item", 1),
+            popup_request(b"popup/", 1),
+        ]);
+        let play = desktop(&mut host);
+        play.menu_command_slot().set(777);
+        play.graphics.size = (80, 60);
+        play.views[0].as_ref().unwrap().native.show(true);
+        play.clock = FrameClock::new(Instant::now());
+        play.dirty = true;
+        assert!(play.next_frame().unwrap().is_some());
+        let calls =
+            yuris_desktop::testing::take_popup_calls(&play.views[0].as_ref().unwrap().native);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].presented_size, Some((80, 60)));
+        assert_eq!(play.menu_command_slot().get(), 0);
+        assert!(play.popup_point.is_none());
+    });
+}
+
+#[test]
+fn menu_popup_accepts_partial_snapshots_and_freezes_the_presenter_offset() {
+    yuris_desktop::testing::on_hidden_desktop(|| {
+        let mut host = run(vec![]);
+        desktop(&mut host).menu_offset = (17, -23);
+        host.menu_popup(yuris_core::vm::MenuSnapshot {
+            items: vec![yuris_core::vm::MenuItem {
+                name: b"Partial".to_vec(),
+                enabled: true,
+                checked: false,
+                code: 5,
+                children: Some(vec![]),
+            }],
+            complete: false,
+        })
+        .unwrap();
+        let play = desktop(&mut host);
+        assert_eq!(play.popup_point, Some((986, -984)));
+        play.menu_offset = (200, 300);
+        let popup = yuris_desktop::testing::menu_bank(&play.popup_bank).unwrap();
+        assert!(popup.valid);
+        assert_eq!(popup.items[0].children.as_ref().unwrap()[0].name, "Partial");
+        play.finish_menu().unwrap();
+        let calls =
+            yuris_desktop::testing::take_popup_calls(&play.views[0].as_ref().unwrap().native);
+        assert_eq!(calls.len(), 1);
+        assert_eq!(calls[0].point, (986, -984));
+    });
 }
 
 #[test]
