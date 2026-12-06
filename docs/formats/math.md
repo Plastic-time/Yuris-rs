@@ -51,11 +51,44 @@ The floating setter uses `FSTP m64`. Inserting a binary64 store and reload
 before the integer setter changes the first row to 1. The actual MATH
 caller and a direct CRT-to-setter call agree on both rows.
 
-The VM currently narrows the result to `f64` before destination storage
-and writes INT 1 for both inputs. The identical binary64 results cannot
-recover the two original integer results at the setter. This remains
-incomplete. These observations start at evaluated binary64 operands;
-they do not establish the complete operand evaluation or command path.
+The x86 host now takes both conversions from the unspilled hardware result.
+The VM chooses the conversion from the actual variable or call-register type.
+Wide results are temporary and never enter saved variables. The portable
+software backend still uses binary64. These observations start at evaluated
+binary64 operands; they do not establish the complete operand evaluation path.
+
+## Hardware backend
+
+The core defines a safe math interface and a software fallback. The host
+supplies x87 kernels on x86 with FXSR and on x86-64. Each call saves and
+restores the calling thread's floating-point environment. It selects the
+game's control word independently of the host's current control word.
+
+SIN and COS select PC53 internally. Their large-angle path uses the original
+scaled 80-bit range-reduction constant and FPREM1 loop. The PC24 public return
+spills an inexact result to binary64 before integer conversion. Ordinary ATAN2
+uses absolute operands and PC64 FPATAN, then applies the original quadrant
+operations. Its masked-underflow return scales by 2^1536, stores binary64,
+and shifts the significand into subnormal storage. This can differ from a
+direct rounded binary64 store, including the sign of zero.
+
+Positive finite POW uses FYL2X, FRNDINT, F2XM1 and FSCALE under the caller's
+PC24 or PC53 precision. SQRT uses caller-PC FSQRT. An integer-mode integer
+operand uses FILD without a binary64 intermediate. The result provides both
+FST binary64 and truncating FISTP integer conversions before restoring the
+thread's environment.
+
+A frozen native CRT corpus contains 398,240 finite kernel records from ten
+executables at both control words, 50,000 focused ATAN2 records, and 500 typed
+setter records. Replaying those 448,740 records on the current x86-64 host
+produced no binary64 differences or recorded integer-setter differences.
+The repeated executable records do not count as distinct inputs. This is a
+bounded numerical comparison, not whole-command or whole-game conformance.
+
+Negative or nonfinite POW operands and nonfinite ATAN2 operands retain the
+software fallback. NaN payloads, signaling NaNs, errno, unmasked exceptions
+and the complete CRT error-return chain remain open. Hardware kernels do not
+establish complete MATH3D, graphics or whole-game numerical equivalence.
 
 ## Remaining bit differences
 
@@ -72,7 +105,7 @@ word. This includes functions that the VM does not yet implement. Those
 functions were compared only with corresponding Rust library operations.
 Their results do not count as VM coverage.
 
-The following counts are per executable, with 5,000 inputs per cell,
+The following historical counts are per executable, with 5,000 inputs per cell,
 before the axis correction above. Repeating the input set across all ten
 executables produced the same counts. The comparison used the existing
 Rust formulas before destination storage, rather than full VM commands.
@@ -87,9 +120,9 @@ Rust formulas before destination storage, rather than full VM commands.
 The inputs include signed zeros, subnormals, values near one, binary64
 approximations of pi and pi/2, very large finite angles and seeded random
 values. These counts are not expected rates for game scripts or error
-bounds. SIN/COS range reduction, finite ATAN2 rounding and underflow, and
-general POW remain incomplete. The approved 500 POW approximation and its
-proved power-of-two domain remain as described in [VM precision](vm.md#default-version-500-precision).
+bounds. They describe the earlier software implementation. The software
+fallback's 500 POW approximation and its proved power-of-two domain remain
+as described in [VM precision](vm.md#default-version-500-precision).
 
 **Open.** NaN payloads, signaling NaNs, domain and pole errors, errno and
 the complete CRT error-return chain are not established by this host.

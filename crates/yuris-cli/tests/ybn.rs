@@ -10,6 +10,8 @@ mod c3;
 mod common;
 #[path = "ybn/math3d.rs"]
 mod math3d;
+#[path = "ybn/native_math.rs"]
+mod native_math;
 #[path = "ybn/save.rs"]
 mod save;
 #[path = "ybn/sound.rs"]

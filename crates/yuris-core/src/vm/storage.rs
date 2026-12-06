@@ -328,12 +328,19 @@ impl<'a> Variable<'a> {
         &mut self,
         rules: crate::vm::value::NumericRules,
         place: &Place,
-        value: Value<'a>,
+        value: impl Into<super::value::WriteValue<'a>>,
     ) -> Result<(), Fault> {
-        let value = if matches!(self.default, Value::Integer(_)) {
-            Value::Integer(value.converted_number().int_at(rules)?)
-        } else {
-            value
+        use super::value::WriteValue;
+        let value = match value.into() {
+            WriteValue::Value(value) if matches!(self.default, Value::Integer(_)) => {
+                Value::Integer(value.converted_number().int_at(rules)?)
+            }
+            WriteValue::Value(value) => value,
+            value @ WriteValue::Math(_) => match self.default {
+                Value::Integer(_) => Value::Integer(value.int_at(rules)?),
+                Value::Float(_) => Value::Float(value.float()?),
+                Value::String(_) => Value::String(value.string()?),
+            },
         };
         self.write(place, value)
     }

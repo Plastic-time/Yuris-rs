@@ -416,8 +416,9 @@ is visible in its subtree.
 [YU-RIS VARACT](https://yu-ris.net/manual/yu-ris/html/variable/varact.html)
 
 **Inferred.** Before a conditional scalar declaration runs, reads yield
-the type's zero or empty value. Supported `MATH` variants use host
-floating-point operations with the 500 precision rules below.
+the type's zero or empty value. Supported `MATH` variants use a host math
+backend. The x86 host uses x87; the portable fallback uses the 500 precision
+rules below.
 [YU-RIS MATH](https://yu-ris.net/manual/yu-ris/html/math/math.html)
 Observed signed-zero rules and remaining numerical differences are listed
 in [MATH numerical behavior](math.md).
@@ -527,7 +528,8 @@ those builds in that round. The 290 operator anchor was not available
 from the existing notes. No broader cross-version semantic claim is made.
 
 **Observed.** MATH SQRT uses caller-PC FSQRT at 1.02 `0x4399f6` (disc
-`0x4398fa`). CRT SIN, COS, LOG10 and ordinary ATAN2 select 53 bits.
+`0x4398fa`). CRT SIN, COS and LOG10 select 53 bits. Later instruction-level
+checks found PC64 in the ordinary ATAN2 leaf; see [MATH](math.md).
 The shared return at 1.02 `0x45d1e7` stores and reloads binary64 before
 restoring the caller control word. The finite formatter uses integer
 digit generation: 136 values under three formats gave identical text
@@ -542,16 +544,16 @@ integer backend volumes under both control words on hardware and both
 executables. Command volume and live initial gain share that conversion.
 Ordinary sound-worker gain and pan calculations retain their existing precision.
 
-**Derived and Open: POW.** The positive CRT path (`0x457389 → 0x45d040`,
+**Derived and Open: software POW fallback.** The positive CRT path (`0x457389 → 0x45d040`,
 disc `0x457189 → 0x45ce40`) retains caller PC through FYL2X, integer
 splitting, F2XM1 and FSCALE. Normal bases `2^k` with integer powers and
 resulting exponents in [-1022,1022] use an exact power-of-two result;
-all 31,017 nontrivial combinations matched hardware. Other positive bases
-use the existing powf result rounded once to 24 bits. This is an
+all 31,017 nontrivial combinations matched hardware. The software fallback
+uses the existing powf result rounded once to 24 bits for other positive bases. This is an
 approximation, not a claim of bit equality. Negative bases and exceptional
 paths keep the previous behavior. Signaling NaNs and payloads are not modeled.
 
-The positive finite POW measurement used seed `0x487fa5236123`, continued
+The earlier software POW measurement used seed `0x487fa5236123`, continued
 between groups, against the hardware instruction sequence:
 
 | Input group | Cases | Different | Rate |

@@ -92,6 +92,10 @@ The original engine of YSTB 500 switches its main thread to 24-bit floating-poin
 precision when it starts its default renderer. Yuris-rs rounds the decimals of
 those scripts, coordinates and rotations the same way. Other versions keep 53 bits.
 
+On x86 and x86-64, `MATH` uses hardware x87 instructions and retains the
+wide result through integer conversion. Other platforms use a software
+fallback. CRT exception paths remain incomplete; see [numerical behavior](docs/formats/math.md).
+
 ## Quick start
 
 You'll need Rust 1.90 or newer.
