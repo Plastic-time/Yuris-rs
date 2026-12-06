@@ -43,6 +43,7 @@ pub(crate) fn play_game(_: &Path, _: &[OsString]) -> Result<()> {
 
 enum Output {
     Text,
+    Scan,
     Capture(render::Options),
     Oracle(Box<oracle::Session>),
     #[cfg(windows)]
@@ -58,11 +59,13 @@ enum Display {
 pub(crate) fn preview(game: &Path, options: &[OsString]) -> Result<()> {
     let mut limits = Limits::default();
     let mut trace = false;
+    let mut scan = false;
     let mut choices = None;
     let mut options = options.iter();
     while let Some(option) = options.next() {
         match option.to_str() {
             Some("--trace") => trace = true,
+            Some("--scan") => scan = true,
             Some("--choices") => {
                 let value = options
                     .next()
@@ -85,7 +88,16 @@ pub(crate) fn preview(game: &Path, options: &[OsString]) -> Result<()> {
             _ => return Err(format!("unknown run option {option:?}").into()),
         }
     }
-    execute(game, limits, choices, trace, Output::Text)
+    if scan && choices.is_some() {
+        return Err("--scan cannot be combined with --choices".into());
+    }
+    execute(
+        game,
+        limits,
+        choices,
+        trace,
+        if scan { Output::Scan } else { Output::Text },
+    )
 }
 
 fn parse_choices(value: &str) -> Result<VecDeque<NonZeroUsize>> {
@@ -173,6 +185,7 @@ fn execute(
     )?;
     let mut oracle = None;
     let mut host = TextHost {
+        scan: matches!(output, Output::Scan).then(Scan::default),
         stdout: BufWriter::new(io::stdout().lock()),
         stderr: io::stderr().lock(),
         trace,
@@ -188,7 +201,7 @@ fn execute(
         movie,
         dimensions,
         display: match output {
-            Output::Text => None,
+            Output::Text | Output::Scan => None,
             Output::Capture(options) => Some(Display::Capture(Box::new(render::Capture::new(
                 options, dimensions,
             )?))),
@@ -287,6 +300,35 @@ fn execute(
         host.words,
         host.choices_shown
     )?;
+    if let Some(scan) = &host.scan {
+        if let Some(site) = scan.last {
+            let command = commands.get(site.opcode).ok_or("unknown last opcode")?;
+            writeln!(
+                host.stderr,
+                "last instruction: {site}\t{}\t{}",
+                site.line,
+                command.name.escape_ascii()
+            )?;
+        }
+        for (name, (site, words)) in &scan.first_stubs {
+            if let Some(site) = site {
+                writeln!(
+                    host.stderr,
+                    "first stub {}: {site} after {words} dialogue records",
+                    name.escape_ascii()
+                )?;
+            } else {
+                writeln!(
+                    host.stderr,
+                    "first stub {}: startup after {words} dialogue records",
+                    name.escape_ascii()
+                )?;
+            }
+        }
+        if scan.returned_to_title {
+            writeln!(host.stderr, "scan returned to title after dialogue")?;
+        }
+    }
     for (name, count) in host.stubs {
         writeln!(host.stderr, "stubbed {}: {count}", name.escape_ascii())?;
     }
@@ -309,6 +351,7 @@ fn execute(
 }
 
 struct TextHost<O, E> {
+    scan: Option<Scan>,
     stdout: O,
     stderr: E,
     trace: bool,
@@ -331,6 +374,14 @@ struct TextHost<O, E> {
     oracle: Option<Box<oracle::Session>>,
 }
 
+#[derive(Default)]
+struct Scan {
+    last: Option<Site>,
+    first_stubs: BTreeMap<Vec<u8>, (Option<Site>, usize)>,
+    title_words: Option<usize>,
+    returned_to_title: bool,
+}
+
 impl<O, E> TextHost<O, E> {
     fn graphics_mut(&mut self) -> io::Result<&mut render::graphics::Graphics> {
         match &mut self.display {
@@ -345,6 +396,12 @@ impl<O, E> TextHost<O, E> {
     }
 
     fn record_stub(&mut self, name: &[u8]) {
+        if let Some(scan) = &mut self.scan
+            && !scan.first_stubs.contains_key(name)
+        {
+            scan.first_stubs
+                .insert(name.to_vec(), (scan.last, self.words));
+        }
         if let Some(count) = self.stubs.get_mut(name) {
             *count += 1;
         } else {
@@ -528,7 +585,9 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
             .ok_or_else(|| {
                 io::Error::new(io::ErrorKind::InvalidData, "invalid Shift-JIS in dialogue")
             })?;
-        writeln!(self.stdout, "{text}")?;
+        if self.scan.is_none() {
+            writeln!(self.stdout, "{text}")?;
+        }
         self.words += 1;
         Ok(())
     }
@@ -587,6 +646,9 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
     }
 
     fn instruction(&mut self, site: Site, command: &Command<'_>) -> io::Result<()> {
+        if let Some(scan) = &mut self.scan {
+            scan.last = Some(site);
+        }
         self.steps += 1;
         self.commands[usize::from(site.opcode)] = true;
         if self.trace {
@@ -615,6 +677,10 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
     }
 
     fn choose(&mut self, site: Site, items: &[&[u8]]) -> io::Result<Option<usize>> {
+        if self.scan.is_some() {
+            self.choices_shown += 1;
+            return Ok((!items.is_empty()).then_some(1));
+        }
         if self.display.is_some() && self.choices.as_ref().is_none_or(VecDeque::is_empty) {
             return Ok(None);
         }
@@ -656,6 +722,13 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
     }
 
     fn title_menu(&mut self, site: Site) -> io::Result<Option<usize>> {
+        if let Some(scan) = &mut self.scan {
+            if scan.title_words.is_some_and(|words| self.words > words) {
+                scan.returned_to_title = true;
+                return Ok(None);
+            }
+            scan.title_words.get_or_insert(self.words);
+        }
         if let Some(Display::Capture(capture)) = &mut self.display {
             if capture.title_ready() {
                 return Ok(None);

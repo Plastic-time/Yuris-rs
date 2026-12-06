@@ -14,6 +14,8 @@ mod math3d;
 mod native_math;
 #[path = "ybn/save.rs"]
 mod save;
+#[path = "ybn/scan.rs"]
+mod scan;
 #[path = "ybn/sound.rs"]
 mod sound;
 #[path = "ybn/ymv.rs"]
@@ -951,6 +953,12 @@ fn submits_terminal_and_replayed_choices_to_the_script_callback() {
     let unanswered = play().stdin(Stdio::null()).output().unwrap();
     assert!(String::from_utf8_lossy(&unanswered.stderr).contains("stopped: choice"));
     assert_eq!(success(unanswered), "");
+    let scanned = play().arg("--scan").stdin(Stdio::null()).output().unwrap();
+    let stderr = String::from_utf8_lossy(&scanned.stderr);
+    assert!(scanned.status.success(), "{stderr}");
+    assert!(scanned.stdout.is_empty());
+    assert!(stderr.contains("1 dialogue records, 1 choices"), "{stderr}");
+    assert!(stderr.contains("stopped: END"), "{stderr}");
 }
 
 #[test]

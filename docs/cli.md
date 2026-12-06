@@ -58,6 +58,13 @@ If the game executes 60 million instructions without showing a line or offering 
 choice, the run is considered stuck and fails; `--idle-limit N` changes that limit.
 `--trace` also prints every executed instruction to stderr.
 
+`--scan` selects the first available option at every choice and suppresses
+dialogue output. It reports the last executed instruction and each stub's first
+position and dialogue count, alongside the usual totals. The scan stops at END,
+an error, a configured limit, or a return to a previously visited title menu after
+new dialogue. Returning to the title is reported separately; it does not prove
+that a route or game is complete. `--scan` cannot be combined with `--choices`.
+
 See [current VM coverage](formats/vm.md).
 
 ## Windows desktop preview

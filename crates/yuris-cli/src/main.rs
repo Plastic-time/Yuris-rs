@@ -19,7 +19,7 @@ usage: yuris ypf list <archive.ypf>
        yuris ypf extract <archive.ypf> <out-dir> [--name <entry>]
        yuris ybn info <file>
        yuris ybn disasm <ysbin-dir-or-ypf> [--script <name>]
-       yuris run <game-data-dir> [--choices 1,2,1] [--max-lines N] [--idle-limit N] [--trace]
+       yuris run <game-data-dir> [--choices 1,2,1 | --scan] [--max-lines N] [--idle-limit N] [--trace]
        yuris play <game-data-dir> [--mute] [--font-substitute requested=installed]
        yuris oracle <game-data-dir> --script <ticks.tsv> --environment <windows.tsv> --manifest <checkpoint.tsv> --out <new-dir> --seed N --visit N [--config <snapshot.sd>] [--window-states <flags.tsv>] [--trace-input] [--capture-rounds <rounds.txt>]
        yuris render <game-data-dir> [--choices 1,2,1] --at title|line:N|frame:N --out <file.png> [--sound <file.wav>]

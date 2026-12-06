@@ -134,6 +134,7 @@ fn run_result(
     let path = std::env::temp_dir().join(format!("yuris-menu-bars-{}", std::process::id()));
     std::fs::create_dir_all(&path).unwrap();
     let mut host = TextHost {
+        scan: None,
         oracle: None,
         stdout: Vec::new(),
         stderr: Vec::new(),

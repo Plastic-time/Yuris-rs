@@ -24,6 +24,7 @@ fn host_for_version(version: u32) -> TextHost<Vec<u8>, Vec<u8>> {
     )
     .unwrap();
     let mut host = TextHost {
+        scan: None,
         oracle: None,
         stdout: Vec::new(),
         stderr: Vec::new(),
