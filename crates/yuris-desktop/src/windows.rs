@@ -30,6 +30,8 @@ mod movie;
 pub use movie::MovieWindow;
 
 #[cfg(test)]
+use tests::tracked_create_window as CreateWindowExW;
+#[cfg(test)]
 use tests::tracked_fill_rect as FillRect;
 #[cfg(test)]
 use tests::tracked_flash_window_ex as FlashWindowEx;
@@ -416,6 +418,8 @@ pub struct Window {
 
 impl Window {
     pub fn open(caption: &str, size: (u32, u32)) -> io::Result<Self> {
+        #[cfg(any(test, feature = "testing"))]
+        testing::assert_hidden_desktop();
         let events = Box::<Events>::default();
         let caption = wide(caption);
         // The registered procedure borrows Events until WM_NCDESTROY. The
@@ -1057,6 +1061,8 @@ impl Window {
 
     pub fn dialog(&self, text: &str, caption: &str, buttons: u32) -> i32 {
         #[cfg(any(test, feature = "testing"))]
+        testing::assert_hidden_desktop();
+        #[cfg(any(test, feature = "testing"))]
         assert!(
             !testing::expects_input(),
             "expected an input dialog, received a confirmation"
@@ -1075,6 +1081,8 @@ impl Window {
         default: &str,
         limit: i32,
     ) -> io::Result<Option<String>> {
+        #[cfg(any(test, feature = "testing"))]
+        testing::assert_hidden_desktop();
         let terminated = |text: &str| text.encode_utf16().chain([0]).collect();
         let mut state = InputDialog {
             caption: terminated(caption),
@@ -1927,12 +1935,63 @@ pub mod testing {
             access: u32,
             security: *const c_void,
         ) -> *mut c_void;
-        fn SetThreadDesktop(desktop: *mut c_void) -> BOOL;
+        pub(super) fn SetThreadDesktop(desktop: *mut c_void) -> BOOL;
+        fn GetThreadDesktop(thread: u32) -> *mut c_void;
+        fn GetUserObjectInformationW(
+            object: *mut c_void,
+            index: i32,
+            information: *mut c_void,
+            length: u32,
+            needed: *mut u32,
+        ) -> BOOL;
+        #[cfg(test)]
+        pub(super) fn OpenDesktopW(
+            name: *const u16,
+            flags: u32,
+            inherit: BOOL,
+            access: u32,
+        ) -> *mut c_void;
+        #[cfg(test)]
+        pub(super) fn CloseDesktop(desktop: *mut c_void) -> BOOL;
     }
 
     #[link(name = "imm32")]
     unsafe extern "system" {
         fn ImmDisableIME(thread: u32) -> BOOL;
+    }
+
+    pub(super) fn current_desktop_name() -> Option<String> {
+        let mut name = [0u16; 128];
+        let mut needed = 0;
+        unsafe {
+            let desktop =
+                GetThreadDesktop(windows_sys::Win32::System::Threading::GetCurrentThreadId());
+            if desktop.is_null()
+                || GetUserObjectInformationW(
+                    desktop,
+                    2,
+                    name.as_mut_ptr().cast(),
+                    std::mem::size_of_val(&name) as u32,
+                    &mut needed,
+                ) == 0
+            {
+                return None;
+            }
+        }
+        let end = name.iter().position(|&unit| unit == 0)?;
+        String::from_utf16(&name[..end])
+            .ok()
+            .filter(|name| !name.is_empty())
+    }
+
+    /// Checks the actual GUI thread before any test window can be created.
+    pub fn assert_hidden_desktop() {
+        assert!(
+            current_desktop_name()
+                .as_deref()
+                .is_some_and(|name| !name.eq_ignore_ascii_case("Default")),
+            "Window tests require a hidden desktop; use testing::on_hidden_desktop with testdesk.py"
+        );
     }
 
     /// Keep the shared Win32 class and GUI-thread teardown isolated between tests.
@@ -1960,6 +2019,7 @@ pub mod testing {
             static MOVED: Cell<bool> = const { Cell::new(false) };
         }
         if MOVED.replace(true) {
+            assert_hidden_desktop();
             return;
         }
         // dwm keeps a full-screen visual for every desktop ever created, even
@@ -1993,6 +2053,7 @@ pub mod testing {
             // Activating a window there can block in the input method.
             ImmDisableIME(0);
         }
+        assert_hidden_desktop();
     }
 
     /// Sends what closing from the taskbar ends in.
@@ -2091,6 +2152,86 @@ mod tests {
         static FLASH_CALLS: RefCell<Vec<(HWND, u32, u32, u32)>> = const { RefCell::new(Vec::new()) };
         static JOY_DEVICE_COUNT: Cell<Option<u32>> = const { Cell::new(None) };
         static EDIT_LIMIT_CALLS: RefCell<Vec<usize>> = const { RefCell::new(Vec::new()) };
+        static FORBID_WINDOW_CREATION: Cell<bool> = const { Cell::new(false) };
+    }
+
+    // The default-desktop regression must never reach the real window API,
+    // including when the production guard or its owner call is removed.
+    #[allow(clippy::too_many_arguments)]
+    pub(super) unsafe fn tracked_create_window(
+        extended: WINDOW_EX_STYLE,
+        class: *const u16,
+        caption: *const u16,
+        style: WINDOW_STYLE,
+        x: i32,
+        y: i32,
+        width: i32,
+        height: i32,
+        parent: HWND,
+        menu: HMENU,
+        instance: HINSTANCE,
+        parameter: *const c_void,
+    ) -> HWND {
+        assert!(
+            !FORBID_WINDOW_CREATION.get(),
+            "window creation reached the guard probe"
+        );
+        unsafe {
+            windows_sys::Win32::UI::WindowsAndMessaging::CreateWindowExW(
+                extended, class, caption, style, x, y, width, height, parent, menu, instance,
+                parameter,
+            )
+        }
+    }
+
+    fn default_desktop_guard_probe(open_window: bool) -> Option<String> {
+        let (desktop, message) = std::thread::spawn(move || {
+            let desktop = unsafe { testing::OpenDesktopW(w!("Default"), 0, 0, 0x01ff) };
+            assert!(!desktop.is_null());
+            assert_ne!(unsafe { testing::SetThreadDesktop(desktop) }, 0);
+            assert_eq!(testing::current_desktop_name().as_deref(), Some("Default"));
+            FORBID_WINDOW_CREATION.set(true);
+            let result = std::panic::catch_unwind(|| {
+                if open_window {
+                    let _ = Window::open("Guard probe", (1, 1));
+                } else {
+                    testing::assert_hidden_desktop();
+                }
+            });
+            let message = result.err().and_then(|panic| {
+                panic
+                    .downcast_ref::<String>()
+                    .cloned()
+                    .or_else(|| panic.downcast_ref::<&str>().map(|s| (*s).to_owned()))
+            });
+            (desktop as usize, message)
+        })
+        .join()
+        .unwrap();
+        assert_ne!(unsafe { testing::CloseDesktop(desktop as *mut c_void) }, 0);
+        message
+    }
+
+    #[test]
+    fn hidden_desktop_guard_rejects_default_without_creating_a_window() {
+        let message = default_desktop_guard_probe(false);
+        assert!(
+            message
+                .as_deref()
+                .is_some_and(|s| s.contains("testdesk.py")),
+            "{message:?}"
+        );
+    }
+
+    #[test]
+    fn hidden_desktop_guard_reaches_the_window_creation_owner() {
+        let message = default_desktop_guard_probe(true);
+        assert!(
+            message
+                .as_deref()
+                .is_some_and(|s| s.contains("testdesk.py")),
+            "{message:?}"
+        );
     }
 
     pub(super) unsafe fn tracked_joy_get_num_devs() -> u32 {

@@ -15,6 +15,11 @@ You don't need a game to run these, because the test fixtures are generated in
 code. The real-game regression tests read local copies of the games and are
 skipped unless `YURIS_SAMPLES` and `YURIS_EREWHON` are set.
 
+Window tests use `yuris_desktop::testing::on_hidden_desktop` before opening
+windows. Test builds check the actual GUI thread's desktop and panic before
+window creation if it is `Default` or cannot be read. Use `testdesk.py` when
+running the local Windows test suite.
+
 ## What doesn't belong here
 
 Please don't add game files, extracted assets, decrypted scripts or download

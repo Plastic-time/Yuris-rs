@@ -303,23 +303,25 @@ fn ymv_desktop_frame_redraws_and_refreshes_live_pixel_consumers() {
 
 #[test]
 fn movie_files_that_cannot_be_opened_are_missing_and_settings_reach_the_vm() {
-    use std::os::windows::fs::OpenOptionsExt;
-    let fixture = Fixture::new();
-    let mut host = fixture.host(555);
-    assert!(host.movie_file(b"clip.ymv").unwrap().is_some());
-    assert!(host.movie_file(b"absent.ymv").unwrap().is_none());
-    assert!(host.movie_file(b"../clip.ymv").unwrap().is_none());
-    assert!(host.movie_file(b"\x81").unwrap().is_none());
-    let exclusive = fs::OpenOptions::new()
-        .read(true)
-        .share_mode(0)
-        .open(fixture.0.join("clip.ymv"))
-        .unwrap();
-    assert!(host.movie_file(b"clip.ymv").unwrap().is_none());
-    drop(exclusive);
-    assert!(host.movie_file(b"clip.ymv").unwrap().is_some());
-    host.movie.settings = Some(vec![0; 4]);
-    let config = host.movie_config(555);
-    assert_eq!((config.width, config.height, config.method), (17, 11, 0));
-    assert_eq!(host.movie_config(247).method, 1);
+    yuris_desktop::testing::on_hidden_desktop(|| {
+        use std::os::windows::fs::OpenOptionsExt;
+        let fixture = Fixture::new();
+        let mut host = fixture.host(555);
+        assert!(host.movie_file(b"clip.ymv").unwrap().is_some());
+        assert!(host.movie_file(b"absent.ymv").unwrap().is_none());
+        assert!(host.movie_file(b"../clip.ymv").unwrap().is_none());
+        assert!(host.movie_file(b"\x81").unwrap().is_none());
+        let exclusive = fs::OpenOptions::new()
+            .read(true)
+            .share_mode(0)
+            .open(fixture.0.join("clip.ymv"))
+            .unwrap();
+        assert!(host.movie_file(b"clip.ymv").unwrap().is_none());
+        drop(exclusive);
+        assert!(host.movie_file(b"clip.ymv").unwrap().is_some());
+        host.movie.settings = Some(vec![0; 4]);
+        let config = host.movie_config(555);
+        assert_eq!((config.width, config.height, config.method), (17, 11, 0));
+        assert_eq!(host.movie_config(247).method, 1);
+    });
 }

@@ -16,6 +16,8 @@ pub struct MovieWindow {
 }
 impl MovieWindow {
     pub fn open(parent: &Window) -> io::Result<Self> {
+        #[cfg(any(test, feature = "testing"))]
+        testing::assert_hidden_desktop();
         let frame = Box::new(Frame {
             movie: RefCell::default(),
             parent: parent.handle,
