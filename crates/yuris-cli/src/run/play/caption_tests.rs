@@ -155,3 +155,76 @@ fn older_application_captions_keep_the_existing_fallback_and_confirmation() {
         }
     });
 }
+
+#[test]
+fn runtime_c_string_window_captions_match_the_native_title_and_query() {
+    testing::on_hidden_desktop(|| {
+        for version in [247, 290, 481, 500, 555] {
+            let mut play = open(version, b"Application").unwrap();
+            for index in 0..2 {
+                for (bytes, prefix) in [
+                    (b"Live\0ignored".as_slice(), b"Live".as_slice()),
+                    (b"\x82\xa0\0\x81", b"\x82\xa0"),
+                    (b"\0\x81", b""),
+                ] {
+                    rename(&mut play, index, bytes);
+                    let query = VisualCommand {
+                        name: b"WINDOWINFO",
+                        operands: vec![
+                            VisualOperand::new(b"NO", VisualResult::Integer(index as i64)),
+                            VisualOperand::new(b"CAPTION", VisualResult::Integer(1)),
+                        ],
+                    };
+                    let VisualResult::Text(actual) = play.window_info(&query).unwrap() else {
+                        panic!("caption query did not return text");
+                    };
+                    assert_eq!(actual, prefix, "version {version}, window {index}");
+                    assert_eq!(
+                        testing::window_caption(&play.views[index].as_ref().unwrap().native),
+                        decode_text(prefix).unwrap()
+                    );
+                }
+            }
+        }
+    });
+}
+
+#[test]
+fn runtime_c_string_dialogs_decode_only_the_prefix_and_keep_invalid_prefix_errors() {
+    testing::on_hidden_desktop(|| {
+        for version in [247, 290, 481, 500, 555] {
+            let mut play = open(version, b"Application").unwrap();
+            for (bytes, prefix) in [
+                (b"Live\0ignored".as_slice(), b"Live".as_slice()),
+                (b"\x82\xa0\0\x81", b"\x82\xa0"),
+                (b"\0\x81", b""),
+            ] {
+                testing::answer_next_dialog(1);
+                let command = VisualCommand {
+                    name: b"DIALOG",
+                    operands: vec![
+                        VisualOperand::new(b"STR", VisualResult::Text(bytes.to_vec())),
+                        VisualOperand::new(b"CAPTION", VisualResult::Text(bytes.to_vec())),
+                    ],
+                };
+                assert!(matches!(
+                    play.dialog(&command).unwrap(),
+                    VisualResult::Integer(1)
+                ));
+                let call = testing::take_dialog_call().unwrap();
+                assert_eq!(call.text, decode_text(prefix).unwrap());
+                assert_eq!(call.caption, decode_text(prefix).unwrap());
+            }
+            for field in [b"STR".as_slice(), b"CAPTION"] {
+                let command = VisualCommand {
+                    name: b"DIALOG",
+                    operands: vec![VisualOperand::new(
+                        field,
+                        VisualResult::Text(b"\x81\0ignored".to_vec()),
+                    )],
+                };
+                assert!(play.dialog(&command).is_err());
+            }
+        }
+    });
+}
