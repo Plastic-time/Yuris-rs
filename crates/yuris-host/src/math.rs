@@ -13,14 +13,28 @@ impl Backend for NativeMath {
             if !std::is_x86_feature_detected!("fxsr") {
                 return Software.evaluate(op, precision, lhs, rhs);
             }
-            let a = lhs.float();
+            // Classify bits before saving the environment. SSE comparisons
+            // would consume subnormals according to the caller's DAZ mode.
+            let (zero, negative, finite) = match lhs {
+                Operand::Integer(value) => (value == 0, value < 0, true),
+                Operand::Float(value) => {
+                    let bits = value.to_bits();
+                    (
+                        bits & 0x7fff_ffff_ffff_ffff == 0,
+                        bits >> 63 != 0,
+                        bits & 0x7ff0_0000_0000_0000 != 0x7ff0_0000_0000_0000,
+                    )
+                }
+            };
+            let rhs_bits = rhs.to_bits();
+            let rhs_finite = rhs_bits & 0x7ff0_0000_0000_0000 != 0x7ff0_0000_0000_0000;
             // These CRT exception paths have not been reduced to an x87 kernel.
-            if op == Operation::Pow && (a <= 0.0 || !a.is_finite() || !rhs.is_finite())
-                || op == Operation::Atan2 && (!a.is_finite() || !rhs.is_finite())
+            if op == Operation::Pow && (zero || negative || !finite || !rhs_finite)
+                || op == Operation::Atan2 && (!finite || !rhs_finite)
             {
                 return Software.evaluate(op, precision, lhs, rhs);
             }
-            if op == Operation::Atan2 && a == 0.0 && rhs >= 0.0 && !rhs.is_sign_negative() {
+            if op == Operation::Atan2 && zero && rhs_bits >> 63 == 0 {
                 return Result {
                     float: 0.0,
                     integer: Some(0),
@@ -44,6 +58,7 @@ struct Frame {
     a: f64,
     b: f64,
     input: i64,
+    convert_input: u16,
     float: f64,
     integer: i64,
     scaled: f64,
@@ -72,13 +87,18 @@ fn hardware(op: Operation, precision: Precision, lhs: Operand, rhs: f64) -> Resu
     };
     let mut frame = Frame {
         saved: [0; 512],
-        a: lhs.float(),
+        a: if let Operand::Float(value) = lhs {
+            value
+        } else {
+            0.0
+        },
         b: rhs,
         input: if let Operand::Integer(value) = lhs {
             value
         } else {
             0
         },
+        convert_input: u16::from(matches!(lhs, Operand::Integer(_)) && op != Operation::Sqrt),
         float: 0.0,
         integer: 0,
         scaled: 0.0,
@@ -102,6 +122,8 @@ fn hardware(op: Operation, precision: Precision, lhs: Operand, rhs: f64) -> Resu
                 "fninit",
                 "/* frame offsets: {a}, {b}, {input}, {two_pi}, {scale}, {scaled} */",
                 "fldcw word ptr [{p} + {active}]",
+                "cmp word ptr [{p} + {convert_input}], 0", "je 5f",
+                "fild qword ptr [{p} + {input}]", "fstp qword ptr [{p} + {a}]", "5:",
                 $($kernel,)+
                 "fldcw word ptr [{p} + {caller}]",
                 "fst qword ptr [{p} + {float}]",
@@ -118,6 +140,7 @@ fn hardware(op: Operation, precision: Precision, lhs: Operand, rhs: f64) -> Resu
                 a = const offset_of!(Frame, a),
                 b = const offset_of!(Frame, b),
                 input = const offset_of!(Frame, input),
+                convert_input = const offset_of!(Frame, convert_input),
                 two_pi = const offset_of!(Frame, two_pi),
                 scale = const offset_of!(Frame, scale),
                 scaled = const offset_of!(Frame, scaled),

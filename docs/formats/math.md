@@ -60,7 +60,7 @@ binary64 operands; they do not establish the complete operand evaluation path.
 ## Hardware backend
 
 The core defines a safe math interface and a software fallback. The host
-supplies x87 kernels on x86 with FXSR and on x86-64. Each call saves and
+supplies x87 kernels on x86 with FXSR and on x86-64. Each hardware kernel saves and
 restores the calling thread's floating-point environment. It selects the
 game's control word independently of the host's current control word.
 

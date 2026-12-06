@@ -1,6 +1,91 @@
 use super::*;
 
 #[test]
+#[allow(unsafe_code)]
+fn native_math_does_not_use_the_callers_daz_mode_for_zero_classification() {
+    use core::arch::asm;
+    let mut original = 0u32;
+    // SAFETY: all MXCSR operands are initialized aligned u32 values. The
+    // original control word is restored before any assertion can unwind.
+    unsafe {
+        asm!("stmxcsr [{}]", in(reg) &mut original, options(nostack));
+    }
+    let selected = 0x1f80u32 | 0x8040;
+    unsafe {
+        asm!("ldmxcsr [{}]", in(reg) &selected, options(nostack));
+    }
+    let mut results = Vec::new();
+    for precision in [Precision::Bits24, Precision::Bits53] {
+        for bits in [1, 2, 17, 0x000f_ffff_ffff_ffff, 0x8000_0000_0000_0001] {
+            let result = NativeMath.evaluate(
+                Operation::Atan2,
+                precision,
+                Operand::Float(f64::from_bits(bits)),
+                1.,
+            );
+            results.push((bits, result.float.to_bits()));
+        }
+        let power = NativeMath.evaluate(
+            Operation::Pow,
+            precision,
+            Operand::Float(f64::from_bits(1)),
+            0.5,
+        );
+        results.push((0x1e60_0000_0000_0000, power.float.to_bits()));
+    }
+    unsafe {
+        asm!("ldmxcsr [{}]", in(reg) &original, options(nostack));
+    }
+    assert!(
+        results.iter().all(|(expected, actual)| expected == actual),
+        "{results:x?}"
+    );
+}
+
+#[test]
+#[allow(unsafe_code)]
+fn native_math_integer_inputs_preserve_the_callers_mxcsr_status() {
+    use core::arch::asm;
+    let mut original = 0u32;
+    let selected = 0x1f92u32;
+    let mut results = Vec::new();
+    // SAFETY: initialized u32 control words; all exceptions remain masked,
+    // and the original environment is restored before assertions.
+    unsafe {
+        asm!("stmxcsr [{}]", in(reg) &mut original, options(nostack));
+    }
+    for op in [
+        Operation::Atan2,
+        Operation::Sin,
+        Operation::Cos,
+        Operation::Sqrt,
+        Operation::Pow,
+    ] {
+        unsafe {
+            asm!("ldmxcsr [{}]", in(reg) &selected, options(nostack));
+        }
+        std::hint::black_box(NativeMath.evaluate(
+            op,
+            Precision::Bits53,
+            Operand::Integer(9_007_199_254_740_993),
+            1.,
+        ));
+        let mut after = 0u32;
+        unsafe {
+            asm!("stmxcsr [{}]", in(reg) &mut after, options(nostack));
+        }
+        results.push((op, after));
+    }
+    unsafe {
+        asm!("ldmxcsr [{}]", in(reg) &original, options(nostack));
+    }
+    assert!(
+        results.iter().all(|(_, actual)| *actual == selected),
+        "{results:x?}"
+    );
+}
+
+#[test]
 fn native_math_atan_underflow_uses_the_crts_shifted_mantissa_return() {
     for (a, b, expected) in [
         (0x0000_0000_0000_0001, 0x3ff9_21fb_5444_2d18, 0),
