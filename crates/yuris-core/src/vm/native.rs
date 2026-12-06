@@ -1,6 +1,6 @@
 use crate::ybn::{Argument, Command, Script};
 
-use super::value::{self, Bytes, Place, Selection, Value};
+use super::value::{self, Bytes, Place, Selection, Value, WriteValue};
 use super::{Fault, Program, State, destination_bytes, expression_bytes, named_argument};
 
 pub(super) struct Operands<'program, 'instruction> {
@@ -67,7 +67,7 @@ impl<'a> Operands<'a, '_> {
         &self,
         program: &Program<'a>,
         state: &mut State<'a>,
-        value: Value<'a>,
+        value: impl Into<WriteValue<'a>>,
     ) -> Result<(), Fault> {
         let dest = self.place(program, state, b"LET")?;
         program.store(state, self.id, &dest, value)
@@ -333,6 +333,7 @@ pub(super) fn math<'a>(
     program: &Program<'a>,
     state: &mut State<'a>,
     input: &Operands<'a, '_>,
+    host: &mut impl super::Host,
 ) -> Result<(), Fault> {
     let lhs = input.value(program, state, b"SET")?;
     let has = |name: &[u8]| input.argument(name).is_some();
@@ -347,28 +348,33 @@ pub(super) fn math<'a>(
         let chosen = low.wrapping_add(i64::from(state.random.next()) % span);
         return input.let_value(program, state, Value::Integer(chosen));
     }
-    let lhs = lhs.float()?;
+    use crate::math::{Operand, Operation};
     let rhs = || input.value(program, state, b"SET2")?.float();
-    let result = if has(b"POW") {
-        state.precision.pow(lhs, rhs()?)
+    let (op, rhs) = if has(b"POW") {
+        (Operation::Pow, rhs()?)
     } else if has(b"SIN") {
-        lhs.sin()
+        (Operation::Sin, 0.0)
     } else if has(b"COS") {
-        lhs.cos()
+        (Operation::Cos, 0.0)
     } else if has(b"SQRT") {
-        state.precision.sqrt(lhs)
+        (Operation::Sqrt, 0.0)
     } else if has(b"ATAN2") {
-        let rhs = rhs()?;
-        let positive_axis = lhs == 0.0 && rhs >= 0.0 && !rhs.is_sign_negative();
-        if positive_axis || rhs == f64::INFINITY && lhs.is_finite() {
-            0.0
-        } else {
-            lhs.atan2(rhs)
-        }
+        (Operation::Atan2, rhs()?)
     } else {
         return Err(Fault::Unsupported("MATH operation"));
     };
-    input.let_value(program, state, Value::Float(result))
+    let lhs = match lhs {
+        Value::Integer(value)
+            if op == Operation::Sqrt
+                && input
+                    .argument(b"SET")
+                    .is_some_and(|arg| arg.value_type == 1) =>
+        {
+            Operand::Integer(value)
+        }
+        value => Operand::Float(value.float()?),
+    };
+    input.let_value(program, state, host.math(op, state.precision, lhs, rhs))
 }
 
 pub(super) fn copy(bytes: &[u8]) -> Result<Bytes<'static>, Fault> {

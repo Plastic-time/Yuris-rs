@@ -1,7 +1,6 @@
-use super::{
-    Fault,
-    value::{Selection, Value},
-};
+#[cfg(test)]
+use super::value::Value;
+use super::{Fault, value::Selection};
 
 pub const INPUT_KEYS: usize = 1024;
 
@@ -204,6 +203,7 @@ impl Live {
             .or_else(|| axis(self.xy.1).map(|p| p.1))
     }
 
+    #[cfg(test)]
     pub(super) fn write(
         &mut self,
         slot: u16,
@@ -211,8 +211,17 @@ impl Live {
         rules: crate::vm::value::NumericRules,
         value: &Value<'_>,
     ) -> Result<bool, Fault> {
+        self.write_integer(slot, selection, || value.int_at(rules))
+    }
+
+    pub(super) fn write_integer(
+        &mut self,
+        slot: u16,
+        selection: &Selection,
+        value: impl FnOnce() -> Result<i64, Fault>,
+    ) -> Result<bool, Fault> {
         if let Some(key) = self.key_index(slot, selection) {
-            let value = value.int_at(rules)?;
+            let value = value()?;
             self.keys[key] = if self.key_down[key] {
                 value.max(0)
             } else {
@@ -238,7 +247,7 @@ impl Live {
         } else {
             return Ok(false);
         };
-        *target = value.int_at(rules)?;
+        *target = value()?;
         Ok(true)
     }
 }

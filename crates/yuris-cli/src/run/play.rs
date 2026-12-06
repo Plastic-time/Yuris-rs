@@ -1057,7 +1057,8 @@ impl Play {
         let main_fullscreen = self.views[0]
             .as_ref()
             .is_some_and(|view| view.native.fullscreen());
-        let caption = raw(command, b"CAPTION");
+        let caption = raw(command, b"CAPTION")
+            .map(|bytes| bytes.split(|&byte| byte == 0).next().unwrap_or_default());
         if self.views[index].is_none() {
             let caption = caption
                 .ok_or_else(|| io::Error::other("opening a secondary WINDOW needs CAPTION"))?;
@@ -1434,11 +1435,11 @@ impl Play {
         let view = self.views[0]
             .as_ref()
             .ok_or_else(|| io::Error::other("DIALOG requires a main window"))?;
+        let text = |name| {
+            let bytes = raw(command, name).unwrap_or_default();
+            decode_text(bytes.split(|&byte| byte == 0).next().unwrap_or_default())
+        };
         if command.operand(b"INPUT").is_some() {
-            let text = |name| {
-                let bytes = raw(command, name).unwrap_or_default();
-                decode_text(bytes.split(|&byte| byte == 0).next().unwrap_or_default())
-            };
             let default = raw(command, b"DEFSTR").unwrap_or_default();
             let limit = int(command, b"INPUTLIMIT").unwrap_or(0) as i32;
             let answer = view.native.input_dialog(
@@ -1462,8 +1463,7 @@ impl Play {
                 )),
             };
         }
-        let text = decode_text(raw(command, b"STR").unwrap_or_default())?;
-        let caption = decode_text(raw(command, b"CAPTION").unwrap_or_default())?;
+        let (text, caption) = (text(b"STR")?, text(b"CAPTION")?);
         let buttons = [
             (b"YESNOCANCEL".as_slice(), 3),
             (b"YESNO", 4),

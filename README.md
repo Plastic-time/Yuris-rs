@@ -51,7 +51,7 @@ need your own copy of a game.
 | Sound | Preview | Streams WAV and Ogg Vorbis, covers the sound commands and queries of all five YSTB versions, plays live on Windows and exports WAV with `render --sound`. Volume, fades and resampling match measurements of DirectSound; live playback also has a limiter and softens abrupt cuts. Still being checked by ear |
 | YMV animations | Works | The frame-by-frame animations of YSTB 481, 500 and 555. Only the frames the script shows are decoded |
 | Movies | Preview | Windows plays MPEG-1 and WMV/WMA files with picture and sound, above the game as the original shows them. Text mode and `render` follow the real running time. MPEG-2 is not supported. Not yet checked by ear and eye in the games |
-| Saves, menus, settings | Partial | Desktop play uses `game-dir/save` for 290 and 481/555 mode 0; `YURIS_SAVE_DIR` remains an explicit override. The 290 save-path getter uses its own slot. Variable FILE/MEM records, typed groups, kind2 LOAD flags and graphical CPU bitmap records work within the [documented bounds](docs/formats/save.md). Existing 290 saves tolerate nonzero unused index entries during rewriting. The 555 VM handles [menu definitions, bars, queued context menus, command events, the system-menu size-reset entry, scoped close routing, default close-confirmation parameters, configured application captions and confirmation cursor recovery](docs/formats/menus.md). Full game recovery, native frame equivalence, complete confirmation interaction and settings are unfinished |
+| Saves, menus, settings | Partial | Desktop play uses `game-dir/save` for 290 and 481/555 mode 0; `YURIS_SAVE_DIR` remains an explicit override. The 290 save-path getter uses its own slot. Variable FILE/MEM records, typed groups, kind2 LOAD flags and graphical CPU bitmap records work within the [documented bounds](docs/formats/save.md). Existing 290 saves tolerate nonzero unused index entries during rewriting. The 555 VM handles [menu definitions, bars, queued context menus, command events, the system-menu size-reset entry, scoped close routing, default close-confirmation parameters, configured application captions and confirmation cursor recovery](docs/formats/menus.md). Runtime window titles and dialog text stop at the first NUL. Full game recovery, native frame equivalence, complete confirmation interaction and settings are unfinished |
 | Other platforms | Not yet | Only the preview window is tied to Windows. Archives, scripts, text mode and headless rendering don't depend on it |
 
 Unfinished image operations are counted and listed when the program exits. See
@@ -91,6 +91,12 @@ which build it is.
 The original engine of YSTB 500 switches its main thread to 24-bit floating-point
 precision when it starts its default renderer. Yuris-rs rounds the decimals of
 those scripts, coordinates and rotations the same way. Other versions keep 53 bits.
+
+On x86 and x86-64, `MATH` uses hardware x87 instructions and retains the
+wide result through integer conversion. Other platforms use a software
+fallback. CRT exception paths remain incomplete; see [numerical behavior](docs/formats/math.md).
+
+Windows 555 games use the local date and time for save timestamps.
 
 ## Quick start
 
@@ -153,7 +159,7 @@ the engine handles it and how far it has been compared with the original engine.
 - [x] M2 text virtual machine
 - [x] M3 graphics and window (implemented; the window still needs hands-on testing)
 - [ ] **M4 sound and movies** (live sound works, and the popping we heard is gone in the one game rechecked by ear; YMV animations work; movies play in the preview window; trying them in the games and listening to the other games are next)
-- [ ] M5 saves, menus, settings
+- [ ] M5 saves, menus, settings (555 software main-canvas COPY2 supports save thumbnails; full recovery is unfinished)
 - [ ] M6 a full playthrough of one game
 
 ## Contributing

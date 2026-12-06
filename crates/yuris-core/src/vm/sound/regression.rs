@@ -1859,6 +1859,7 @@ fn state_for_sound<'a>(program: &Program<'a>, version: u32) -> State<'a> {
         texture_backend: version != 500,
         text_files: Default::default(),
         paths: None,
+        calendar: None,
         menus: None,
         saves: Default::default(),
         sound: super::Sound::new(version, true, None).unwrap(),
