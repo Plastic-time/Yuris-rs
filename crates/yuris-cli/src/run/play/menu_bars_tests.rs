@@ -316,10 +316,9 @@ fn menu_popup_frame_tail_follows_presentation_and_precedes_the_next_input() {
 }
 
 #[test]
-fn menu_popup_accepts_partial_snapshots_and_freezes_the_presenter_offset() {
+fn menu_popup_accepts_partial_snapshots_without_recapturing_the_pointer() {
     yuris_desktop::testing::on_hidden_desktop(|| {
         let mut host = run(vec![]);
-        desktop(&mut host).menu_offset = (17, -23);
         host.menu_popup(yuris_core::vm::MenuSnapshot {
             items: vec![yuris_core::vm::MenuItem {
                 name: b"Partial".to_vec(),
@@ -332,8 +331,8 @@ fn menu_popup_accepts_partial_snapshots_and_freezes_the_presenter_offset() {
         })
         .unwrap();
         let play = desktop(&mut host);
-        assert_eq!(play.popup_point, Some((986, -984)));
-        play.menu_offset = (200, 300);
+        assert_eq!(play.popup_point, Some((1003, -1007)));
+        yuris_desktop::testing::popup_input(&play.views[0].as_ref().unwrap().native, (200, 300), 0);
         let popup = yuris_desktop::testing::menu_bank(&play.popup_bank).unwrap();
         assert!(popup.valid);
         assert_eq!(popup.items[0].children.as_ref().unwrap()[0].name, "Partial");
@@ -341,7 +340,103 @@ fn menu_popup_accepts_partial_snapshots_and_freezes_the_presenter_offset() {
         let calls =
             yuris_desktop::testing::take_popup_calls(&play.views[0].as_ref().unwrap().native);
         assert_eq!(calls.len(), 1);
-        assert_eq!(calls[0].point, (986, -984));
+        assert_eq!(calls[0].point, (1003, -1007));
+    });
+}
+
+fn popup_after_message_repaint(fullscreen: bool) {
+    yuris_desktop::testing::on_hidden_desktop(move || {
+        let mut host = run(vec![]);
+        let expected = {
+            let play = desktop(&mut host);
+            let window = &mut play.views[0].as_mut().unwrap().native;
+            window.show(true);
+            window
+                .present((100, 100), &[255, 0, 0, 255].repeat(100 * 100))
+                .unwrap();
+            if fullscreen {
+                window.set_fullscreen(true).unwrap();
+            } else {
+                window.toggle_maximize().unwrap();
+            }
+            assert!(yuris_desktop::messages());
+            assert!(window.fullscreen() || window.maximized());
+            let client = window.client_size().unwrap();
+            let first_red = || {
+                let x = (0..client.0)
+                    .find(|&x| {
+                        yuris_desktop::testing::client_pixel(window, (x, client.1 / 2)).unwrap()
+                            == 255
+                    })
+                    .unwrap();
+                let y = (0..client.1)
+                    .find(|&y| {
+                        yuris_desktop::testing::client_pixel(window, (client.0 / 2, y)).unwrap()
+                            == 255
+                    })
+                    .unwrap();
+                (x, y)
+            };
+            let mut offset = first_red();
+            if offset == (0, 0) {
+                window
+                    .present((100, 50), &[255, 0, 0, 255].repeat(100 * 50))
+                    .unwrap();
+                offset = first_red();
+            }
+            assert_ne!(
+                offset,
+                (0, 0),
+                "the real client must contain a letterbox margin"
+            );
+            (1003 - offset.0, -1007 - offset.1)
+        };
+        host.menu_popup(yuris_core::vm::MenuSnapshot {
+            items: vec![],
+            complete: true,
+        })
+        .unwrap();
+        assert_eq!(desktop(&mut host).popup_point, Some(expected));
+    });
+}
+
+#[test]
+fn menu_popup_observes_a_maximize_repaint_without_another_host_frame() {
+    popup_after_message_repaint(false);
+}
+
+#[test]
+fn menu_popup_observes_a_fullscreen_repaint_without_another_host_frame() {
+    popup_after_message_repaint(true);
+}
+
+#[test]
+fn menu_popup_ordinary_windowed_paints_keep_the_native_zero_offset() {
+    yuris_desktop::testing::on_hidden_desktop(|| {
+        let mut host = run(vec![]);
+        let window = &desktop(&mut host).views[0].as_ref().unwrap().native;
+        window.show(true);
+        window.resize_client((180, 100)).unwrap();
+        window
+            .present((100, 100), &[255, 0, 0, 255].repeat(100 * 100))
+            .unwrap();
+        assert!(yuris_desktop::messages());
+        assert!(!window.maximized() && !window.fullscreen());
+        let (width, height) = window.client_size().unwrap();
+        assert_eq!(
+            yuris_desktop::testing::client_pixel(window, (0, height / 2)).unwrap(),
+            0
+        );
+        assert_eq!(
+            yuris_desktop::testing::client_pixel(window, (width / 2, height / 2)).unwrap(),
+            255
+        );
+        host.menu_popup(yuris_core::vm::MenuSnapshot {
+            items: vec![],
+            complete: true,
+        })
+        .unwrap();
+        assert_eq!(desktop(&mut host).popup_point, Some((1003, -1007)));
     });
 }
 

@@ -243,7 +243,6 @@ pub(super) struct Play {
     menu_bank: MenuBank,
     popup_bank: MenuBank,
     popup_point: Option<(i32, i32)>,
-    menu_offset: (i32, i32),
     cursors: [(i64, i64, bool); 4],
     clock: FrameClock,
     start: Instant,
@@ -301,7 +300,6 @@ impl Play {
             menu_bank: MenuBank::default(),
             popup_bank: MenuBank::default(),
             popup_point: None,
-            menu_offset: (0, 0),
             cursors: [(0, 0, false); 4],
             clock: FrameClock::new(start),
             start,
@@ -347,7 +345,7 @@ impl Play {
                 .as_ref()
                 .ok_or_else(|| io::Error::other("main WINDOW missing"))?
                 .native
-                .popup_point(self.menu_offset)?,
+                .popup_point()?,
         );
         Ok(())
     }
@@ -618,11 +616,6 @@ impl Play {
         for (index, logical, frame) in frames {
             if let Some(view) = &self.views[index] {
                 view.native.present(logical, frame.as_raw())?;
-                if index == 0 {
-                    self.menu_offset = view
-                        .viewport(logical)?
-                        .map_or((0, 0), |port| (port.x, port.y));
-                }
             }
         }
         if redraw {

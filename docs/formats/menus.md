@@ -107,9 +107,10 @@ ordering follows the inspected frame consumer; its complete native main-window
 path has not been executed by these checks.
 
 **Derived:** `Host::menu_popup` receives an owned snapshot. Desktop play
-materializes it immediately, captures the pointer using its last presented
-main viewport offset, and opens it after presentation before the next input
-poll. A replacement request overwrites the queued snapshot. The menu bank
+materializes it immediately and captures the pointer using the offset last
+written by the main window's painter. Cached `WM_PAINT` redraws update this
+same storage; ordinary windowed paints reset it to zero. The popup opens after
+presentation before the next input poll. A replacement request overwrites the queued snapshot. The menu bank
 survives selection or cancellation until another request or shutdown.
 Headless and capture hosts accept snapshots without opening a menu.
 

@@ -434,6 +434,7 @@ struct Events {
     key_pressed: Cell<Option<u8>>,
     mouse_pressed: Cell<Option<u8>>,
     menu_command: RefCell<Option<Rc<Cell<i64>>>>,
+    menu_offset: Cell<(i32, i32)>,
     #[cfg(any(test, feature = "testing"))]
     popup_pointer: Cell<Option<(i32, i32)>>,
     #[cfg(any(test, feature = "testing"))]
@@ -952,16 +953,18 @@ impl Window {
     }
 
     /// MENUACT subtracts the last presenter offset from the screen pointer.
-    pub fn popup_point(&self, offset: (i32, i32)) -> io::Result<(i32, i32)> {
+    pub fn popup_point(&self) -> io::Result<(i32, i32)> {
         #[cfg(any(test, feature = "testing"))]
-        if let Some(point) = self.events.popup_pointer.get() {
-            return Ok((
-                point.0.wrapping_sub(offset.0),
-                point.1.wrapping_sub(offset.1),
-            ));
-        }
+        let injected = self.events.popup_pointer.get();
+        #[cfg(not(any(test, feature = "testing")))]
+        let injected: Option<(i32, i32)> = None;
         let mut point = POINT::default();
-        unsafe { ok(GetCursorPos(&mut point))? };
+        if let Some((x, y)) = injected {
+            point = POINT { x, y };
+        } else {
+            unsafe { ok(GetCursorPos(&mut point))? };
+        }
+        let offset = self.events.menu_offset.get();
         Ok((
             point.x.wrapping_sub(offset.0),
             point.y.wrapping_sub(offset.1),
@@ -1709,12 +1712,24 @@ unsafe fn paint_client(hwnd: HWND, dc: HDC, events: &Events) {
         let Some(buffer) = buffer.as_ref() else {
             return;
         };
+        let viewport = cached
+            .as_ref()
+            .and_then(|image| Viewport::fit(image.size, size));
+        if let Some(view) = viewport {
+            // Native main-window paints update these globals on cached
+            // WM_PAINT redraws too. Ordinary windowed paints reset them.
+            let centered =
+                IsZoomed(hwnd) != 0 || GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_POPUP != 0;
+            events
+                .menu_offset
+                .set(if centered { (view.x, view.y) } else { (0, 0) });
+        }
         if events.client_dirty.get() {
             if FillRect(buffer.dc, &rect, GetStockObject(BLACK_BRUSH)) == 0 {
                 return;
             }
             if let Some(image) = cached.as_ref() {
-                let Some(view) = Viewport::fit(image.size, size) else {
+                let Some(view) = viewport else {
                     return;
                 };
                 let info = BITMAPINFO {
@@ -2233,6 +2248,19 @@ pub mod testing {
 
     pub fn take_popup_calls(window: &Window) -> Vec<PopupCall> {
         window.events.popup_calls.take()
+    }
+
+    /// Reads the composed client bitmap without capturing another window.
+    pub fn client_pixel(window: &Window, point: (i32, i32)) -> io::Result<u32> {
+        let client = window.events.client.borrow();
+        let buffer = client
+            .as_ref()
+            .ok_or_else(|| io::Error::other("client has not been painted"))?;
+        let pixel = unsafe { GetPixel(buffer.dc, point.0, point.1) };
+        if pixel == CLR_INVALID {
+            return Err(io::Error::other("client pixel is outside the bitmap"));
+        }
+        Ok(pixel)
     }
 
     /// Sends what the minimize button of the caption sends.
