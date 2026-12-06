@@ -588,11 +588,13 @@ impl Play {
             match view.close_mode {
                 0 => self.close_requested = true,
                 1 => {
-                    if view
-                        .native
-                        .dialog("アプリケーションを終了しますか？", "終了確認", 4)
-                        == 6
-                    {
+                    let answer =
+                        view.native
+                            .dialog("アプリケーションを終了しますか？", "終了確認", 4);
+                    if modern && !messages() {
+                        self.closed = true;
+                    }
+                    if answer == 6 {
                         if modern {
                             view.native.destroy();
                             messages();
@@ -605,6 +607,7 @@ impl Play {
                 _ => return Err(io::Error::other("invalid WINDOW CLOSEMODE")),
             }
         }
+        self.collect_close_events();
         if modern && !self.closed {
             self.present_movies()?;
         }

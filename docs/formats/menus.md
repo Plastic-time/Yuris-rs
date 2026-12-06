@@ -183,6 +183,9 @@ Desktop play enables this routing for 555 game windows. Exit requests also end
 movie-opening waits. Direct destruction of any mode other than 3 ends the game;
 destroying a mode-3 secondary window leaves it running. Releasing host resources
 does not post a quit message for the next host on the same thread.
+Close messages delivered during a confirmation are collected again when it
+returns. Destroyed secondary views are retired before input queries, and quit
+messages from that call are consumed before another host starts.
 
 Mode 1 system-command confirmation keeps the existing deferred host dialog.
 Its native timing, text, icon, sound/input pause effects and non-IDNO return

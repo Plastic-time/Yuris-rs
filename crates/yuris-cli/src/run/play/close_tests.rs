@@ -252,3 +252,36 @@ fn older_script_close_messages_keep_their_existing_request_path() {
         }
     });
 }
+
+#[test]
+fn closing_a_secondary_during_a_declined_confirmation_retires_its_view() {
+    testing::on_hidden_desktop(|| {
+        let mut play = play(555);
+        mode(&mut play, 0, 1);
+        mode(&mut play, 1, 3);
+        testing::close_during_next_dialog(&play.views[1].as_ref().unwrap().native, 7);
+        testing::post_system_command(&play.views[0].as_ref().unwrap().native, 0xf060);
+        let frame = play.next_frame().unwrap().unwrap();
+        assert!(!frame.close_requested);
+        assert!(play.views[1].is_none());
+        assert!(testing::window_exists(
+            &play.views[0].as_ref().unwrap().native
+        ));
+        assert!(play.next_frame().unwrap().is_some());
+    });
+}
+
+#[test]
+fn closing_the_main_window_during_a_declined_confirmation_ends_cleanly() {
+    testing::on_hidden_desktop(|| {
+        let mut game = play(555);
+        mode(&mut game, 0, 1);
+        let main = &game.views[0].as_ref().unwrap().native;
+        testing::close_during_next_dialog(main, 7);
+        testing::post_system_command(main, 0xf060);
+        assert!(game.next_frame().unwrap().is_none());
+        drop(game);
+        assert!(messages(), "The modal close must consume its quit message");
+        assert!(play(555).next_frame().unwrap().is_some());
+    });
+}

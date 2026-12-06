@@ -1206,6 +1206,10 @@ impl Window {
             !testing::expects_input(),
             "expected an input dialog, received a confirmation"
         );
+        #[cfg(any(test, feature = "testing"))]
+        if let Some(answer) = testing::answer_dialog() {
+            return answer;
+        }
         let text = wide(text);
         let caption = wide(caption);
         // The API reads both NUL-terminated buffers for this synchronous call.
@@ -1874,7 +1878,35 @@ pub mod testing {
 
     thread_local! {
         static INPUT_ANSWER: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
+        static DIALOG_CLOSE: Cell<Option<(HWND, i32)>> = const { Cell::new(None) };
         static FIXED_GAMEPADS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Closes an owned fixture at the next confirmation API boundary.
+    pub fn close_during_next_dialog(window: &Window, answer: i32) {
+        assert_hidden_desktop();
+        assert!(!window.destroyed());
+        DIALOG_CLOSE.with(|close| assert!(close.replace(Some((window.handle, answer))).is_none()));
+    }
+
+    pub(super) fn answer_dialog() -> Option<i32> {
+        DIALOG_CLOSE.with(Cell::take).map(|(window, answer)| {
+            assert_hidden_desktop();
+            unsafe {
+                let mut process = 0;
+                let thread = GetWindowThreadProcessId(window, &mut process);
+                assert_eq!(
+                    thread,
+                    windows_sys::Win32::System::Threading::GetCurrentThreadId()
+                );
+                assert_eq!(
+                    process,
+                    windows_sys::Win32::System::Threading::GetCurrentProcessId()
+                );
+                SendMessageW(window, WM_CLOSE, 0, 0);
+            }
+            answer
+        })
     }
 
     pub struct FixedGamepads(bool);
