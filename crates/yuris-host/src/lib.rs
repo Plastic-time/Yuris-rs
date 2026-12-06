@@ -5,6 +5,8 @@ mod audio_limiter;
 mod audio_output;
 mod bitmap;
 mod blur;
+#[cfg(windows)]
+mod calendar;
 mod composite;
 mod effects;
 mod fixed_resize;
@@ -35,6 +37,8 @@ pub use bitmap::{
     image_signature, resize, save_png, surface,
 };
 pub use blur::Blur5;
+#[cfg(windows)]
+pub use calendar::WindowsCalendar;
 pub use composite::{Blend, Rect, SoftwareBlend, blit, blit_native, merge_native};
 pub use effects::PixelEffect;
 pub use fixed_resize::{ResizeAxes, ResizePass};

@@ -7,6 +7,9 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 
 #[path = "ybn/c3.rs"]
 mod c3;
+#[cfg(windows)]
+#[path = "ybn/calendar.rs"]
+mod calendar;
 mod common;
 #[path = "ybn/math3d.rs"]
 mod math3d;

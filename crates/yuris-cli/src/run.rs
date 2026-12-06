@@ -411,6 +411,14 @@ impl<O, E> TextHost<O, E> {
 }
 
 impl<O: Write, E: Write> Host for TextHost<O, E> {
+    #[cfg(windows)]
+    fn calendar_source(
+        &mut self,
+        version: u32,
+    ) -> Option<std::rc::Rc<dyn yuris_core::vm::CalendarSource>> {
+        (version == 555).then(|| std::rc::Rc::new(yuris_host::WindowsCalendar) as _)
+    }
+
     fn menu_definitions(
         &mut self,
         definitions: std::rc::Rc<std::cell::RefCell<yuris_core::vm::MenuDefinitions>>,

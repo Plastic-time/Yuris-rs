@@ -12,6 +12,7 @@ use crate::ybn::{
     ScriptIndex, Token, VariableForm, Variables, registers,
 };
 
+mod calendar;
 mod calls;
 mod clocks;
 mod config_load;
@@ -39,6 +40,7 @@ mod tasks;
 mod text;
 mod value;
 mod ymv;
+pub use calendar::CalendarSource;
 use calls::Parameters;
 use clocks::Clocks;
 use control::Blocks;
@@ -144,6 +146,12 @@ pub enum VisualResult {
 
 pub trait Host {
     fn word(&mut self, site: Site, text: &[u8]) -> io::Result<()>;
+
+    /// Optional local clock for the calendar getter. Absent clocks leave the
+    /// declared shadow storage available to deterministic or minimal hosts.
+    fn calendar_source(&mut self, _version: u32) -> Option<Rc<dyn CalendarSource>> {
+        None
+    }
 
     /// Optional raw startup path getters. Selection and I/O roots belong to
     /// the host; an unknown natural path is distinct from an empty path.
@@ -573,6 +581,7 @@ struct State<'a> {
     texture_backend: bool,
     text_files: file_text::TextFiles,
     paths: Option<paths::Paths<'a>>,
+    calendar: Option<calendar::Calendar>,
     menus: Option<menu::Menus<'a>>,
     saves: save::Saves,
     sound: sound::Sound,
@@ -775,6 +784,7 @@ impl<'a> Program<'a> {
             // euphoria 500 at 0x41b06a returns zero even with a device.
             texture_backend: version != 500 && host.uses_texture_backend(),
             text_files: file_text::TextFiles::default(),
+            calendar: host.calendar_source(version).map(calendar::Calendar::new),
             paths: if matches!(version, 290 | 481 | 555) {
                 host.system_paths(version)
                     .map_err(|error| entry(Fault::Host(error)))?
@@ -2119,6 +2129,13 @@ impl<'a> Program<'a> {
         depth: u8,
     ) -> Result<Value<'a>, Fault> {
         let slot = place.slot;
+        if let Some(value) = state
+            .calendar
+            .as_ref()
+            .and_then(|calendar| calendar.read(place))
+        {
+            return Ok(Value::Integer(value));
+        }
         if let Some(value) = state.paths.as_ref().and_then(|paths| paths.read(place)) {
             return value;
         }

@@ -245,6 +245,20 @@ clears an armed stream; the later handler arms it before clearing. `_`
 also writes the legacy stream. Script writes to the read-only text slots
 do not replace that stream.
 
+### Local calendar
+
+**Derived, pinned Drapri 555.** The `@0` getter calls `GetLocalTime` at
+`0x448a03`. Its 16-entry table at `0x578160` selects current local time in
+row 0 and the startup snapshot in row 1. Columns 0..7 are year, month, day,
+weekday (Sunday is zero), hour, minute, second and millisecond. Startup
+stores `SYSTEMTIME` at `0x8722f0` through the call at `0x46794e`.
+
+Windows 555 hosts supply this clock through a safe core interface. Each
+current-time field read samples the local clock; startup fields remain
+fixed across load operations. The getter leaves the declared `@0` shadow
+storage intact. Hosts without a calendar source retain the existing shadow
+reads. Other versions and recorded calendar replay remain unverified.
+
 ### Desktop input and timing
 
 **Observed (247, 290, 481, 500, 555).** `YSCM` stores 37 terminated strings

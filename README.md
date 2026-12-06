@@ -92,6 +92,8 @@ The original engine of YSTB 500 switches its main thread to 24-bit floating-poin
 precision when it starts its default renderer. Yuris-rs rounds the decimals of
 those scripts, coordinates and rotations the same way. Other versions keep 53 bits.
 
+Windows 555 games use the local date and time for save timestamps.
+
 ## Quick start
 
 You'll need Rust 1.90 or newer.
