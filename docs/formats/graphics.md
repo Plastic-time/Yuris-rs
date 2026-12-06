@@ -48,6 +48,15 @@ A supplied `--choices` sequence starts with the title choice. Four-leaf needs
 
 ## Layers and composition
 
+**Observed and derived (555 software COPY2).** The explicit `:/W0/` source
+selects the main canvas root. Drapri resolves it at `0x426171–0x42618d`
+and refreshes its group bitmap through `0x425e04` before the copy. This root
+is implicit in the host scene. A standalone `COPY2` now composites its
+children into the destination, with the ordinary source rectangle rules.
+It preserves the destination's presentation fields. This covers the
+software snapshot used for save thumbnails. Other root operations and
+device-backed copies remain unverified.
+
 | Evidence | Behavior |
 |---|---|
 | **Observed**, manual and scripts in 247/290/481/500/555 | `CG FILE` creates or replaces the bitmap. Replacement retains layer attributes. An empty `FILE` creates a 1×1 bitmap. `X/Y` put it relative to its layer set. `Z` sets priority, `E` controls visibility and `A` is opacity in 0–256. Relative `X/Y/A` also appear in script operands. |

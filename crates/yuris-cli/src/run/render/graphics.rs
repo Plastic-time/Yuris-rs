@@ -830,7 +830,16 @@ impl Graphics {
         // Nothing happens without the image, not even a font bank change
         // (555 `0x426199`, 481 `0x42bddd`, 500 `0x424168`, 290 `0x41be5b`,
         // 247 `0x417c38`).
-        if self.scene.get(&src_id, src_number).is_none() {
+        let requested = cgact_operations(self.version, |field| cmd.operand(field).is_some());
+        // The native W0 root has a backing bitmap. Our implicit main group
+        // has no node, so resolve this software COPY2 directly from its children.
+        let main_copy = self.version == 555
+            && !self.uses_texture_backend()
+            && src_id.is_empty()
+            && raw(cmd, b"ID").is_some_and(|name| !name.is_empty())
+            && requested.terminal == Some(b"COPY2")
+            && requested.prefix().next().is_none();
+        if !main_copy && self.scene.get(&src_id, src_number).is_none() {
             return Ok(());
         }
         self.ensure_others(cmd)?;
@@ -873,7 +882,12 @@ impl Graphics {
         if self.version == 481 {
             used.push(b"ROTATION2");
         }
-        let Some(source) = self.scene.get(&src_id, src_number).cloned() else {
+        let Some(source) = self
+            .scene
+            .get(&src_id, src_number)
+            .cloned()
+            .or_else(|| main_copy.then(Layer::default))
+        else {
             return Ok(());
         };
         if !named_destination && matches!(op, b"SWAP" | b"SWAP2" | b"COPY" | b"COPY2") {
@@ -913,7 +927,9 @@ impl Graphics {
             self.unused(site, cmd, &used);
             return Ok(());
         }
-        let mut bitmap = if let Some(bitmap) = source.bitmap.clone() {
+        let mut bitmap = if main_copy {
+            self.scene.copy_group("", self.size, self.size)?.into()
+        } else if let Some(bitmap) = source.bitmap.clone() {
             bitmap
         } else if src_id.ends_with('/') && matches!(op, b"COPY" | b"COPY2") {
             let canvas = self.canvas(&src_id);
@@ -1842,6 +1858,70 @@ mod tests {
 
         fn layer(&mut self, name: &str) -> &mut yuris_host::Layer {
             self.graphics.scene.get_mut(name, 0, true).unwrap().unwrap()
+        }
+    }
+
+    #[test]
+    fn main_canvas_copy2_builds_the_bitmap_saved_as_a_thumbnail() {
+        for alias in [":/W0/", ":/w0/", ":\\W0\\"] {
+            let mut bench = Bench::new(555);
+            bench.graphics.size = (2, 1);
+            bench.put("background", 0, [17, 29, 53, 255]);
+            bench.put("foreground", 0, [83, 143, 197, 255]);
+            bench.layer("foreground").position = (1, 0);
+            bench.layer("foreground").z = 2;
+            bench
+                .cg(&[("ID", "temporary"), ("FILE", "")], &[("E", 0)])
+                .unwrap();
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", alias), ("ID2", "temporary")],
+                    &[("COPY2", 1)],
+                )
+                .unwrap();
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", "temporary")],
+                    &[("RECTPAINT2", 1), ("SET", 255)],
+                )
+                .unwrap();
+            let image = bench.graphics.capture_image(b"temporary").unwrap();
+            assert_eq!((image.width, image.height), (2, 1), "{alias}");
+            assert_eq!(image.rgba, [17, 29, 53, 255, 83, 143, 197, 255], "{alias}");
+            assert!(!bench.layer("temporary").visible);
+            assert!(bench.graphics.scene.get("", 0).is_none());
+        }
+    }
+
+    #[test]
+    fn main_canvas_copy2_clips_the_source_and_keeps_other_names_missing() {
+        let mut bench = Bench::new(555);
+        bench.graphics.size = (2, 1);
+        bench.put("background", 0, [17, 29, 53, 255]);
+        bench.put("foreground", 0, [83, 143, 197, 255]);
+        bench.layer("foreground").position = (1, 0);
+        bench.layer("foreground").z = 2;
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", ":/W0/"), ("ID2", "cropped")],
+                &[("COPY2", 1), ("X", 1), ("X2", 999)],
+            )
+            .unwrap();
+        let image = bench.graphics.capture_image(b"cropped").unwrap();
+        assert_eq!((image.width, image.height), (1, 1));
+        assert_eq!(image.rgba, [83, 143, 197, 255]);
+        for name in ["", "missing", ":/W1/", ":/W0/.0"] {
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", name), ("ID2", "untouched")],
+                    &[("COPY2", 1)],
+                )
+                .unwrap();
+            assert!(bench.graphics.scene.get("untouched", 0).is_none(), "{name}");
         }
     }
 
