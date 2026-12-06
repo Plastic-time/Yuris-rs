@@ -2332,6 +2332,32 @@ mod tests {
         native_popup(true);
     }
 
+    #[test]
+    fn popup_replacement_and_drop_destroy_their_bank_without_changing_the_bar() {
+        testing::on_hidden_desktop(|| {
+            let window = Window::open("Hidden popup ownership", (64, 48)).unwrap();
+            let mut bar = MenuBank::default();
+            bar.bind(&window, Some(&[]), true).unwrap();
+            let bar_handle = unsafe { GetMenu(window.handle) };
+            let last;
+            {
+                let mut popup = MenuBank::default();
+                popup.prepare_popup(vec![]).unwrap();
+                let previous = popup.root;
+                assert_ne!(unsafe { IsMenu(previous) }, 0);
+                popup.prepare_popup(vec![]).unwrap();
+                last = popup.root;
+                assert_ne!(unsafe { IsMenu(last) }, 0);
+                assert_eq!(unsafe { IsMenu(previous) }, 0);
+                assert_eq!(unsafe { GetMenu(window.handle) }, bar_handle);
+                assert_ne!(unsafe { IsMenu(bar_handle) }, 0);
+            }
+            assert_eq!(unsafe { IsMenu(last) }, 0);
+            assert_eq!(unsafe { GetMenu(window.handle) }, bar_handle);
+            assert_ne!(unsafe { IsMenu(bar_handle) }, 0);
+        });
+    }
+
     // The default-desktop regression must never reach the real window API,
     // including when the production guard or its owner call is removed.
     #[allow(clippy::too_many_arguments)]

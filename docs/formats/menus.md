@@ -139,7 +139,8 @@ remain open checks.
 
 The implementation rejects boundaries that would exceed the native string
 buffers. Empty definition/query/deletion IDs, repeated path separators, compound namespace assignments,
-omitted INFO targets and root-leaf deletion remain unsupported. The native
+omitted INFO targets and root-leaf deletion remain unsupported. Empty or omitted
+MENUACT IDs are also unsupported. The native
 root deletion path leaves stale index entries; subsequent access has no safe
 contract established here. This support does not establish full window or
 save/load/continue equivalence.
