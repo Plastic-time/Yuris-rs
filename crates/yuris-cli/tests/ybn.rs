@@ -5,6 +5,8 @@ use std::path::{Path, PathBuf};
 use std::process::{Command, Output, Stdio};
 use std::sync::atomic::{AtomicUsize, Ordering};
 
+#[path = "ybn/asset_order.rs"]
+mod asset_order;
 #[path = "ybn/c3.rs"]
 mod c3;
 #[cfg(windows)]

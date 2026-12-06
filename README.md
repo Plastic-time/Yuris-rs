@@ -162,6 +162,8 @@ the engine handles it and how far it has been compared with the original engine.
 - [ ] M5 saves, menus, settings (555 software main-canvas COPY2 supports save thumbnails; full recovery is unfinished)
 - [ ] M6 a full playthrough of one game
 
+Archive-only folder lists preserve the packed indices used by scene saves.
+
 ## Contributing
 
 What helps most is hearing how other games do. If you own a YU-RIS game, try it

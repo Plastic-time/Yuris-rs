@@ -431,26 +431,34 @@ impl Assets {
                 }
             }
         }
+        let packed_only = files.is_empty();
         self.index()?;
         let prefix = path.to_ascii_lowercase() + "/";
-        for (key, &(archive, index)) in self.members.range(prefix.clone()..) {
-            let Some(leaf) = key.strip_prefix(&prefix) else {
-                break;
-            };
-            if !leaf.contains('/') {
-                let member = &self.packs[archive].entries()[index];
-                if let Some(full) = name(member.raw_name())
-                    && let Some((_, leaf)) = full.rsplit_once('/')
-                {
-                    add_filename(&mut files, leaf)?;
+        // Scene save records store indices into this list. The native archive
+        // enumerator walks each packed index in order, rather than sorting names.
+        for archive in &self.packs {
+            for member in archive.entries() {
+                if let Some(full) = name(member.raw_name()) {
+                    let key = full.to_ascii_lowercase();
+                    if key
+                        .strip_prefix(&prefix)
+                        .is_some_and(|leaf| !leaf.contains('/'))
+                        && let Some((_, leaf)) = full.rsplit_once('/')
+                    {
+                        add_filename(&mut files, leaf)?;
+                    }
                 }
             }
         }
-        Ok(files.into_values().collect())
+        let mut files: Vec<_> = files.into_values().collect();
+        if packed_only {
+            files.sort_unstable_by_key(|(order, _)| *order);
+        }
+        Ok(files.into_iter().map(|(_, name)| name).collect())
     }
 }
 
-fn add_filename(files: &mut BTreeMap<String, Vec<u8>>, filename: &str) -> io::Result<()> {
+fn add_filename(files: &mut BTreeMap<String, (usize, Vec<u8>)>, filename: &str) -> io::Result<()> {
     let key = filename.to_ascii_lowercase();
     if files.contains_key(&key) {
         return Ok(());
@@ -460,7 +468,7 @@ fn add_filename(files: &mut BTreeMap<String, Vec<u8>>, filename: &str) -> io::Re
         if files.len() == MAX_DIRECTORY_FILES {
             return Err(invalid("too many files in the game asset directory"));
         }
-        files.insert(key, encoded.into_owned());
+        files.insert(key, (files.len(), encoded.into_owned()));
     }
     Ok(())
 }

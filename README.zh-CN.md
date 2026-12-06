@@ -131,6 +131,8 @@ cargo run --release --bin yuris -- render "游戏目录" --at line:30 --out scen
 - [ ] M5 存读档、菜单、设置：555 软件主画布 COPY2 已支持存档缩略图，完整恢复尚未完成
 - [ ] M6 完整通关一部作品
 
+只有封包资源的目录会保留封包索引顺序，供场景存档使用文件编号。
+
 ## 参与贡献
 
 我们最需要的是其他作品的测试反馈。如果你手上有 YU-RIS 引擎的游戏，欢迎试着运行一下，然后[提交 issue](https://github.com/Plastic-time/Yuris-rs/issues/new/choose)，告诉我们能运行到哪一步。可以附上截图，但请不要包含露骨内容，也不要上传游戏文件或发布下载链接。想参与开发的话，请看 [CONTRIBUTING.md](CONTRIBUTING.md)。

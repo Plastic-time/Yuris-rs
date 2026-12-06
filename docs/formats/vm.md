@@ -771,8 +771,15 @@ trailing zero. The VM uses managed variable handles for these calls.
 leading label and macro classification used by the compiled index builder.
 The remaining native token categories are inferred. In `drapri.exe`,
 `COM=21` lists directory entries through `0x45a61d`. `COM=24` scans the
-archive index through `0x45bc00`. Both populate the name array `$14` and
+archive index through `0x45bc00`. Its inner loop at `0x45bd36` walks the
+stored YPF records in index order. Both populate the name array `$14` and
 count `@15`. `COM=29` reads the resource-mode flag at `0x459e31`.
+
+For folders with only packed assets, the host preserves that index order
+and keeps the first occurrence of a duplicate name. These indices become
+the script's saved scene-file numbers. Loose and mixed folder lists retain
+their previous ordering. Native resource-mode selection and mixed-install
+enumeration equivalence remain unverified.
 
 **Observed (555 Drapri).** The tokenizer treats `#=` as one marker of type
 `0x39`, with the marker text `#`. The branch at `0x45b260` writes the same
