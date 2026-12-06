@@ -1,9 +1,12 @@
 # Menus
 
-The 555 VM handles `MENU`, `MENUINFO` and `MENUEND`. Native function checks
-cover the pinned Drapri build. On Windows, command messages reach integer
+**Derived:** The 555 VM handles `MENU`, `MENUINFO` and `MENUEND`.
+On Windows, command messages reach integer
 `@132`. Desktop play binds menu bars through `WINDOW MENUID`. Popup selection
 is unfinished. Other script versions retain the host fallback.
+
+**Observed:** Native function checks cover the pinned Drapri build with
+synthetic decoded operands. They do not establish full parser or game behavior.
 
 Definitions keep raw byte identities. A leaf and directory may have the same
 name. A trailing slash selects the directory. Parents must already exist.
@@ -42,31 +45,34 @@ Definition changes do not update an existing native menu snapshot.
 
 ## Desktop menu bars
 
-`WINDOW MENUID` resolves the supplied name once against the current namespace.
+**Derived:** `WINDOW MENUID` resolves the supplied name once against the current namespace.
 The window retains that canonical association. Later namespace changes do not
 rewrite it. Binding an empty string detaches the target window's menu.
 A missing nonempty definition fails before destroying the previous bank; the
 stored association has already changed.
 
-The bar uses the first matching leaf or directory in sibling order. A selected
+**Observed:** The bar uses the first matching leaf or directory in sibling order. A selected
 leaf produces an empty bar. Entries with `E=0` are omitted. `A=0` disables an
 entry, and only `CHECK=1` checks it. `CODE` supplies the low 32 bits of the menu
-ID. Labels use the Windows ANSI menu API without re-encoding. An empty label
+ID. An empty label
 produces a disabled separator and suppresses its children. A directory with
 raw children creates a submenu even when all those children are omitted by E.
 
-All game windows share one bar bank. Rebinding destroys the previous bank.
+**Derived:** Labels use the Windows ANSI menu API without re-encoding.
+
+**Observed:** Game HWNDs share one bar bank. Rebinding destroys the previous bank.
 Another HWND can retain its now-invalid old handle. Empty detachment also
 destroys the shared bank and detaches only the requested window. Definition
 edits leave existing OS snapshots alone until an explicit rebuild.
 
-The builder permits 127 calls, including the root. This is not an item limit:
+**Observed:** The builder permits 127 calls, including the root. This is not an item limit:
 130 ordinary leaf entries use one call. At the 128th call the partial bank
 remains allocated, the old HWND attachment is retained, and the binder returns
-normally without attaching the new root. `MenuSnapshot::complete` marks that
-cutoff.
+normally without attaching the new root.
 
-`Host::menu_definitions` receives shared 555 definitions. Their names own their
+**Derived:** `MenuSnapshot::complete` marks that cutoff.
+
+**Derived:** `Host::menu_definitions` receives shared 555 definitions. Their names own their
 bytes and can outlive the parsed scripts. `MenuDefinitions::bar_snapshot`
 accepts an already canonical ID. Desktop display changes rebuild from the
 stored association and current definitions. In fullscreen mode, bar bindings

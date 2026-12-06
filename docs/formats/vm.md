@@ -786,7 +786,7 @@ retains its stubs; the twelve-archive census found no uses.
 | `ERROR` | Store the low byte of each COM_* flag. The graphics host applies COM_CG to the confirmed absent-IDNO path. YMV file-load diagnostics bypass COM_YMV in 481, 500 and 555 and stop the scheduler; the host returns an error. See [YMV](ymv.md). Other command-specific diagnostic consumers remain open. |
 | `FPS` | Desktop uses native fixed-point pacing and skip gates. Headless replay retains its virtual clock without physical pacing. |
 | `DEBUGLIST` | Empty native release handler; no effect and no unsupported-command count. |
-| `MENU`, `MENUEND`, `MENUINFO` | The 555 VM owns menu definitions, deletion and queries. Desktop `WINDOW MENUID` binds their current snapshots. Other versions retain the host fallback. See [menus](menus.md). |
+| `MENU`, `MENUEND`, `MENUINFO` | **Derived:** The 555 VM owns menu definitions, deletion and queries. Desktop `WINDOW MENUID` binds their current snapshots. Other versions retain the host fallback. See [menus](menus.md). |
 | `FILEACT`, `INPUT`, `MOUSE`, `SYSTEM`, `MENUACT` | Count unsupported presentation and desktop-menu effects. Desktop input and supported SYSTEM effects use the live host. |
 
 ## Fixed headless answers
