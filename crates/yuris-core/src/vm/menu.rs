@@ -30,7 +30,7 @@ pub struct MenuDefinitions {
 /// The materialized entries of one explicit Windows menu rebuild.
 pub struct MenuSnapshot {
     pub items: Vec<MenuItem>,
-    /// False when the original builder would stop at its 128th call.
+    /// False when the native menu counter reaches 128, including reserved roots.
     pub complete: bool,
 }
 
