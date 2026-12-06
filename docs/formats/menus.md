@@ -208,8 +208,30 @@ the temporary pause bytes and reloading the window's close mode.
 | SACRIFICE VILLAINS | `0x45d678` | `0x45d8e0` |
 
 Desktop play uses these default parameters and return handling for 555.
-It keeps the existing deferred dialog and title. Runtime title/message
-configuration, native modal timing, sound/input pause effects, close-mode changes
+Its confirmation caption is the application title loaded from `ysbin\yscfg.ybn`,
+also used for the initial main window. These config producers read the caption
+length at `+0x4c` and bytes at `+0x4e`. They append a NUL, check that the C-string
+prefix is at most 128 bytes, copy it to the application buffer, and replace an
+empty string with one ASCII space.
+
+| Build | Config producer | Application caption |
+| --- | --- | --- |
+| Drapri | `0x463938` | `0x6607a0` |
+| NEKO-NIN disc | `0x463ee0` | `0x66a2c0` |
+| NEKO-NIN Steam | `0x463d98` | `0x668ca0` |
+| SACRIFICE VILLAINS | `0x463d4c` | `0x661dc0` |
+
+Each window's initializer copies its title into the window object at `+0x1d`.
+Drapri's `WINDOW CAPTION` handler (`0x455de4`) updates that copy and sends
+`WM_SETTEXT`; it does not replace the application title. Desktop play retains
+the application caption separately for confirmations on both main and secondary
+windows. The 555 startup path checks the byte limit before creating a window
+and stops at the first NUL before decoding CP932. It avoids the native producer's
+unchecked temporary-buffer copy. Other versions retain their existing caption
+fallback and confirmation parameters.
+
+The dialog remains deferred. Further runtime title/message overrides, native
+modal timing, sound/input pause effects, close-mode changes
 during the dialog, close-mode operand truncation, complete native shutdown,
 display recovery and other versions' native close behavior remain unverified.
 

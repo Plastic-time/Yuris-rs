@@ -158,6 +158,7 @@ fn run_result(
                 (64, 48),
                 b"Hidden menu bar",
                 false,
+                555,
             )
             .unwrap(),
         ))),

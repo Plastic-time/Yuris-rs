@@ -23,6 +23,8 @@ use super::{Assets, Output, execute};
 use crate::Result;
 
 #[cfg(test)]
+mod caption_tests;
+#[cfg(test)]
 mod close_tests;
 #[cfg(test)]
 mod menu_bars_tests;
@@ -240,6 +242,7 @@ pub(super) struct Play {
     pub(super) graphics: Graphics,
     pub(super) sound_window: super::sound::live::WindowState,
     views: [Option<View>; 4],
+    application_caption: Vec<u8>,
     menu_command_slot: Rc<Cell<i64>>,
     menu_definitions: Option<Rc<RefCell<MenuDefinitions>>>,
     menu_bank: MenuBank,
@@ -277,8 +280,18 @@ impl Play {
         size: (i64, i64),
         caption: &[u8],
         visible: bool,
+        version: u32,
     ) -> io::Result<Self> {
-        let caption = if caption.is_empty() {
+        let caption = if version == 555 {
+            let caption = caption.split(|&byte| byte == 0).next().unwrap_or_default();
+            if caption.len() > 128 {
+                return Err(io::Error::new(
+                    io::ErrorKind::InvalidData,
+                    "application caption exceeds 128 bytes",
+                ));
+            }
+            if caption.is_empty() { b" " } else { caption }
+        } else if caption.is_empty() {
             b"YU-RIS"
         } else {
             caption
@@ -297,6 +310,7 @@ impl Play {
             sound_window,
             graphics: Graphics::new(size, options.substitutes)?,
             views: [Some(view), None, None, None],
+            application_caption: caption.to_vec(),
             menu_command_slot: Rc::new(Cell::new(0)),
             menu_definitions: None,
             menu_bank: MenuBank::default(),
@@ -596,7 +610,12 @@ impl Play {
                     } else {
                         ("アプリケーションを終了しますか？", 4)
                     };
-                    let answer = view.native.dialog(text, "終了確認", flags);
+                    let caption = if modern {
+                        decode_text(&self.application_caption)?
+                    } else {
+                        "終了確認".into()
+                    };
+                    let answer = view.native.dialog(text, &caption, flags);
                     if modern && !messages() {
                         self.closed = true;
                     }
@@ -1577,8 +1596,14 @@ mod tests {
         yuris_desktop::testing::on_hidden_desktop(move || {
             use std::sync::{Arc, atomic::Ordering};
             use std::time::Duration;
-            let mut play =
-                Play::new(Options::default(), (320, 200), b"Sound background", false).unwrap();
+            let mut play = Play::new(
+                Options::default(),
+                (320, 200),
+                b"Sound background",
+                false,
+                0,
+            )
+            .unwrap();
             yuris_desktop::testing::set_active(&play.views[0].as_ref().unwrap().native, false);
             run(&mut play, b"SYSTEM", &[("BACKGROUNDEXEC", 0)]).unwrap();
             assert!(play.sound_window.background.load(Ordering::Relaxed));
@@ -1621,7 +1646,7 @@ mod tests {
     fn canvas_commands_update_the_draw_size_and_layer_query() {
         yuris_desktop::testing::on_hidden_desktop(move || {
             let mut play =
-                Play::new(Options::default(), (320, 200), b"Canvas test", false).unwrap();
+                Play::new(Options::default(), (320, 200), b"Canvas test", false, 0).unwrap();
             play.graphics
                 .scene
                 .get_mut("scene/", 0, true)
@@ -1672,6 +1697,7 @@ mod tests {
             (320, 200),
             format!("{caption} 1").as_bytes(),
             true,
+            version,
         )
         .unwrap();
         play.script_version(version);
@@ -1894,7 +1920,8 @@ mod tests {
     #[test]
     fn windowinfo_reports_the_canvas_of_its_own_window() {
         yuris_desktop::testing::on_hidden_desktop(move || {
-            let mut play = Play::new(Options::default(), (320, 200), b"Info test", false).unwrap();
+            let mut play =
+                Play::new(Options::default(), (320, 200), b"Info test", false, 0).unwrap();
             play.views[1] = Some(View::open(b"Info test 2", (90, 70), Some(1)).unwrap());
             run(&mut play, b"WINDOW", &[("SX", 640), ("SY", 400)]).unwrap();
             let mut info = |window, field: &str| {
@@ -1981,7 +2008,7 @@ mod tests {
     fn c3_windowinfo_preserves_fields_the_native_handler_does_not_write() {
         yuris_desktop::testing::on_hidden_desktop(move || {
             let mut play =
-                Play::new(Options::default(), (320, 200), b"Info fields", false).unwrap();
+                Play::new(Options::default(), (320, 200), b"Info fields", false, 0).unwrap();
             for field in ["Z", "MAXMODE", "MINMODE", "CLOSEMODE"] {
                 assert!(
                     matches!(window_query(&mut play, &[field]), VisualResult::Unchanged),
@@ -1999,7 +2026,7 @@ mod tests {
     fn c3_windowinfo_uses_native_field_priority() {
         yuris_desktop::testing::on_hidden_desktop(move || {
             let mut play =
-                Play::new(Options::default(), (320, 200), b"Info priority", false).unwrap();
+                Play::new(Options::default(), (320, 200), b"Info priority", false, 0).unwrap();
             run(&mut play, b"WINDOW", &[("E", 0)]).unwrap();
             assert!(matches!(
                 window_query(&mut play, &["SX", "E"]),
@@ -2016,7 +2043,7 @@ mod tests {
     fn c3_window_alpha_keeps_the_signed_operand_for_query() {
         yuris_desktop::testing::on_hidden_desktop(move || {
             let mut play =
-                Play::new(Options::default(), (320, 200), b"Window alpha", false).unwrap();
+                Play::new(Options::default(), (320, 200), b"Window alpha", false, 0).unwrap();
             assert!(matches!(
                 window_query(&mut play, &["A"]),
                 VisualResult::Integer(256)
@@ -2052,7 +2079,7 @@ mod tests {
     fn c3_mouse_unknown_system_cursor_falls_back_to_arrow() {
         yuris_desktop::testing::on_hidden_desktop(move || {
             let mut play =
-                Play::new(Options::default(), (320, 200), b"Cursor fallback", false).unwrap();
+                Play::new(Options::default(), (320, 200), b"Cursor fallback", false, 0).unwrap();
             for shape in [-1, 14, i64::MAX] {
                 run(&mut play, b"MOUSE", &[("CURSOR", shape)]).unwrap();
             }
@@ -2063,7 +2090,7 @@ mod tests {
     fn c3_mouse_and_input_keep_the_native_integer_widths() {
         yuris_desktop::testing::on_hidden_desktop(move || {
             let mut play =
-                Play::new(Options::default(), (320, 200), b"Input widths", false).unwrap();
+                Play::new(Options::default(), (320, 200), b"Input widths", false, 0).unwrap();
             run(
                 &mut play,
                 b"INPUT",
@@ -2121,7 +2148,8 @@ mod tests {
         yuris_desktop::testing::on_hidden_desktop(move || {
             yuris_desktop::testing::use_hidden_desktop();
             for version in [247, 290, 481, 500, 555] {
-                let mut play = Play::new(Options::default(), (800, 600), b"Warp", false).unwrap();
+                let mut play =
+                    Play::new(Options::default(), (800, 600), b"Warp", false, 0).unwrap();
                 play.script_version(version);
                 play.views[0]
                     .as_ref()
@@ -2167,7 +2195,8 @@ mod tests {
     fn c3_mouse_move_is_key_seven_and_input_controls_cursor_visibility() {
         yuris_desktop::testing::on_hidden_desktop(move || {
             yuris_desktop::testing::use_hidden_desktop();
-            let mut play = Play::new(Options::default(), (320, 200), b"Move input", false).unwrap();
+            let mut play =
+                Play::new(Options::default(), (320, 200), b"Move input", false, 0).unwrap();
             yuris_desktop::testing::set_active(&play.views[0].as_ref().unwrap().native, true);
             yuris_desktop::testing::send_mouse_move(&play.views[0].as_ref().unwrap().native);
             assert!(play.next_frame().unwrap().unwrap().keys[7]);
@@ -2191,7 +2220,8 @@ mod tests {
     fn c3_pad_frame_merges_native_slots_without_foreground_keyboard_input() {
         yuris_desktop::testing::on_hidden_desktop(move || {
             yuris_desktop::testing::use_hidden_desktop();
-            let mut play = Play::new(Options::default(), (320, 200), b"PAD merge", false).unwrap();
+            let mut play =
+                Play::new(Options::default(), (320, 200), b"PAD merge", false, 0).unwrap();
             play.graphics.version = 555;
             yuris_desktop::testing::set_active(&play.views[0].as_ref().unwrap().native, false);
             let _pads = yuris_desktop::testing::fix_gamepads(
@@ -2224,7 +2254,7 @@ mod tests {
     fn only_the_engines_that_import_joygetposex_poll_the_pad() {
         yuris_desktop::testing::on_hidden_desktop(move || {
             yuris_desktop::testing::use_hidden_desktop();
-            let mut play = Play::new(Options::default(), (320, 200), b"PAD", false).unwrap();
+            let mut play = Play::new(Options::default(), (320, 200), b"PAD", false, 0).unwrap();
             let _pads = yuris_desktop::testing::fix_gamepads(
                 &mut play.gamepads,
                 &[(0x8000, 0x8000, 0x8000_0001)],
@@ -2243,7 +2273,7 @@ mod tests {
     fn a_region_the_system_rejects_does_not_end_the_session() {
         yuris_desktop::testing::on_hidden_desktop(move || {
             yuris_desktop::testing::use_hidden_desktop();
-            let mut play = Play::new(Options::default(), (320, 200), b"Region", false).unwrap();
+            let mut play = Play::new(Options::default(), (320, 200), b"Region", false, 0).unwrap();
             // A checkerboard needs more rectangles than a region may have.
             let mut bitmap = yuris_host::Bitmap::solid(128, 64, [255; 4]).unwrap();
             for (x, y, pixel) in bitmap.pixels_mut().unwrap().enumerate_pixels_mut() {
@@ -2274,7 +2304,7 @@ mod tests {
     #[test]
     fn c3_fps_set_changes_the_next_frame_period() {
         yuris_desktop::testing::on_hidden_desktop(move || {
-            let mut play = Play::new(Options::default(), (320, 200), b"FPS", false).unwrap();
+            let mut play = Play::new(Options::default(), (320, 200), b"FPS", false, 0).unwrap();
             run(&mut play, b"FPS", &[("SET", 40)]).unwrap();
             let now = play.start;
             assert_eq!(
@@ -2287,7 +2317,8 @@ mod tests {
     #[test]
     fn c3_fps_skip_defers_presentation_and_retains_the_dirty_frame() {
         yuris_desktop::testing::on_hidden_desktop(move || {
-            let mut play = Play::new(Options::default(), (320, 200), b"FPS skip", false).unwrap();
+            let mut play =
+                Play::new(Options::default(), (320, 200), b"FPS skip", false, 0).unwrap();
             run(&mut play, b"FPS", &[("SET", 40), ("SKIP", 1)]).unwrap();
             play.clock
                 .next(play.start + std::time::Duration::from_millis(100));
@@ -2320,7 +2351,7 @@ mod tests {
     fn c3_dialog_input_is_selected_by_presence_and_returns_both_destinations() {
         yuris_desktop::testing::on_hidden_desktop(move || {
             yuris_desktop::testing::use_hidden_desktop();
-            let mut play = Play::new(Options::default(), (320, 200), b"Input", false).unwrap();
+            let mut play = Play::new(Options::default(), (320, 200), b"Input", false, 0).unwrap();
             play.pointer.set_mode(0);
             yuris_desktop::testing::answer_next_input(Some("abcd"));
             let result = play
@@ -2355,7 +2386,7 @@ mod tests {
     fn c3_mouse_custom_cursor_uses_cpu_pixels_and_unsigned_hotspots() {
         yuris_desktop::testing::on_hidden_desktop(move || {
             let mut play =
-                Play::new(Options::default(), (320, 200), b"Custom cursor", false).unwrap();
+                Play::new(Options::default(), (320, 200), b"Custom cursor", false, 0).unwrap();
             play.views[1] = Some(View::open(b"Custom cursor 2", (90, 70), Some(1)).unwrap());
             let secondary_cursor =
                 yuris_desktop::testing::cursor_handle(&play.views[1].as_ref().unwrap().native);
@@ -2494,7 +2525,7 @@ mod tests {
     #[test]
     fn c3_window_region_uses_the_cpu_mask_on_the_main_window() {
         yuris_desktop::testing::on_hidden_desktop(move || {
-            let mut play = Play::new(Options::default(), (320, 200), b"Region", false).unwrap();
+            let mut play = Play::new(Options::default(), (320, 200), b"Region", false, 0).unwrap();
             play.views[1] = Some(View::open(b"Region 2", (90, 70), Some(1)).unwrap());
             let layer = play
                 .graphics
@@ -2547,7 +2578,7 @@ mod tests {
     #[test]
     fn c3_window_drag_reads_live_cpu_rgb_and_group_positions() {
         yuris_desktop::testing::on_hidden_desktop(move || {
-            let mut play = Play::new(Options::default(), (320, 200), b"Drag", false).unwrap();
+            let mut play = Play::new(Options::default(), (320, 200), b"Drag", false, 0).unwrap();
             let group = play
                 .graphics
                 .scene
@@ -2619,7 +2650,7 @@ mod tests {
     #[test]
     fn mouse_buttons_count_inside_the_client_or_while_captured() {
         yuris_desktop::testing::on_hidden_desktop(move || {
-            let mut play = Play::new(Options::default(), (320, 200), b"Buttons", true).unwrap();
+            let mut play = Play::new(Options::default(), (320, 200), b"Buttons", true, 0).unwrap();
             yuris_desktop::testing::set_active(&play.views[0].as_ref().unwrap().native, true);
             let round = |play: &mut Play, at, press| {
                 let native = &play.views[0].as_ref().unwrap().native;
@@ -2715,7 +2746,7 @@ mod tests {
     #[test]
     fn onmouse_outside_the_window_needs_both_coordinates() {
         yuris_desktop::testing::on_hidden_desktop(move || {
-            let mut play = Play::new(Options::default(), (320, 200), b"Hit", false).unwrap();
+            let mut play = Play::new(Options::default(), (320, 200), b"Hit", false, 0).unwrap();
             let layer = play.graphics.scene.get_mut("hit", 0, true);
             let layer = layer.unwrap().unwrap();
             layer.bitmap = Some(yuris_host::Bitmap::solid(2, 2, [1, 2, 3, 255]).unwrap());

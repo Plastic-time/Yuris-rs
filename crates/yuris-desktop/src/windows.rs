@@ -2337,6 +2337,17 @@ pub mod testing {
         unsafe { IsWindow(window.handle) != 0 }
     }
 
+    /// Reads the title of the owned HWND without dispatching messages.
+    pub fn window_caption(window: &Window) -> String {
+        assert_hidden_desktop();
+        unsafe {
+            let size = GetWindowTextLengthW(window.handle) + 1;
+            let mut text = vec![0; size as usize];
+            let count = GetWindowTextW(window.handle, text.as_mut_ptr(), size);
+            String::from_utf16(&text[..count as usize]).unwrap()
+        }
+    }
+
     /// Posts a command to this owned window without global input.
     pub fn post_menu_command(window: &Window, command: u32) {
         window.post_menu_command(command).unwrap();

@@ -11,6 +11,7 @@ fn play(version: u32) -> Play {
         (64, 48),
         b"Close message test",
         false,
+        version,
     )
     .unwrap();
     play.script_version(version);

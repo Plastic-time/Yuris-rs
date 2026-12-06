@@ -208,6 +208,7 @@ fn execute(
                 dimensions,
                 config.map_or(b"".as_slice(), |config| config.caption),
                 true,
+                program.version().unwrap_or_default(),
             )?))),
         },
         steps: 0,

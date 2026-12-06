@@ -20,6 +20,7 @@ fn host_for_version(version: u32) -> TextHost<Vec<u8>, Vec<u8>> {
         (64, 48),
         b"Menu event test",
         false,
+        version,
     )
     .unwrap();
     let mut host = TextHost {
