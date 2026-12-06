@@ -1212,6 +1212,8 @@ impl Window {
             "expected an input dialog, received a confirmation"
         );
         #[cfg(any(test, feature = "testing"))]
+        testing::record_dialog(text, caption, buttons);
+        #[cfg(any(test, feature = "testing"))]
         if let Some(answer) = testing::answer_dialog() {
             return answer;
         }
@@ -1889,21 +1891,57 @@ pub mod testing {
     thread_local! {
         static INPUT_ANSWER: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
         static DIALOG_CLOSE: Cell<Option<(HWND, i32)>> = const { Cell::new(None) };
+        static DIALOG_ANSWER: Cell<Option<i32>> = const { Cell::new(None) };
+        static DIALOG_CALL: RefCell<Option<DialogCall>> = const { RefCell::new(None) };
         static FIXED_GAMEPADS: Cell<bool> = const { Cell::new(false) };
+    }
+
+    /// Arguments supplied at the most recent message-box API boundary.
+    #[derive(Debug)]
+    pub struct DialogCall {
+        pub text: String,
+        pub caption: String,
+        pub flags: u32,
+    }
+
+    pub(super) fn record_dialog(text: &str, caption: &str, flags: u32) {
+        DIALOG_CALL.with(|call| {
+            *call.borrow_mut() = Some(DialogCall {
+                text: text.to_owned(),
+                caption: caption.to_owned(),
+                flags,
+            });
+        });
+    }
+
+    pub fn take_dialog_call() -> Option<DialogCall> {
+        assert_hidden_desktop();
+        DIALOG_CALL.with(|call| call.borrow_mut().take())
+    }
+
+    /// Declares a dialog result without closing its owner or opening modal UI.
+    pub fn answer_next_dialog(answer: i32) {
+        assert_hidden_desktop();
+        DIALOG_CLOSE.with(|close| assert!(close.get().is_none()));
+        DIALOG_ANSWER.with(|pending| assert!(pending.replace(Some(answer)).is_none()));
     }
 
     /// Closes an owned fixture at the next dialog API boundary.
     pub fn close_during_next_dialog(window: &Window, answer: i32) {
         assert_hidden_desktop();
         assert!(!window.destroyed());
+        DIALOG_ANSWER.with(|pending| assert!(pending.get().is_none()));
         DIALOG_CLOSE.with(|close| assert!(close.replace(Some((window.handle, answer))).is_none()));
     }
 
     pub(super) fn answer_dialog() -> Option<i32> {
-        DIALOG_CLOSE.with(Cell::take).map(|(window, answer)| {
-            close_owned_window(window);
-            answer
-        })
+        DIALOG_CLOSE
+            .with(Cell::take)
+            .map(|(window, answer)| {
+                close_owned_window(window);
+                answer
+            })
+            .or_else(|| DIALOG_ANSWER.with(Cell::take))
     }
 
     pub(super) fn close_owned_window(window: HWND) {

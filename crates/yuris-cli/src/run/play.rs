@@ -591,13 +591,17 @@ impl Play {
             match view.close_mode {
                 0 => self.close_requested = true,
                 1 => {
-                    let answer =
-                        view.native
-                            .dialog("アプリケーションを終了しますか？", "終了確認", 4);
+                    let (text, flags) = if modern {
+                        ("終了します。よろしいですか？", 0x44)
+                    } else {
+                        ("アプリケーションを終了しますか？", 4)
+                    };
+                    let answer = view.native.dialog(text, "終了確認", flags);
                     if modern && !messages() {
                         self.closed = true;
                     }
-                    if answer == 6 {
+                    let close = if modern { answer != 7 } else { answer == 6 };
+                    if close {
                         if modern {
                             view.native.destroy();
                             messages();

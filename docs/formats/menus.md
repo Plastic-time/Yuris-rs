@@ -194,10 +194,24 @@ If the application closed, the host returns `VisualResult::Closed`; the VM
 stops before assigning dialog outputs or executing another command. This also
 applies to input dialogs and consumes their pending quit message.
 
-Mode 1 system-command confirmation keeps the existing deferred host dialog.
-Its native timing, text, icon, sound/input pause effects and non-IDNO return
-handling remain open. Close-mode operand truncation, complete native shutdown,
-display recovery and other versions' native close behavior are also unverified.
+**Derived, pinned 555 builds:** Mode 1 supplies `0x44` to `MessageBoxA`, with
+Yes/No buttons and the information icon flag. Its static default prompt is
+`終了します。よろしいですか？`. Only `IDNO` (7) cancels closing. Other results,
+including zero on API failure, follow the exit/default branch after clearing
+the temporary pause bytes and reloading the window's close mode.
+
+| Build | System-command function | MessageBoxA call |
+| --- | --- | --- |
+| Drapri | `0x45d2e8` | `0x45d550` |
+| NEKO-NIN disc | `0x45d2a4` | `0x45d50c` |
+| NEKO-NIN Steam | `0x45d15c` | `0x45d3c4` |
+| SACRIFICE VILLAINS | `0x45d678` | `0x45d8e0` |
+
+Desktop play uses these default parameters and return handling for 555.
+It keeps the existing deferred dialog and title. Runtime title/message
+configuration, native modal timing, sound/input pause effects, close-mode changes
+during the dialog, close-mode operand truncation, complete native shutdown,
+display recovery and other versions' native close behavior remain unverified.
 
 The implementation rejects boundaries that would exceed the native string
 buffers. Empty definition/query/deletion IDs, repeated path separators, compound namespace assignments,

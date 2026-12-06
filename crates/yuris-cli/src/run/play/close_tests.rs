@@ -420,3 +420,81 @@ fn closing_during_a_script_message_dialog_stops_before_the_next_command() {
 fn closing_during_a_script_input_dialog_stops_before_the_next_command() {
     testing::on_hidden_desktop(|| script_dialog_close(true));
 }
+
+#[test]
+fn modern_close_confirmation_uses_native_information_flags() {
+    testing::on_hidden_desktop(|| {
+        for index in [0, 1] {
+            let mut play = play(555);
+            mode(&mut play, index, 1);
+            testing::answer_next_dialog(7);
+            testing::post_system_command(&play.views[index].as_ref().unwrap().native, 0xf060);
+            assert!(play.next_frame().unwrap().is_some());
+            let call = testing::take_dialog_call().unwrap();
+            assert_eq!(call.flags, 0x44, "window {index}");
+        }
+    });
+}
+
+#[test]
+fn modern_close_confirmation_uses_native_default_text() {
+    testing::on_hidden_desktop(|| {
+        for index in [0, 1] {
+            let mut play = play(555);
+            mode(&mut play, index, 1);
+            testing::answer_next_dialog(7);
+            testing::post_system_command(&play.views[index].as_ref().unwrap().native, 0xf060);
+            assert!(play.next_frame().unwrap().is_some());
+            let call = testing::take_dialog_call().unwrap();
+            assert_eq!(call.text, "終了します。よろしいですか？", "window {index}");
+        }
+    });
+}
+
+#[test]
+fn modern_close_confirmation_only_no_cancels() {
+    testing::on_hidden_desktop(|| {
+        for index in [0, 1] {
+            for answer in [0, 6, 7] {
+                let mut play = play(555);
+                mode(&mut play, index, 1);
+                testing::answer_next_dialog(answer);
+                testing::post_system_command(&play.views[index].as_ref().unwrap().native, 0xf060);
+                assert_eq!(
+                    play.next_frame().unwrap().is_some(),
+                    answer == 7,
+                    "window {index}, answer {answer}"
+                );
+                let alive = play.views[index]
+                    .as_ref()
+                    .is_some_and(|view| testing::window_exists(&view.native));
+                assert_eq!(alive, answer == 7, "window {index}, answer {answer}");
+                drop(play);
+                assert!(messages(), "window {index}, answer {answer}");
+            }
+        }
+    });
+}
+
+#[test]
+fn older_close_confirmation_keeps_its_existing_parameters_and_policy() {
+    testing::on_hidden_desktop(|| {
+        for version in [481, 500] {
+            for answer in [0, 6, 7] {
+                let mut play = play(version);
+                mode(&mut play, 0, 1);
+                testing::answer_next_dialog(answer);
+                testing::post_system_command(&play.views[0].as_ref().unwrap().native, 0xf060);
+                assert_eq!(
+                    play.next_frame().unwrap().is_some(),
+                    answer != 6,
+                    "version {version}, answer {answer}"
+                );
+                let call = testing::take_dialog_call().unwrap();
+                assert_eq!(call.flags, 4);
+                assert_eq!(call.text, "アプリケーションを終了しますか？");
+                assert_eq!(call.caption, "終了確認");
+            }
+        }
+    });
+}
