@@ -431,7 +431,7 @@ cursor shapes follow the manual.
 `0x47f2ac`; Drapri `0x59b79c`, `0x59b7a0`, `0x59b794`). While it is on,
 555 starts the interval on every input round (Neko-nin `0x410bba`,
 Sacrifice `0x410132`). Earlier versions start it only on a round whose
-any-key counter is positive (Four-leaf `0x405766`, Eroge `0x406a67`,
+any-key counter is positive (Four-leaf `0x405766`, Eroge `0x406a66`,
 euphoria `0x410172`, Erewhon `0x41a956`, Maggot `0x41a7c6`). Their cursor
 therefore hides after keyboard play, not while the mouse rests. Releasing
 the key leaves the interval running. `INPUT KEY=0` skips the keyboard
@@ -441,7 +441,10 @@ host keeps the any-key state from its last keyboard round for the cursor.
 While the interval runs, leaving the client area, or an event selected
 by `MOVE/CLICK/WHEEL`, stops it and shows the cursor. Without an interval
 the engine skips these checks (Four-leaf `0x40579d`), so a cursor hidden
-by `INPUT MOUSE=0` stays hidden outside the window.
+by `INPUT MOUSE=0` stays hidden outside the window. While a fullscreen
+menu bar is open at the top edge, every round also stops the interval
+(Four-leaf `0x47f2dc`, set in `0x405ba8`; Eroge `0x4b071c`, Erewhon
+`0x5b6754`, Neko-nin `0x59cc8c`). The host does not model that bar.
 `MODE=0` and `MODE=2` also stop it. `MODE=1` shows a hidden cursor only
 when no interval is running (Four-leaf `0x425230`). Other modes are
 ignored.

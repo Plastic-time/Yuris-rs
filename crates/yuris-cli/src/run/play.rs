@@ -2016,7 +2016,7 @@ mod tests {
 
     #[test]
     fn cursor_auto_hide_starts_on_and_waits_for_a_key_before_555() {
-        // Four-leaf 0x405766, Eroge 0x406a67, euphoria 0x410172, Erewhon
+        // Four-leaf 0x405766, Eroge 0x406a66, euphoria 0x410172, Erewhon
         // 0x41a956 and Maggot 0x41a7c6 test the any-key counter before
         // starting the interval. Neko-nin 0x410bba and Sacrifice 0x410132
         // start it on every round.
