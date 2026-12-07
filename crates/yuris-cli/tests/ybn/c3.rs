@@ -1371,6 +1371,43 @@ fn let_takes_the_floating_stack_from_the_declared_type_not_the_prefix() {
 }
 
 #[test]
+fn let_keeps_the_text_path_for_a_string_task_argument() {
+    // Unverified in the original: a type-3 task argument assigned to a
+    // float variable in 481 and 555 keeps its text, as before the
+    // floating LET rule.
+    for version in [481, 555] {
+        let mut vm = declaration_fixture();
+        vm.emit(
+            "TASK",
+            &[
+                ("#", string("target")),
+                ("TINT", integer(7341)),
+                ("TSTR", string("12.5")),
+                (
+                    "TFLT",
+                    [b"F\x08\0".as_slice(), &19.375f64.to_le_bytes()].concat(),
+                ),
+            ],
+        );
+        vm.args.last_mut().unwrap().1 = 2;
+        vm.label("target");
+        vm.emit(
+            "FLT",
+            &[("SET", reference(b'@', 1000)), ("SET", integer(0))],
+        );
+        vm.retype(2);
+        vm.emit(
+            "LET",
+            &[("LET", reference(b'@', 1000)), ("SET", cell(b'$', 69, 1))],
+        );
+        vm.args.last_mut().unwrap().1 = 3;
+        vm.emit("_", &[("", reference(b'@', 1000))]);
+        vm.retype(2);
+        assert_eq!(vm.run_version(version, false).0, "12.5\n", "{version}");
+    }
+}
+
+#[test]
 fn runtime_declaration_replaces_the_type_and_shape_of_an_activated_slot() {
     for version in [481, 555] {
         let mut vm = declaration_fixture();

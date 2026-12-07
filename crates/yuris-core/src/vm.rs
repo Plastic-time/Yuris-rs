@@ -1364,11 +1364,17 @@ impl<'a> Program<'a> {
                         && place.slot >= 1000
                         && place.selection != Selection::Array
                         && state.holds_floats(pc.script, place.slot).map_err(at)?;
+                    let lane = if floating {
+                        value::Lane::Float
+                    } else {
+                        value::Lane::for_type(value.value_type)
+                    };
                     let value = self
-                        .evaluate(
+                        .evaluate_on(
                             &state,
                             pc.script,
-                            if floating { 2 } else { value.value_type },
+                            value.value_type,
+                            lane,
                             expression_bytes(script, value).map_err(at)?,
                         )
                         .map_err(at)?;
@@ -2119,6 +2125,21 @@ impl<'a> Program<'a> {
         value_type: u8,
         bytes: &'a [u8],
     ) -> Result<Value<'a>, Fault> {
+        let lane = value::Lane::for_type(value_type);
+        self.evaluate_on(state, script, value_type, lane, bytes)
+    }
+
+    /// Evaluates with `lane` at the top level. A bare task argument keeps
+    /// the projection for `value_type`; the floating LET rule is unverified
+    /// for it.
+    fn evaluate_on(
+        &self,
+        state: &State<'a>,
+        script: u32,
+        value_type: u8,
+        lane: value::Lane,
+        bytes: &'a [u8],
+    ) -> Result<Value<'a>, Fault> {
         let consumed_task = Cell::new(false);
         let read = |place: &Place| {
             if task_expression_register(state.layout, place).is_some() {
@@ -2126,7 +2147,6 @@ impl<'a> Program<'a> {
             }
             self.read(state, script, place)
         };
-        let lane = value::Lane::for_type(value_type);
         let operand = value::evaluate_mode(state.precision, state.rules, lane, bytes, read);
         if consumed_task.get() {
             return Err(Fault::Unsupported("compound task parameter expression"));
