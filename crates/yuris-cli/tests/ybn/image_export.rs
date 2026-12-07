@@ -28,16 +28,33 @@ fn fixture(game: &Temp, output: Option<&Temp>) -> Fixture {
 }
 
 #[test]
-fn image_export_writes_all_four_formats_through_the_cli() {
-    for version in [481, 500, 555] {
+fn image_export_writes_each_builds_formats_through_the_cli() {
+    const FORMATS: [(&str, &str, &[u8]); 4] = [
+        ("BMP", "bmp", b"BM"),
+        ("PNG", "png", b"\x89PNG"),
+        ("JPG", "jpg", b"\xff\xd8"),
+        ("WEBP", "webp", b"RIFF"),
+    ];
+    let mut jpegs = Vec::new();
+    for version in [290, 481, 500, 555] {
         let game = Temp::new();
         let output = Temp::new();
         let mut vm = fixture(&game, Some(&output));
-        for field in ["BMP", "PNG", "JPG", "WEBP"] {
+        if version == 290 {
+            // Rendering needs 290's own window size.
+            vm.packed.push(("yscfg.ybn", super::config_290()));
+        }
+        // The 290 and 500 operand tables have no WEBP.
+        let formats = if matches!(version, 290 | 500) {
+            &FORMATS[..3]
+        } else {
+            &FORMATS[..]
+        };
+        for (field, ..) in formats {
             let mut fields = vec![
                 ("ID", string("source")),
                 ("FILE", string("Wallpapers/Picture")),
-                (field, integer(1)),
+                (*field, integer(1)),
             ];
             if version == 500 {
                 fields[0].1 = string("source.2");
@@ -49,12 +66,7 @@ fn image_export_writes_all_four_formats_through_the_cli() {
         let (result, _) = vm.execute_version(version, true);
         assert!(success(result).is_empty());
         let source = yuris_host::decode(&fs::read(game.0.join("source.png")).unwrap()).unwrap();
-        for (extension, signature) in [
-            ("bmp", b"BM".as_slice()),
-            ("png", b"\x89PNG"),
-            ("jpg", b"\xff\xd8"),
-            ("webp", b"RIFF"),
-        ] {
+        for &(_, extension, signature) in formats {
             let path = output.0.join(format!("wallpapers/picture.{extension}"));
             assert!(
                 path.is_file(),
@@ -74,9 +86,17 @@ fn image_export_writes_all_four_formats_through_the_cli() {
             if extension == "webp" {
                 assert!(bytes.windows(4).any(|bytes| bytes == b"VP8L"));
             }
+            if extension == "jpg" {
+                jpegs.push(bytes);
+            }
         }
         assert!(!game.0.join("wallpapers").exists());
     }
+    // 290's writer takes no SET and always uses quality 90, the others'
+    // default. It reads its bottom-up rows from the top, so every build
+    // writes the same upright file.
+    assert_eq!(jpegs.len(), 4);
+    assert!(jpegs.windows(2).all(|pair| pair[0] == pair[1]));
 }
 
 #[test]

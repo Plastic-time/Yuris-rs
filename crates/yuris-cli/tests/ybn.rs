@@ -1540,6 +1540,17 @@ fn config_247() -> Vec<u8> {
     config
 }
 
+/// A 17x11 window in the version 290 configuration layout.
+fn config_290() -> Vec<u8> {
+    let mut config = b"YSCF".to_vec();
+    config.extend(290u32.to_le_bytes());
+    config.resize(16, 0);
+    config.extend(17u32.to_le_bytes());
+    config.extend(11u32.to_le_bytes());
+    config.resize(66, 0);
+    config
+}
+
 #[test]
 fn render_247_draws_the_full_opaque_extent_of_a_sized_empty_cg() {
     use yuris_host::{decode, save_png, surface};

@@ -2169,12 +2169,7 @@ fn text_fixture(version: u32) -> Fixture {
     if version == 247 {
         vm.packed.push(("yscfg.ybn", super::config_247()));
     } else if version == 290 {
-        let mut config = file(b"YSCF");
-        config[4..8].copy_from_slice(&290u32.to_le_bytes());
-        config.resize(66, 0);
-        config[16..20].copy_from_slice(&17u32.to_le_bytes());
-        config[20..24].copy_from_slice(&11u32.to_le_bytes());
-        vm.packed.push(("yscfg.ybn", config));
+        vm.packed.push(("yscfg.ybn", super::config_290()));
     }
     vm
 }

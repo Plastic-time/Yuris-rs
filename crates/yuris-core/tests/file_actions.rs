@@ -55,12 +55,27 @@ const NAMES_500: [&[u8]; 16] = [
     b"SOUNDCASH",
 ];
 
+// eroge's table: no SET or WEBP, and NO instead of IDNO.
+const NAMES_290: [&[u8]; 16] = [
+    b"FILE",
+    b"FILE2",
+    b"FOLDER",
+    b"CREATE",
+    b"COPY",
+    b"DELETE",
+    b"EXEC",
+    b"EXEC2",
+    b"PARAM",
+    b"ID",
+    b"NO",
+    b"BMP",
+    b"PNG",
+    b"JPG",
+    b"CGCASH",
+    b"SOUNDCASH",
+];
+
 fn names(version: u32) -> &'static [&'static [u8]] {
-    const NAMES_290: [&[u8]; 18] = {
-        let mut names = NAMES;
-        names[11] = b"NO";
-        names
-    };
     match version {
         247 => &NAMES_247,
         290 => &NAMES_290,
@@ -227,6 +242,11 @@ fn export_selectors_settings_and_extensions_follow_the_native_chain() {
     ];
     for version in [290, 481, 500, 555] {
         for (extra, format, setting, file) in cases {
+            if !names(version).contains(&b"SET".as_slice())
+                && extra.iter().any(|(name, ..)| *name == b"SET")
+            {
+                continue;
+            }
             let mut fields = vec![
                 field(b"ID", b"\"image\""),
                 field(b"FILE", b"\"Save/OUT\""),
