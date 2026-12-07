@@ -428,7 +428,7 @@ divisor between -1 and 1 converts to 0
 and reaches the CRT's integer divide exception, which crashes the engine.
 The VM keeps the destination for that divisor too, as for zero. The
 handlers below, run in an emulator on 304 floating and 48 integer operand
-pairs, gave the same result in every build.
+pairs, gave the same result in every build under the same control word.
 
 | YSTB | Integer `/=` | Integer `%=` | Floating `/=` | Floating `%=` |
 | --- | --- | --- | --- | --- |
@@ -549,8 +549,8 @@ including C whitespace and an optional sign (`0x41bdb8 → 0x456bfe` /
 `0x41bcbc → 0x4569fe`). `"1.5"` and `"1e6"` both give 1.
 These literals and conversion operators do not use decimal strtod.
 
-Compound `/=` and `%=` use the same handlers in every version; see
-[Expression evaluation](#expression-evaluation).
+Compound `/=` and `%=` follow the same rules in every version, at
+different handler addresses; see [Expression evaluation](#expression-evaluation).
 
 **Observed (one manual cross-version round, extended later).** The same
 seven synthetic operand pairs matched 500's floating division and remainder
