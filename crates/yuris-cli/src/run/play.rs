@@ -545,9 +545,12 @@ impl Play {
         self.movie_cancelled
     }
 
-    /// The first game window, while it is open.
+    /// The first game window, until it has received WM_DESTROY.
     pub(super) fn main_window(&self) -> Option<&Window> {
-        self.views[0].as_ref().map(|view| &view.native)
+        self.views[0]
+            .as_ref()
+            .map(|view| &view.native)
+            .filter(|window| !window.destroyed())
     }
 
     pub(super) fn native_text_frame(

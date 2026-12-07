@@ -55,9 +55,13 @@ fn direct_close_destroys_the_main_hwnd_in_every_close_mode() {
             mode(&mut play, 0, value);
             let window = &play.views[0].as_ref().unwrap().native;
             assert!(testing::window_exists(window));
+            assert!(play.main_window().is_some(), "mode {value}");
             testing::post_close(window);
             assert!(!messages(), "mode {value} must post WM_QUIT");
             assert!(!testing::window_exists(window), "mode {value}");
+            // The run has not ended yet, but a FILEACT dialog must not take
+            // the dead window as its owner.
+            assert!(play.main_window().is_none(), "mode {value}");
         }
     });
 }

@@ -918,7 +918,8 @@ and the `open` verb, spelled as the engine passes it.
 - The call runs in a single-threaded COM apartment with OLE1 DDE off,
   entered and left around it. A thread already in the multithreaded
   apartment stays there. The main game window owns the call, as from 290
-  on (247 passes none); once that window is gone, the call has no owner.
+  on (247 passes none). Once that window is destroyed, the call has no
+  owner, even before the run ends.
 - A path opens only when it names an existing folder inside the game
   folder or the save folder of the run, once links and `..` are resolved.
   Relative paths start at the game folder. A path in the engine's save
