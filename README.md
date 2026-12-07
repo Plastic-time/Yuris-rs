@@ -162,7 +162,7 @@ the engine handles it and how far it has been compared with the original engine.
 - [x] M2 text virtual machine
 - [x] M3 graphics and window (implemented; the window still needs hands-on testing)
 - [ ] **M4 sound and movies** (live sound works, and the popping we heard is gone in the one game rechecked by ear; YMV animations work; movies play in the preview window; trying them in the games and listening to the other games are next)
-- [ ] M5 saves, menus, settings (555 software main-canvas COPY2 supports save thumbnails; full recovery is unfinished)
+- [ ] M5 saves, menus, settings (555 software main-canvas COPY2 supports save thumbnails; fullscreen scenes read the four yscfg scaling modes; full recovery is unfinished)
 - [ ] M6 a full playthrough of one game
 
 Archive-only folder lists preserve the packed indices used by scene saves.

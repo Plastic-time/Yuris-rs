@@ -443,6 +443,7 @@ struct Events {
     menu_command: RefCell<Option<Rc<Cell<i64>>>>,
     size_reset_menu: Cell<bool>,
     menu_offset: Cell<(i32, i32)>,
+    scale_mode: Cell<Option<u8>>,
     #[cfg(any(test, feature = "testing"))]
     popup_pointer: Cell<Option<(i32, i32)>>,
     #[cfg(any(test, feature = "testing"))]
@@ -906,6 +907,19 @@ impl Window {
 
     pub fn fullscreen(&self) -> bool {
         self.fullscreen.is_some()
+    }
+
+    /// Applies the decoded yscfg scale mode to fullscreen scene presentation.
+    pub fn set_scale_mode(&self, mode: u8) {
+        if mode <= 3 && self.events.scale_mode.replace(Some(mode)) != Some(mode) {
+            self.events.client_dirty.set(true);
+        }
+    }
+
+    /// Uses the same rectangle as the cached Win32 paint handler.
+    pub fn viewport(&self, logical: (u32, u32)) -> io::Result<Option<Viewport>> {
+        let client = self.client_size()?;
+        Ok(unsafe { image_viewport(self.handle, &self.events, logical, client) })
     }
 
     pub fn set_fullscreen(&mut self, enabled: bool) -> io::Result<()> {
@@ -1815,7 +1829,7 @@ unsafe fn paint_client(hwnd: HWND, dc: HDC, events: &Events) {
         };
         let viewport = cached
             .as_ref()
-            .and_then(|image| Viewport::fit(image.size, size));
+            .and_then(|image| image_viewport(hwnd, events, image.size, size));
         if let Some(view) = viewport {
             // Native main-window paints update these globals on cached
             // WM_PAINT redraws too. Ordinary windowed paints reset them.
@@ -1880,6 +1894,33 @@ unsafe fn paint_client(hwnd: HWND, dc: HDC, events: &Events) {
         }
         #[cfg(not(test))]
         let _ = copied;
+    }
+}
+
+unsafe fn image_viewport(
+    hwnd: HWND,
+    events: &Events,
+    logical: (u32, u32),
+    client: (i32, i32),
+) -> Option<Viewport> {
+    unsafe {
+        // Maximized windows always contain the canvas, regardless of yscfg.
+        if GetWindowLongW(hwnd, GWL_STYLE) as u32 & WS_POPUP == 0 {
+            return Viewport::fit(logical, client);
+        }
+        let mut info = MONITORINFO {
+            cbSize: std::mem::size_of::<MONITORINFO>() as u32,
+            ..MONITORINFO::default()
+        };
+        let monitor = MonitorFromWindow(hwnd, MONITOR_DEFAULTTONEAREST);
+        if GetMonitorInfoW(monitor, &mut info) == 0 {
+            return None;
+        }
+        let limit = (
+            info.rcMonitor.right - info.rcMonitor.left,
+            info.rcMonitor.bottom - info.rcMonitor.top,
+        );
+        Viewport::scaled(logical, client, limit, events.scale_mode.get().unwrap_or(1))
     }
 }
 
