@@ -1095,9 +1095,18 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
                 Some(Display::Desktop(play)) => &play.graphics,
                 None => return Ok(false),
             };
-            let result = image_export::write(&game, &root, file, |output| {
-                graphics.export_image(id, output, format, setting)
-            });
+            let encode =
+                |output: &mut std::fs::File| graphics.export_image(id, output, format, setting);
+            // COPY/DELETE already translate the engine's save prefix to
+            // this physical store. An exported save image must use it too.
+            let result = match self
+                .saves
+                .as_ref()
+                .and_then(|saves| saves.below(file).map(|name| (saves, name)))
+            {
+                Some((saves, name)) => saves.replace(name, encode),
+                None => image_export::write(&game, &root, file, encode),
+            };
             if let Err(error) = result {
                 writeln!(self.stderr, "FILEACT export diagnostic: {error}")?;
                 return Ok(false);

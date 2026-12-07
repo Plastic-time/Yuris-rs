@@ -1020,7 +1020,8 @@ do not change its lossless encoding. Compressed file bytes and JPEG pixels
 have not been established as identical to the original writers.
 
 Desktop play exports below the game folder. YURIS_EXPORT_DIR redirects
-those game-relative names to a separate writable root. Automated rendering
+those game-relative names to a separate writable root. Names in the engine's
+save namespace use the active physical save store, as COPY/DELETE do. Automated rendering
 exports only with that explicit root. Absolute FILE paths must lie below
 the game folder before they can be redirected. The host creates output
 subfolders, rejects parent traversal, device names and existing descendant

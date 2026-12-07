@@ -13,6 +13,8 @@ mod c3;
 #[path = "ybn/calendar.rs"]
 mod calendar;
 mod common;
+#[path = "ybn/image_export.rs"]
+mod image_export;
 #[path = "ybn/math3d.rs"]
 mod math3d;
 #[path = "ybn/native_math.rs"]

@@ -108,7 +108,8 @@ goes to standard error.
 
 FILEACT image exports write BMP, PNG, JPEG or WebP from a plain CPU bitmap.
 Desktop play writes below the game folder. Set YURIS_EXPORT_DIR to redirect
-those paths to a separate writable folder. Rendering and oracle playback
+those paths to a separate writable folder. Images in the engine's save
+namespace use the active save store instead. Rendering and oracle playback
 require this variable to export images; otherwise they keep the export stub.
 Existing output images are replaced only after a successful write. The WebP
 encoder always writes losslessly, including native lossy quality requests

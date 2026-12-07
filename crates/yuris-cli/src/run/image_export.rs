@@ -87,9 +87,32 @@ pub(super) fn write(
 fn same_component(left: Component<'_>, right: Component<'_>) -> bool {
     #[cfg(windows)]
     {
-        left.as_os_str()
-            .to_string_lossy()
-            .eq_ignore_ascii_case(&right.as_os_str().to_string_lossy())
+        use std::path::Prefix;
+        let equal = |a: &std::ffi::OsStr, b: &std::ffi::OsStr| {
+            use std::os::windows::ffi::OsStrExt;
+            let fold = |value: u16| {
+                if (65..=90).contains(&value) {
+                    value + 32
+                } else {
+                    value
+                }
+            };
+            a.encode_wide().map(fold).eq(b.encode_wide().map(fold))
+        };
+        match (left, right) {
+            (Component::Prefix(a), Component::Prefix(b)) => match (a.kind(), b.kind()) {
+                (
+                    Prefix::Disk(a) | Prefix::VerbatimDisk(a),
+                    Prefix::Disk(b) | Prefix::VerbatimDisk(b),
+                ) => a.eq_ignore_ascii_case(&b),
+                (
+                    Prefix::UNC(a, s) | Prefix::VerbatimUNC(a, s),
+                    Prefix::UNC(b, t) | Prefix::VerbatimUNC(b, t),
+                ) => equal(a, b) && equal(s, t),
+                _ => false,
+            },
+            _ => equal(left.as_os_str(), right.as_os_str()),
+        }
     }
     #[cfg(not(windows))]
     {
@@ -249,7 +272,11 @@ mod tests {
             .to_ascii_uppercase();
         let (bytes, _, bad) = SHIFT_JIS.encode(&name);
         assert!(!bad);
-        write(&game.0, &out.0, &bytes, |file| file.write_all(b"absolute")).unwrap();
+        let canonical_game = game.0.canonicalize().unwrap();
+        write(&canonical_game, &out.0, &bytes, |file| {
+            file.write_all(b"absolute")
+        })
+        .unwrap();
         assert_eq!(fs::read(out.0.join("ABSOLUTE.PNG")).unwrap(), b"absolute");
         assert!(
             write(&game.0, &out.0, b"C:\\elsewhere\\image.png", |_| panic!(

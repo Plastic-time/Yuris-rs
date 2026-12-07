@@ -27,12 +27,18 @@ pub fn export_image(
         }
     };
     let rgb;
+    let logical = pixels
+        .as_raw()
+        .get(..width as usize * height as usize * 4)
+        .ok_or_else(|| io::Error::new(io::ErrorKind::InvalidData, "export image backing length"))?;
     let (bytes, color) =
         if format == ImageFormat::WebP || format == ImageFormat::Png && bitmap.has_alpha() {
-            (pixels.as_raw().as_slice(), ExtendedColorType::Rgba8)
+            (logical, ExtendedColorType::Rgba8)
         } else {
-            rgb = pixels
-                .pixels()
+            rgb = logical
+                .as_chunks::<4>()
+                .0
+                .iter()
                 .flat_map(|pixel| [pixel[0], pixel[1], pixel[2]])
                 .collect::<Vec<_>>();
             (rgb.as_slice(), ExtendedColorType::Rgb8)
@@ -90,6 +96,38 @@ mod tests {
                 if format == ImageFormat::Bmp {
                     assert_eq!(&bytes[28..30], &24u16.to_le_bytes());
                     assert_eq!(&bytes[10..14], &54u32.to_le_bytes());
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn exports_use_only_the_logical_image_in_a_retained_allocation() {
+        let backing = vec![17, 53, 107, 91].repeat(16);
+        let pixels = Pixels::from_raw(2, 2, backing).unwrap();
+        for alpha in [false, true] {
+            let bitmap = Bitmap::with_native_alpha(pixels.clone(), alpha);
+            for format in [
+                ImageFormat::Bmp,
+                ImageFormat::Png,
+                ImageFormat::Jpeg,
+                ImageFormat::WebP,
+            ] {
+                let mut output = Vec::new();
+                export_image(&mut output, &bitmap, format, 90).unwrap();
+                let decoded = image::load_from_memory(&output).unwrap().to_rgba8();
+                assert_eq!(decoded.dimensions(), (2, 2));
+                if format != ImageFormat::Jpeg {
+                    for pixel in decoded.pixels() {
+                        assert_eq!(&pixel.0[..3], &[17, 53, 107]);
+                        let expected_alpha =
+                            if format == ImageFormat::WebP || format == ImageFormat::Png && alpha {
+                                91
+                            } else {
+                                255
+                            };
+                        assert_eq!(pixel[3], expected_alpha);
+                    }
                 }
             }
         }

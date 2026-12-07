@@ -272,7 +272,6 @@ impl Files {
 
     /// The rest of a native path below the engine's save folder, empty for
     /// the folder itself, if the path lies there.
-    #[cfg(windows)]
     pub(super) fn below<'n>(&self, name: &'n [u8]) -> Option<&'n [u8]> {
         Some(match self.locate(name)? {
             Located::Root { .. } => b"",
@@ -342,7 +341,7 @@ impl Files {
         Ok(path)
     }
 
-    fn replace(
+    pub(super) fn replace(
         &self,
         name: &[u8],
         write: impl FnOnce(&mut File) -> io::Result<()>,
