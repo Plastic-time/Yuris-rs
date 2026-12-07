@@ -434,7 +434,11 @@ Sacrifice `0x410132`). Earlier versions start it only on a round whose
 any-key counter is positive (Four-leaf `0x405766`, Eroge `0x406a67`,
 euphoria `0x410172`, Erewhon `0x41a956`, Maggot `0x41a7c6`). Their cursor
 therefore hides after keyboard play, not while the mouse rests. Releasing
-the key leaves the interval running. Leaving the client area, or an event
+the key leaves the interval running. `INPUT KEY=0` skips the keyboard
+update, so the counter keeps its last value (Four-leaf `0x405704`, Eroge
+`0x4069d4`). A key held at that moment keeps starting the interval; the
+host keeps the any-key state from its last keyboard round for the cursor.
+Leaving the client area, or an event
 selected by `MOVE/CLICK/WHEEL`, stops the interval and shows the cursor.
 `MODE=0` and `MODE=2` also stop it. `MODE=1` shows a hidden cursor only
 when no interval is running (Four-leaf `0x425230`). Other modes are

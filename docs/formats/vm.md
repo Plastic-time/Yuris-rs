@@ -272,6 +272,10 @@ keyboard state. That aggregate, virtual-key slot 0, ORs a fixed table of
 Drapri `0x5797c0`). The table also counts Pause, Print Screen, the
 separator key and the left and right modifier codes. No sample YSCM lists
 them, and the 247 and 290 mappings also omit End and Home.
+`INPUT KEY=0` and `INPUT MOUSE=0` skip the engine's keyboard and mouse
+updates, so those counters keep their values (Four-leaf `0x405704` and
+`0x405680`). The VM instead counts the device's keys as released. No
+sample turns either device off.
 The latest keyboard and mouse press are separate latches.
 The script can clear them or write a counter. Erewhon checks the sign of
 a write against the current physical state at `0x447038`.

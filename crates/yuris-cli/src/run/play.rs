@@ -277,6 +277,8 @@ pub(super) struct Play {
     close_requested: bool,
     run_in_background: bool,
     accept_keyboard: bool,
+    /// The engine's any-key state at its last keyboard update.
+    any_key: bool,
     accept_mouse: bool,
     mouse_input: u8,
     accept_pad: bool,
@@ -345,6 +347,7 @@ impl Play {
             close_requested: false,
             run_in_background: true,
             accept_keyboard: true,
+            any_key: false,
             accept_mouse: true,
             mouse_input: 1,
             accept_pad: false,
@@ -817,9 +820,14 @@ impl Play {
         for view in self.views.iter().flatten() {
             view.native.start_client_drag();
         }
+        // INPUT KEY=0 skips the engine's keyboard update, so the any-key
+        // counter keeps its last value (Four-leaf 0x405704, Eroge 0x4069d4).
+        if self.accept_keyboard {
+            self.any_key = yuris_core::vm::any_key(&keys);
+        }
         let mut hide = self.pointer.hidden(
             time.system_ms,
-            yuris_core::vm::any_key(&keys),
+            self.any_key,
             moved,
             keys[1] || keys[2] || keys[4],
             keys[5] || keys[6],
@@ -2751,6 +2759,39 @@ mod tests {
             assert!(!round(&mut play, &[]));
             // Home is in the engine's any-key table.
             assert!(round(&mut play, &[0x24]));
+            yuris_desktop::testing::hold_keys(&[]);
+        });
+    }
+
+    #[test]
+    fn input_key_0_keeps_the_any_key_state_for_the_cursor() {
+        yuris_desktop::testing::on_hidden_desktop(move || {
+            let mut play =
+                Play::new(Options::default(), (320, 200), b"Frozen keys", true, 481).unwrap();
+            play.script_version(481);
+            let native = &play.views[0].as_ref().unwrap().native;
+            yuris_desktop::testing::set_active(native, true);
+            native.set_mouse_position((10, 10)).unwrap();
+            let round = |play: &mut Play, keys: &[u8]| {
+                yuris_desktop::testing::hold_keys(keys);
+                assert!(play.next_frame().unwrap().unwrap().cursors[0].2);
+                play.pointer.idle_since.is_some()
+            };
+            let restart = |play: &mut Play| {
+                run(play, b"MOUSE", &[("MODE", 2)]).unwrap();
+                run(play, b"MOUSE", &[("MODE", 1)]).unwrap();
+            };
+            // Enter is down when the script turns the keyboard off.
+            assert!(round(&mut play, &[0x0d]));
+            run(&mut play, b"INPUT", &[("KEY", 0)]).unwrap();
+            restart(&mut play);
+            assert!(round(&mut play, &[]));
+            // No key is down when it turns the keyboard off.
+            run(&mut play, b"INPUT", &[("KEY", 1)]).unwrap();
+            round(&mut play, &[]);
+            run(&mut play, b"INPUT", &[("KEY", 0)]).unwrap();
+            restart(&mut play);
+            assert!(!round(&mut play, &[0x0d]));
             yuris_desktop::testing::hold_keys(&[]);
         });
     }
