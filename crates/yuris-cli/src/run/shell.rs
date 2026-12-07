@@ -5,10 +5,22 @@ use std::path::PathBuf;
 
 use encoding_rs::SHIFT_JIS;
 use yuris_core::vm::FileAction;
-use yuris_desktop::ShellTarget;
+use yuris_desktop::{ShellTarget, Window};
 
+use super::Display;
 use super::assets::{self, Assets};
 use super::save::Files;
+
+/// The window that owns what FILEACT opens, as the engine's main window does,
+/// if this output opens anything. Only desktop play does. Other outputs keep
+/// the stub, so their results do not depend on the shell. Play without its
+/// main window opens unowned.
+pub(super) fn owner(display: Option<&Display>) -> Option<Option<&Window>> {
+    match display? {
+        Display::Desktop(play) => Some(play.main_window()),
+        Display::Capture(_) => None,
+    }
+}
 
 /// True when the action is complete. A page opens as the engine spells it. A
 /// path opens only when it names a folder inside the game folder or the
@@ -82,12 +94,14 @@ mod tests {
     use std::cell::RefCell;
     use std::fs;
     use std::path::{Path, PathBuf};
+    use std::process::Command;
     use std::sync::atomic::{AtomicU32, Ordering};
 
     use yuris_core::vm::FileAction;
     use yuris_desktop::ShellTarget;
 
-    use super::{Assets, Files};
+    use super::super::render::Capture;
+    use super::{Assets, Display, Files};
 
     struct Folder(PathBuf);
 
@@ -142,9 +156,38 @@ mod tests {
         (done, seen.into_inner())
     }
 
-    fn folder_of(game: &Path, name: &str) -> String {
-        let path = super::shell_path(game.join(name).canonicalize().unwrap());
-        format!("folder {}", path.display())
+    /// A folder as the shell should get it, without the extended prefix.
+    fn plain(path: &Path) -> String {
+        let path = path.canonicalize().unwrap();
+        path.to_str()
+            .unwrap()
+            .strip_prefix(r"\\?\")
+            .unwrap()
+            .to_owned()
+    }
+
+    fn shown(path: &Path) -> String {
+        format!("folder {}", plain(path))
+    }
+
+    #[test]
+    fn only_desktop_play_opens_pages_and_folders() {
+        assert!(super::owner(None).is_none());
+        let capture = Display::Capture(Box::new(Capture::oracle((64, 48)).unwrap()));
+        assert!(super::owner(Some(&capture)).is_none());
+    }
+
+    #[test]
+    fn the_shell_gets_paths_without_the_extended_prefix() {
+        for (path, shell) in [
+            (r"\\?\C:\Game\save", r"C:\Game\save"),
+            (r"\\?\UNC\server\share\save", r"\\server\share\save"),
+            // Neither a drive nor a share; the shell gets it as it is.
+            (r"\\?\Volume{0}\save", r"\\?\Volume{0}\save"),
+            (r"C:\Game\save", r"C:\Game\save"),
+        ] {
+            assert_eq!(super::shell_path(path.into()), PathBuf::from(shell));
+        }
     }
 
     #[test]
@@ -155,42 +198,36 @@ mod tests {
             opened(&game, FileAction::OpenUrl(br"https:\\example.com\Form\")),
             (true, Some(r"url https:\\example.com\Form\".to_string()))
         );
+        let absolute = plain(&game.join("save"));
         for (path, name) in [
             (b"save".as_slice(), "save"),
             (br"save\", "save"),
             (br".\save\..\save", "save"),
             (b"\x93\xfa\x96\x7b\\", "日本"),
             (b".", ""),
+            (absolute.as_bytes(), "save"),
         ] {
             assert_eq!(
                 opened(&game, FileAction::OpenFolder(path)),
-                (true, Some(folder_of(&game, name))),
+                (true, Some(shown(&game.join(name)))),
                 "{}",
                 String::from_utf8_lossy(path)
             );
         }
-        let absolute = game.canonicalize().unwrap().join("save");
-        let absolute = super::shell_path(absolute);
-        let absolute = absolute.to_str().unwrap().as_bytes();
-        assert_eq!(
-            opened(&game, FileAction::OpenFolder(absolute)),
-            (true, Some(folder_of(&game, "save")))
-        );
     }
 
     #[test]
     fn files_missing_folders_and_paths_outside_the_game_stay_closed() {
         let fixture = Folder::new();
         let game = fixture.game();
-        let outside = fixture.0.join("outside").canonicalize().unwrap();
-        let outside = super::shell_path(outside);
+        let outside = plain(&fixture.0.join("outside"));
         for path in [
             b"readme.txt".as_slice(),
             b"missing",
             b"..",
             br"..\outside",
             br"save\..\..\outside",
-            outside.to_str().unwrap().as_bytes(),
+            outside.as_bytes(),
             // Not CP932.
             b"save\x82",
         ] {
@@ -218,21 +255,12 @@ mod tests {
         let saves = Files::for_run(&game, Some(481), true, Some(kept.clone()))
             .unwrap()
             .unwrap();
-        let shown = |path: PathBuf| {
-            format!(
-                "folder {}",
-                super::shell_path(path.canonicalize().unwrap()).display()
-            )
-        };
-        let absolute = super::shell_path(kept.join("sub").canonicalize().unwrap());
+        let absolute = plain(&kept.join("sub"));
         for (path, folder) in [
-            (b"save".as_slice(), Some(shown(kept.clone()))),
-            (br"Save\SUB\", Some(shown(kept.join("sub")))),
-            (
-                absolute.to_str().unwrap().as_bytes(),
-                Some(shown(kept.join("sub"))),
-            ),
-            (br"save\..\game", Some(shown(game.clone()))),
+            (b"save".as_slice(), Some(shown(&kept))),
+            (br"Save\SUB\", Some(shown(&kept.join("sub")))),
+            (absolute.as_bytes(), Some(shown(&kept.join("sub")))),
+            (br"save\..\game", Some(shown(&game))),
             (br"save\..", None),
             (br"save\..\outside", None),
             (b"sub", None),
@@ -269,15 +297,26 @@ mod tests {
         let fixture = Folder::new();
         let game = fixture.game();
         let target = fixture.0.join("outside");
-        if let Err(error) = std::os::windows::fs::symlink_dir(&target, game.join("link")) {
-            // Windows allows links only with Developer Mode or elevation.
-            eprintln!("skipped folder link check: {error}");
-            return;
-        }
+        // Any user may make a junction.
+        let made = Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .arg(game.join("junction"))
+            .arg(&target)
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
         assert_eq!(
-            opened(&game, FileAction::OpenFolder(b"link")),
+            opened(&game, FileAction::OpenFolder(b"junction")),
             (false, None)
         );
+        match std::os::windows::fs::symlink_dir(&target, game.join("link")) {
+            Ok(()) => assert_eq!(
+                opened(&game, FileAction::OpenFolder(b"link")),
+                (false, None)
+            ),
+            // A symbolic link needs Developer Mode or elevation.
+            Err(error) => eprintln!("skipped symbolic link check: {error}"),
+        }
     }
 
     #[test]

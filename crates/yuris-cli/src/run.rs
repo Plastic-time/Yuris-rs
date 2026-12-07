@@ -1057,12 +1057,8 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
     fn file_action(&mut self, action: yuris_core::vm::FileAction<'_>) -> io::Result<bool> {
         use yuris_core::vm::FileAction::{OpenFolder, OpenUrl};
         if let OpenUrl(_) | OpenFolder(_) = action {
-            // Only a player's window opens pages and folders. Other outputs
-            // keep the stub, so their results do not depend on the shell.
             #[cfg(windows)]
-            if let Some(Display::Desktop(play)) = &self.display {
-                // Like the engine, the main window owns what the shell shows.
-                let owner = play.main_window();
+            if let Some(owner) = shell::owner(self.display.as_ref()) {
                 return shell::open(
                     &self.assets,
                     self.saves.as_ref(),
