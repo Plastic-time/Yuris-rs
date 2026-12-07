@@ -34,14 +34,15 @@ pub enum FileAction<'a> {
     DeleteFile(&'a [u8]),
     /// RemoveDirectoryA, which removes only an empty folder.
     RemoveFolder(&'a [u8]),
-    /// EXEC of an `http:` or `https:` page without parameters, spelled as
-    /// the engine passes it: printable ASCII without spaces or quotes. The
-    /// engine has already turned its `/` into `\`.
+    /// EXEC of an `http:` or `https:` page, spelled as the engine passes
+    /// it: printable ASCII without spaces or quotes. A page in FILE has its
+    /// `/` turned into `\` already. A page in the PARAM given to Internet
+    /// Explorer keeps the script's spelling.
     OpenUrl(&'a [u8]),
-    /// EXEC of a local path without parameters: no URL scheme, network or
-    /// device prefix, or control character. The engine leaves it to
-    /// ShellExecuteExA, so it may name any file or program; only a host
-    /// check can tell a folder.
+    /// EXEC of a local path in FILE, which the shell gets without
+    /// parameters: no URL scheme, network or device prefix, or control
+    /// character. The engine leaves it to ShellExecuteExA, so it may name
+    /// any file or program; only a host check can tell a folder.
     OpenFolder(&'a [u8]),
 }
 
@@ -175,9 +176,10 @@ fn exec(
         return Ok(version != 247);
     }
     let param = param.filter(|param| !param.is_empty());
-    // FILE is lowered and has only single-byte `\` separators by now. No
-    // byte of `.exe` can be a CP932 trail byte, so `_splitpath` finds that
-    // extension exactly when FILE ends with it.
+    // FILE is lowered and has only single-byte `\` separators by now. `.`
+    // is never a CP932 lead or trail byte, so a FILE that ends with `.exe`
+    // ends with those four single-byte characters, and `_splitpath` finds
+    // that extension exactly then.
     let started = version != 247 || file.ends_with(b".exe");
     if let Some(param) = param
         && started
@@ -298,8 +300,9 @@ fn single_bytes(path: &mut [u8], mut each: impl FnMut(&mut u8)) {
     }
 }
 
-/// The engine compares without case. FILE is lowered already, and neither
-/// `s` nor `d` can be a CP932 trail byte after `.`.
+/// The engine compares without case. FILE is lowered already, and `.` is
+/// never a CP932 lead or trail byte, so the `sd` after it are single-byte
+/// characters.
 fn ends_with_sd(name: &[u8]) -> bool {
     name.ends_with(b".sd")
 }
