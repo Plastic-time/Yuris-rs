@@ -1,12 +1,14 @@
 # Menus
 
-**Derived:** The 555 VM handles `MENU`, `MENUINFO`, `MENUEND` and `MENUACT`.
-On Windows, command messages reach integer
-`@132`. Desktop play binds menu bars through `WINDOW MENUID` and queues
-`MENUACT CONTEXT=1` for the frame tail. Other script versions retain the host fallback.
+**Derived:** The 247, 290 and 555 VMs handle `MENU`, `MENUINFO` and `MENUEND`.
+The 555 VM also handles `MENUACT`. On Windows, command messages reach integer
+`@67` in 247, `@69` in 290 and `@132` in 555. Desktop play binds menu bars
+through `WINDOW MENUID` and queues 555 `MENUACT CONTEXT=1` for the frame tail.
+481 and 500 retain the host fallback.
 
 **Observed:** Native function checks cover the pinned Drapri build with
 synthetic decoded operands. They do not establish full parser or game behavior.
+The 247 and 290 differences below come from disassembly only.
 
 Definitions keep raw byte identities. A leaf and directory may have the same
 name. A trailing slash selects the directory. Parents must already exist.
@@ -17,8 +19,9 @@ Relative names use that namespace. `:name` and `:/name` use the root.
 
 `MENU` updates every supplied field, including zero values. New nodes need
 `NAME` and `Z`. Existing nodes retain omitted fields. Display names and internal
-keys are separate. Equal Z values keep insertion order; supplying Z again moves
-the node after existing equal values.
+keys are separate. In 555, equal Z values keep insertion order; supplying Z
+again moves the node after existing equal values. 247 and 290 differ; see
+[Four-leaf and Eroge](#four-leaf-and-eroge).
 
 | Field | Stored value | Initial value |
 | --- | --- | --- |
@@ -42,6 +45,55 @@ targets. Numeric queries support integer and floating-point targets.
 
 `MENUEND` removes the selected definition and a directory's descendants.
 Definition changes do not update an existing native menu snapshot.
+
+## Four-leaf and Eroge
+
+**Derived, disassembly of the pinned Four-leaf (247) and Eroge (290) builds:**
+Their `MENU`, `MENUEND` and `MENUINFO` handlers (Four-leaf `0x424c90`,
+`0x424ed0`, `0x425010`; Eroge `0x431104`, `0x431b8c`, `0x431f50`) keep the
+same tree, field widths, initial values, Z arithmetic, creation errors and
+`MENUINFO` order as 555. Each starts with an `M0` directory and namespace
+(Four-leaf `0x430640`, Eroge `0x446ed8`). These points differ:
+
+| | Four-leaf 247 | Eroge 290 | Drapri 555 |
+| --- | --- | --- | --- |
+| Namespace string | `$66` | `$68` | `$131` |
+| Command integer | `@67` | `@69` | `@132` |
+| New node next to equal Z | Before them | Before them | After them |
+| Update that keeps Z | Stays in place | Stays in place | Moves after equal Z |
+| `./` in an ID | Literal component | Skipped | Skipped |
+| Deleting a root leaf | Unlinks it | Unlinks it | Unsupported |
+| `MENUACT` | Not in the command table | Host fallback | VM |
+
+The sibling insert stops at the first node whose Z is not lower (Four-leaf
+`0x419066`, Eroge `0x44608c`). The Z setters return early when Z does not
+change (Four-leaf `0x418fe4`, Eroge `0x41e394`). The Four-leaf resolver
+(`0x404cc8`) only pops `../`; Eroge's (`0x41b608`) also skips `./`.
+Both delete a node by unlinking it from its parent, without a separate index.
+
+The window procedures publish `LOWORD(wParam)` of every `WM_COMMAND` to the
+command integer (stores at Four-leaf `0x42c1cd` and Eroge `0x4427a8`). `LET` on that slot
+stores the evaluated RHS (Four-leaf `0x42380a`, Eroge `0x42f727`). Neither
+version has the 555 size-reset entry.
+
+`WINDOW MENUID` (Four-leaf `0x42b3ab`, Eroge `0x43c1f4`) stores the resolved
+ID and rebuilds the bar with the same 127-call builder. In fullscreen mode
+the native binder attaches the bar to a separate popup window (Four-leaf
+`0x40657c`, Eroge `0x407eb8`). Desktop play attaches it to the main window,
+as for 555.
+
+**Observed in the sample scripts:** Both games define a bar of system
+commands before the title. The label that defines it also sets a script flag
+to 0, and the script runs `WINDOW MENUID` only when that flag is nonzero. The
+original games therefore show no menu bar. The same script task reads each
+entry's `A` with `MENUINFO` before it acts on F1 to F10 (save, load, screen,
+skip, log, auto play and three settings pages). The earlier host fallback
+answered 0, so these checks always failed. They now read the definitions.
+Pressing these keys in desktop play has not been tested.
+
+The 290 `MENUACT` handler (`0x4318dc`) keeps the raw cursor position without
+the 555 presenter offset. No sample uses it, so it stays on the host fallback.
+Eroge's `TRAY MENUID` also remains unsupported.
 
 ## Desktop menu bars
 
@@ -72,7 +124,7 @@ normally without attaching the new root.
 
 **Derived:** `MenuSnapshot::complete` marks that cutoff.
 
-**Derived:** `Host::menu_definitions` receives shared 555 definitions. Their names own their
+**Derived:** `Host::menu_definitions` receives the shared 247, 290 or 555 definitions. Their names own their
 bytes and can outlive the parsed scripts. `MenuDefinitions::bar_snapshot`
 accepts an already canonical ID. Desktop display changes rebuild from the
 stored association and current definitions. In fullscreen mode, bar bindings
@@ -121,7 +173,8 @@ display-recovery equivalence remain unverified.
 
 ## Command events
 
-The 555 integer `@132` starts at zero. Reads and menu definition commands keep
+The 555 integer `@132` starts at zero. The 247 and 290 command integers
+follow the same rules, apart from the size-reset entry. Reads and menu definition commands keep
 its value. Every game window publishes `LOWORD(wParam)` from `WM_COMMAND` to
 the same slot. The latest dispatched message wins, including a command of zero.
 The upper bits of the published integer are cleared.
@@ -258,7 +311,7 @@ display recovery and other versions' native close behavior remain unverified.
 
 The implementation rejects boundaries that would exceed the native string
 buffers. Empty definition/query/deletion IDs, repeated path separators, compound namespace assignments,
-omitted INFO targets and root-leaf deletion remain unsupported. Empty or omitted
+omitted INFO targets and 555 root-leaf deletion remain unsupported. Empty or omitted
 MENUACT IDs are also unsupported. The native
 root deletion path leaves stale index entries; subsequent access has no safe
 contract established here. This support does not establish full window or

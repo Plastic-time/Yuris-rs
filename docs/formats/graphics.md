@@ -444,7 +444,8 @@ the engine skips these checks (Four-leaf `0x40579d`), so a cursor hidden
 by `INPUT MOUSE=0` stays hidden outside the window. While a fullscreen
 menu bar is open at the top edge, every round also stops the interval
 (Four-leaf `0x47f2dc`, set in `0x405ba8`; Eroge `0x4b071c`, Erewhon
-`0x5b6754`, Neko-nin `0x59cc8c`). The host does not model that bar.
+`0x5b6754`, Neko-nin `0x59cc8c`). The host does not model that separate
+fullscreen bar window; it attaches fullscreen bars to the main window.
 `MODE=0` and `MODE=2` also stop it. `MODE=1` shows a hidden cursor only
 when no interval is running (Four-leaf `0x425230`). Other modes are
 ignored.
