@@ -1,6 +1,6 @@
 use crate::ybn::{Argument, Command, Script};
 
-use super::value::{self, Bytes, Place, Selection, Value, WriteValue};
+use super::value::{Bytes, Place, Selection, Value, WriteValue};
 use super::{Fault, Program, State, destination_bytes, expression_bytes, named_argument};
 
 pub(super) struct Operands<'program, 'instruction> {
@@ -54,13 +54,7 @@ impl<'a> Operands<'a, '_> {
         let arg = self
             .argument(name)
             .ok_or(Fault::Invalid("missing variable operand"))?;
-        value::evaluate(
-            state.precision,
-            state.rules,
-            destination_bytes(self.script, arg)?,
-            |p| program.read(state, self.id, p),
-        )?
-        .place()
+        program.destination(state, self.id, destination_bytes(self.script, arg)?)
     }
 
     pub(super) fn let_value(

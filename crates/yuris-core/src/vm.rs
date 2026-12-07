@@ -1321,18 +1321,34 @@ impl<'a> Program<'a> {
                     let [destination, value] = args else {
                         return Err(at(Fault::Unsupported("assignment operand layout")));
                     };
+                    let place = self
+                        .destination(
+                            &state,
+                            pc.script,
+                            destination_bytes(script, destination).map_err(at)?,
+                        )
+                        .map_err(at)?;
+                    // The 481 and 555 LET handlers evaluate the value for an
+                    // ordinary float variable on the floating stack, whatever
+                    // its type (Erewhon 0x44635b, Drapri table 0x872608).
+                    // Compound operators follow the same path.
+                    let floating = command.name == b"LET"
+                        && matches!(script.header.version, 481 | 555)
+                        && place.slot >= 1000
+                        && place.selection != Selection::Array
+                        && matches!(self.read(&state, pc.script, &place), Ok(Value::Float(_)));
                     let value = self
                         .evaluate(
                             &state,
                             pc.script,
-                            value.value_type,
+                            if floating { 2 } else { value.value_type },
                             expression_bytes(script, value).map_err(at)?,
                         )
                         .map_err(at)?;
                     self.assign(
                         &mut state,
                         pc.script,
-                        destination_bytes(script, destination).map_err(at)?,
+                        place,
                         value,
                         command.name,
                         destination.assignment,
@@ -2346,19 +2362,23 @@ impl<'a> Program<'a> {
             })
     }
 
+    /// A destination evaluates on the integer stack to a variable place.
+    fn destination(&self, state: &State<'a>, script: u32, bytes: &'a [u8]) -> Result<Place, Fault> {
+        value::evaluate(state.precision, state.rules, bytes, |place| {
+            self.read(state, script, place)
+        })?
+        .place()
+    }
+
     fn assign(
         &self,
         state: &mut State<'a>,
         script: u32,
-        destination: &'a [u8],
+        place: Place,
         value: Value<'a>,
         command: &[u8],
         assignment: u8,
     ) -> Result<(), Fault> {
-        let place = value::evaluate(state.precision, state.rules, destination, |place| {
-            self.read(state, script, place)
-        })?
-        .place()?;
         let slot = place.slot;
         if command == b"LET"
             && place.prefix == b'@'
@@ -3467,6 +3487,7 @@ mod tests {
                 program
                     .store(&mut state, 1, &place, Value::Integer(7))
                     .unwrap();
+                let destination = program.destination(&state, 1, destination).unwrap();
                 program
                     .assign(
                         &mut state,
