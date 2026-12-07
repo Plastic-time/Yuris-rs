@@ -1,0 +1,296 @@
+use std::collections::HashMap;
+use std::io;
+
+use yuris_core::vm::{Effect, Error, FileAction, Host, Limits, Program, Site, Stop};
+use yuris_core::ybn::{
+    Argument, Command, CommandArgument, Commands, Label, Labels, Script, Variables,
+};
+
+// FILEACT operands in the order of every 481 and 555 table.
+const NAMES: [&[u8]; 18] = [
+    b"FILE",
+    b"FILE2",
+    b"FOLDER",
+    b"CREATE",
+    b"COPY",
+    b"DELETE",
+    b"EXEC",
+    b"EXEC2",
+    b"PARAM",
+    b"SET",
+    b"ID",
+    b"IDNO",
+    b"BMP",
+    b"PNG",
+    b"JPG",
+    b"WEBP",
+    b"CGCASH",
+    b"SOUNDCASH",
+];
+
+type Field = (u16, u8, Vec<u8>);
+
+fn field(name: &[u8], value: &[u8]) -> Field {
+    let id = NAMES.iter().position(|&n| n == name).unwrap() as u16;
+    let token = |kind: u8, payload: &[u8]| {
+        [
+            vec![kind],
+            (payload.len() as u16).to_le_bytes().to_vec(),
+            payload.to_vec(),
+        ]
+        .concat()
+    };
+    match value {
+        [b'"', ..] => (id, 3, token(b'M', value)),
+        _ => (id, 1, token(b'L', &value.parse_ascii_i64().to_le_bytes())),
+    }
+}
+
+trait Number {
+    fn parse_ascii_i64(&self) -> i64;
+}
+
+impl Number for [u8] {
+    fn parse_ascii_i64(&self) -> i64 {
+        std::str::from_utf8(self).unwrap().parse().unwrap()
+    }
+}
+
+#[derive(Default)]
+struct Probe {
+    actions: Vec<(Vec<u8>, Vec<u8>)>,
+    refuse: Option<&'static [u8]>,
+    fallbacks: usize,
+}
+
+impl Host for Probe {
+    fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
+        Ok(())
+    }
+
+    fn file_action(&mut self, action: FileAction<'_>) -> io::Result<bool> {
+        let (kind, path): (&'static [u8], Vec<u8>) = match action {
+            FileAction::CreateFolder(folder) => (b"create", folder.to_vec()),
+            FileAction::Copy { from, to } => (b"copy", [from, b">", to].concat()),
+            FileAction::DeleteFile(file) => (b"delete", file.to_vec()),
+            FileAction::RemoveFolder(folder) => (b"remove", folder.to_vec()),
+        };
+        self.actions.push((kind.to_vec(), path));
+        Ok(self.refuse != Some(kind))
+    }
+
+    fn effect(&mut self, command: &Command<'_>, _: &Script, _: &[Argument]) -> Effect {
+        assert_eq!(command.name, b"FILEACT");
+        self.fallbacks += 1;
+        Effect::Ignore
+    }
+}
+
+fn run(
+    version: u32,
+    refuse: Option<&'static [u8]>,
+    steps: &[&[Field]],
+) -> (Result<Stop, Error>, Probe) {
+    let commands = Commands {
+        reserved: 0,
+        commands: vec![
+            Command {
+                name: b"FILEACT",
+                arguments: NAMES
+                    .iter()
+                    .map(|&name| CommandArgument {
+                        name,
+                        type_code: 0,
+                        flags: 0,
+                    })
+                    .collect(),
+            },
+            Command {
+                name: b"END",
+                arguments: vec![],
+            },
+        ],
+        trailing: &[],
+    };
+    let (mut code, mut args, mut data) = (Vec::new(), Vec::new(), Vec::<u8>::new());
+    for fields in steps {
+        code.extend([0, fields.len() as u8, 0, 0]);
+        for (id, kind, payload) in fields.iter() {
+            args.extend(id.to_le_bytes());
+            args.extend([*kind, 0]);
+            args.extend((payload.len() as u32).to_le_bytes());
+            args.extend((data.len() as u32).to_le_bytes());
+            data.extend(payload);
+        }
+    }
+    code.extend([1, 0, 0, 0]);
+    let count = steps.len() as u32 + 1;
+    let mut bytes = b"YSTB".to_vec();
+    bytes.extend(version.to_le_bytes());
+    for value in [
+        count,
+        code.len() as u32,
+        args.len() as u32,
+        data.len() as u32,
+        count * 4,
+        0,
+    ] {
+        bytes.extend(value.to_le_bytes());
+    }
+    bytes.extend(code);
+    bytes.extend(args);
+    bytes.extend(data);
+    bytes.resize(bytes.len() + count as usize * 4, 0);
+    let scripts = HashMap::from([(1, Script::read(bytes, &commands, Some(0)).unwrap())]);
+    let labels = Labels {
+        buckets: [0; 256],
+        labels: vec![Label {
+            name: b"SYSTEM_START",
+            checksum: 0,
+            instruction: 0,
+            script_id: 1,
+            if_depth: 0,
+            loop_depth: 0,
+        }],
+    };
+    let variables = Variables { variables: vec![] };
+    let program = Program {
+        scripts: &scripts,
+        commands: &commands,
+        labels: &labels,
+        variables: &variables,
+        script_index: None,
+    };
+    let mut host = Probe {
+        refuse,
+        ..Probe::default()
+    };
+    let result = program.run(&mut host, Limits::default());
+    (result, host)
+}
+
+fn actions(probe: &Probe) -> Vec<(&[u8], &[u8])> {
+    probe
+        .actions
+        .iter()
+        .map(|(kind, path)| (kind.as_slice(), path.as_slice()))
+        .collect()
+}
+
+#[test]
+fn one_command_runs_create_copy_and_delete_in_native_order() {
+    for version in [481, 555] {
+        let (result, probe) = run(
+            version,
+            None,
+            &[&[
+                field(b"DELETE", b"0"),
+                field(b"COPY", b"0"),
+                field(b"CREATE", b"0"),
+                field(b"FILE2", b"\"Save/B.SD\""),
+                field(b"FOLDER", b"\"Save\\Sub\""),
+                field(b"FILE", b"\"SAVE/A.sd\""),
+            ]],
+        );
+        assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+        assert_eq!(
+            actions(&probe),
+            [
+                (b"create".as_slice(), b"save\\sub\\".as_slice()),
+                (b"copy", b"save\\a.sd>save\\b.sd"),
+                (b"delete", b"save\\a.sd"),
+                (b"remove", b"save\\sub\\"),
+            ],
+            "version {version}"
+        );
+        assert_eq!(probe.fallbacks, 0);
+    }
+}
+
+#[test]
+fn normalization_leaves_cp932_pairs_alone() {
+    // 0x95 0x5c and 0x81 0x41 are pairs: their trail bytes are no separator
+    // and no capital letter. The folder still needs its own separator.
+    let (result, probe) = run(
+        555,
+        None,
+        &[
+            &[
+                field(b"DELETE", b"1"),
+                field(b"FILE", b"\"\x95\x5c/\x81AB\""),
+                field(b"FOLDER", b"\"\x95\x5c\""),
+            ],
+            &[field(b"CREATE", b"1"), field(b"FOLDER", b"\"Dir/\"")],
+        ],
+    );
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    assert_eq!(
+        actions(&probe),
+        [
+            (b"delete".as_slice(), b"\x95\x5c\\\x81Ab".as_slice()),
+            (b"remove", b"\x95\x5c\\"),
+            (b"create", b"dir\\"),
+        ]
+    );
+}
+
+#[test]
+fn a_declined_operation_stops_the_rest_of_the_command() {
+    let copy_then_delete: &[Field] = &[
+        field(b"COPY", b"1"),
+        field(b"DELETE", b"1"),
+        field(b"FILE", b"\"save/a.sd\""),
+        field(b"FILE2", b"\"a.sd\""),
+    ];
+    let (result, probe) = run(555, Some(b"copy"), &[copy_then_delete]);
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    assert_eq!(
+        actions(&probe),
+        [(b"copy".as_slice(), b"save\\a.sd>a.sd".as_slice())]
+    );
+    assert_eq!(probe.fallbacks, 1);
+}
+
+#[test]
+fn caches_finish_and_programs_exports_and_other_versions_fall_back() {
+    let cache: &[Field] = &[field(b"FILE", b"\"cg/a\""), field(b"CGCASH", b"2")];
+    let sound: &[Field] = &[field(b"FILE", b"\"se/a\""), field(b"SOUNDCASH", b"1")];
+    let program: &[Field] = &[
+        field(b"EXEC", b"1"),
+        field(b"DELETE", b"1"),
+        field(b"FILE", b"\"save/a.sd\""),
+        field(b"PARAM", b"\"x\""),
+    ];
+    let waited: &[Field] = &[field(b"EXEC2", b"1"), field(b"FILE", b"\"save/a.sd\"")];
+    let export: &[Field] = &[
+        field(b"ID", b"\"node\""),
+        field(b"JPG", b"1"),
+        field(b"DELETE", b"1"),
+        field(b"FILE", b"\"save/a.sd\""),
+    ];
+    let (result, probe) = run(555, None, &[cache, sound, program, waited, export]);
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    assert_eq!(
+        actions(&probe),
+        [(b"delete".as_slice(), b"save\\a.sd".as_slice())]
+    );
+    assert_eq!(probe.fallbacks, 3);
+    // 247 skips DeleteFileA and 500 appends .sd; neither is implemented.
+    let delete: &[Field] = &[field(b"DELETE", b"1"), field(b"FILE", b"\"save/a\"")];
+    let (result, probe) = run(500, None, &[delete, cache]);
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    assert!(probe.actions.is_empty());
+    assert_eq!(probe.fallbacks, 2);
+}
+
+#[test]
+fn create_without_a_folder_stops_like_the_engine() {
+    let (result, probe) = run(
+        481,
+        None,
+        &[&[field(b"CREATE", b"1"), field(b"FILE", b"\"a\"")]],
+    );
+    let error = result.unwrap_err().to_string();
+    assert!(error.contains("FILEACT CREATE without FOLDER"), "{error}");
+    assert!(probe.actions.is_empty());
+}

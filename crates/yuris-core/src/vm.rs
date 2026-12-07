@@ -17,6 +17,7 @@ mod calls;
 mod clocks;
 mod config_load;
 mod control;
+mod file_action;
 mod file_text;
 #[cfg(test)]
 mod headless_tests;
@@ -46,6 +47,7 @@ pub use calendar::CalendarSource;
 use calls::Parameters;
 use clocks::Clocks;
 use control::Blocks;
+pub use file_action::FileAction;
 use interaction::{Input, Interaction};
 pub use layer::{
     CgActPlan, LayerChange, LayerOperation, VisualCommand, VisualOperand, cgact_field,
@@ -460,6 +462,13 @@ pub trait Host {
 
     fn asset_list(&mut self, _folder: &[u8]) -> io::Result<Vec<Vec<u8>>> {
         Ok(Vec::new())
+    }
+
+    /// A FILEACT file operation in native order. The host owns the writable
+    /// namespace. False leaves it undone and sends the command to `effect`.
+    /// Native API failures, such as a missing source, still return true.
+    fn file_action(&mut self, _action: FileAction<'_>) -> io::Result<bool> {
+        Ok(false)
     }
 
     fn product_code(&mut self) -> io::Result<Option<i64>> {
@@ -1992,6 +2001,11 @@ impl<'a> Program<'a> {
                     {
                         state.clocks.enabled = com == 20011;
                         host.caption_pause_enabled(com == 20011);
+                        continue;
+                    }
+                    if command.name == b"FILEACT"
+                        && file_action::execute(self, &state, &input, host).map_err(at)?
+                    {
                         continue;
                     }
                     if command.name == b"PRODUCT"

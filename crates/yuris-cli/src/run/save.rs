@@ -3,7 +3,7 @@ use std::io::{self, Read, Write};
 use std::path::{Path, PathBuf};
 
 use encoding_rs::SHIFT_JIS;
-use yuris_core::vm::{SaveStorage, SystemPaths};
+use yuris_core::vm::{FileAction, SaveStorage, SystemPaths};
 
 use super::Partial;
 
@@ -13,6 +13,12 @@ mod identity;
 pub(super) struct Files {
     root: Option<PathBuf>,
     paths: Option<(u32, SystemPaths)>,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum Located<'n> {
+    Root { separator: bool },
+    Entry(&'n [u8]),
 }
 
 impl Files {
@@ -129,8 +135,10 @@ impl Files {
         }
     }
 
-    pub(super) fn size(&self, name: &[u8], folder: bool) -> Option<io::Result<Option<u64>>> {
-        let (version, paths) = self.paths.as_ref()?;
+    /// Where a native path lands in the save namespace. FILEINFO and FILEACT
+    /// both resolve through this one prefix rule.
+    fn locate<'n>(&self, name: &'n [u8]) -> Option<Located<'n>> {
+        let (_, paths) = self.paths.as_ref()?;
         let prefix = paths.save_path.as_deref()?.strip_suffix(b"\\")?;
         if name.len() < prefix.len() {
             return None;
@@ -155,23 +163,30 @@ impl Files {
         if !same_base || !path_prefix_equal(query_suffix, suffix) {
             return None;
         }
-        let tail = if name.len() == prefix.len() {
-            &name[prefix.len()..]
-        } else if matches!(name[prefix.len()], b'/' | b'\\') {
-            &name[prefix.len() + 1..]
-        } else {
+        if name.len() == prefix.len() {
+            return Some(Located::Root { separator: false });
+        }
+        if !matches!(name[prefix.len()], b'/' | b'\\') {
             return None;
-        };
-        let root_with_separator = tail.is_empty() && name.len() == prefix.len() + 1;
+        }
+        Some(match &name[prefix.len() + 1..] {
+            [] => Located::Root { separator: true },
+            tail => Located::Entry(tail),
+        })
+    }
+
+    pub(super) fn size(&self, name: &[u8], folder: bool) -> Option<io::Result<Option<u64>>> {
+        let (version, _) = self.paths.as_ref()?;
+        let located = self.locate(name)?;
+        let root_with_separator = located == Located::Root { separator: true };
         if root_with_separator && (folder || *version == 481) {
             return Some(Ok(None));
         }
         Some((|| {
             let root = self.root()?;
-            let path = if tail.is_empty() {
-                root.to_path_buf()
-            } else {
-                root.join(Self::filename(tail)?.as_ref())
+            let path = match located {
+                Located::Root { .. } => root.to_path_buf(),
+                Located::Entry(tail) => root.join(Self::filename(tail)?.as_ref()),
             };
             match fs::symlink_metadata(path) {
                 Ok(metadata) if folder && metadata.is_dir() => Ok(Some(0)),
@@ -193,6 +208,62 @@ impl Files {
                 Err(error) => Err(error),
             }
         })())
+    }
+
+    /// FILEACT inside the save folder. Paths elsewhere, nested folders and
+    /// names the store cannot hold stay undone (false). The engine ignores
+    /// every API failure, so a failed operation here is complete as well.
+    pub(super) fn file_action(&self, action: FileAction<'_>) -> bool {
+        let Ok(root) = self.root() else {
+            return false;
+        };
+        match action {
+            FileAction::CreateFolder(folder) => {
+                if !matches!(self.locate(folder), Some(Located::Root { .. })) {
+                    return false;
+                }
+                let _ = fs::create_dir_all(root);
+            }
+            FileAction::RemoveFolder(folder) => {
+                if !matches!(self.locate(folder), Some(Located::Root { .. })) {
+                    return false;
+                }
+                let _ = fs::remove_dir(root);
+            }
+            FileAction::DeleteFile(file) => match self.locate(file) {
+                // DeleteFileA does not remove a folder.
+                Some(Located::Root { .. }) => {}
+                Some(Located::Entry(name)) => {
+                    let Ok(name) = Self::filename(name) else {
+                        return false;
+                    };
+                    let _ = fs::remove_file(root.join(name.as_ref()));
+                }
+                None => return false,
+            },
+            FileAction::Copy { from, to } => match (self.locate(from), self.locate(to)) {
+                (Some(Located::Entry(from)), Some(Located::Entry(to))) => {
+                    let (Ok(source), Ok(_)) = (Self::filename(from), Self::filename(to)) else {
+                        return false;
+                    };
+                    let _ = File::open(root.join(source.as_ref())).and_then(|mut source| {
+                        if !source.metadata()?.is_file() {
+                            return Err(io::ErrorKind::InvalidInput.into());
+                        }
+                        // A folder or link at the destination makes this fail.
+                        self.replace(to, |file| {
+                            io::copy(&mut source, file)?;
+                            file.flush()?;
+                            file.sync_all()
+                        })
+                    });
+                }
+                // CopyFileA neither copies a folder nor writes over one.
+                (Some(_), Some(_)) => {}
+                _ => return false,
+            },
+        }
+        true
     }
 
     fn root(&self) -> io::Result<&Path> {

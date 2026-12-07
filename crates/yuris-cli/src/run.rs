@@ -1047,6 +1047,13 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
         self.assets.list(folder)
     }
 
+    fn file_action(&mut self, action: yuris_core::vm::FileAction<'_>) -> io::Result<bool> {
+        Ok(self
+            .saves
+            .as_ref()
+            .is_some_and(|saves| saves.file_action(action)))
+    }
+
     fn product_code(&mut self) -> io::Result<Option<i64>> {
         Ok(self.product_code)
     }
