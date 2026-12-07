@@ -112,9 +112,12 @@ destination. Out-of-bounds flat cells discard the result before type checking.
 An explicit missing CG target is an error. A trailing slash is removed before
 the lookup, so `ID="a/"` selects the image `a` (481 `0x45a7a4`, `0x414779`);
 a group is never a target. A bare YMV does nothing. In 500,
-FILE without ID is valid and FRAME without ID does nothing. In 481 and 555,
-YMV with FILE or FRAME requires ID. The host reports these native null
-dereferences as errors.
+FILE without ID is valid and FRAME without ID does nothing.
+
+In 481 and 555, YMV without ID reads FILE and then crashes attaching it to
+the missing image (`0x45a888`, `0x458660`). FRAME crashes reading that
+image (`0x45ab40`, `0x4587a4`). The host reads FILE and drops it unparsed,
+so only a missing file is an error. FRAME does nothing, as in 500.
 
 Missing ID in YMVEND is a no-op in 481 and 555. 555's release helper
 accepts the missing image (`0x458fab`, `0x43b060`). 481 reads its

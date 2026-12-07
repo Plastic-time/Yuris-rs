@@ -120,16 +120,15 @@ impl Global {
                 let bytes = assets
                     .read_native_resource(name, MAX_FILE_BYTES, version, pack_first)?
                     .bytes;
-                let source = Ymv::new(bytes)?;
                 if version == 500 {
+                    let source = Ymv::new(bytes)?;
                     self.info = info(&source);
                     self.source = Some(source);
-                } else {
-                    *selected
-                        .as_mut()
-                        .ok_or_else(|| invalid("requires a CG ID"))?
-                        .source() = Some(source);
+                } else if let Some(target) = selected.as_mut() {
+                    *target.source() = Some(Ymv::new(bytes)?);
                 }
+                // Without ID, 481 and 555 crash attaching the file they read
+                // (`0x45a888`, `0x458660`). Here it is dropped unparsed.
                 None
             }
             YmvOperation::Frame(frame) => {

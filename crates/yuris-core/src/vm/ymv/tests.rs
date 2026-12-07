@@ -360,16 +360,17 @@ fn ymv_vm_prechecks_targets_and_loads_before_frame_in_every_layout() {
 #[test]
 fn ymv_vm_bare_commands_and_absent_ids_keep_version_specific_lifetimes() {
     for version in VERSIONS {
-        for (operands, has_media, global_load) in [
-            (vec![], false, false),
-            (vec![(b"FRAME".as_slice(), integer(9), 1)], true, false),
-            (vec![(b"FILE".as_slice(), text(b"clip"), 3)], true, true),
+        // 481 and 555 crash when FILE loads or FRAME is given. The file is
+        // read without a target, and FRAME does nothing.
+        for (operands, load) in [
+            (vec![], false),
+            (vec![(b"FRAME".as_slice(), integer(9), 1)], false),
+            (vec![(b"FILE".as_slice(), text(b"clip"), 3)], true),
         ] {
             Fixture::new(version, b"YMV", operands).with_program(|program| {
                 let mut host = Recording::default();
-                let result = run(program, &mut state(program, version), &mut host);
-                assert_eq!(result.is_err(), has_media && version != 500, "{version}");
-                let expected = if version == 500 && global_load {
+                run(program, &mut state(program, version), &mut host).unwrap();
+                let expected = if load {
                     vec![Action::Load(b"clip".to_vec())]
                 } else {
                     vec![]

@@ -107,9 +107,10 @@ pub(super) fn execute<'a>(
         b"YMV" => {
             if target.is_some() {
                 call(host, YmvOperation::Info)?;
-            } else if version != 500 && (file.is_some() || frame.is_some()) {
-                return Err(Fault::Invalid("YMV requires a CG ID"));
             }
+            // Without ID, 481 and 555 read FILE and then crash attaching it
+            // to the missing image; FRAME crashes reading that image. Here
+            // the file is read and dropped, and FRAME does nothing, as in 500.
             if let Some(file) = &file {
                 call(host, YmvOperation::Load(file.get()))?;
             }

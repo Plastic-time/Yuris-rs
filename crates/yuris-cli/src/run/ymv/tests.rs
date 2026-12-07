@@ -226,6 +226,27 @@ fn ymv_replacement_failure_has_versioned_release_order() {
 }
 
 #[test]
+fn ymv_a_file_without_an_image_is_read_and_dropped() {
+    // 481 and 555 read the file, then crash attaching it to no image.
+    for version in [481, 555] {
+        let mut h = Harness::new(version);
+        h.run(version, Some("p"), YmvOperation::Load(b"a.ymv"))
+            .unwrap();
+        // Only a missing file is an error, as in the engine.
+        assert!(
+            h.run(version, None, YmvOperation::Load(b"missing.ymv"))
+                .is_err()
+        );
+        h.run(version, None, YmvOperation::Load(b"b.ymv")).unwrap();
+        h.run(version, None, YmvOperation::Load(b"bad.ymv"))
+            .unwrap();
+        let info = h.run(version, Some("p"), YmvOperation::Info).unwrap();
+        assert_eq!(info.unwrap().frames, 2, "{version}");
+        assert_eq!(h.run(version, Some("q"), YmvOperation::Info).unwrap(), None);
+    }
+}
+
+#[test]
 fn ymv_global_source_can_draw_into_two_existing_layers() {
     let mut h = Harness::new(500);
     assert_eq!(
