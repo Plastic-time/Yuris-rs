@@ -123,7 +123,7 @@ fn decode<'a>(
             b"ID" => result.id = Some(evaluated.string()?),
             b"FILE" if input.command.name == b"SOUND" => result.file = Some(evaluated.string()?),
             name => {
-                let number = integer(&evaluated)?;
+                let number = evaluated.fistp_int()?;
                 numeric_range(version, definition.flags, number)?;
                 result.numbers.push((name, number));
             }
@@ -431,17 +431,6 @@ pub enum SoundSamplePosition {
     Unavailable,
 }
 
-pub(super) fn integer(value: &Value<'_>) -> Result<i64, Fault> {
-    match value {
-        Value::Float(number)
-            if !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(number) =>
-        {
-            Ok(i64::MIN)
-        }
-        _ => value.int(),
-    }
-}
-
 /// Command argument flags select different native tables in each layout.
 pub(super) fn numeric_range(version: u32, flag: u8, value: i64) -> Result<(), Fault> {
     let (volume, spatial) = match version {
@@ -479,6 +468,19 @@ mod tests {
         flag: u8,
         values: &[i64],
     ) -> (Result<Stop, super::super::Error>, usize) {
+        let operands = values.iter().map(|value| {
+            let mut bytes = b"L\x08\0".to_vec();
+            bytes.extend(value.to_le_bytes());
+            (1, bytes)
+        });
+        guard_operands(version, flag, &operands.collect::<Vec<_>>())
+    }
+
+    fn guard_operands(
+        version: u32,
+        flag: u8,
+        operands: &[(u8, Vec<u8>)],
+    ) -> (Result<Stop, super::super::Error>, usize) {
         let commands = Commands {
             reserved: 0,
             commands: vec![
@@ -506,12 +508,11 @@ mod tests {
         };
         let mut data = b"M\x06\0\"leaf\"".to_vec();
         let mut descriptors = vec![(0u16, 3u8, 0u8, data.len() as u32, 0u32)];
-        for &value in values {
+        for (kind, operand) in operands {
             let offset = data.len() as u32;
-            data.extend(b"L\x08\0");
-            data.extend(value.to_le_bytes());
+            data.extend(operand);
             // Native SOUND ignores this compound-assignment tag.
-            descriptors.push((1, 1, 7, 11, offset));
+            descriptors.push((1, *kind, 7, operand.len() as u32, offset));
         }
         let count = descriptors.len() as u8;
         let mut argument_bytes = Vec::new();
@@ -610,13 +611,25 @@ mod tests {
             (9_223_372_036_854_775_808.0, i64::MIN),
             (-9_223_372_036_854_775_808.0, i64::MIN),
         ] {
-            assert_eq!(integer(&Value::Float(value)).unwrap(), expected);
+            assert_eq!(Value::Float(value).fistp_int().unwrap(), expected);
         }
         assert_eq!(
-            integer(&Value::Integer(0x1_0000_0017)).unwrap(),
+            Value::Integer(0x1_0000_0017).fistp_int().unwrap(),
             0x1_0000_0017
         );
-        assert!(integer(&Value::EMPTY).is_err());
+        assert!(Value::EMPTY.fistp_int().is_err());
+    }
+
+    #[test]
+    fn sound_commands_convert_float_operands_with_fistp() {
+        // FISTP stores 2^63 as the integer indefinite. Its low DWORD, 0,
+        // passes the VOLUME guard; a saturating conversion would not.
+        let mut operand = b"F\x08\0".to_vec();
+        operand.extend(2f64.powi(63).to_le_bytes());
+        for (version, flag) in [(247, 9), (290, 11), (481, 12), (500, 11), (555, 12)] {
+            let (result, _) = guard_operands(version, flag, &[(2, operand.clone())]);
+            assert_eq!(result.unwrap(), Stop::End, "{version}");
+        }
     }
 
     #[test]

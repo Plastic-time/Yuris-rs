@@ -2,6 +2,7 @@ use std::collections::BTreeMap;
 use std::io;
 
 use yuris_core::vm::{SoundAsset, SoundFile, SoundPlayRetry};
+use yuris_core::x87::fistp;
 use yuris_host::{AudioDecoder, AudioInfo, probe_stream_audio};
 
 use super::assets::{Assets, ResourceData, canonical_name, native_name};
@@ -387,13 +388,7 @@ fn file_info(name: &[u8], file_type: i8, streams: &[AudioInfo]) -> Option<SoundF
     if stream.channels == 0 || stream.sample_rate == 0 {
         return None;
     }
-    let duration = (stream.frames as f64 / f64::from(stream.sample_rate) * 1000.0).trunc();
-    let total_ms =
-        if (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&duration) {
-            duration as i64
-        } else {
-            i64::MIN
-        };
+    let total_ms = fistp(stream.frames as f64 / f64::from(stream.sample_rate) * 1000.0);
     Some(SoundFile {
         name: native_name(name),
         file_type,

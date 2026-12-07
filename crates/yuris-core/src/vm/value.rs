@@ -2,7 +2,7 @@ use std::cmp::Ordering;
 use std::rc::Rc;
 
 use super::Fault;
-use crate::x87::Precision;
+use crate::x87::{Precision, fistp};
 use crate::ybn::{Expression, Token, VariableForm};
 
 pub(super) const MAX_TEXT: usize = 1024 * 1024;
@@ -134,10 +134,20 @@ impl<'a> Value<'a> {
         }
     }
 
-    pub(super) fn int_at(&self, rules: NumericRules) -> Result<i64, Fault> {
+    /// The integer a native command handler stores for an operand in every
+    /// version: a float goes through FISTP.
+    pub(super) fn fistp_int(&self) -> Result<i64, Fault> {
         match self {
-            Self::Float(value) if rules == NumericRules::Version500 => Ok(fistp(*value)),
+            Self::Float(value) => Ok(fistp(*value)),
             _ => self.int(),
+        }
+    }
+
+    pub(super) fn int_at(&self, rules: NumericRules) -> Result<i64, Fault> {
+        if rules == NumericRules::Version500 {
+            self.fistp_int()
+        } else {
+            self.int()
         }
     }
 
@@ -400,16 +410,6 @@ pub(super) fn evaluate_mode<'a>(
         return Err(Fault::Invalid("expression result"));
     }
     Ok(result)
-}
-
-/// FISTP under a truncating control word. NaN and values outside `i64`
-/// store the integer indefinite, `i64::MIN`.
-pub(super) fn fistp(value: f64) -> i64 {
-    if (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&value) {
-        value as i64
-    } else {
-        i64::MIN
-    }
 }
 
 pub(super) fn numeric_value(mode: u8, value: Value<'_>) -> Value<'_> {

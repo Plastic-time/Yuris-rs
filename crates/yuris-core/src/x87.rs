@@ -142,6 +142,16 @@ impl Precision {
     }
 }
 
+/// FISTP under a truncating control word. NaN and values outside `i64`
+/// store the integer indefinite, `i64::MIN`.
+pub fn fistp(value: f64) -> i64 {
+    if (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&value) {
+        value as i64
+    } else {
+        i64::MIN
+    }
+}
+
 // The residual is needed only at an exact PC24 midpoint. Its sign tells which
 // side contains the exact result; a zero residual uses nearest-even.
 fn rounded(value: f64, error: f64) -> f64 {

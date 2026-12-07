@@ -553,7 +553,7 @@ fn decode<'a>(
                 ) {
                     return Err(Fault::Unsupported("MOVIE operand"));
                 }
-                let number = super::sound::integer(&value)?;
+                let number = value.fistp_int()?;
                 super::sound::numeric_range(input.script.header.version, definition.flags, number)?;
                 result.numbers.push((name, number, argument.assignment));
             }

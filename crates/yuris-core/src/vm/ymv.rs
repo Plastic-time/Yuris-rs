@@ -67,15 +67,7 @@ pub(super) fn execute<'a>(
             b"ID" => id = Some(value.string()?),
             b"FILE" => file = Some(value.string()?),
             name => {
-                let integer = match &value {
-                    Value::Float(number)
-                        if !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0)
-                            .contains(number) =>
-                    {
-                        i64::MIN
-                    }
-                    _ => value.int()?,
-                };
+                let integer = value.fistp_int()?;
                 let valid = match definition.flags {
                     0 => true,
                     1 => integer >= 0,

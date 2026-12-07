@@ -107,7 +107,7 @@ pub(super) fn visual<'a>(
             && definition.is_some_and(|definition| definition.flags == 3);
         if layer_command(input.command.name) && layer_number(name) || boolean {
             if let (Some(definition), Some(value)) = (definition, value.as_mut()) {
-                let integer = layer_integer(value)?;
+                let integer = value.fistp_int()?;
                 if boolean {
                     if integer as u32 > 1 {
                         return Err(Fault::Invalid("CGACT boolean operand range"));
@@ -166,7 +166,7 @@ pub(super) fn graphics<'a>(
                 arg.value_type,
                 destination_bytes(input.script, arg)?,
             )?;
-            let integer = layer_integer(&value)?;
+            let integer = value.fistp_int()?;
             check_layer_number(definition.flags, integer)?;
         }
     }
@@ -354,7 +354,7 @@ pub(super) fn saved_image_name<'a>(
         match definition.name {
             b"ID" => id = Some(value.string()?),
             b"IDNO" => {
-                let value = layer_integer(&value)?;
+                let value = value.fistp_int()?;
                 check_layer_number(definition.flags, value)?;
                 number = Some(value);
             }
@@ -389,12 +389,14 @@ fn resolved_name<'a>(
                 .is_some_and(|definition| definition.name == number_field)
         })
         .map(|arg| {
-            layer_integer(&program.evaluate(
-                state,
-                input.id,
-                arg.value_type,
-                destination_bytes(input.script, arg)?,
-            )?)
+            program
+                .evaluate(
+                    state,
+                    input.id,
+                    arg.value_type,
+                    destination_bytes(input.script, arg)?,
+                )?
+                .fistp_int()
         })
         .transpose()?;
     suffixed_name(id, number)
@@ -444,17 +446,6 @@ fn check_layer_number(flag: u8, value: i64) -> Result<(), Fault> {
         Ok(())
     } else {
         Err(Fault::Invalid("graphics layer number range"))
-    }
-}
-
-fn layer_integer(value: &Value<'_>) -> Result<i64, Fault> {
-    match value {
-        Value::Float(number)
-            if !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(number) =>
-        {
-            Ok(i64::MIN)
-        }
-        _ => value.int(),
     }
 }
 
