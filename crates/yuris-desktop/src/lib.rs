@@ -20,7 +20,7 @@ pub use files::same_file;
 #[allow(unsafe_code)]
 mod paths;
 #[cfg(windows)]
-pub use paths::system_folders;
+pub use paths::{save_folder, system_folders};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]

@@ -2,7 +2,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::rc::Rc;
 use std::time::{Duration, Instant};
 
@@ -39,6 +39,7 @@ mod ymv_tests;
 pub(super) struct Options {
     substitutes: BTreeMap<String, String>,
     pub(super) muted: bool,
+    pub(super) save_engine: Option<PathBuf>,
 }
 
 pub(crate) fn play_game(game: &Path, args: &[OsString]) -> Result<()> {
@@ -47,6 +48,12 @@ pub(crate) fn play_game(game: &Path, args: &[OsString]) -> Result<()> {
     while let Some(arg) = args.next() {
         match arg.to_str() {
             Some("--mute") => options.muted = true,
+            Some("--save-engine") => {
+                options.save_engine = Some(PathBuf::from(
+                    args.next()
+                        .ok_or("--save-engine requires an executable in the game directory")?,
+                ));
+            }
             Some("--font-substitute") => add_font_substitute(
                 &mut options.substitutes,
                 args.next()

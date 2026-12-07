@@ -74,6 +74,12 @@ cargo run --release --bin yuris -- play 'game-data-dir'
 cargo run --release --bin yuris -- play 'game-data-dir' --mute
 ```
 
+For a 481/555 installation using save mode 1, 2 or 3, select its original engine
+executable with `--save-engine original-engine.exe`. The file must be in that game
+directory. It is inspected for save-directory identity and is never launched.
+Unrecognized images leave the natural save path unsupported. Mode 0 needs no
+executable selection.
+
 `game-data-dir` is the folder that contains `pac/bn.ypf` or `pac/ysbin.ypf`. The
 preview runs the game's title screen and story in real time, with mouse and
 keyboard input. If a font the game asks for isn't the one you want, use

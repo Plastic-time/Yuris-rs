@@ -183,6 +183,17 @@ fn execute(
         desktop,
         std::env::var_os("YURIS_SAVE_DIR").map(Into::into),
     )?;
+    #[cfg(windows)]
+    let saves = {
+        let mut saves = saves;
+        if let Some(store) = &mut saves
+            && let Output::Desktop(options) = &output
+            && let Some(selected) = &options.save_engine
+        {
+            store.select_engine(assets.root(), selected)?;
+        }
+        saves
+    };
     let mut oracle = None;
     let mut host = TextHost {
         scan: matches!(output, Output::Scan).then(Scan::default),

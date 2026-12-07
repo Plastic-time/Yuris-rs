@@ -16,12 +16,10 @@ path = "src/main.rs"
 
 [dependencies]
 encoding_rs = "0.8.44"
+sha2 = "0.10.9"
 yuris-core = { path = "../yuris-core" }
 yuris-host = { path = "../yuris-host" }
 yuris-desktop = { path = "../yuris-desktop" }
-
-[dev-dependencies]
-sha2 = "0.10.9"
 
 [target.'cfg(windows)'.dev-dependencies]
 yuris-desktop = { path = "../yuris-desktop", features = ["testing"] }

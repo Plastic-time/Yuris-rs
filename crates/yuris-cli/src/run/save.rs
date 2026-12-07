@@ -7,6 +7,9 @@ use yuris_core::vm::{SaveStorage, SystemPaths};
 
 use super::Partial;
 
+#[cfg(any(windows, test))]
+mod identity;
+
 pub(super) struct Files {
     root: Option<PathBuf>,
     paths: Option<(u32, SystemPaths)>,
@@ -57,22 +60,89 @@ impl Files {
         self.paths.as_ref().map(|(_, paths)| paths.clone())
     }
 
+    #[cfg(windows)]
+    pub(super) fn select_engine(&mut self, game: &Path, selected: &Path) -> io::Result<()> {
+        let Some((version, paths)) = &self.paths else {
+            return Ok(());
+        };
+        if !matches!(version, 481 | 555) || paths.save_mode == 0 {
+            return Ok(());
+        }
+        let selected = fs::canonicalize(game.join(selected))?;
+        if selected.parent() != Some(fs::canonicalize(game)?.as_path()) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "save engine must be in the selected game directory",
+            ));
+        }
+        let mut image = Vec::new();
+        File::open(selected)?
+            .take((identity::MAX_IMAGE + 1) as u64)
+            .read_to_end(&mut image)?;
+        let folder = yuris_desktop::save_folder(paths.save_mode);
+        self.engine_paths(&image, folder);
+        Ok(())
+    }
+
+    #[cfg(any(windows, test))]
+    fn engine_paths(&mut self, image: &[u8], folder: Option<PathBuf>) {
+        let Some((version, paths)) = &mut self.paths else {
+            return;
+        };
+        if !matches!(version, 481 | 555) || paths.save_mode == 0 {
+            return;
+        }
+        let Some(identity) = identity::identify(image) else {
+            return;
+        };
+        let mut vendor = identity.vendor.clone();
+        vendor.extend_from_slice(b"_SaveData");
+        let (Ok(vendor_path), Ok(product_path)) =
+            (Self::filename(&vendor), Self::filename(&identity.product))
+        else {
+            return;
+        };
+        let base = if paths.save_mode == 1 {
+            &paths.app_data
+        } else {
+            &paths.documents
+        };
+        let Some(base) = base else { return };
+        let mut raw = base.clone();
+        let mut physical = folder;
+        if paths.save_mode == 3 {
+            raw.extend_from_slice(b"\\My Games");
+            physical = physical.map(|path| path.join("My Games"));
+        }
+        raw.push(b'\\');
+        raw.extend_from_slice(&vendor);
+        raw.push(b'\\');
+        raw.extend_from_slice(&identity.product);
+        raw.extend_from_slice(b"\\save\\");
+        paths.save_path = Some(raw);
+        if self.root.is_none() {
+            self.root = physical.map(|path| {
+                path.join(vendor_path.as_ref())
+                    .join(product_path.as_ref())
+                    .join("save")
+            });
+        }
+    }
+
     pub(super) fn size(&self, name: &[u8], folder: bool) -> Option<io::Result<Option<u64>>> {
         let (version, paths) = self.paths.as_ref()?;
-        if paths.save_path.as_deref()? != b"save\\"
-            || name.len() < 4
-            || !name[..4].eq_ignore_ascii_case(b"save")
-        {
+        let prefix = paths.save_path.as_deref()?.strip_suffix(b"\\")?;
+        if name.len() < prefix.len() || !path_prefix_equal(&name[..prefix.len()], prefix) {
             return None;
         }
-        let tail = if name.len() == 4 {
-            &name[4..]
-        } else if matches!(name[4], b'/' | b'\\') {
-            &name[5..]
+        let tail = if name.len() == prefix.len() {
+            &name[prefix.len()..]
+        } else if matches!(name[prefix.len()], b'/' | b'\\') {
+            &name[prefix.len() + 1..]
         } else {
             return None;
         };
-        let root_with_separator = tail.is_empty() && name.len() == 5;
+        let root_with_separator = tail.is_empty() && name.len() == prefix.len() + 1;
         if root_with_separator && (folder || *version == 481) {
             return Some(Ok(None));
         }
@@ -181,6 +251,19 @@ impl Files {
     }
 }
 
+fn path_prefix_equal(left: &[u8], right: &[u8]) -> bool {
+    if left == right {
+        return true;
+    }
+    match (
+        SHIFT_JIS.decode_without_bom_handling_and_without_replacement(left),
+        SHIFT_JIS.decode_without_bom_handling_and_without_replacement(right),
+    ) {
+        (Some(left), Some(right)) => left.eq_ignore_ascii_case(&right),
+        _ => false,
+    }
+}
+
 fn save_mode(game: &Path) -> u8 {
     let mut bytes = [0u8; 128];
     if let Ok(mut file) = File::open(game.join("yssfs.dat")) {
@@ -268,6 +351,192 @@ mod tests {
         fn drop(&mut self) {
             fs::remove_dir_all(&self.0).unwrap();
         }
+    }
+
+    pub(super) fn drapri_image() -> Option<Vec<u8>> {
+        let Some(samples) = std::env::var_os("YURIS_SAMPLES") else {
+            eprintln!("skipped engine identity sample: YURIS_SAMPLES is unset");
+            return None;
+        };
+        Some(
+            fs::read_dir(PathBuf::from(samples).join("drapri/unpacked"))
+                .unwrap()
+                .filter_map(Result::ok)
+                .map(|entry| entry.path().join("drapri.exe"))
+                .find(|path| path.is_file())
+                .map(fs::read)
+                .expect("Drapri engine sample")
+                .unwrap(),
+        )
+    }
+
+    #[test]
+    fn selected_modern_engine_resolves_all_three_natural_save_modes() {
+        let Some(image) = drapri_image() else { return };
+        for mode in 1u8..=3 {
+            let fixture = Folder::new();
+            let mut settings = [0; 128];
+            settings[84..88].copy_from_slice(&u32::from(mode).to_le_bytes());
+            fs::write(fixture.0.join("yssfs.dat"), settings).unwrap();
+            let mut store = Files::for_run(&fixture.0, Some(555), true, None)
+                .unwrap()
+                .unwrap();
+            let paths = &mut store.paths.as_mut().unwrap().1;
+            paths.app_data = Some(b"C:\\Profile\\AppData".to_vec());
+            paths.documents = Some(b"C:\\Profile\\Documents".to_vec());
+            let physical = fixture.0.join("known-folder");
+            store.engine_paths(&image, Some(physical.clone()));
+            let (mut raw, mut expected) = if mode == 1 {
+                (b"C:\\Profile\\AppData".to_vec(), physical)
+            } else {
+                (b"C:\\Profile\\Documents".to_vec(), physical)
+            };
+            if mode == 3 {
+                raw.extend_from_slice(b"\\My Games");
+                expected = expected.join("My Games");
+            }
+            raw.extend_from_slice(b"\\Whirlpool_SaveData\\drapri\\save\\");
+            expected = expected.join("Whirlpool_SaveData/drapri/save");
+            assert_eq!(store.system_paths().unwrap().save_path, Some(raw.clone()));
+            assert_eq!(store.root.as_ref(), Some(&expected));
+            assert_eq!(store.read(b"config.sd", 17).unwrap(), None);
+            assert!(!expected.exists(), "reading must not create save folders");
+            store.write(b"config.sd", &[b'x'; 17]).unwrap();
+            assert_eq!(fs::read(expected.join("config.sd")).unwrap(), [b'x'; 17]);
+            assert_eq!(store.read(b"config.sd", 17).unwrap().unwrap(), [b'x'; 17]);
+            let file = [raw.as_slice(), b"config.sd"].concat();
+            assert_eq!(store.size(&file, false).unwrap().unwrap(), Some(17));
+            assert_eq!(
+                store.size(&raw[..raw.len() - 1], true).unwrap().unwrap(),
+                Some(0)
+            );
+            assert!(store.size(b"save\\config.sd", false).is_none());
+        }
+    }
+
+    #[test]
+    fn unknown_save_identity_and_missing_folders_remain_unknown() {
+        let fixture = Folder::new();
+        let mut settings = [0; 128];
+        settings[84..88].copy_from_slice(&2u32.to_le_bytes());
+        fs::write(fixture.0.join("yssfs.dat"), settings).unwrap();
+        let mut store = Files::for_run(&fixture.0, Some(555), true, None)
+            .unwrap()
+            .unwrap();
+        store.engine_paths(b"not an image", Some(fixture.0.join("unused")));
+        assert_eq!(store.system_paths().unwrap().save_path, None);
+        assert_eq!(
+            store.read(b"missing.sd", 4).unwrap_err().kind(),
+            io::ErrorKind::Unsupported
+        );
+        assert!(!fixture.0.join("unused").exists());
+        if let Some(image) = drapri_image() {
+            store.paths.as_mut().unwrap().1.documents = None;
+            store.engine_paths(&image, Some(fixture.0.join("unused")));
+            assert_eq!(store.system_paths().unwrap().save_path, None);
+            assert!(store.root.is_none());
+        }
+    }
+
+    #[test]
+    fn save_path_case_comparison_does_not_fold_cp932_trail_bytes() {
+        assert!(path_prefix_equal(b"C:\\GAME\\save", b"c:\\game\\SAVE"));
+        assert!(path_prefix_equal(
+            b"C:\\\x81\x41\\save",
+            b"c:\\\x81\x41\\SAVE"
+        ));
+        assert!(!path_prefix_equal(
+            b"C:\\\x81\x41\\save",
+            b"C:\\\x81\x61\\save"
+        ));
+    }
+
+    #[test]
+    fn identity_components_cannot_escape_the_store_and_keep_cp932_pairs() {
+        let Some(image) = drapri_image() else { return };
+        let original = [identity::identify(&image).unwrap().product, vec![0]].concat();
+        let replace_product = |value: &[u8]| {
+            for (offset, bytes) in image.windows(original.len()).enumerate() {
+                if bytes != original {
+                    continue;
+                }
+                let mut modified = image.clone();
+                modified[offset..offset + value.len()].copy_from_slice(value);
+                modified[offset + value.len()] = 0;
+                if identity::identify(&modified).is_some_and(|identity| identity.product == value) {
+                    return modified;
+                }
+            }
+            panic!("no referenced product literal in the sample");
+        };
+        for value in [b"..".as_slice(), b"../x", b"CON", b"\x81", b"\x83\x5c"] {
+            let fixture = Folder::new();
+            let mut settings = [0; 128];
+            settings[84..88].copy_from_slice(&1u32.to_le_bytes());
+            fs::write(fixture.0.join("yssfs.dat"), settings).unwrap();
+            let mut store = Files::for_run(&fixture.0, Some(555), true, None)
+                .unwrap()
+                .unwrap();
+            store.paths.as_mut().unwrap().1.app_data = Some(b"C:\\Profile".to_vec());
+            store.engine_paths(&replace_product(value), Some(fixture.0.join("folder")));
+            if value == b"\x83\x5c" {
+                let expected = fixture.0.join("folder/Whirlpool_SaveData/ソ/save");
+                assert_eq!(store.root.as_ref(), Some(&expected));
+                store.write(b"\x83\x5c.sd", b"pair").unwrap();
+                assert_eq!(fs::read(expected.join("ソ.sd")).unwrap(), b"pair");
+            } else {
+                assert!(
+                    store.root.is_none(),
+                    "unsafe or invalid component: {value:?}"
+                );
+                assert_eq!(store.system_paths().unwrap().save_path, None);
+            }
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn selected_engine_is_local_and_keeps_an_explicit_physical_override() {
+        let Some(image) = drapri_image() else { return };
+        let game = Folder::new();
+        let outside = Folder::new();
+        fs::write(outside.0.join("engine.exe"), &image).unwrap();
+        let mut settings = [0; 128];
+        settings[84..88].copy_from_slice(&3u32.to_le_bytes());
+        fs::write(game.0.join("yssfs.dat"), settings).unwrap();
+        let physical = game.0.join("explicit-store");
+        let mut store = Files::for_run(&game.0, Some(555), true, Some(physical.clone()))
+            .unwrap()
+            .unwrap();
+        assert_eq!(
+            store
+                .select_engine(&game.0, &outside.0.join("engine.exe"))
+                .unwrap_err()
+                .kind(),
+            io::ErrorKind::InvalidInput
+        );
+        fs::write(game.0.join("engine.exe"), &image).unwrap();
+        store
+            .select_engine(&game.0, Path::new("engine.exe"))
+            .unwrap();
+        assert_eq!(store.root.as_ref(), Some(&physical));
+        assert!(
+            store
+                .system_paths()
+                .unwrap()
+                .save_path
+                .unwrap()
+                .ends_with(b"\\My Games\\Whirlpool_SaveData\\drapri\\save\\")
+        );
+        assert!(!physical.exists());
+        store.write(b"probe.sd", b"saved").unwrap();
+        assert_eq!(fs::read(physical.join("probe.sd")).unwrap(), b"saved");
+        assert!(
+            crate::run::play_game(&game.0, &["--save-engine".into()])
+                .unwrap_err()
+                .to_string()
+                .contains("requires an executable")
+        );
     }
 
     #[test]

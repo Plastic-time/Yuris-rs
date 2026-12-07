@@ -2,7 +2,8 @@
 
 The optional `Host::save_storage` interface keeps writable saves separate from
 read-only game assets. Desktop play enables it for 290 and 481/555 mode 0, using the
-selected game directory's `save` subdirectory. `YURIS_SAVE_DIR` overrides the
+selected game directory's `save` subdirectory. Windows play also resolves modern
+modes 1..3 with an explicitly selected, recognized engine image. `YURIS_SAVE_DIR` overrides the
 physical store. Text, render and oracle modes require that explicit override.
 Reading a missing save does not create a directory. Hosts without a store keep
 the existing fallback. This is not full game saving.
@@ -45,18 +46,38 @@ are accepted; an invalid value or a failed open keeps the fresh startup default,
 0. An opened empty file selects 0. This snapshot does not implement runtime
 settings changes.
 
-Modes 1..3 need the selected engine's vendor/product identity. The CLI does not
-yet own that selection. It keeps the mode but reports the natural save path as
-unknown. File I/O also returns Unsupported unless an explicit store was given.
-The override does not establish the missing identity or make `$105` known.
+Modes 1..3 need the selected engine's vendor/product identity. Windows play accepts
+`--save-engine original-engine.exe`, resolved within the selected game directory.
+The PE is read as data and is never executed. A bounded PE32 reader recognizes the
+481/555 path-producer family and its formatter wrapper. Address operands are
+normalized for complete instruction fingerprints, then checked for consistent
+roles, permissions, mapped ranges and bounded literal references. Duplicate
+producers and unsupported images remain unknown. Identity comes from the referenced
+vendor/product literals, independently of the executable name, caption and version
+resources. The same result constructs `$105` and the physical store:
+
+| Mode | Base directory | Tail |
+| --- | --- | --- |
+| 1 | AppData | `\vendor_SaveData\product\save\` |
+| 2 | Documents | Same tail |
+| 3 | Documents | `\My Games` followed by that tail |
+
+Components must be valid CP932 Windows filenames. Raw ANSI folder bytes remain
+available to scripts; a separate Unicode folder query supplies the physical
+filesystem location. Both folder queries use `fCreate=0`. Reading missing saves
+does not create directories. Without the selected identity or a required folder,
+the path stays unknown and natural file I/O returns Unsupported. An explicit store
+remains usable without an identity; it does not make `$105` known. When an identity
+is supplied, an explicit store still overrides only the physical location.
 
 On Windows, AppData and Documents use `SHGetSpecialFolderPathA` with `fCreate=0`.
 No separator or encoding conversion is added. The host reports failed calls as
 unknown. The original ignores the BOOL; its real failure-buffer contents and
 long-path behavior have not been paired.
 
-`FILEINFO` maps the complete mode 0 `save` path component to the same physical
-store as SAVE/LOAD. It does not redirect bare `config.sd` or `save2`. A CP932
+`FILEINFO` maps the complete supplied save-directory prefix to the same physical
+store as SAVE/LOAD. Mode 0 retains the `save` component. Modern modes 1..3 use their
+resolved absolute prefix. It does not redirect bare `config.sd` or `save2`. A CP932
 character's trailing `0x5c` remains part of the filename. Names within the store
 are still flat filenames; nested names and metadata larger than a DWORD remain
 unsupported. An explicit oracle config overlay retains its existing priority.
