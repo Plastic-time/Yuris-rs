@@ -530,6 +530,42 @@ mod tests {
         );
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn fileinfo_compares_the_system_base_and_identity_in_their_own_encodings() {
+        let folder = Folder::new();
+        let base = yuris_desktop::testing::ansi_bytes("C:\\Profile\\with-与\\Documents").unwrap();
+        let alias = yuris_desktop::testing::ansi_bytes("c:/profile/with-与/DOCUMENTS").unwrap();
+        for mode in 1..=3 {
+            let mut prefix = base.clone();
+            let mut query = alias.clone();
+            if mode == 3 {
+                prefix.extend_from_slice(b"\\My Games");
+                query.extend_from_slice(b"/my games");
+            }
+            prefix.extend_from_slice(b"\\Vendor_SaveData\\\x81\x41\x83\x5c\\save\\");
+            query.extend_from_slice(b"/vendor_savedata/\x81\x41\x83\x5c/SAVE/probe.sd");
+            let mut store = Files {
+                root: Some(folder.0.join(format!("physical-{mode}"))),
+                paths: Some((
+                    555,
+                    SystemPaths {
+                        save_path: Some(prefix),
+                        app_data: Some(base.clone()),
+                        documents: Some(base.clone()),
+                        save_mode: mode,
+                    },
+                )),
+            };
+            store.write(b"probe.sd", b"native-data").unwrap();
+            assert_eq!(
+                store.size(&query, false).map(Result::unwrap),
+                Some(Some(11)),
+                "FILEINFO must keep the active-ACP base separate from CP932 in mode {mode}"
+            );
+        }
+    }
+
     #[test]
     fn identity_components_cannot_escape_the_store_and_keep_cp932_pairs() {
         let Some(image) = drapri_image() else { return };

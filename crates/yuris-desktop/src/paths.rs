@@ -90,31 +90,37 @@ fn folder(id: u32) -> Option<Vec<u8>> {
     Some(bytes[..end].to_vec())
 }
 
+#[cfg(any(test, feature = "testing"))]
+pub fn testing_ansi_bytes(text: &str) -> Option<Vec<u8>> {
+    use windows_sys::Win32::Globalization::WideCharToMultiByte;
+    let wide = text.encode_utf16().collect::<Vec<_>>();
+    let mut raw = vec![0; wide.len() * 4];
+    let count = unsafe {
+        WideCharToMultiByte(
+            CP_ACP,
+            0,
+            wide.as_ptr(),
+            wide.len() as i32,
+            raw.as_mut_ptr(),
+            raw.len() as i32,
+            std::ptr::null(),
+            std::ptr::null_mut(),
+        )
+    };
+    if count == 0 {
+        return None;
+    }
+    raw.truncate(count as usize);
+    Some(raw)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
-    use windows_sys::Win32::Globalization::WideCharToMultiByte;
 
     #[test]
     fn system_path_aliases_use_the_active_code_page() {
-        let wide = "C:\\native-与ソØ\\Documents"
-            .encode_utf16()
-            .collect::<Vec<_>>();
-        let mut raw = vec![0; wide.len() * 4];
-        let count = unsafe {
-            WideCharToMultiByte(
-                CP_ACP,
-                0,
-                wide.as_ptr(),
-                wide.len() as i32,
-                raw.as_mut_ptr(),
-                raw.len() as i32,
-                std::ptr::null(),
-                std::ptr::null_mut(),
-            )
-        };
-        assert!(count > 0);
-        raw.truncate(count as usize);
+        let raw = testing_ansi_bytes("C:\\native-与ソØ\\Documents").unwrap();
         let mut alias = raw.clone();
         alias[0] = b'c';
         assert!(ansi_path_equal(&raw, &alias));

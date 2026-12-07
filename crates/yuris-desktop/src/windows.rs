@@ -1887,6 +1887,7 @@ unsafe fn paint_client(hwnd: HWND, dc: HDC, events: &Events) {
 #[cfg(any(test, feature = "testing"))]
 pub mod testing {
     use super::*;
+    pub use crate::paths::testing_ansi_bytes as ansi_bytes;
 
     thread_local! {
         static INPUT_ANSWER: RefCell<Option<Option<String>>> = const { RefCell::new(None) };
