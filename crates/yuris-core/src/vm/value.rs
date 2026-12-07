@@ -518,6 +518,9 @@ pub(super) fn binary<'a>(
             let result = if op == "&&" { a && b } else { a || b };
             Ok(Value::Integer(i64::from(result)))
         }
+        // Like %, the floating handlers pop the right operand and leave
+        // the left one unchanged.
+        "&" | "|" | "^" if native_float_ops && matches!(lhs, Value::Float(_)) => Ok(lhs),
         "&" | "|" | "^" => {
             let a = lhs.int()?;
             let b = rhs.int()?;
@@ -600,9 +603,11 @@ pub(super) fn compound<'a>(
         }
         return Ok(Value::Float(fistp(number).wrapping_rem(divisor) as f64));
     }
+    // The compound bitwise handlers are unverified and keep integer
+    // arithmetic.
     binary(
         precision,
-        rules == NumericRules::Version500 && op != "%",
+        rules == NumericRules::Version500 && !matches!(op, "%" | "&" | "|" | "^"),
         op,
         lhs,
         rhs,
@@ -956,6 +961,68 @@ mod tests {
                     .place()
                     .unwrap();
                 assert_eq!(place.selection, Selection::Cell(vec![index]), "{rules:?}");
+            }
+        }
+    }
+
+    #[test]
+    fn floating_bitwise_operators_keep_the_left_operand() {
+        let mut fraction = b"F\x08\0".to_vec();
+        fraction.extend(7.75f64.to_le_bytes());
+        fraction.extend(b"W\x02\0\x02\0");
+        let integers = b"W\x02\0\x06\0W\x02\0\x03\0".to_vec();
+        // 7.75 truncates to 7, and 7 op 2 equals 6 op 3 for each operator.
+        for (op, integer) in [(b'A', 2), (b'O', 7), (b'^', 5)] {
+            for (rules, lane, lhs, expected) in [
+                (
+                    NumericRules::NativeFloat,
+                    Lane::Float,
+                    &fraction,
+                    Value::Float(7.75),
+                ),
+                (
+                    NumericRules::Version500,
+                    Lane::Float,
+                    &fraction,
+                    Value::Float(7.75),
+                ),
+                (
+                    NumericRules::NativeFloat,
+                    Lane::Float,
+                    &integers,
+                    Value::Float(6.0),
+                ),
+                (
+                    NumericRules::NativeFloat,
+                    Lane::Integer,
+                    &fraction,
+                    Value::Integer(integer),
+                ),
+                (
+                    NumericRules::Version500,
+                    Lane::Integer,
+                    &integers,
+                    Value::Integer(integer),
+                ),
+                (
+                    NumericRules::Legacy,
+                    Lane::Float,
+                    &integers,
+                    Value::Integer(integer),
+                ),
+            ] {
+                let mut expression = lhs.clone();
+                expression.extend([op, 0, 0]);
+                let read = |_: &Place| panic!("unexpected read");
+                assert_eq!(
+                    evaluate_mode(Precision::Bits53, rules, lane, &expression, read)
+                        .unwrap()
+                        .value(read)
+                        .unwrap(),
+                    expected,
+                    "{} {rules:?} {lane:?}",
+                    char::from(op)
+                );
             }
         }
     }
