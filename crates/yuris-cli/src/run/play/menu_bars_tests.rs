@@ -759,11 +759,19 @@ fn legacy_menu_bars_follow_fullscreen_and_detach_like_555() {
                 if restore {
                     steps.push((WINDOW, vec![number(0, 0), number(2, 0), number(4, 0)]));
                 }
-                let host = run_version(version, steps);
+                let mut host = run_version(version, steps);
                 let main = menu(&host, 0);
                 assert!(main.valid, "{version}: {main:?}");
                 assert_eq!(main.items[0].name, if restore { "First" } else { "Second" });
                 assert_eq!(menu(&host, 1).handle, 0, "{version}");
+                // A window opened after the VM took the menus also reports.
+                let play = desktop(&mut host);
+                yuris_desktop::testing::post_menu_command(
+                    &play.views[1].as_ref().unwrap().native,
+                    0x5678_0042,
+                );
+                play.pump().unwrap();
+                assert_eq!(play.menu_command_slot().get(), 0x42, "{version}");
             }
             let host = run_version(
                 version,
