@@ -431,7 +431,14 @@ pub(super) fn evaluate_mode<'a>(
                     },
                     "number" if version_500 => arg.integer_number(),
                     "number" => arg.converted_number(),
-                    _ => Value::String(arg.string()?),
+                    // The floating handler formats with sprintf("%f").
+                    // CRT forms for NaN and infinities are unverified.
+                    _ => Value::String(match arg {
+                        Value::Float(value) if native_float_ops && value.is_finite() => {
+                            Bytes::owned(format!("{value:.6}").into_bytes())?
+                        }
+                        arg => arg.string()?,
+                    }),
                 })
             }
             Token::Operator(op) => {

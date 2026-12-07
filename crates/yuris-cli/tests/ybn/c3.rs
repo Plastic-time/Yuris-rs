@@ -435,6 +435,40 @@ fn reference(prefix: u8, slot: u16) -> Vec<u8> {
 }
 
 #[test]
+fn type_four_string_expressions_use_the_floating_stack() {
+    // `string` formats with sprintf("%f") on the floating stack and
+    // with _i64toa on the integer stack, where 7.5 truncates first.
+    let mut fraction = [b"F\x08\0".as_slice(), &7.5f64.to_le_bytes()].concat();
+    fraction.extend(b"s\0\0");
+    let mut two = integer(2);
+    two.extend(b"s\0\0");
+    let cases = [(&fraction, 4), (&two, 4), (&fraction, 3)];
+    for version in [247, 290, 481, 500, 555] {
+        let mut vm = Fixture::default();
+        vm.emit(
+            "STR",
+            &[("SET", reference(b'$', 1001)), ("SET", string(""))],
+        );
+        for (value, value_type) in cases {
+            vm.emit(
+                "LET",
+                &[("LET", reference(b'$', 1001)), ("SET", value.clone())],
+            );
+            vm.args.last_mut().unwrap().1 = value_type;
+            vm.emit("_", &[("", reference(b'$', 1001))]);
+        }
+        let (output, _) = vm.execute_version(version, false);
+        if matches!(version, 247 | 290) {
+            // Their entry tables end at type 3.
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains("expression argument type"), "{stderr}");
+        } else {
+            assert_eq!(success(output), "7.500000\n2.000000\n7\n", "{version}");
+        }
+    }
+}
+
+#[test]
 fn headless_dialog_input_writes_both_results_and_accepts_the_default_text() {
     let mut vm = Fixture::default();
     vm.emit(

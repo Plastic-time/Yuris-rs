@@ -3185,7 +3185,14 @@ fn expression_bytes<'a>(script: &'a Script, arg: &Argument) -> Result<&'a [u8], 
 }
 
 fn destination_bytes<'a>(script: &'a Script, arg: &Argument) -> Result<&'a [u8], Fault> {
-    if arg.kind != ArgumentKind::Expression || arg.value_type > 3 {
+    // 481, 500 and 555 add type 4, a string expression evaluated on the
+    // floating stack. The older entry tables end at type 3.
+    let last_type = if matches!(script.header.version, 481 | 500 | 555) {
+        4
+    } else {
+        3
+    };
+    if arg.kind != ArgumentKind::Expression || arg.value_type > last_type {
         return Err(Fault::Unsupported("expression argument type"));
     }
     script
