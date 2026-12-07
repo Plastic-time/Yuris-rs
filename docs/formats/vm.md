@@ -444,6 +444,13 @@ floating right operand for an integer destination keeps its previous
 handling. That conversion depends on the evaluation mode and is not
 closed outside 500.
 
+**Observed (481, 555).** The integer parameter register, system variable
+53, bypasses these handlers. Its inline `/=` and `%=` call the CRT's
+`__alldiv` and `__allrem` with no zero test, so a zero divisor crashes the
+engine: Erewhon `0x446b82` → `0x446c9e` / `0x446cde`, Drapri `0x444124` →
+`0x444240` / `0x444280`. The VM substitutes the variable handlers' result
+and keeps the register. 247, 290 and 500 have no such path.
+
 **Inferred (247, 290, 481, 555).** Integer arithmetic wraps at 64 bits. Mixed numeric operations
 use floating point. Converting a string to a number reads a decimal value
 and yields zero for an unparseable string. The 555 backlog scripts assign an

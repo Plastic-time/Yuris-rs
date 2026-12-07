@@ -3352,6 +3352,68 @@ mod tests {
     }
 
     #[test]
+    fn integer_parameter_register_keeps_its_value_for_a_zero_divisor() {
+        // 481 and 555 divide the integer parameter register inline, without
+        // the zero test of the variable handlers, and crash (Erewhon
+        // 0x446c9e, 0x446cde). The VM keeps the register, as for a variable.
+        let scripts = HashMap::new();
+        let commands = Commands {
+            reserved: 0,
+            commands: vec![],
+            trailing: &[],
+        };
+        let labels = Labels {
+            buckets: [0; 256],
+            labels: vec![],
+        };
+        let variables = Variables { variables: vec![] };
+        let destinations = [247, 290, 481, 500, 555].map(|version| {
+            let slot = crate::ybn::registers(version).unwrap().parameters;
+            let mut bytes = b"V\x03\0@".to_vec();
+            bytes.extend(slot.to_le_bytes());
+            bytes.extend(b"L\x08\0");
+            bytes.extend(1i64.to_le_bytes());
+            bytes.extend(b")\x01\0\0");
+            (version, slot, bytes)
+        });
+        let program = Program {
+            scripts: &scripts,
+            commands: &commands,
+            labels: &labels,
+            variables: &variables,
+            script_index: None,
+        };
+        for (version, slot, destination) in &destinations {
+            let mut state = ymv::tests::state(&program, *version);
+            let place = Place {
+                slot: *slot,
+                prefix: b'@',
+                selection: Selection::Cell(vec![1]),
+            };
+            for (assignment, divisor, expected) in [(4, 0, 7), (5, 0, 7), (4, 2, 3), (5, 2, 1)] {
+                program
+                    .store(&mut state, 1, &place, Value::Integer(7))
+                    .unwrap();
+                program
+                    .assign(
+                        &mut state,
+                        1,
+                        destination,
+                        Value::Integer(divisor),
+                        b"LET",
+                        assignment,
+                    )
+                    .unwrap();
+                assert_eq!(
+                    program.read(&state, 1, &place).unwrap(),
+                    Value::Integer(expected),
+                    "{version}: assignment {assignment}, divisor {divisor}"
+                );
+            }
+        }
+    }
+
+    #[test]
     fn caption_compensation_reaches_script_time_from_polling_and_input_rounds() {
         struct CaptionHost {
             on_poll: bool,
