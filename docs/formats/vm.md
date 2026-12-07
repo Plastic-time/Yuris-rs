@@ -439,10 +439,10 @@ pairs, gave the same result in every build under the same control word.
 | 500 (disc) | `0x41c918` | `0x41c984` | `0x41cc14` | `0x41cc74` |
 | 555 (Drapri) | `0x4231f4` | `0x423260` | `0x4234f0` | `0x423550` |
 
-The VM applies the integer rule when both operands are integers. A
-floating right operand for an integer destination keeps its previous
-handling. That conversion depends on the evaluation mode and is not
-closed outside 500.
+The VM applies the integer rule when both operands are integers. An
+integer destination receives a floating value through FISTP; see
+[Evaluation stacks](#evaluation-stacks). The compound `&=`, `|=` and `^=`
+handlers are unverified, and the VM keeps integer arithmetic for them.
 
 **Observed (481, 555).** The integer parameter register, system variable
 53, bypasses these handlers. Its inline `/=` and `%=` call the CRT's
@@ -451,8 +451,8 @@ engine: Erewhon `0x446b82` → `0x446c9e` / `0x446cde`, Drapri `0x444124` →
 `0x444240` / `0x444280`. The VM substitutes the variable handlers' result
 and keeps the register. 247, 290 and 500 have no such path.
 
-**Inferred (247, 290, 481, 555).** Integer arithmetic wraps at 64 bits. Mixed numeric operations
-use floating point. Converting a string to a number reads a decimal value
+**Inferred (247, 290, 481, 555).** Integer arithmetic wraps at 64 bits.
+Converting a string to a number reads a decimal value
 and yields zero for an unparseable string. The 555 backlog scripts assign an
 empty string to an integer array element when clearing it.
 
@@ -514,6 +514,57 @@ Subsequent reads of `@10` keep the same double value.
 `MATH3D` projects a sprite's position and scale into four cells in its
 `FLT` operand. The VM performs the calculation for all hosts. See [MATH3D](math3d.md).
 
+### Evaluation stacks
+
+**Observed (all six pinned builds of the five versions).** The evaluator
+core keeps an integer stack and a floating stack. A mode byte set by the
+entry wrapper selects one for the whole postfix stream. 247 and 290 use
+the floating stack for mode 2. 481, 500 and 555 use it whenever
+`mode & 1` is 0. Array indices always use the integer stack. An emulator
+ran 25 literal expressions under modes 0 to 4, at index depth 0 and 1,
+in each build.
+
+- Each operand converts as it is pushed. The integer stack truncates a
+  floating operand with FISTP: `0.9 + 0.9` is 0 and `5.5 / 2` is 2. NaN
+  and values outside `i64` become `i64::MIN`. The floating stack loads an
+  integer with FILD: `5 / 2` is 2.5.
+- On the floating stack, `&`, `|` and `^` pop the right operand and keep
+  the left one, as `%` does: `7.75 & 2` is 7.75. Comparisons, `&&` and
+  `||` give 1.0 or 0.0.
+- In 481, 500 and 555, `string` formats with `_i64toa` on the integer
+  stack and with `sprintf("%f")` on the floating stack, so `7.5 string`
+  gives `7.500000` (Erewhon `0x4280d8`, euphoria 1.02 `0x41bc98`, Drapri
+  `0x4220f8`). 247 and 290 have no `string` or `number` handler. Those
+  tokens reach the default handler, which reports diagnostic `0xDBBBE`
+  (Eroge `0x413538`).
+
+**Observed (all six builds).** Entry wrappers pick the mode from the
+argument type through per-type tables. Types 1 and 3 select mode 1, and
+types 2 and 4 select mode 2. String consumers use mode 3, or mode 4 for
+type 4 in 481, 500 and 555. No entry sets mode 0. The type-0 slot is
+empty, so a type-0 expression consumed as a value calls address 0.
+Destinations, declarations and YSVR string initializers evaluate on the
+integer stack. Integer-result entries convert a floating result with
+FISTP (Eroge `0x411220`). An integer destination, call register or
+command operand therefore receives `i64::MIN` for an invalid value.
+
+**Observed (481, 555).** LET evaluates its destination first. For an
+ordinary float variable, at slot 1000 or above and not a whole array, it
+evaluates the value with an all-floating table whatever the value's type
+(Erewhon `0x8096CC` at `0x44635b`, Drapri `0x872608`). It then applies the
+assignment operator. System variables, whole arrays, integer variables
+and the other versions use the table for the value's type.
+
+**Implementation.** The VM follows these rules in the five versions and
+accepts type 4 only in 481, 500 and 555. Known differences remain:
+
+- A type-0 expression consumed as a value uses the integer stack.
+- A string consumer given a type-2 expression uses the floating stack.
+  The original uses mode 3.
+- `string` keeps the previous text for NaN and infinities. Their CRT text,
+  and the CRT's digits at 1e11 and above, are unverified.
+- 247 and 290 still evaluate `string` and `number` tokens.
+
 ### Default version 500 precision
 
 Paired 500 addresses in this subsection are **1.02 / disc**, in that order.
@@ -547,7 +598,8 @@ on invalid input. The integer-result wrappers `0x41a6a0` / `0x41a5a4`
 apply that rule even when the expression uses floating evaluation.
 For example, floating-mode `2^62 * 2` becomes `i64::MIN` at an integer
 command operand or destination. This rule also covers integer declarations,
-typed call registers and renderer operands in the 500 implementation.
+typed call registers and renderer operands. The other versions follow the
+same rule; see [Evaluation stacks](#evaluation-stacks).
 Floating `/0` returns zero (`0x41c554` / `0x41c458`). The zero test is
 unordered, so a NaN divisor also returns zero. Floating `%` discards its
 right operand without calculating a remainder (`0x41c608` / `0x41c50c`).
@@ -566,15 +618,17 @@ handlers of all six pinned builds agreed on 304 operand pairs, NaN divisors
 included. Only those two expression operators change; their 53-bit
 arithmetic precision is retained.
 
-| YSTB | Division | Remainder | Other two conversion/assignment checks |
-| --- | --- | --- | --- |
-| 247 | `0x411e68` | `0x411f14` | Open; previous behavior retained |
-| 290 | `0x4131e4` | `0x413298` | Open; previous behavior retained |
-| 481 | `0x428cf0` | `0x428da4` | Open; previous behavior retained |
-| 555 (Drapri) | `0x422d30` | `0x422de4` | Open; previous behavior retained |
+| YSTB | Division | Remainder |
+| --- | --- | --- |
+| 247 | `0x411e68` | `0x411f14` |
+| 290 | `0x4131e4` | `0x413298` |
+| 481 | `0x428cf0` | `0x428da4` |
+| 555 (Drapri) | `0x422d30` | `0x422de4` |
 
-Like 247, 290 takes the floating branch when its mode byte is 2 and no
-index is open. The number-operator chain was not closed for those builds.
+Integer conversion and the stack choice were closed later; see
+[Evaluation stacks](#evaluation-stacks). 247 and 290 have no number
+operator. The 481 and 555 number-operator chain remains Open: Drapri
+`0x422218` calls `_atoi64`, or `strtod` when the text holds a period.
 Compound division and remainder were closed later; see
 [Expression evaluation](#expression-evaluation).
 
