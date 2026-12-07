@@ -891,7 +891,8 @@ device prefix, or control characters (`FileAction::OpenFolder`).
 - With an empty or missing PARAM, FILE is classified, in the spelling
   the engine gives the shell. For that the VM asks
   `Host::file_action_case` when the build lowercases FILE. If the host
-  does not know and the two spellings differ, EXEC stays a stub.
+  does not know and the two spellings differ, a page stays a stub. A
+  path goes on lowered, because Windows paths ignore case.
 - With PARAM, only Internet Explorer is accepted: FILE whose name is
   `iexplore` or `iexplore.exe` in any case, after any folder. Its PARAM
   must be a page by the same rule, and it is handed on as written. Any

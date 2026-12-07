@@ -193,11 +193,15 @@ fn exec(
     if version == 247 && started {
         return Ok(false);
     }
-    match exact {
-        Some(page) if web_page(file) => open(host, FileAction::OpenUrl(page)),
-        Some(path) if local_path(file) => open(host, FileAction::OpenFolder(path)),
-        _ => Ok(false),
+    if web_page(file) {
+        // A page's path may depend on case.
+        return exact.map_or(Ok(false), |page| open(host, FileAction::OpenUrl(page)));
     }
+    if local_path(file) {
+        // Windows paths ignore case, so either spelling names the folder.
+        return open(host, FileAction::OpenFolder(exact.unwrap_or(file)));
+    }
+    Ok(false)
 }
 
 /// `_splitpath`'s file name: after the last separator.

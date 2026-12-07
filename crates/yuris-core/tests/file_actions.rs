@@ -500,21 +500,30 @@ fn exec_keeps_the_case_only_where_the_build_does() {
             (b"open-url", br"https:\\forms.gle\AbC\"),
         ]
     );
-    // An unknown build is trusted only where both spellings agree.
+    // An unknown build is trusted with a page only where both spellings
+    // agree. Windows paths ignore case, so a folder opens either way.
     let lower = quoted("https://forms.gle/abc/");
+    let folder = quoted("Save/Pictures/");
     let (result, probe) = run_case(
         555,
         None,
         None,
-        &[exec, &[field(b"EXEC", b"1"), field(b"FILE", &lower)]],
+        &[
+            exec,
+            &[field(b"EXEC", b"1"), field(b"FILE", &lower)],
+            &[field(b"EXEC", b"1"), field(b"FILE", &folder)],
+        ],
     );
     assert!(matches!(result, Ok(Stop::End)), "{result:?}");
     assert_eq!(
         actions(&probe),
-        [(
-            b"open-url".as_slice(),
-            br"https:\\forms.gle\abc\".as_slice()
-        )]
+        [
+            (
+                b"open-url".as_slice(),
+                br"https:\\forms.gle\abc\".as_slice()
+            ),
+            (b"open-folder", br"save\pictures\"),
+        ]
     );
     assert_eq!(probe.fallbacks, 1);
 }
