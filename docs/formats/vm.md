@@ -414,6 +414,26 @@ zero. Float operands of `&&` and `||` are compared with zero at their
 original precision. Integer division and remainder by zero write 0 to the
 expression result. Euphoria's zero paths are at `0x41c4ba` and `0x41c56e`.
 
+**Observed (all six pinned builds of the five versions).** Compound
+assignment calls a handler chosen by the destination's type, not the
+expression operator. Floating `%=` truncates both operands with FISTP,
+takes the signed integer remainder and stores it as a double. Thus
+`7.75 %= 2` gives 1.0 and `-7.75 %= 2` gives -1.0. NaN and values outside
+`i64` convert to `i64::MIN`. A zero or NaN divisor keeps the destination;
+that test precedes FISTP. A nonzero divisor between -1 and 1 converts to 0
+and reaches the CRT's integer divide exception, which crashes the engine.
+The VM keeps the destination for that divisor too, as for zero. The
+handlers below, run in an emulator on 304 operand pairs, gave the same
+result in every build.
+
+| YSTB | Floating `%=` |
+| --- | --- |
+| 247 | `0x412638` |
+| 290 | `0x4139f8` |
+| 481 | `0x42950c` |
+| 500 (1.02 / disc) | `0x41cd70` / `0x41cc74` |
+| 555 (Drapri) | `0x423550` |
+
 **Inferred (247, 290, 481, 555).** Integer arithmetic wraps at 64 bits. Mixed numeric operations
 use floating point. Converting a string to a number reads a decimal value
 and yields zero for an unparseable string. The 555 backlog scripts assign an
@@ -519,15 +539,8 @@ including C whitespace and an optional sign (`0x41bdb8 → 0x456bfe` /
 `0x41bcbc → 0x4569fe`). `"1.5"` and `"1e6"` both give 1.
 These literals and conversion operators do not use decimal strtod.
 
-**Observed and derived.** Floating compound `%=` is a separate handler
-(`0x41cd70` / `0x41cc74`). It truncates both operands with FISTP, computes
-signed integer remainder and stores a double. Thus `5.5 %= 2` gives 1.0.
-An original zero divisor preserves the destination. The zero test precedes
-FISTP; a nonzero divisor between -1 and 1 becomes zero and reaches the
-CRT's integer divide exception, which crashes the engine. The VM keeps the
-destination for that divisor too, as for zero.
-The static unordered comparison also preserves the destination for NaN.
-The other versions' compound remainder behavior remains unchanged.
+Floating `%=` uses the same handler in every version; see
+[Expression evaluation](#expression-evaluation).
 
 **Observed (one manual cross-version round).** The same seven synthetic
 operand pairs matched 500's floating division and remainder behavior in
@@ -543,7 +556,8 @@ their 53-bit arithmetic precision is retained.
 
 The compound-division and number-operator chains were not closed for
 those builds in that round. The 290 operator anchor was not available
-from the existing notes. No broader cross-version semantic claim is made.
+from the existing notes. Compound remainder was closed later; see
+[Expression evaluation](#expression-evaluation).
 
 **Observed.** MATH SQRT uses caller-PC FSQRT at 1.02 `0x4399f6` (disc
 `0x4398fa`). CRT SIN, COS and LOG10 select 53 bits. Later instruction-level

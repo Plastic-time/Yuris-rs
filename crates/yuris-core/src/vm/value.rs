@@ -135,13 +135,10 @@ impl<'a> Value<'a> {
     }
 
     pub(super) fn int_at(&self, rules: NumericRules) -> Result<i64, Fault> {
-        if rules == NumericRules::Version500
-            && let Self::Float(value) = self
-            && !(-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(value)
-        {
-            return Ok(i64::MIN);
+        match self {
+            Self::Float(value) if rules == NumericRules::Version500 => Ok(fistp(*value)),
+            _ => self.int(),
         }
-        self.int()
     }
 
     pub(super) fn float(&self) -> Result<f64, Fault> {
@@ -405,15 +402,19 @@ pub(super) fn evaluate_mode<'a>(
     Ok(result)
 }
 
+/// FISTP under a truncating control word. NaN and values outside `i64`
+/// store the integer indefinite, `i64::MIN`.
+pub(super) fn fistp(value: f64) -> i64 {
+    if (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&value) {
+        value as i64
+    } else {
+        i64::MIN
+    }
+}
+
 pub(super) fn numeric_value(mode: u8, value: Value<'_>) -> Value<'_> {
     match (mode, value) {
-        (1, Value::Float(value)) => Value::Integer(
-            if (-9_223_372_036_854_775_808.0..9_223_372_036_854_775_808.0).contains(&value) {
-                value as i64
-            } else {
-                i64::MIN
-            },
-        ),
+        (1, Value::Float(value)) => Value::Integer(fistp(value)),
         (2, Value::Integer(value)) => Value::Float(value as f64),
         (_, value) => value,
     }
@@ -536,20 +537,24 @@ pub(super) fn compound<'a>(
     {
         return Ok(lhs);
     }
-    if rules == NumericRules::Version500 && op == "%" && matches!(lhs, Value::Float(_)) {
-        // Unlike expression %, compound %= uses FISTP and integer remainder
-        // (disc 0x41cc74). The native zero check precedes the conversions.
-        let number = rhs.float()?;
-        if number == 0.0 || number.is_nan() {
+    if op == "%"
+        && let Value::Float(number) = lhs
+    {
+        // Unlike expression %, every version's floating %= truncates both
+        // operands with FISTP and stores the integer remainder as a double
+        // (Four-leaf 0x412638). The zero check precedes the conversions and
+        // also catches NaN.
+        let divisor = rhs.float()?;
+        if divisor == 0.0 || divisor.is_nan() {
             return Ok(lhs);
         }
         // A divisor that converts to 0 crashes the engine in the integer
         // remainder. It keeps the destination, as a zero divisor does.
-        let divisor = rhs.int_at(rules)?;
+        let divisor = fistp(divisor);
         if divisor == 0 {
             return Ok(lhs);
         }
-        return Ok(Value::Float(lhs.int_at(rules)?.wrapping_rem(divisor) as f64));
+        return Ok(Value::Float(fistp(number).wrapping_rem(divisor) as f64));
     }
     binary(
         precision,
@@ -618,25 +623,8 @@ mod tests {
                 );
                 assert_eq!(
                     compound(precision, rules, "%", Value::Float(5.5), Value::Float(2.0)).unwrap(),
-                    Value::Float(if native { 1.0 } else { 1.5 })
+                    Value::Float(1.0)
                 );
-                if native {
-                    for rhs in [f64::NAN, 0.0, -0.0] {
-                        assert_eq!(
-                            compound(precision, rules, "%", Value::Float(5.5), Value::Float(rhs))
-                                .unwrap(),
-                            Value::Float(5.5)
-                        );
-                    }
-                    // The engine crashes on these; they keep the destination.
-                    for rhs in [0.5, -0.25] {
-                        assert_eq!(
-                            compound(precision, rules, "%", Value::Float(5.5), Value::Float(rhs))
-                                .unwrap(),
-                            Value::Float(5.5)
-                        );
-                    }
-                }
                 assert_eq!(
                     Value::Float(f64::INFINITY).int_at(rules).unwrap(),
                     if native { i64::MIN } else { i64::MAX }
@@ -761,33 +749,46 @@ mod tests {
     }
 
     #[test]
-    fn compound_remainder_keeps_the_destination_for_a_fractional_divisor() {
-        // The native zero check keeps the destination for NaN. 0.5 passes
-        // it, converts to 0 and crashes the engine's integer remainder.
-        for rhs in [f64::NAN, 0.5] {
-            assert_eq!(
-                compound(
-                    Precision::Bits24,
-                    NumericRules::Version500,
-                    "%",
-                    Value::Float(5.5),
-                    Value::Float(rhs)
-                )
-                .unwrap(),
-                Value::Float(5.5)
-            );
-        }
-        assert_eq!(
-            compound(
-                Precision::Bits53,
+    fn compound_float_remainder_matches_the_native_handlers() {
+        // Results of the original %= handlers of 247, 290, 481, 500 and
+        // 555, called on these operands. The fractional divisors crash the
+        // engine in its integer remainder; they keep the destination.
+        for (lhs, rhs, expected) in [
+            (7.75, 2.0, 1.0f64),
+            (-7.75, 2.0, -1.0),
+            (7.75, -2.0, 1.0),
+            (7.75, 3.9, 1.0),
+            (-0.0, 2.0, 0.0),
+            (123_456_789_012.9, -3.9, 0.0),
+            (f64::NAN, 2.0, 0.0),
+            (f64::INFINITY, 2.0, 0.0),
+            (-1e300, 2.0, 0.0),
+            (7.75, f64::INFINITY, 7.0),
+            (7.75, 0.0, 7.75),
+            (7.75, -0.0, 7.75),
+            (7.75, f64::NAN, 7.75),
+            (7.75, 0.999, 7.75),
+            (7.75, -0.5, 7.75),
+            (7.75, f64::from_bits(1), 7.75),
+        ] {
+            for rules in [
                 NumericRules::Legacy,
-                "%",
-                Value::Float(5.5),
-                Value::Float(2.0)
-            )
-            .unwrap(),
-            Value::Float(1.5)
-        );
+                NumericRules::NativeFloat,
+                NumericRules::Version500,
+            ] {
+                let Value::Float(result) = compound(
+                    Precision::Bits24,
+                    rules,
+                    "%",
+                    Value::Float(lhs),
+                    Value::Float(rhs),
+                )
+                .unwrap() else {
+                    panic!("floating destination");
+                };
+                assert_eq!(result.to_bits(), expected.to_bits(), "{lhs} %= {rhs}");
+            }
+        }
     }
 
     #[test]

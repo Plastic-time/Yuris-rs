@@ -375,21 +375,28 @@ fn version_500_integer_declarations_and_writes_use_fistp() {
 }
 
 #[test]
-fn version_500_compound_remainder_converts_operands_and_preserves_zero_division() {
+fn compound_float_remainder_truncates_both_operands_in_every_version() {
     let mut twice = b"H\x03\0@\0\x80".to_vec();
     twice.extend(floating(2.0));
     twice.extend(b"*\0\0");
-    for (lhs, rhs, expected) in [
-        (5.5, 2.0, 2),
-        (-5.5, 2.0, -2),
-        (5.5, 0.0, 11),
-        (2f64.powi(63), 2.0, 0),
-        (5.5, 2f64.powi(63), 10),
-    ] {
-        assert_eq!(
-            coordinate_after(500, 2, twice.clone(), Some((b"%=", lhs, rhs))),
-            expected
-        );
+    for version in [247, 290, 481, 500, 555] {
+        for (lhs, rhs, expected) in [
+            (5.5, 2.0, 2),
+            (-5.5, 2.0, -2),
+            (7.75, 3.9, 2),
+            (5.5, 0.0, 11),
+            (5.5, f64::NAN, 11),
+            // The engine crashes when the divisor converts to 0.
+            (5.5, 0.5, 11),
+            (2f64.powi(63), 2.0, 0),
+            (5.5, 2f64.powi(63), 10),
+        ] {
+            assert_eq!(
+                coordinate_after(version, 2, twice.clone(), Some((b"%=", lhs, rhs))),
+                expected,
+                "{version}: {lhs} %= {rhs}"
+            );
+        }
     }
 }
 
