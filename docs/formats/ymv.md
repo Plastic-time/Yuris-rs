@@ -120,9 +120,9 @@ image (`0x45ab40`, `0x4587a4`). The host reads FILE and drops it unparsed,
 so only a missing file is an error. FRAME does nothing, as in 500.
 
 Missing ID in YMVEND is a no-op in 481 and 555. 555's release helper
-accepts the missing image (`0x458fab`, `0x43b060`). 481 reads its
-attachment through a null pointer and crashes (`0x45b34b`); the host does
-nothing instead.
+accepts the missing image (`0x458fab`, `0x43b060`). 481 crashes when it
+reads the missing image itself, at `[0+0x34]` (`0x45b34b`), before it
+reaches the attachment. The host does nothing instead.
 
 481 and 555 YMVINFO build the name without checking for ID (`0x45b38c`,
 `0x458fe8`). IDNO alone looks up the image `.IDNO`. With neither, they
