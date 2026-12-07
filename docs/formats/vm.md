@@ -584,6 +584,9 @@ accepts type 4 only in 481, 500 and 555. Known differences remain:
   The original uses mode 3.
 - `string` prints a negative NaN other than the indefinite one as
   `-1.#QNAN0`. That form is inferred, not observed.
+- 500's floating `number` handler leaves the result cell unwritten, so the
+  original keeps the previous floating result. The VM pushes the integer
+  conversion as a float.
 - In 481 and 555, a bare type-3 task argument assigned to a float
   variable keeps its text, which the variable then converts. Whether the
   floating LET table reads it differently is unverified.

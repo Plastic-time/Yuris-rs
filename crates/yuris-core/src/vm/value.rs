@@ -680,16 +680,18 @@ mod tests {
     #[test]
     fn number_rules_do_not_follow_arithmetic_precision() {
         let read = |_: &Place| panic!("unexpected variable");
+        // 500's floating `number` handler leaves the result cell unwritten.
+        // Pushing the integer conversion is the VM's own choice.
         for (precision, version_500, expected) in [
-            (Precision::Bits53, true, Value::Float(1.0)),
-            (Precision::Bits24, false, Value::Float(1.5)),
+            (Precision::Bits53, true, Value::Float(12.0)),
+            (Precision::Bits24, false, Value::Float(12.5)),
         ] {
             assert_eq!(
                 evaluate_mode(
                     precision,
                     NumericRules::for_version(if version_500 { 500 } else { 290 }),
                     Lane::Float,
-                    b"M\x05\0'1.5'i\0\0",
+                    b"M\x06\0'12.5'i\0\0",
                     read
                 )
                 .unwrap()
