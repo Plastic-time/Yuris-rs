@@ -1004,7 +1004,10 @@ silence, which is the byte 128 in 8-bit buffers, and the VM does so too: DATA
 before PLAY is 0. DATA beyond the available
 source returns -1. This does not establish the split lock or a stereo16
 right read at the physical ring's last frame. Native division overflow also becomes
-a VM fault. A virtual loop that cannot produce any PCM frames also faults.
+a VM fault. **Derived.** Scripts cannot reach the fade slope overflow, which
+needs `(target - base) << 10` to be `i32::MIN`. VOLUME stores a low DWORD
+of at most 256, and a fade stops at its target, so the difference stays
+within ±256. A virtual loop that cannot produce any PCM frames also faults.
 END can move before the decoder's position. The original WAV reader then
 copies a negative length; the VM treats that as the end of the source.
 A failed resume during the padding before a negative START leaves the
