@@ -33,6 +33,8 @@ mod menu_bars_tests;
 #[cfg(test)]
 mod menu_events_tests;
 #[cfg(test)]
+mod scale_tests;
+#[cfg(test)]
 mod ymv_tests;
 
 #[derive(Default)]
@@ -123,7 +125,7 @@ impl View {
                 height,
             }));
         }
-        Ok(Viewport::fit(logical, (width, height)))
+        self.native.viewport(logical)
     }
 
     fn resize_client(&self, command: &VisualCommand<'_>, logical: (u32, u32)) -> io::Result<()> {
@@ -401,6 +403,11 @@ impl Play {
 
     pub(super) fn movie_settings(&mut self, settings: Option<&[u8]>) {
         self.movie_layout = super::movie::layout::setting(settings);
+        if self.graphics.version == 555
+            && let Some(view) = &self.views[0]
+        {
+            view.native.set_scale_mode(self.movie_layout);
+        }
     }
     pub(super) fn movie_window_state(&mut self, method: u8, play: bool, mci_active: bool) {
         let (fullscreen, resize) =

@@ -349,8 +349,8 @@ size and centers it even when it extends off screen. A 3000x2000 request
 in a 1920x1040 work area becomes 1920x1040 in Drapri and stays 3000x2000
 in Neko-nin. The host reserves room for the frame and fits the initial
 client while preserving aspect ratio. This deliberately avoids cropping
-or placing the initial window off screen. `Viewport::fit` remains the
-host's presentation policy.
+or placing the initial window off screen. Initial window sizing still
+uses `Viewport::fit`.
 
 **Observed (native scaling mode 0).** The oversized-buffer limiter in
 Drapri `0x4127ed..0x412816` uses the whole display limit; Neko-nin disc
@@ -362,12 +362,24 @@ SX/SY. `SYSTEM` updates the logical fields before calling the scaler;
 dimensions in its coordinate scaling, so the difference can affect a
 script's pointer warp as well as the picture.
 
-**Observed; host boundary.** Drapri and both Neko-nin builds default to
+**Observed.** Drapri and both Neko-nin builds default to
 scaling mode 1. All seven checked sample settings files store zero at
 `yscfg.dat:0x1c`; each checked reader maps that setting to mode 1. The
-host keeps its own fit policy and does not load these native scaling
-settings. Native scaling modes belong to the settings milestone.
-**Open.** The other modes have no complete paired function probe here.
+555 desktop host now reads this setting for fullscreen scenes. File values
+0, 1, 2 and 3 select contain, cover, stretch and original size. Rendering,
+pointer conversion and cached repaints use the same centered rectangle.
+Maximized windows always contain the canvas. Older hosts retain their fit
+policy. The settings file is read at startup; the host does not rewrite it.
+
+**Observed (Drapri).** The original settings program writes the 32-word
+file. Its output was fed to the original reader `0x466574` and calculator
+`0x412774` at a CRT checkpoint. Four modes across eight positive-dimension
+cases matched the host's sizes, including odd dimensions, covering beyond
+the client, display caps and maximization. Cover skips the cap; other modes
+replace both dimensions when either exceeds it. These were function probes
+with synthetic geometry, not fullscreen image comparisons. Overflow cases,
+other games' nondefault settings, movie placement under these scene modes
+and the Neko-nin oversized-buffer difference remain outside this check.
 
 **Observed; deliberate difference.** Drapri's presenter `0x45e7a8` can
 leave its main-window centering offset in globals `0x8721fc/0x872200`.
