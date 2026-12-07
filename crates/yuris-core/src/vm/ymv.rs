@@ -121,13 +121,10 @@ pub(super) fn execute<'a>(
             Ok(())
         }
         b"YMVEND" => {
+            // 555's release helper accepts a missing image. 481 reads it
+            // through a null pointer and crashes; it does nothing here too.
             if target.is_none() && version != 500 {
-                // 555's release helper accepts null. 481 dereferences it.
-                return if version == 555 {
-                    Ok(())
-                } else {
-                    Err(Fault::Invalid("YMVEND requires a CG ID"))
-                };
+                return Ok(());
             }
             call(host, YmvOperation::End)?;
             Ok(())

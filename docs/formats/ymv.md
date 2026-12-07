@@ -113,9 +113,13 @@ An explicit missing CG target is an error. A trailing slash is removed before
 the lookup, so `ID="a/"` selects the image `a` (481 `0x45a7a4`, `0x414779`);
 a group is never a target. A bare YMV does nothing. In 500,
 FILE without ID is valid and FRAME without ID does nothing. In 481 and 555,
-YMV with FILE or FRAME requires ID. Missing ID in YMVEND is a no-op in 555.
-The native 481 path dereferences null, which the host reports as an error. The host also
-reports other native null dereferences as errors.
+YMV with FILE or FRAME requires ID. The host reports these native null
+dereferences as errors.
+
+Missing ID in YMVEND is a no-op in 481 and 555. 555's release helper
+accepts the missing image (`0x458fab`, `0x43b060`). 481 reads its
+attachment through a null pointer and crashes (`0x45b34b`); the host does
+nothing instead.
 
 Without drawing the host reads the size from the header of the color plane
 and does not decode the frame. A frame with damaged pixel data only fails

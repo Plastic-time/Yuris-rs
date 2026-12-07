@@ -383,10 +383,10 @@ fn ymv_vm_bare_commands_and_absent_ids_keep_version_specific_lifetimes() {
             run(program, &mut state(program, version), &mut host).unwrap();
             assert_eq!(actions(&host), [Action::Info]);
         });
+        // 481 crashes here; it does nothing, like 555.
         Fixture::new(version, b"YMVEND", vec![]).with_program(|program| {
             let mut host = Recording::default();
-            let result = run(program, &mut state(program, version), &mut host);
-            assert_eq!(result.is_err(), version == 481);
+            run(program, &mut state(program, version), &mut host).unwrap();
             assert_eq!(
                 actions(&host),
                 if version == 500 {
