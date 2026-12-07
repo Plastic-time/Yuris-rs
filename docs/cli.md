@@ -80,6 +80,10 @@ directory. It is inspected for save-directory identity and is never launched.
 Unrecognized images leave the natural save path unsupported. Mode 0 needs no
 executable selection.
 
+The Windows `oracle` diagnostic command accepts the same `--save-engine` option.
+It requires `YURIS_SAVE_DIR` for its physical replay store. The selected image
+supplies the logical path identity; the override supplies the writable location.
+
 `game-data-dir` is the folder that contains `pac/bn.ypf` or `pac/ysbin.ypf`. The
 preview runs the game's title screen and story in real time, with mouse and
 keyboard input. If a font the game asks for isn't the one you want, use

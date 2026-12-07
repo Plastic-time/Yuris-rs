@@ -32,6 +32,8 @@ pub(super) struct Session {
     display_size: (i64, i64),
     manifest: Manifest,
     pub config: Option<Vec<u8>>,
+    #[cfg(windows)]
+    pub(super) save_engine: Option<PathBuf>,
     trace_input: bool,
     capture_rounds: std::collections::BTreeSet<usize>,
     input_files: Option<InputFiles>,
@@ -45,6 +47,8 @@ struct Options {
     environment: PathBuf,
     manifest: PathBuf,
     config: Option<PathBuf>,
+    #[cfg(windows)]
+    save_engine: Option<PathBuf>,
     window_states: Option<PathBuf>,
     seed: u32,
     visit: u64,
@@ -58,6 +62,7 @@ fn options(options: &[OsString]) -> Result<Options> {
     let mut trace_input = false;
     let mut window_states = None;
     let mut capture_rounds = None;
+    let mut save_engine = None;
     let mut seen = std::collections::HashSet::new();
     let mut options = options.iter();
     while let Some(option) = options.next() {
@@ -75,6 +80,7 @@ fn options(options: &[OsString]) -> Result<Options> {
             Some("--environment") => environment = Some(PathBuf::from(value)),
             Some("--manifest") => manifest = Some(PathBuf::from(value)),
             Some("--config") => config = Some(PathBuf::from(value)),
+            Some("--save-engine") => save_engine = Some(PathBuf::from(value)),
             Some("--window-states") => window_states = Some(PathBuf::from(value)),
             Some("--capture-rounds") => capture_rounds = Some(PathBuf::from(value)),
             Some("--seed") => seed = Some(value.to_str().ok_or("invalid seed")?.parse()?),
@@ -82,12 +88,18 @@ fn options(options: &[OsString]) -> Result<Options> {
             _ => return Err(format!("unknown oracle option {option:?}").into()),
         }
     }
+    #[cfg(not(windows))]
+    if save_engine.is_some() {
+        return Err("oracle --save-engine requires Windows".into());
+    }
     Ok(Options {
         input: input.ok_or("oracle requires --script")?,
         out: out.ok_or("oracle requires --out")?,
         environment: environment.ok_or("oracle requires --environment")?,
         manifest: manifest.ok_or("oracle requires --manifest")?,
         config,
+        #[cfg(windows)]
+        save_engine,
         window_states,
         seed: seed.ok_or("oracle requires the original startup --seed")?,
         visit: visit
@@ -146,6 +158,8 @@ pub(crate) fn run(game: &Path, args: &[OsString]) -> Result<()> {
             display_size: observed.display_size,
             manifest,
             config,
+            #[cfg(windows)]
+            save_engine: options.save_engine,
             trace_input: options.trace_input,
             capture_rounds,
             input_files: Some(files),
@@ -661,6 +675,8 @@ mod tests {
                 }],
             },
             config: None,
+            #[cfg(windows)]
+            save_engine: None,
             trace_input: false,
             capture_rounds: Default::default(),
             input_files: None,
@@ -966,6 +982,28 @@ mod tests {
             (0, 2, false)
         );
         assert_eq!(parsed.manifest, PathBuf::from("manifest.tsv"));
+        #[cfg(windows)]
+        {
+            let mut selected = args.clone();
+            selected.extend(["--save-engine", "engine.exe"].map(OsString::from));
+            let parsed = options(&selected);
+            assert!(parsed.is_ok());
+            let parsed = parsed.unwrap();
+            assert_eq!(parsed.save_engine, Some(PathBuf::from("engine.exe")));
+            selected.extend(["--save-engine", "other.exe"].map(OsString::from));
+            assert!(options(&selected).is_err());
+        }
+        #[cfg(not(windows))]
+        {
+            let mut selected = args.clone();
+            selected.extend(["--save-engine", "engine.exe"].map(OsString::from));
+            assert!(
+                options(&selected)
+                    .unwrap_err()
+                    .to_string()
+                    .contains("requires Windows")
+            );
+        }
         for i in (0..base.len()).step_by(2) {
             let mut missing = args.clone();
             missing.drain(i..i + 2);
@@ -975,6 +1013,7 @@ mod tests {
             vec!["--seed", "1"],
             vec!["--unknown", "value"],
             vec!["--config"],
+            vec!["--save-engine"],
             vec!["--trace-input", "--trace-input"],
         ] {
             let mut invalid = args.clone();
@@ -995,6 +1034,46 @@ mod tests {
         let explicit = options(&explicit).unwrap();
         assert!(explicit.trace_input);
         assert_eq!(explicit.config, Some(PathBuf::from("before.sd")));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn selected_engine_reaches_shared_save_initialization() {
+        let mut state = session();
+        state.save_engine = Some(PathBuf::from("missing-engine.exe"));
+        let game = state.out.join("game");
+        let physical = state.out.join("physical-store");
+        fs::create_dir(&game).unwrap();
+        let mut config = [0; 128];
+        config[84..88].copy_from_slice(&1u32.to_le_bytes());
+        fs::write(game.join("yssfs.dat"), config).unwrap();
+        let output = Output::Oracle(Box::new(state));
+        let result = super::super::select_save_engine(&game, None, &output);
+        assert!(result.is_err());
+        let error = result.err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert!(error.to_string().contains("requires YURIS_SAVE_DIR"));
+        let store =
+            super::super::save::Files::for_run(&game, Some(555), false, Some(physical.clone()))
+                .unwrap();
+        assert_eq!(store.as_ref().unwrap().system_paths().unwrap().save_mode, 1);
+        let result = super::super::select_save_engine(&game, store, &output);
+        assert!(result.is_err());
+        let error = result.err().unwrap();
+        assert_eq!(error.kind(), io::ErrorKind::NotFound);
+        assert!(!physical.exists());
+        let Output::Oracle(mut state) = output else {
+            unreachable!()
+        };
+        state.save_engine = None;
+        let output = Output::Oracle(state);
+        let result = super::super::select_save_engine(&game, None, &output);
+        assert!(result.is_ok());
+        assert!(result.unwrap().is_none());
+        let Output::Oracle(state) = output else {
+            unreachable!()
+        };
+        close(*state);
     }
 
     #[test]

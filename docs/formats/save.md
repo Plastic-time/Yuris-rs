@@ -46,8 +46,10 @@ are accepted; an invalid value or a failed open keeps the fresh startup default,
 0. An opened empty file selects 0. This snapshot does not implement runtime
 settings changes.
 
-Modes 1..3 need the selected engine's vendor/product identity. Windows play accepts
+Modes 1..3 need the selected engine's vendor/product identity. Windows `play` and `oracle` accept
 `--save-engine original-engine.exe`, resolved within the selected game directory.
+For `oracle`, `YURIS_SAVE_DIR` must supply the physical replay store.
+The selected image resolves the logical identity while that override keeps the writes in the test directory.
 The PE is read as data and is never executed. A bounded PE32 reader recognizes the
 481/555 path-producer family and its formatter wrapper. Address operands are
 normalized for complete instruction fingerprints, then checked for consistent

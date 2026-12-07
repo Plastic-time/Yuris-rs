@@ -56,6 +56,30 @@ enum Display {
     Desktop(Box<play::Play>),
 }
 
+#[cfg(windows)]
+fn select_save_engine(
+    game: &Path,
+    mut saves: Option<save::Files>,
+    output: &Output,
+) -> io::Result<Option<save::Files>> {
+    let selected = match output {
+        Output::Desktop(options) => options.save_engine.as_deref(),
+        Output::Oracle(session) => session.save_engine.as_deref(),
+        _ => None,
+    };
+    if let Some(selected) = selected {
+        if let Some(store) = &mut saves {
+            store.select_engine(game, selected)?;
+        } else if matches!(output, Output::Oracle(_)) {
+            return Err(io::Error::new(
+                io::ErrorKind::InvalidInput,
+                "oracle --save-engine requires YURIS_SAVE_DIR",
+            ));
+        }
+    }
+    Ok(saves)
+}
+
 pub(crate) fn preview(game: &Path, options: &[OsString]) -> Result<()> {
     let mut limits = Limits::default();
     let mut trace = false;
@@ -184,16 +208,7 @@ fn execute(
         std::env::var_os("YURIS_SAVE_DIR").map(Into::into),
     )?;
     #[cfg(windows)]
-    let saves = {
-        let mut saves = saves;
-        if let Some(store) = &mut saves
-            && let Output::Desktop(options) = &output
-            && let Some(selected) = &options.save_engine
-        {
-            store.select_engine(assets.root(), selected)?;
-        }
-        saves
-    };
+    let saves = select_save_engine(assets.root(), saves, &output)?;
     let mut oracle = None;
     let mut host = TextHost {
         scan: matches!(output, Output::Scan).then(Scan::default),
