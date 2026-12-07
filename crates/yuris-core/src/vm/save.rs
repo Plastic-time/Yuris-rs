@@ -188,8 +188,12 @@ fn load<'a>(
             .ok_or(Fault::Invalid("empty save memory slot"))?;
         decode_record(bytes, version, dno)?
     } else {
-        let name =
-            file_name(program, state, input)?.ok_or(Fault::Invalid("missing save filename"))?;
+        // Every original LOAD measures an absent FILE string through a null
+        // pointer and crashes (Erewhon 0x4470b0, Drapri 0x444654). The VM
+        // skips the command.
+        let Some(name) = file_name(program, state, input)? else {
+            return Ok(Outcome::Continue);
+        };
         let store = host
             .save_storage()
             .ok_or(Fault::Unsupported("save storage"))?;

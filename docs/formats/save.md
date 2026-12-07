@@ -14,6 +14,15 @@ does not change that record. `SAVE FILE` merges the staged records into a file.
 failed read, encoding, write or replacement leaves it available. The host writes
 a temporary file, flushes it and replaces the destination after completion.
 
+**Observed (247, 290, 481, 500, 555).** LOAD without FILE and without a memory
+slot measures the absent FILE string through a null pointer, which crashes the
+engine (Four-leaf `0x4238ec`, Eroge `0x42f748`, euphoria 1.02 `0x438434`,
+Erewhon `0x4470b0`, Drapri `0x444654`). The VM skips the command. A FILE that
+does not exist gets diagnostic 102100, and the VM reports an error. In 481 and
+555, SAVE with MEM -1 and no FILE opens the static name left by the last SAVE
+FILE and merges into that file. With no earlier name both opens fail and the
+engine reports diagnostic 102140. The VM reports an error in both cases.
+
 The same store enables memory banks and typed variable groups for
 481/555. A graphical host also supports their CPU bitmap records. Menu state
 and engine settings remain unsupported.

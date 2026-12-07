@@ -100,6 +100,32 @@ fn ordinary_files_round_trip_in_all_five_script_versions() {
 }
 
 #[test]
+fn load_skips_an_absent_file_operand_and_reports_a_missing_file() {
+    for version in [247, 290, 500, 481, 555] {
+        // Every original LOAD reads an absent FILE through a null pointer
+        // and crashes. The VM skips the command.
+        let folder = Temp::new();
+        let mut vm = fixture(&folder);
+        set(&mut vm, 42);
+        vm.emit("LOAD", &[("DNO", integer(1)), ("LET", scalar())]);
+        vm.emit("_", &[("", scalar())]);
+        assert_eq!(
+            success(vm.execute_version(version, false).0),
+            "42\n",
+            "version {version}"
+        );
+        // A file that does not exist gets the native diagnostic 102100.
+        let folder = Temp::new();
+        let mut vm = fixture(&folder);
+        load(&mut vm, "absent.sd", 1);
+        let output = vm.execute_version(version, false).0;
+        assert!(!output.status.success(), "version {version}");
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("missing save file"), "{stderr}");
+    }
+}
+
+#[test]
 fn file_load_restores_a_whole_multidimensional_integer_array() {
     for version in [247, 290, 500, 481, 555] {
         let folder = Temp::new();
