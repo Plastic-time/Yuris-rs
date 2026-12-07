@@ -174,13 +174,15 @@ pub trait Host {
         Ok(None)
     }
 
-    /// Optional shared storage for the 555 menu event. Window callbacks write
-    /// the command's low 16 bits; script LET writes the complete integer.
+    /// Optional shared storage for the 247, 290 and 555 menu command integer.
+    /// Window callbacks write the command's low 16 bits; script LET writes
+    /// the complete integer.
     fn menu_command_slot(&mut self) -> Option<Rc<Cell<i64>>> {
         None
     }
 
-    /// Shares the current 555 definitions for explicit menu rebuilds.
+    /// Shares the current 247, 290 or 555 definitions for explicit menu
+    /// rebuilds.
     fn menu_definitions(&mut self, _definitions: Rc<RefCell<MenuDefinitions>>) {}
 
     /// Queues an owned 555 context-menu snapshot for the frame tail.

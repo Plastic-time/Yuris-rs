@@ -324,8 +324,10 @@ modal timing, sound/input pause effects, close-mode changes
 during the dialog, close-mode operand truncation, complete native shutdown,
 display recovery and other versions' native close behavior remain unverified.
 
-Every version copies `NAME` and the namespace with an unchecked `strcpy`, into
-heap buffers of 261 and 256 bytes. A longer value overflows the original.
+Four-leaf 247, Eroge 290 and Drapri 555 copy `NAME` and the namespace with an
+unchecked `strcpy`, into heap buffers of 261 and 256 bytes. A longer value
+overflows the original. Drapri, for example, allocates a new node's name with
+`malloc(0x105)` and then copies it at `0x46B748`.
 The VM keeps the longest prefix that fits with its NUL instead: 260 and 255
 bytes, without splitting a CP932 character. IDs and resolved paths that would
 not fit the native buffers with their NUL are rejected. Those buffers hold

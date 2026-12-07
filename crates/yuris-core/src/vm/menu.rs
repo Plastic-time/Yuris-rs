@@ -126,8 +126,8 @@ fn c_string<'a>(value: Bytes<'a>, capacity: usize) -> Result<Bytes<'a>, Fault> {
 }
 
 /// Keeps the longest whole-character prefix that fits `capacity` with its NUL.
-/// Every version copies NAME and the namespace with an unchecked strcpy and
-/// overflows the heap buffer. The VM truncates instead.
+/// 247, 290 and 555 copy NAME and the namespace with an unchecked strcpy and
+/// overflow the heap buffer. The VM truncates instead.
 fn truncated<'a>(value: Bytes<'a>, capacity: usize) -> Result<Bytes<'a>, Fault> {
     let bytes = value.get();
     let mut end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());

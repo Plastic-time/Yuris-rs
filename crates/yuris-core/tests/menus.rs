@@ -935,7 +935,7 @@ fn eroge_keeps_menuact_on_the_host_fallback() {
 
 #[test]
 fn overlong_names_and_namespaces_keep_the_native_buffer_prefix() {
-    // Every version copies these with an unchecked strcpy and overflows.
+    // 247, 290 and 555 copy these with an unchecked strcpy and overflow.
     // The VM keeps what fits with the NUL and never splits a CP932 pair.
     let name = |prefix: usize, tail: &[u8]| [vec![b'n'; prefix], tail.to_vec()].concat();
     for version in [247, 290, 555] {
