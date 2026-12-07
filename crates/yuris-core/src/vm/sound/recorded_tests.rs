@@ -122,7 +122,7 @@ fn run(version: u32, lines: &[&str]) {
             runtime.advance(now, &mut Files).unwrap();
         } else {
             let command = parse(line.split_once(' ').unwrap().1);
-            let name = command.name(version).unwrap();
+            let name = command.name(version).unwrap().unwrap();
             if kind == "s" {
                 runtime.command(&name, &command, &mut Files).unwrap();
             } else {
@@ -360,7 +360,7 @@ fn run_calls(version: u32, lines: &[&str]) {
             silent.advance(now, &mut Files).unwrap();
         } else {
             let command = parse(rest);
-            let name = command.name(version).unwrap();
+            let name = command.name(version).unwrap().unwrap();
             if kind == "s" {
                 runtime.command(&name, &command, &mut host).unwrap();
                 silent.command(&name, &command, &mut Files).unwrap();
@@ -396,7 +396,7 @@ fn a_source_that_directsound_rejects_fails_where_the_originals_fail() {
         for output in [false, true] {
             let run = |words: &str, runtime: &mut Runtime, host: &mut Calls| {
                 let command = parse(words);
-                let name = command.name(version).unwrap();
+                let name = command.name(version).unwrap().unwrap();
                 if output {
                     runtime.command(&name, &command, host)
                 } else {

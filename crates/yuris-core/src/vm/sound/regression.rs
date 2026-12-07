@@ -1814,21 +1814,37 @@ fn failed_sound_source_includes_late_prepare_error_only_after_state_zero_reload(
 }
 
 #[test]
-fn modern_missing_or_empty_ids_and_literal_results_are_explicit_safe_faults() {
+fn modern_missing_ids_skip_the_command_and_other_bad_operands_fault() {
     for version in [481, 500, 555] {
-        for id in [None, Some(b"".as_slice())] {
-            let mut fixture = Fixture::new(version);
-            let fields: Vec<_> = id
-                .into_iter()
-                .map(|id| (b"ID".as_slice(), string(id), 3))
-                .collect();
-            fixture.command(0, &fields);
-            let error = fixture.run(&mut Recording::default()).unwrap_err();
-            assert!(matches!(
-                error.fault,
-                crate::vm::Fault::Invalid("missing modern sound ID" | "empty modern sound ID")
-            ));
-        }
+        // The original crashes on a missing ID. The VM skips SOUND, SOUNDEND
+        // and SOUNDINFO, so the sound survives and LET keeps its value.
+        let mut fixture = Fixture::new(version);
+        fixture.file(b"voice", b"tone");
+        fixture.command(0, &[(b"PLAY", number(1), 1)]);
+        fixture.command(1, &[]);
+        fixture.command(
+            6,
+            &[(b"SET", reference(b'@', 1000), 1), (b"VALUE", number(7), 1)],
+        );
+        fixture.command(
+            2,
+            &[(b"EXIST", number(0), 1), (b"LET", reference(b'@', 1000), 1)],
+        );
+        fixture.command(4, &[(b"", reference(b'@', 1000), 1)]);
+        fixture.query(b"voice", b"EXIST");
+        fixture.query(b"voice", b"PLAY");
+        let mut host = Recording::default();
+        assert_eq!(fixture.run(&mut host).unwrap(), Stop::End, "{version}");
+        assert_eq!(host.lines, lines(&[7, 1, 0]), "{version}");
+        // An empty ID makes the original read the byte before its argument
+        // buffer, so its name depends on heap contents. The VM faults.
+        let mut fixture = Fixture::new(version);
+        fixture.command(0, &[(b"ID", string(b""), 3)]);
+        let error = fixture.run(&mut Recording::default()).unwrap_err();
+        assert!(matches!(
+            error.fault,
+            crate::vm::Fault::Invalid("empty modern sound ID")
+        ));
     }
     // A literal LET can inherit a stale native expression target. This VM
     // deliberately faults rather than modeling that expression-global latch.

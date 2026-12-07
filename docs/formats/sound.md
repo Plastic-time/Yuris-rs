@@ -986,8 +986,17 @@ packet-read sequence has been measured.
 **Observed.** When `../` removes everything and nothing follows, the first
 byte of the path stays in the buffer, so the name is that one byte.
 
-**Inferred: undefined native reads.** Modern missing or empty sound IDs
-return a VM fault instead of reproducing null or preceding-byte reads.
+**Observed (481, 500, 555).** The argument decoder clears its field map, so
+a missing ID selects the unused string slot 0, a null pointer. SOUND (when
+sound is enabled), SOUNDEND and SOUNDINFO pass it to the name normalizer,
+which reads its first byte and crashes the engine (Erewhon `0x414424`,
+euphoria 1.02 `0x407fa8`, Drapri `0x457024`). The VM skips the command
+after argument validation. SOUND and SOUNDEND change nothing, and
+SOUNDINFO leaves LET unchanged.
+
+**Inferred: undefined native reads.** An empty modern ID joins the current
+directory with `/` and then tests the byte before its heap argument buffer
+for `/`. The name depends on heap contents, so the VM faults.
 A one-byte component before `../` makes the original step in front of its
 name buffer; the VM stops at the buffer's start.
 FILE builds the buffer. The measured system library fills a new one with

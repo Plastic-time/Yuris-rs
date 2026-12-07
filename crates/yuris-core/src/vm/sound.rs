@@ -75,13 +75,16 @@ impl Decoded<'_> {
             .map(|(_, value)| *value)
     }
 
-    fn name(&self, version: u32) -> Result<Vec<u8>, Fault> {
+    /// None for a missing modern ID. 481, 500 and 555 pass a null pointer
+    /// to the name normalizer, which crashes the engine (Erewhon 0x414424,
+    /// euphoria 1.02 0x407fa8, Drapri 0x457024).
+    fn name(&self, version: u32) -> Result<Option<Vec<u8>>, Fault> {
         let id = match &self.id {
             Some(id) => id.get(),
             None if version <= 290 => b"",
-            None => return Err(Fault::Invalid("missing modern sound ID")),
+            None => return Ok(None),
         };
-        names::normalize(version, id, self.int(b"NO"))
+        names::normalize(version, id, self.int(b"NO")).map(Some)
     }
 }
 
@@ -192,7 +195,10 @@ pub(super) fn execute<'a>(
     if input.command.name == b"SOUND" && !state.sound.enabled() {
         return Ok(());
     }
-    let name = decoded.name(version)?;
+    // The VM skips a command whose missing ID crashes the engine.
+    let Some(name) = decoded.name(version)? else {
+        return Ok(());
+    };
     if let Some(driver) = host.sound_driver() {
         let request = match input.command.name {
             b"SOUND" => SoundRequest::Set {
