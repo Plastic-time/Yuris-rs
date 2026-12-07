@@ -24,6 +24,7 @@ mod play;
 mod product;
 pub(crate) mod render;
 mod save;
+mod shell;
 mod sound;
 mod text_font;
 mod ymv;
@@ -1053,6 +1054,20 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
     }
 
     fn file_action(&mut self, action: yuris_core::vm::FileAction<'_>) -> io::Result<bool> {
+        use yuris_core::vm::FileAction::{OpenFolder, OpenUrl};
+        if let OpenUrl(_) | OpenFolder(_) = action {
+            // Only a player's window opens pages and folders. Other outputs
+            // keep the stub, so their results do not depend on the shell.
+            #[cfg(windows)]
+            if let Some(Display::Desktop(_)) = &self.display {
+                return Ok(shell::open(
+                    self.assets.root(),
+                    action,
+                    yuris_desktop::shell_open,
+                ));
+            }
+            return Ok(false);
+        }
         Ok(self
             .saves
             .as_ref()

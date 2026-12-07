@@ -1,0 +1,217 @@
+//! Opens the FILEACT EXEC targets that the VM hands on, in desktop play.
+
+use std::io;
+use std::path::{Path, PathBuf};
+
+use encoding_rs::SHIFT_JIS;
+use yuris_core::vm::FileAction;
+use yuris_desktop::ShellTarget;
+
+/// True when the action is complete. A page opens as the engine spells it. A
+/// path opens only when it names a folder inside the game folder, after
+/// links and `..` are resolved. Like the engine, a shell failure still
+/// completes the command.
+#[cfg_attr(not(windows), allow(dead_code))]
+pub(super) fn open(
+    game: &Path,
+    action: FileAction<'_>,
+    shell: impl FnOnce(ShellTarget<'_>) -> io::Result<()>,
+) -> bool {
+    let _ = match action {
+        // The VM only passes printable ASCII pages.
+        FileAction::OpenUrl(url) => match std::str::from_utf8(url) {
+            Ok(url) => shell(ShellTarget::Url(url)),
+            Err(_) => return false,
+        },
+        FileAction::OpenFolder(path) => match folder(game, path) {
+            Some(folder) => shell(ShellTarget::Folder(&folder)),
+            None => return false,
+        },
+        _ => return false,
+    };
+    true
+}
+
+/// The folder a CP932 path names, relative to the game folder as the
+/// engine's working folder, if it lies inside that folder.
+fn folder(game: &Path, path: &[u8]) -> Option<PathBuf> {
+    let game = game.canonicalize().ok()?;
+    let path = SHIFT_JIS.decode_without_bom_handling_and_without_replacement(path)?;
+    let path = if cfg!(windows) {
+        path
+    } else {
+        path.replace('\\', "/").into()
+    };
+    let folder = game.join(path.as_ref()).canonicalize().ok()?;
+    if !folder.starts_with(&game) || !folder.is_dir() {
+        return None;
+    }
+    Some(shell_path(folder))
+}
+
+/// The shell does not take every extended-length path that `canonicalize`
+/// returns on Windows.
+fn shell_path(path: PathBuf) -> PathBuf {
+    let Some(text) = path.to_str() else {
+        return path;
+    };
+    if let Some(unc) = text.strip_prefix(r"\\?\UNC\") {
+        return format!(r"\\{unc}").into();
+    }
+    match text.strip_prefix(r"\\?\") {
+        Some(drive) if drive.as_bytes().get(1) == Some(&b':') => drive.into(),
+        _ => path,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::cell::RefCell;
+    use std::fs;
+    use std::path::{Path, PathBuf};
+    use std::sync::atomic::{AtomicU32, Ordering};
+
+    use yuris_core::vm::FileAction;
+    use yuris_desktop::ShellTarget;
+
+    struct Folder(PathBuf);
+
+    impl Folder {
+        fn new() -> Self {
+            static NEXT: AtomicU32 = AtomicU32::new(0);
+            let path = std::env::temp_dir().join(format!(
+                "yuris-shell-{}-{}",
+                std::process::id(),
+                NEXT.fetch_add(1, Ordering::Relaxed)
+            ));
+            fs::create_dir_all(path.join("game").join("save")).unwrap();
+            fs::create_dir_all(path.join("game").join("日本")).unwrap();
+            fs::create_dir_all(path.join("outside")).unwrap();
+            fs::write(path.join("game").join("readme.txt"), b"").unwrap();
+            Self(path)
+        }
+
+        fn game(&self) -> PathBuf {
+            self.0.join("game")
+        }
+    }
+
+    impl Drop for Folder {
+        fn drop(&mut self) {
+            let _ = fs::remove_dir_all(&self.0);
+        }
+    }
+
+    /// What the fake shell received, or None when it was not asked.
+    fn opened(game: &Path, action: FileAction<'_>) -> (bool, Option<String>) {
+        let seen = RefCell::new(None);
+        let done = super::open(game, action, |target| {
+            *seen.borrow_mut() = Some(match target {
+                ShellTarget::Url(url) => format!("url {url}"),
+                ShellTarget::Folder(folder) => format!("folder {}", folder.display()),
+            });
+            Ok(())
+        });
+        (done, seen.into_inner())
+    }
+
+    fn folder_of(game: &Path, name: &str) -> String {
+        let path = super::shell_path(game.join(name).canonicalize().unwrap());
+        format!("folder {}", path.display())
+    }
+
+    #[test]
+    fn pages_open_as_spelled_and_folders_only_inside_the_game() {
+        let fixture = Folder::new();
+        let game = fixture.game();
+        assert_eq!(
+            opened(&game, FileAction::OpenUrl(br"https:\\example.com\Form\")),
+            (true, Some(r"url https:\\example.com\Form\".to_string()))
+        );
+        for (path, name) in [
+            (b"save".as_slice(), "save"),
+            (br"save\", "save"),
+            (br".\save\..\save", "save"),
+            (b"\x93\xfa\x96\x7b\\", "日本"),
+            (b".", ""),
+        ] {
+            assert_eq!(
+                opened(&game, FileAction::OpenFolder(path)),
+                (true, Some(folder_of(&game, name))),
+                "{}",
+                String::from_utf8_lossy(path)
+            );
+        }
+        let absolute = game.canonicalize().unwrap().join("save");
+        let absolute = super::shell_path(absolute);
+        let absolute = absolute.to_str().unwrap().as_bytes();
+        assert_eq!(
+            opened(&game, FileAction::OpenFolder(absolute)),
+            (true, Some(folder_of(&game, "save")))
+        );
+    }
+
+    #[test]
+    fn files_missing_folders_and_paths_outside_the_game_stay_closed() {
+        let fixture = Folder::new();
+        let game = fixture.game();
+        let outside = fixture.0.join("outside").canonicalize().unwrap();
+        let outside = super::shell_path(outside);
+        for path in [
+            b"readme.txt".as_slice(),
+            b"missing",
+            b"..",
+            br"..\outside",
+            br"save\..\..\outside",
+            outside.to_str().unwrap().as_bytes(),
+            // Not CP932.
+            b"save\x82",
+        ] {
+            assert_eq!(
+                opened(&game, FileAction::OpenFolder(path)),
+                (false, None),
+                "{}",
+                String::from_utf8_lossy(path)
+            );
+        }
+        // Only the two shell actions open anything.
+        assert_eq!(
+            opened(&game, FileAction::CreateFolder(br"save\")),
+            (false, None)
+        );
+    }
+
+    #[test]
+    fn a_link_out_of_the_game_folder_stays_closed() {
+        let fixture = Folder::new();
+        let game = fixture.game();
+        let target = fixture.0.join("outside");
+        #[cfg(windows)]
+        let linked = std::os::windows::fs::symlink_dir(&target, game.join("link"));
+        #[cfg(unix)]
+        let linked = std::os::unix::fs::symlink(&target, game.join("link"));
+        #[cfg(not(any(windows, unix)))]
+        let linked: std::io::Result<()> = {
+            let _ = target;
+            Err(std::io::ErrorKind::Unsupported.into())
+        };
+        if let Err(error) = linked {
+            // Windows allows links only with Developer Mode or elevation.
+            eprintln!("skipped folder link check: {error}");
+            return;
+        }
+        assert_eq!(
+            opened(&game, FileAction::OpenFolder(b"link")),
+            (false, None)
+        );
+    }
+
+    #[test]
+    fn a_shell_failure_completes_the_command_like_the_engine() {
+        let fixture = Folder::new();
+        let done = super::open(&fixture.game(), FileAction::OpenFolder(b"save"), |_| {
+            Err(std::io::Error::other("no shell"))
+        });
+        assert!(done);
+    }
+}

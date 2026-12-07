@@ -894,6 +894,14 @@ The CLI host finds the build by the instructions that load FILE, which are
 unique in each sample program. Only programs with a 555 text outline count
 in 555, because Sacrifice Villains comes with a 481 installer that lowers
 FILE on read. All nine sample games are identified.
+
+In desktop play on Windows, the CLI host opens a page with `ShellExecuteW`
+and the `open` verb, spelled as the engine passes it. It opens a path only
+when it names an existing folder inside the game folder once links and
+`..` are resolved. Relative paths start at the game folder. A shell
+failure completes the command, as in the engine. Other paths keep the
+stub, and so does EXEC in text, scan, capture and oracle runs, so their
+output does not depend on the shell.
 Programs, other schemes, a PARAM and EXEC2 stay with the stub. In 247 an
 `.exe` stays with the stub, and PARAM is ignored as in the engine. From 290
 on, an empty FILE completes without effect, as in the engine.
