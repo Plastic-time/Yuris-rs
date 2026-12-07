@@ -359,9 +359,18 @@ fn compound_division_and_remainder_keep_the_destination_for_a_zero_divisor() {
 }
 
 #[test]
-fn version_500_uses_the_system_integer_getter_for_pi_in_integer_mode() {
-    assert_eq!(coordinate_kind(500, 1, b"H\x03\0@\x0a\0".to_vec()), 0);
-    assert_eq!(coordinate_kind(500, 2, b"H\x03\0@\x0a\0".to_vec()), 3);
+fn system_pi_reads_through_its_float_record_on_both_stacks() {
+    // ysv.ybn declares slot 10 as FLT, so the integer stack also calls the
+    // float getter and truncates PI.
+    for version in [247, 290, 481, 500, 555] {
+        for kind in [1, 2, 3] {
+            assert_eq!(
+                coordinate_kind(version, kind, b"H\x03\0@\x0a\0".to_vec()),
+                3,
+                "{version} {kind}"
+            );
+        }
+    }
 }
 
 #[test]

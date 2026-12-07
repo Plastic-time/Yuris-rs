@@ -265,22 +265,6 @@ impl<'a> Operand<'a> {
         lane: Lane,
         read: impl FnMut(&Place) -> Result<Value<'a>, Fault>,
     ) -> Result<Value<'a>, Fault> {
-        // @10 is PI only in the system floating getter. 500's integer stack
-        // reads its raw integer getter, which returns zero (0x41b33e in the
-        // disc build).
-        if rules == NumericRules::Version500
-            && lane == Lane::Integer
-            && matches!(
-                &self,
-                Self::Place(Place {
-                    prefix: b'@',
-                    slot: 10,
-                    selection: Selection::Scalar
-                })
-            )
-        {
-            return Ok(Value::Integer(0));
-        }
         Ok(lane.push(rules, self.value(read)?))
     }
 

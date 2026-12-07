@@ -502,10 +502,16 @@ an index outside allocated storage returns a fault.
 
 `@10` is the read-only double constant π. The floating getter in each
 tested executable loads the same binary64 value (`0x400921fb54442d18`).
-The separate raw integer getter returns zero for that slot. The VM
-exposes the double to expressions, which can then convert it to an integer.
-In 500 an explicitly integer-mode expression selects the raw integer
-getter and receives zero. A floating-mode expression loads PI unchanged.
+The separate raw integer getter returns zero for that slot.
+
+**Observed (all six builds).** The evaluator picks a system getter from the
+variable record's type, not from the mode. Euphoria's `ysv.ybn` declares
+slot 10 as FLT, and its loader writes that type into the record
+(`0x44077C`). Both stacks therefore call the floating getter. The integer
+stack truncates PI to 3 in mode 1, mode 3 and array indices; modes 2 and 4
+keep PI (disc build integer push `0x41B38C`). The raw integer getter is
+reached only by direct integer-cell reads outside the evaluator
+(`0x43D70C`). The VM exposes the double, and each stack converts it.
 
 | YSTB | Float getter and constant | Raw integer getter's slot-10 return | System `LET` branch |
 | --- | --- | --- | --- |
