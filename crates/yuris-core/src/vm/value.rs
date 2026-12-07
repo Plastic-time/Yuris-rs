@@ -530,27 +530,32 @@ pub(super) fn compound<'a>(
     lhs: Value<'a>,
     rhs: Value<'a>,
 ) -> Result<Value<'a>, Fault> {
-    if rules == NumericRules::Version500
-        && op == "/"
-        && matches!(lhs, Value::Float(_))
-        && rhs.float()? == 0.0
-    {
-        return Ok(lhs);
+    // Compound assignment calls the engine's handler for the destination's
+    // type, not the expression operator.
+    if matches!(op, "/" | "%") {
+        // Every version's integer and floating /= and %= handlers keep the
+        // destination for a zero divisor (Four-leaf 0x4122fc, 0x412364,
+        // 0x4125dc, 0x412638). The floating test also catches NaN.
+        let zero = match (&lhs, &rhs) {
+            (Value::Integer(_), Value::Integer(divisor)) => *divisor == 0,
+            (Value::Float(_), _) => {
+                let divisor = rhs.float()?;
+                divisor == 0.0 || divisor.is_nan()
+            }
+            _ => false,
+        };
+        if zero {
+            return Ok(lhs);
+        }
     }
     if op == "%"
         && let Value::Float(number) = lhs
     {
-        // Unlike expression %, every version's floating %= truncates both
-        // operands with FISTP and stores the integer remainder as a double
-        // (Four-leaf 0x412638). The zero check precedes the conversions and
-        // also catches NaN.
-        let divisor = rhs.float()?;
-        if divisor == 0.0 || divisor.is_nan() {
-            return Ok(lhs);
-        }
-        // A divisor that converts to 0 crashes the engine in the integer
-        // remainder. It keeps the destination, as a zero divisor does.
-        let divisor = fistp(divisor);
+        // Unlike expression %, floating %= truncates both operands with
+        // FISTP and stores the integer remainder as a double. A divisor
+        // that converts to 0 crashes the engine in the integer remainder.
+        // It keeps the destination, as a zero divisor does.
+        let divisor = fistp(rhs.float()?);
         if divisor == 0 {
             return Ok(lhs);
         }
@@ -602,7 +607,7 @@ mod tests {
                 let native = rules == NumericRules::Version500;
                 assert_eq!(
                     compound(precision, rules, "/", Value::Float(5.5), Value::Float(0.0)).unwrap(),
-                    Value::Float(if native { 5.5 } else { f64::INFINITY })
+                    Value::Float(5.5)
                 );
                 let mut expression = b"F\x08\0".to_vec();
                 expression.extend(5.5f64.to_le_bytes());
@@ -704,35 +709,54 @@ mod tests {
     }
 
     #[test]
-    fn version_500_divide_assign_zero_preserves_the_float_destination() {
-        for zero in [0.0, -0.0] {
+    fn compound_division_and_remainder_keep_the_destination_for_a_zero_divisor() {
+        for rules in [
+            NumericRules::Legacy,
+            NumericRules::NativeFloat,
+            NumericRules::Version500,
+        ] {
+            for op in ["/", "%"] {
+                for zero in [0.0, -0.0, f64::NAN] {
+                    let Value::Float(result) = compound(
+                        Precision::Bits24,
+                        rules,
+                        op,
+                        Value::Float(5.5),
+                        Value::Float(zero),
+                    )
+                    .unwrap() else {
+                        panic!("floating destination");
+                    };
+                    assert_eq!(result.to_bits(), 5.5f64.to_bits(), "5.5 {op}= {zero}");
+                }
+                assert_eq!(
+                    compound(
+                        Precision::Bits53,
+                        rules,
+                        op,
+                        Value::Integer(7),
+                        Value::Integer(0)
+                    )
+                    .unwrap(),
+                    Value::Integer(7)
+                );
+            }
             assert_eq!(
                 compound(
-                    Precision::Bits24,
-                    NumericRules::Version500,
+                    Precision::Bits53,
+                    rules,
                     "/",
-                    Value::Float(5.5),
-                    Value::Float(zero)
+                    Value::Integer(-7),
+                    Value::Integer(2)
                 )
                 .unwrap(),
-                Value::Float(5.5)
+                Value::Integer(-3)
             );
         }
     }
 
     #[test]
-    fn unproved_compound_and_number_rules_keep_their_previous_53_bit_behavior() {
-        assert_eq!(
-            compound(
-                Precision::Bits53,
-                NumericRules::Legacy,
-                "/",
-                Value::Float(5.5),
-                Value::Float(0.0)
-            )
-            .unwrap(),
-            Value::Float(f64::INFINITY)
-        );
+    fn unproved_number_rule_keeps_its_previous_53_bit_behavior() {
         let read = |_: &Place| panic!("unexpected read");
         assert_eq!(
             evaluate(

@@ -416,23 +416,33 @@ expression result. Euphoria's zero paths are at `0x41c4ba` and `0x41c56e`.
 
 **Observed (all six pinned builds of the five versions).** Compound
 assignment calls a handler chosen by the destination's type, not the
-expression operator. Floating `%=` truncates both operands with FISTP,
+expression operator. Unlike the expression operators, the integer and
+floating `/=` and `%=` handlers keep the destination for a zero divisor.
+The floating test also keeps it for NaN.
+Floating `/=` divides at the main thread's precision.
+Floating `%=` truncates both operands with FISTP,
 takes the signed integer remainder and stores it as a double. Thus
 `7.75 %= 2` gives 1.0 and `-7.75 %= 2` gives -1.0. NaN and values outside
-`i64` convert to `i64::MIN`. A zero or NaN divisor keeps the destination;
-that test precedes FISTP. A nonzero divisor between -1 and 1 converts to 0
+`i64` convert to `i64::MIN`. The zero test precedes FISTP. A nonzero
+divisor between -1 and 1 converts to 0
 and reaches the CRT's integer divide exception, which crashes the engine.
 The VM keeps the destination for that divisor too, as for zero. The
-handlers below, run in an emulator on 304 operand pairs, gave the same
-result in every build.
+handlers below, run in an emulator on 304 floating and 48 integer operand
+pairs, gave the same result in every build.
 
-| YSTB | Floating `%=` |
-| --- | --- |
-| 247 | `0x412638` |
-| 290 | `0x4139f8` |
-| 481 | `0x42950c` |
-| 500 (1.02 / disc) | `0x41cd70` / `0x41cc74` |
-| 555 (Drapri) | `0x423550` |
+| YSTB | Integer `/=` | Integer `%=` | Floating `/=` | Floating `%=` |
+| --- | --- | --- | --- | --- |
+| 247 | `0x4122fc` | `0x412364` | `0x4125dc` | `0x412638` |
+| 290 | `0x41369c` | `0x413708` | `0x413998` | `0x4139f8` |
+| 481 | `0x4291b0` | `0x42921c` | `0x4294ac` | `0x42950c` |
+| 500 (1.02) | `0x41ca14` | `0x41ca80` | `0x41cd10` | `0x41cd70` |
+| 500 (disc) | `0x41c918` | `0x41c984` | `0x41cc14` | `0x41cc74` |
+| 555 (Drapri) | `0x4231f4` | `0x423260` | `0x4234f0` | `0x423550` |
+
+The VM applies the integer rule when both operands are integers. A
+floating right operand for an integer destination keeps its previous
+handling. That conversion depends on the evaluation mode and is not
+closed outside 500.
 
 **Inferred (247, 290, 481, 555).** Integer arithmetic wraps at 64 bits. Mixed numeric operations
 use floating point. Converting a string to a number reads a decimal value
@@ -531,15 +541,14 @@ apply that rule even when the expression uses floating evaluation.
 For example, floating-mode `2^62 * 2` becomes `i64::MIN` at an integer
 command operand or destination. This rule also covers integer declarations,
 typed call registers and renderer operands in the 500 implementation.
-Floating `/0` returns zero (`0x41c554` / `0x41c458`); `/=0` keeps the
-destination (`0x41cd10` / `0x41cc14`). Floating `%` discards its right
+Floating `/0` returns zero (`0x41c554` / `0x41c458`). Floating `%` discards its right
 operand without calculating a remainder (`0x41c608` / `0x41c50c`).
 The number operator uses a wrapping decimal integer-prefix parser,
 including C whitespace and an optional sign (`0x41bdb8 → 0x456bfe` /
 `0x41bcbc → 0x4569fe`). `"1.5"` and `"1e6"` both give 1.
 These literals and conversion operators do not use decimal strtod.
 
-Floating `%=` uses the same handler in every version; see
+Compound `/=` and `%=` use the same handlers in every version; see
 [Expression evaluation](#expression-evaluation).
 
 **Observed (one manual cross-version round).** The same seven synthetic
@@ -556,7 +565,7 @@ their 53-bit arithmetic precision is retained.
 
 The compound-division and number-operator chains were not closed for
 those builds in that round. The 290 operator anchor was not available
-from the existing notes. Compound remainder was closed later; see
+from the existing notes. Compound division and remainder were closed later; see
 [Expression evaluation](#expression-evaluation).
 
 **Observed.** MATH SQRT uses caller-PC FSQRT at 1.02 `0x4399f6` (disc

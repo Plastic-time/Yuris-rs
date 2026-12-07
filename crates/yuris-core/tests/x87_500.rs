@@ -65,8 +65,8 @@ fn coordinate_after(
             b"-=" => 2,
             b"*=" => 3,
             b"INT*=" => 3,
-            b"/=" => 4,
-            b"%=" => 5,
+            b"/=" | b"INT/=" => 4,
+            b"%=" | b"INT%=" => 5,
             _ => 0,
         };
         commands.commands.push(Command {
@@ -116,7 +116,14 @@ fn coordinate_after(
         ));
         let mut fields = vec![
             (0, 2, variable),
-            (1, 2, floating(if assignment == 0 { lhs } else { rhs })),
+            if matches!(operation, b"INT/=" | b"INT%=") {
+                // An integer literal in an integer-mode operand.
+                let mut bytes = b"L\x08\0".to_vec();
+                bytes.extend((rhs as i64).to_le_bytes());
+                (1, 1, bytes)
+            } else {
+                (1, 2, floating(if assignment == 0 { lhs } else { rhs }))
+            },
         ];
         if assignment == 0 {
             fields.extend([(2, 2, floating(rhs)), (3, 1, floating(0.0))]);
@@ -307,7 +314,7 @@ fn version_500_math_uses_the_native_precision_at_its_dispatch() {
 }
 
 #[test]
-fn compound_float_assignments_use_main_thread_precision_and_keep_divide_zero() {
+fn compound_float_assignments_use_main_thread_precision() {
     let variable = b"H\x03\0@\0\x80".to_vec();
     for (op, rhs) in [
         (b"+=".as_slice(), 0.0),
@@ -326,10 +333,29 @@ fn compound_float_assignments_use_main_thread_precision_and_keep_divide_zero() {
             );
         }
     }
-    assert_eq!(
-        coordinate_after(500, 2, variable, Some((b"/=", 5.5, 0.0))),
-        5
-    );
+}
+
+#[test]
+fn compound_division_and_remainder_keep_the_destination_for_a_zero_divisor() {
+    let variable = b"H\x03\0@\0\x80".to_vec();
+    for version in [247, 290, 481, 500, 555] {
+        for (op, lhs, rhs, kind, expected) in [
+            (b"/=".as_slice(), 5.5, 0.0, 2, 5),
+            (b"/=", 5.5, -0.0, 2, 5),
+            (b"/=", 5.5, f64::NAN, 2, 5),
+            (b"INT/=", 7.0, 0.0, 1, 7),
+            (b"INT%=", 7.0, 0.0, 1, 7),
+            (b"INT/=", -7.0, 2.0, 1, -3),
+            (b"INT%=", -7.0, 2.0, 1, -1),
+        ] {
+            assert_eq!(
+                coordinate_after(version, kind, variable.clone(), Some((op, lhs, rhs))),
+                expected,
+                "{version}: {lhs} {} {rhs}",
+                String::from_utf8_lossy(op)
+            );
+        }
+    }
 }
 
 #[test]
