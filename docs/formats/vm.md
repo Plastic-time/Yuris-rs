@@ -524,7 +524,8 @@ These literals and conversion operators do not use decimal strtod.
 signed integer remainder and stores a double. Thus `5.5 %= 2` gives 1.0.
 An original zero divisor preserves the destination. The zero test precedes
 FISTP; a nonzero divisor between -1 and 1 becomes zero and reaches the
-CRT's integer divide exception. The VM reports a fault for that boundary.
+CRT's integer divide exception, which crashes the engine. The VM keeps the
+destination for that divisor too, as for zero.
 The static unordered comparison also preserves the destination for NaN.
 The other versions' compound remainder behavior remains unchanged.
 

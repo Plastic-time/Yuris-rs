@@ -543,9 +543,11 @@ pub(super) fn compound<'a>(
         if number == 0.0 || number.is_nan() {
             return Ok(lhs);
         }
+        // A divisor that converts to 0 crashes the engine in the integer
+        // remainder. It keeps the destination, as a zero divisor does.
         let divisor = rhs.int_at(rules)?;
         if divisor == 0 {
-            return Err(Fault::Invalid("compound remainder integer zero divisor"));
+            return Ok(lhs);
         }
         return Ok(Value::Float(lhs.int_at(rules)?.wrapping_rem(divisor) as f64));
     }
@@ -626,10 +628,14 @@ mod tests {
                             Value::Float(5.5)
                         );
                     }
-                    assert!(matches!(
-                        compound(precision, rules, "%", Value::Float(5.5), Value::Float(0.5)),
-                        Err(Fault::Invalid("compound remainder integer zero divisor"))
-                    ));
+                    // The engine crashes on these; they keep the destination.
+                    for rhs in [0.5, -0.25] {
+                        assert_eq!(
+                            compound(precision, rules, "%", Value::Float(5.5), Value::Float(rhs))
+                                .unwrap(),
+                            Value::Float(5.5)
+                        );
+                    }
                 }
                 assert_eq!(
                     Value::Float(f64::INFINITY).int_at(rules).unwrap(),
@@ -755,28 +761,22 @@ mod tests {
     }
 
     #[test]
-    fn compound_remainder_reports_the_native_fractional_divisor_exception() {
-        assert_eq!(
-            compound(
-                Precision::Bits24,
-                NumericRules::Version500,
-                "%",
-                Value::Float(5.5),
-                Value::Float(f64::NAN)
-            )
-            .unwrap(),
-            Value::Float(5.5)
-        );
-        assert!(matches!(
-            compound(
-                Precision::Bits24,
-                NumericRules::Version500,
-                "%",
-                Value::Float(5.5),
-                Value::Float(0.5)
-            ),
-            Err(Fault::Invalid("compound remainder integer zero divisor"))
-        ));
+    fn compound_remainder_keeps_the_destination_for_a_fractional_divisor() {
+        // The native zero check keeps the destination for NaN. 0.5 passes
+        // it, converts to 0 and crashes the engine's integer remainder.
+        for rhs in [f64::NAN, 0.5] {
+            assert_eq!(
+                compound(
+                    Precision::Bits24,
+                    NumericRules::Version500,
+                    "%",
+                    Value::Float(5.5),
+                    Value::Float(rhs)
+                )
+                .unwrap(),
+                Value::Float(5.5)
+            );
+        }
         assert_eq!(
             compound(
                 Precision::Bits53,
