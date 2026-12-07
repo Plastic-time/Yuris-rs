@@ -546,6 +546,9 @@ pub(super) fn binary<'a>(
                 _ => lhs.float()?.partial_cmp(&rhs.float()?),
             };
             let result = match op {
+                // An unordered x87 compare sets ZF and CF, so the native
+                // floating handlers count NaN as both equal and less.
+                _ if order.is_none() && native_float_ops => matches!(op, "==" | "<" | "<="),
                 "==" => order == Some(Equal),
                 "!=" => order != Some(Equal),
                 "<" => order == Some(Less),
@@ -1189,6 +1192,40 @@ mod tests {
                 expected.as_bytes(),
                 "{number:e}"
             );
+        }
+    }
+
+    #[test]
+    fn floating_comparisons_treat_nan_as_equal_and_less() {
+        // The oracle gave these results in all six builds on the floating
+        // stack.
+        let nan = [b"F\x08\0".as_slice(), &f64::NAN.to_le_bytes()].concat();
+        let one = b"W\x02\0\x01\0".as_slice();
+        for (op, rhs, native, legacy) in [
+            (b'=', nan.as_slice(), 1, 0),
+            (b'!', nan.as_slice(), 0, 1),
+            (b'<', one, 1, 0),
+            (b'S', one, 1, 0),
+            (b'>', one, 0, 0),
+            (b'Z', one, 0, 0),
+        ] {
+            for (rules, expected) in [
+                (NumericRules::NativeFloat, Value::Float(f64::from(native))),
+                (NumericRules::Version500, Value::Float(f64::from(native))),
+                (NumericRules::Legacy, Value::Integer(legacy)),
+            ] {
+                let expression = [nan.as_slice(), rhs, &[op, 0, 0]].concat();
+                let read = |_: &Place| panic!("unexpected read");
+                assert_eq!(
+                    evaluate_mode(Precision::Bits53, rules, Lane::Float, &expression, read)
+                        .unwrap()
+                        .value(read)
+                        .unwrap(),
+                    expected,
+                    "{} {rules:?}",
+                    char::from(op)
+                );
+            }
         }
     }
 

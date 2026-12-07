@@ -544,7 +544,8 @@ in each build.
   integer with FILD: `5 / 2` is 2.5.
 - On the floating stack, `&`, `|` and `^` pop the right operand and keep
   the left one, as `%` does: `7.75 & 2` is 7.75. Comparisons, `&&` and
-  `||` give 1.0 or 0.0.
+  `||` give 1.0 or 0.0. An unordered compare sets ZF and CF, so with NaN
+  `==`, `<` and `<=` give 1.0, and `!=`, `>` and `>=` give 0.0.
 - In 481, 500 and 555, `string` formats with `_i64toa` on the integer
   stack and with `sprintf("%f")` on the floating stack, so `7.5 string`
   gives `7.500000` (Erewhon `0x4280d8`, euphoria 1.02 `0x41bc98`, Drapri
