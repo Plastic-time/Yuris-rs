@@ -441,8 +441,16 @@ pairs, gave the same result in every build under the same control word.
 
 The VM applies the integer rule when both operands are integers. An
 integer destination receives a floating value through FISTP; see
-[Evaluation stacks](#evaluation-stacks). The compound `&=`, `|=` and `^=`
-handlers are unverified, and the VM keeps integer arithmetic for them.
+[Evaluation stacks](#evaluation-stacks).
+
+**Derived (all six builds, static reading).** The floating `&=`, `|=` and
+`^=` handlers also truncate the destination and the value with FISTP. They
+apply the 64-bit operation and store the result as a double, so
+`7.75 &= 2.9` gives 2.0. The `&=` handlers start at `0x4126f8` (247),
+`0x413ab4` (290), `0x4295c8` (481), `0x41ce2c` (500 1.02), `0x41cd30`
+(500 disc) and `0x42360c` (555). `|=` and `^=` follow at 0xA4-byte steps.
+They were not run in the emulator. The integer `&=`, `|=` and `^=`
+handlers remain unverified.
 
 **Observed (481, 555).** The integer parameter register, system variable
 53, bypasses these handlers. Its inline `/=` and `%=` call the CRT's

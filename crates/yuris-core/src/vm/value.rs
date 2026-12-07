@@ -610,11 +610,22 @@ pub(super) fn compound<'a>(
         }
         return Ok(Value::Float(fistp(number).wrapping_rem(divisor) as f64));
     }
-    // The compound bitwise handlers are unverified and keep integer
-    // arithmetic.
+    if let ("&" | "|" | "^", Value::Float(number)) = (op, &lhs) {
+        // The floating &=, |= and ^= handlers also truncate both operands
+        // with FISTP and store the integer result as a double (Four-leaf
+        // 0x4126f8, Eroge 0x413ab4, Erewhon 0x4295c8, euphoria 0x41ce2c,
+        // disc 0x41cd30, Drapri 0x42360c).
+        let (a, b) = (fistp(*number), fistp(rhs.float()?));
+        let value = match op {
+            "&" => a & b,
+            "|" => a | b,
+            _ => a ^ b,
+        };
+        return Ok(Value::Float(value as f64));
+    }
     binary(
         precision,
-        rules == NumericRules::Version500 && !matches!(op, "%" | "&" | "|" | "^"),
+        rules == NumericRules::Version500 && op != "%",
         op,
         lhs,
         rhs,
@@ -1029,6 +1040,36 @@ mod tests {
                     expected,
                     "{} {rules:?} {lane:?}",
                     char::from(op)
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn floating_compound_bitwise_truncates_both_operands() {
+        // FISTP gives 7 and 2, or the indefinite integer for NaN.
+        for rules in [
+            NumericRules::Legacy,
+            NumericRules::NativeFloat,
+            NumericRules::Version500,
+        ] {
+            for (op, lhs, expected) in [
+                ("&", 7.75, 2.0),
+                ("|", 7.75, 7.0),
+                ("^", 7.75, 5.0),
+                ("|", f64::NAN, (i64::MIN | 2) as f64),
+            ] {
+                assert_eq!(
+                    compound(
+                        Precision::Bits53,
+                        rules,
+                        op,
+                        Value::Float(lhs),
+                        Value::Float(2.9)
+                    )
+                    .unwrap(),
+                    Value::Float(expected),
+                    "{op} {lhs} {rules:?}"
                 );
             }
         }
