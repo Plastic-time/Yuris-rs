@@ -122,3 +122,45 @@ fn image_export_requires_an_explicit_root_in_automated_rendering() {
     success(result);
     assert!(!game.0.join("wallpapers").exists());
 }
+
+#[test]
+fn image_export_uses_the_logical_size_after_remalloc_shrinks_a_bitmap() {
+    let game = Temp::new();
+    let output = Temp::new();
+    let mut vm = fixture(&game, Some(&output));
+    vm.emit(
+        "CG",
+        &[
+            ("ID", string("small")),
+            ("FILE", string("source.png")),
+            ("REMALLOC", integer(1)),
+        ],
+    );
+    vm.emit(
+        "CGACT",
+        &[
+            ("ID", string("source.2")),
+            ("ID2", string("small")),
+            ("SIZE", integer(1)),
+            ("SX", integer(2)),
+            ("SY", integer(1)),
+        ],
+    );
+    for field in ["BMP", "PNG", "JPG", "WEBP"] {
+        vm.emit(
+            "FILEACT",
+            &[
+                ("ID", string("small")),
+                ("FILE", string("small")),
+                (field, integer(1)),
+            ],
+        );
+    }
+    success(vm.execute_version(555, true).0);
+    for extension in ["bmp", "png", "jpg", "webp"] {
+        let decoded =
+            yuris_host::decode(&fs::read(output.0.join(format!("small.{extension}"))).unwrap())
+                .unwrap();
+        assert_eq!(decoded.dimensions(), (2, 1));
+    }
+}

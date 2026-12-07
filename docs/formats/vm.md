@@ -1011,13 +1011,17 @@ Later file steps see that extended name. A missing source ends this command.
 A missing FILE also ends it safely instead of dereferencing the native null
 pointer. Exporting groups, textures and YMV sources remains unsupported.
 
-BMP writes 24-bit RGB. PNG uses the bitmap's alpha flag to choose RGB or
-RGBA and honors compression levels 0..9. JPEG writes RGB at quality 1..100.
+BMP writes 24-bit RGB. PNG writes RGBA and honors compression levels 0..9. When the bitmap has no
+alpha flag, it first sets the stored logical alpha bytes to 255; the flag
+stays clear. This preserves the observed Drapri PNG DLL side effect. JPEG writes RGB at quality 1..100.
 WebP always writes lossless RGBA with the existing encoder. This agrees with
 the native SET=101 mode's compression kind; native SET=0..100 uses lossy
 compression instead. Those quality values still produce an image here, but
 do not change its lossless encoding. Compressed file bytes and JPEG pixels
-have not been established as identical to the original writers.
+have not been established as identical to the original writers. The bounded
+Drapri checks cover its PNG writer at `0x43e74c` and YSPNG ordinal 3: both
+alpha states, compression 0/5/9, and the mutated source cells. They do not
+establish other builds' DLLs or a complete desktop export flow.
 
 Desktop play exports below the game folder. YURIS_EXPORT_DIR redirects
 those game-relative names to a separate writable root. Names in the engine's

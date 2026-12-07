@@ -179,7 +179,8 @@ fn other_paths_exports_and_programs_stay_undone() {
             "FILEACT",
             &[("CREATE", integer(1)), ("FOLDER", string("save/nested"))],
         );
-        // An export decides whether the file operations after it run.
+        // A missing export node ends the command without an unsupported
+        // effect. The DELETE after it must not run.
         vm.emit(
             "FILEACT",
             &[
@@ -217,7 +218,7 @@ fn other_paths_exports_and_programs_stay_undone() {
             "version {version}: {}",
             String::from_utf8_lossy(&output.stderr)
         );
-        assert_eq!(stubs(&output.stderr), 6, "version {version}");
+        assert_eq!(stubs(&output.stderr), 5, "version {version}");
         assert_eq!(fs::read(folder.0.join("readme.txt")).unwrap(), b"game file");
         assert!(!folder.0.join("kept.sd").exists());
         assert!(!folder.0.join("save/nested").exists());

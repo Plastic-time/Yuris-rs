@@ -182,13 +182,21 @@ impl Graphics {
     }
 
     pub fn export_image(
-        &self,
+        &mut self,
         name: &[u8],
         output: impl std::io::Write,
         format: yuris_core::vm::ImageFormat,
         setting: u8,
     ) -> io::Result<()> {
-        yuris_host::export_image(output, self.image_bitmap(name)?, format, setting)
+        self.image_bitmap(name)?;
+        let id = id(name)?;
+        let (key, number) = self.layer_key(&id, None);
+        let bitmap = self
+            .scene
+            .get_mut(&key, number.unwrap_or_default(), false)?
+            .and_then(|layer| layer.bitmap.as_mut())
+            .ok_or_else(|| invalid("missing export bitmap"))?;
+        yuris_host::export_image(output, bitmap, format, setting)
     }
 
     pub fn capture_image(&self, name: &[u8]) -> io::Result<SavedImage> {

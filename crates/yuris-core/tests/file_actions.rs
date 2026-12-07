@@ -351,6 +351,16 @@ fn run_case(
     case: Option<FileCase>,
     steps: &[&[Field]],
 ) -> (Result<Stop, Error>, Probe) {
+    run_with_number_flag(version, refuse, case, 0, steps)
+}
+
+fn run_with_number_flag(
+    version: u32,
+    refuse: Option<&'static [u8]>,
+    case: Option<FileCase>,
+    number_flag: u8,
+    steps: &[&[Field]],
+) -> (Result<Stop, Error>, Probe) {
     let commands = Commands {
         reserved: 0,
         commands: vec![
@@ -361,7 +371,11 @@ fn run_case(
                     .map(|&name| CommandArgument {
                         name,
                         type_code: 0,
-                        flags: 0,
+                        flags: if matches!(name, b"IDNO" | b"NO") {
+                            number_flag
+                        } else {
+                            0
+                        },
                     })
                     .collect(),
             },
@@ -1049,5 +1063,42 @@ fn exec_without_a_file_completes_after_the_file_steps() {
             "{version}"
         );
         assert_eq!(probe.fallbacks, usize::from(version == 247), "{version}");
+    }
+}
+
+#[test]
+fn export_number_flags_check_both_native_lower_bounds() {
+    for version in [290, 481, 555] {
+        let number = if version == 290 {
+            b"NO".as_slice()
+        } else {
+            b"IDNO"
+        };
+        for (flag, minimum) in [(1, 0i64), (2, 1)] {
+            for value in [i64::MIN, minimum - 1, minimum] {
+                let fields = [
+                    field(b"ID", b"\"image\""),
+                    field(number, value.to_string().as_bytes()),
+                    field(b"FILE", b"\"output\""),
+                ];
+                let (result, probe) = run_with_number_flag(version, None, None, flag, &[&fields]);
+                if value < minimum {
+                    assert!(
+                        matches!(
+                            result,
+                            Err(Error {
+                                fault: yuris_core::vm::Fault::Invalid("export image number range"),
+                                ..
+                            })
+                        ),
+                        "flag {flag}, value {value}: {result:?}"
+                    );
+                    assert!(probe.actions.is_empty());
+                } else {
+                    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+                    assert_eq!(probe.exports.len(), 1);
+                }
+            }
+        }
     }
 }

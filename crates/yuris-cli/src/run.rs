@@ -1089,10 +1089,10 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
                 .or_else(|| desktop.then(|| self.assets.root().to_path_buf()));
             let Some(root) = root else { return Ok(false) };
             let game = self.assets.root().to_path_buf();
-            let graphics = match &self.display {
-                Some(Display::Capture(capture)) => &capture.graphics,
+            let graphics = match &mut self.display {
+                Some(Display::Capture(capture)) => &mut capture.graphics,
                 #[cfg(windows)]
-                Some(Display::Desktop(play)) => &play.graphics,
+                Some(Display::Desktop(play)) => &mut play.graphics,
                 None => return Ok(false),
             };
             let encode =
