@@ -294,6 +294,24 @@ fn sample_openings_follow_the_first_choices() {
 }
 
 #[test]
+fn four_leaf_and_eroge_menu_scripts_run_in_the_vm() {
+    let Some(root) = game_dir(Some("")) else {
+        return;
+    };
+    // Both games define their menu tree before the first line. Their F1-F10
+    // shortcuts read these definitions through MENUINFO.
+    for sample in &SAMPLES[..2] {
+        let game = find_game(&root.join(sample.directory), sample.name);
+        let output = run(&game, &["run"], &["--scan", "--max-lines", "1"]);
+        let stderr = String::from_utf8_lossy(&output.stderr);
+        assert!(stderr.contains("stopped: line limit"), "{stderr}");
+        for command in ["MENU:", "MENUINFO:", "MENUEND:", "MENUACT:"] {
+            assert!(!stderr.contains(command), "{stderr}");
+        }
+    }
+}
+
+#[test]
 fn sample_replays_continue_past_the_stage_b_stops() {
     let Some(root) = game_dir(Some("")) else {
         return;

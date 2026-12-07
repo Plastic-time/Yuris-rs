@@ -15,7 +15,61 @@ struct Node {
     code: i64,
 }
 
+/// MENU behavior that differs between the native versions. Four-leaf (247)
+/// and Eroge (290) were read in their command handlers; 555 is Drapri.
+#[derive(Clone, Copy)]
+pub(super) struct Layout {
+    /// `$` system slot holding the prefix of relative IDs.
+    pub(super) namespace: u16,
+    /// `@` system slot that receives the low word of WM_COMMAND.
+    pub(super) command: u16,
+    /// 247 and 290 insert a node before siblings with the same Z and leave
+    /// it in place when an update keeps its Z. 555 inserts after them and
+    /// moves the node on every Z update.
+    before_equal_z: bool,
+    /// 247 keeps `./` as a literal component. 290 and 555 skip it.
+    literal_dot: bool,
+    /// 555 deletes a root leaf through a separate index that it leaves
+    /// stale. 247 and 290 only unlink the node from its parent.
+    stale_root_leaf: bool,
+    /// 290 also has MENUACT, but it keeps the raw cursor position and no
+    /// sample uses it, so only 555 gives the command to the VM.
+    popup: bool,
+}
+
+impl Layout {
+    pub(super) fn for_version(version: u32) -> Option<Self> {
+        let legacy = Self {
+            namespace: 66,
+            command: 67,
+            before_equal_z: true,
+            literal_dot: true,
+            stale_root_leaf: false,
+            popup: false,
+        };
+        Some(match version {
+            247 => legacy,
+            290 => Self {
+                namespace: 68,
+                command: 69,
+                literal_dot: false,
+                ..legacy
+            },
+            555 => Self {
+                namespace: 131,
+                command: 132,
+                before_equal_z: false,
+                literal_dot: false,
+                stale_root_leaf: true,
+                popup: true,
+            },
+            _ => return None,
+        })
+    }
+}
+
 pub(super) struct Menus<'a> {
+    pub(super) layout: Layout,
     pub(super) namespace: Bytes<'a>,
     pub(super) command: Rc<Cell<i64>>,
     pub(super) definitions: Rc<RefCell<MenuDefinitions>>,
@@ -81,7 +135,7 @@ fn separators(bytes: &[u8]) -> Result<Vec<usize>, Fault> {
 }
 
 impl<'a> Menus<'a> {
-    pub(super) fn new(command: Option<Rc<Cell<i64>>>) -> Result<Self, Fault> {
+    pub(super) fn new(layout: Layout, command: Option<Rc<Cell<i64>>>) -> Result<Self, Fault> {
         let mut nodes = Vec::new();
         nodes.try_reserve_exact(1).map_err(Fault::Allocation)?;
         nodes.push(Node {
@@ -95,10 +149,20 @@ impl<'a> Menus<'a> {
             code: 0,
         });
         Ok(Self {
+            layout,
             namespace: Bytes::Borrowed(b"M0"),
             command: command.unwrap_or_else(|| Rc::new(Cell::new(0))),
             definitions: Rc::new(RefCell::new(MenuDefinitions { nodes })),
         })
+    }
+
+    /// Whether the VM, rather than the host fallback, runs this command.
+    pub(super) fn owns(&self, command: &[u8]) -> bool {
+        match command {
+            b"MENU" | b"MENUINFO" | b"MENUEND" => true,
+            b"MENUACT" => self.layout.popup,
+            _ => false,
+        }
     }
 
     pub(super) fn set_namespace(&mut self, value: Bytes<'a>) -> Result<(), Fault> {
@@ -163,7 +227,7 @@ impl<'a> Menus<'a> {
                 if followed {
                     return Err(Fault::Unsupported("empty menu path component"));
                 }
-            } else if part == b"." && followed {
+            } else if part == b"." && followed && !self.layout.literal_dot {
                 // The native resolver removes ./, but preserves a final dot.
             } else if part == b".." && followed {
                 components.pop();
@@ -197,9 +261,11 @@ impl MenuDefinitions {
             .position(|node| node.directory == directory && node.path == path)
     }
 
-    fn insert(&mut self, node: Node) -> Result<(), Fault> {
+    fn insert(&mut self, node: Node, before_equal_z: bool) -> Result<(), Fault> {
         self.nodes.try_reserve(1).map_err(Fault::Allocation)?;
-        let index = self.nodes.partition_point(|old| old.z <= node.z);
+        let index = self
+            .nodes
+            .partition_point(|old| old.z < node.z || (!before_equal_z && old.z == node.z));
         self.nodes.insert(index, node);
         Ok(())
     }
@@ -327,7 +393,9 @@ pub(super) fn execute<'a>(
         .1
         .clone()
         .string()?;
-    let (path, directory) = state.menus.as_ref().unwrap().resolve(id)?;
+    let menus = state.menus.as_ref().unwrap();
+    let layout = menus.layout;
+    let (path, directory) = menus.resolve(id)?;
     match input.command.name {
         b"MENU" => {
             let name: Option<Bytes<'static>> = argument(b"NAME")
@@ -375,6 +443,7 @@ pub(super) fn execute<'a>(
                     code: 0,
                 }
             };
+            let previous_z = node.z;
             if found.is_some()
                 && let Some((rhs, assignment)) = z
             {
@@ -396,13 +465,14 @@ pub(super) fn execute<'a>(
                 node.code = value;
             }
             // Without Z the node keeps its position among equal-Z siblings.
+            // The 247 and 290 Z setters also return early for the same Z.
             if let Some(index) = found
-                && z.is_none()
+                && (z.is_none() || (layout.before_equal_z && node.z == previous_z))
             {
                 menus.nodes.insert(index, node);
                 Ok(())
             } else {
-                menus.insert(node)
+                menus.insert(node, layout.before_equal_z)
             }
         }
         b"MENUACT" => {
@@ -429,7 +499,7 @@ pub(super) fn execute<'a>(
         b"MENUEND" => {
             let mut menus = state.menus.as_ref().unwrap().definitions.borrow_mut();
             if let Some(index) = menus.find(&path, directory) {
-                if !directory && separators(&path)?.is_empty() {
+                if layout.stale_root_leaf && !directory && separators(&path)?.is_empty() {
                     return Err(Fault::Unsupported(
                         "native root menu deletion leaves a stale index",
                     ));

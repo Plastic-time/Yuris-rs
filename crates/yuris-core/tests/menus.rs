@@ -118,6 +118,15 @@ impl Host for Probe {
     }
 }
 
+/// The namespace string and menu command integer slots of each version.
+fn slots(version: u32) -> (u16, u16) {
+    match version {
+        247 => (66, 67),
+        290 => (68, 69),
+        _ => (131, 132),
+    }
+}
+
 fn run(version: u32, steps: Vec<Step>) -> (Result<Stop, Error>, Probe) {
     run_with_event(version, steps, None)
 }
@@ -161,33 +170,47 @@ fn run_with_event(
     };
     steps.push((5, vec![]));
     let count = steps.len() as u32;
+    // 247 and 290 store each descriptor inline after its instruction.
+    let inline = matches!(version, 247 | 290);
     let (mut code, mut args, mut data) = (Vec::new(), Vec::new(), Vec::new());
     for (opcode, fields) in steps {
-        code.extend([opcode, fields.len() as u8, 0, 0]);
+        code.extend([opcode, fields.len() as u8]);
+        code.extend(if inline { [0; 4].as_slice() } else { &[0; 2] });
+        let descriptors = if inline { &mut code } else { &mut args };
         for (id, kind, assignment, payload) in fields {
-            args.extend(id.to_le_bytes());
-            args.extend([kind, assignment]);
-            args.extend((payload.len() as u32).to_le_bytes());
-            args.extend((data.len() as u32).to_le_bytes());
+            descriptors.extend(id.to_le_bytes());
+            descriptors.extend([kind, assignment]);
+            descriptors.extend((payload.len() as u32).to_le_bytes());
+            descriptors.extend((data.len() as u32).to_le_bytes());
             data.extend(payload);
         }
     }
     let mut bytes = b"YSTB".to_vec();
     bytes.extend(version.to_le_bytes());
-    for value in [
-        count,
-        code.len() as u32,
-        args.len() as u32,
-        data.len() as u32,
-        count * 4,
-        0,
-    ] {
-        bytes.extend(value.to_le_bytes());
+    if inline {
+        for value in [code.len() as u32, data.len() as u32, 32 + code.len() as u32] {
+            bytes.extend(value.to_le_bytes());
+        }
+        bytes.resize(32, 0);
+        bytes.extend(code);
+        bytes.extend(data);
+    } else {
+        for value in [
+            count,
+            code.len() as u32,
+            args.len() as u32,
+            data.len() as u32,
+            count * 4,
+            0,
+        ] {
+            bytes.extend(value.to_le_bytes());
+        }
+        bytes.extend(code);
+        bytes.extend(args);
+        bytes.extend(data);
+        bytes.resize(bytes.len() + count as usize * 4, 0);
     }
-    bytes.extend(code);
-    bytes.extend(args);
-    bytes.extend(data);
-    bytes.resize(bytes.len() + count as usize * 4, 0);
+    let (namespace, command) = slots(version);
     let scripts = HashMap::from([(1, Script::read(bytes, &commands, Some(0)).unwrap())]);
     let labels = Labels {
         buckets: [0; 256],
@@ -204,9 +227,12 @@ fn run_with_event(
         variables: [
             (1000, VariableInitial::Integer(-991)),
             (1002, VariableInitial::Float(3.5)),
-            (132, VariableInitial::Integer(91)),
+            (command, VariableInitial::Integer(91)),
             (1001, VariableInitial::StringExpression(b"M\x06\0\"seed\"")),
-            (131, VariableInitial::StringExpression(b"M\x07\0\"stale\"")),
+            (
+                namespace,
+                VariableInitial::StringExpression(b"M\x07\0\"stale\""),
+            ),
         ]
         .into_iter()
         .map(|(slot, initial)| Variable {
@@ -235,7 +261,11 @@ fn run_with_event(
 }
 
 fn check(steps: Vec<Step>, expected: &[&[u8]]) {
-    let (result, host) = run(555, steps);
+    check_version(555, steps, expected);
+}
+
+fn check_version(version: u32, steps: Vec<Step>, expected: &[&[u8]]) {
+    let (result, host) = run(version, steps);
     assert!(matches!(result, Ok(Stop::End)), "{result:?}");
     assert_eq!(host.text, expected);
     assert_eq!(host.fallbacks, 0);
@@ -763,4 +793,142 @@ fn earlier_versions_keep_menuact_on_the_host_fallback() {
         assert!(host.popups.is_empty());
         assert_eq!(host.fallbacks, 1);
     }
+}
+
+#[test]
+fn legacy_menus_answer_queries_through_their_own_system_slots() {
+    for version in [247, 290] {
+        let (namespace, command) = slots(version);
+        let mut compound = reference(0, b'@', command);
+        compound.2 = 1;
+        let mut steps = vec![(PRINT, vec![reference(0, b'$', namespace)])];
+        steps.push(define(b"save", b"Save", 1));
+        query(&mut steps, b"save", &[6], false);
+        steps.push((MENU, vec![text(0, b"save"), number(4, 0)]));
+        query(&mut steps, b"save", &[6], false);
+        query(&mut steps, b"missing", &[3], false);
+        steps.extend([
+            define(b"sub/", b"Sub", 2),
+            (LET, vec![reference(0, b'$', namespace), text(1, b"M0/sub")]),
+            (PRINT, vec![reference(0, b'$', namespace)]),
+            define(b"item", b"Nested", 1),
+        ]);
+        query(&mut steps, b":M0/sub/item", &[2], true);
+        steps.extend([
+            (PRINT, vec![reference(0, b'@', command)]),
+            (LET, vec![reference(0, b'@', command), number(1, 100)]),
+            (LET, vec![compound, number(1, 7)]),
+            (PRINT, vec![reference(0, b'@', command)]),
+        ]);
+        let (result, host) = run_with_event(version, steps, Some(Rc::new(Cell::new(0))));
+        assert!(matches!(result, Ok(Stop::End)), "{version}: {result:?}");
+        assert_eq!(
+            host.text,
+            [
+                b"M0".as_slice(),
+                b"256",
+                b"0",
+                b"0",
+                b"M0/sub",
+                b"Nested",
+                b"0",
+                b"7"
+            ],
+            "{version}"
+        );
+        assert_eq!(host.fallbacks, 0, "{version}");
+        assert_eq!(host.event_requests, 1, "{version}");
+    }
+}
+
+fn bar_order(version: u32, steps: Vec<Step>) -> Vec<Vec<u8>> {
+    let (result, host) = run(version, steps);
+    assert!(matches!(result, Ok(Stop::End)), "{version}: {result:?}");
+    let definitions = host.definitions.unwrap();
+    let snapshot = definitions.borrow().bar_snapshot(b"M0/bar").unwrap();
+    snapshot.items.into_iter().map(|item| item.name).collect()
+}
+
+#[test]
+fn legacy_equal_z_goes_first_and_an_unchanged_z_keeps_the_position() {
+    let base = || {
+        vec![
+            define(b"bar/", b"Bar", 1),
+            define(b"bar/a", b"A", 5),
+            define(b"bar/b", b"B", 5),
+        ]
+    };
+    let z = |id: &[u8], z: i64| (MENU, vec![text(0, id), number(2, z)]);
+    let sequences = [
+        vec![],
+        vec![z(b"bar/a", 5)],
+        vec![z(b"bar/a", 5), z(b"bar/b", 6)],
+        vec![z(b"bar/a", 5), z(b"bar/b", 6), z(b"bar/b", 5)],
+    ];
+    for (version, expected) in [
+        (247, [b"BA", b"BA", b"AB", b"BA"]),
+        (290, [b"BA", b"BA", b"AB", b"BA"]),
+        (555, [b"AB", b"BA", b"AB", b"AB"]),
+    ] {
+        for (updates, expected) in sequences.iter().zip(expected) {
+            let mut steps = base();
+            steps.extend(updates.iter().cloned());
+            assert_eq!(
+                bar_order(version, steps).concat(),
+                expected,
+                "{version} after {} updates",
+                updates.len()
+            );
+        }
+    }
+}
+
+#[test]
+fn four_leaf_keeps_a_dot_component_that_later_versions_remove() {
+    for (version, expected) in [
+        (247, [b"0".as_slice(), b"Dot child", b"1"]),
+        (290, [b"1".as_slice(), b"Plain", b"1"]),
+    ] {
+        let mut steps = vec![define(b"x", b"Plain", 1)];
+        query(&mut steps, b"./x", &[3], false);
+        if version == 247 {
+            steps.push(define(b"./", b"Dot", 2));
+            steps.push(define(b"./x", b"Dot child", 1));
+        }
+        query(&mut steps, b"./x", &[2], true);
+        query(&mut steps, b"d/../x", &[3], false);
+        check_version(version, steps, &expected);
+    }
+}
+
+#[test]
+fn legacy_versions_delete_a_root_leaf_that_555_rejects() {
+    let steps = || {
+        let mut steps = vec![define(b":solo", b"Solo", 1)];
+        query(&mut steps, b":solo", &[3], false);
+        steps.push((REMOVE, vec![text(0, b":solo")]));
+        query(&mut steps, b":solo", &[3], false);
+        steps
+    };
+    for version in [247, 290] {
+        check_version(version, steps(), &[b"1", b"0"]);
+    }
+    let (result, host) = run(555, steps());
+    assert!(result.is_err());
+    assert_eq!(host.text, [b"1".to_vec()]);
+}
+
+#[test]
+fn eroge_keeps_menuact_on_the_host_fallback() {
+    let (result, host) = run(
+        290,
+        vec![
+            define(b"popup/", b"Popup", 1),
+            define(b"popup/item", b"Item", 1),
+            popup(b"popup/", Some(1)),
+        ],
+    );
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    assert!(host.popups.is_empty());
+    assert_eq!(host.fallbacks, 1);
 }

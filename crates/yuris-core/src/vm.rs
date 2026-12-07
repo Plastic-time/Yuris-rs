@@ -833,8 +833,8 @@ impl<'a> Program<'a> {
                 None
             },
             saves: save::Saves::default(),
-            menus: (version == 555)
-                .then(|| menu::Menus::new(host.menu_command_slot()))
+            menus: menu::Layout::for_version(version)
+                .map(|layout| menu::Menus::new(layout, host.menu_command_slot()))
                 .transpose()
                 .map_err(entry)?,
             sound: sound::Sound::new(version, host.sound_enabled(), host.sound_play_retry())
@@ -1841,7 +1841,12 @@ impl<'a> Program<'a> {
                         pc = next;
                     }
                 }
-                b"MENU" | b"MENUINFO" | b"MENUEND" | b"MENUACT" if version == 555 => {
+                b"MENU" | b"MENUINFO" | b"MENUEND" | b"MENUACT"
+                    if state
+                        .menus
+                        .as_ref()
+                        .is_some_and(|menus| menus.owns(command.name)) =>
+                {
                     menu::execute(
                         self,
                         &mut state,
@@ -2221,16 +2226,16 @@ impl<'a> Program<'a> {
             return value;
         }
         if place.prefix == b'$'
-            && slot == 131
             && place.selection == Selection::Scalar
             && let Some(menus) = &state.menus
+            && slot == menus.layout.namespace
         {
             return Ok(Value::String(menus.namespace.clone()));
         }
         if place.prefix == b'@'
-            && slot == 132
             && place.selection == Selection::Scalar
             && let Some(menus) = &state.menus
+            && slot == menus.layout.command
         {
             return Ok(Value::Integer(menus.command.get()));
         }
@@ -2454,9 +2459,9 @@ impl<'a> Program<'a> {
             return Ok(());
         }
         if place.prefix == b'@'
-            && slot == 132
             && place.selection == Selection::Scalar
             && let Some(menus) = &state.menus
+            && slot == menus.layout.command
         {
             // The native kernel setter copies the evaluated RHS. It does not
             // apply the compound operator used for ordinary variables.
@@ -2492,9 +2497,9 @@ impl<'a> Program<'a> {
             return Ok(());
         }
         if place.prefix == b'$'
-            && slot == 131
             && place.selection == Selection::Scalar
             && let Some(menus) = &mut state.menus
+            && slot == menus.layout.namespace
         {
             if assignment != 0 {
                 return Err(Fault::Unsupported("compound menu namespace assignment"));
