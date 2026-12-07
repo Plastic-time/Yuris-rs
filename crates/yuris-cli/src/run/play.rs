@@ -538,6 +538,11 @@ impl Play {
         self.movie_cancelled
     }
 
+    /// The first game window, while it is open.
+    pub(super) fn main_window(&self) -> Option<&Window> {
+        self.views[0].as_ref().map(|view| &view.native)
+    }
+
     pub(super) fn native_text_frame(
         &mut self,
         clock_ms: i64,

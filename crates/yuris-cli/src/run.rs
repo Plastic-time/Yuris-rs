@@ -1060,13 +1060,16 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
             // Only a player's window opens pages and folders. Other outputs
             // keep the stub, so their results do not depend on the shell.
             #[cfg(windows)]
-            if let Some(Display::Desktop(_)) = &self.display {
-                return Ok(shell::open(
+            if let Some(Display::Desktop(play)) = &self.display {
+                // Like the engine, the main window owns what the shell shows.
+                let owner = play.main_window();
+                return shell::open(
                     &self.assets,
                     self.saves.as_ref(),
                     action,
-                    yuris_desktop::shell_open,
-                ));
+                    |target| yuris_desktop::shell_open(owner, target),
+                    &mut self.stderr,
+                );
             }
             return Ok(false);
         }

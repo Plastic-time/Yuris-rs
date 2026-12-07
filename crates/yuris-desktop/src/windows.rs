@@ -615,6 +615,10 @@ impl Window {
         unsafe { GetForegroundWindow() == self.handle }
     }
 
+    pub(crate) fn handle(&self) -> HWND {
+        self.handle
+    }
+
     /// Updated by the window procedure, including inside native modal loops.
     /// It stays valid after HWND destruction and contains no window pointers.
     pub fn sound_activity(&self) -> Arc<AtomicBool> {

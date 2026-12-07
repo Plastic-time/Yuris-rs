@@ -1,6 +1,6 @@
 //! Opens the FILEACT EXEC targets that the VM hands on, in desktop play.
 
-use std::io;
+use std::io::{self, Write};
 use std::path::PathBuf;
 
 use encoding_rs::SHIFT_JIS;
@@ -12,27 +12,32 @@ use super::save::Files;
 
 /// True when the action is complete. A page opens as the engine spells it. A
 /// path opens only when it names a folder inside the game folder or the
-/// save folder, after links and `..` are resolved. Like the engine, a shell
-/// failure still completes the command.
+/// save folder, after links and `..` are resolved. A shell failure leaves
+/// the stub and a diagnostic line; the script goes on either way.
 pub(super) fn open(
     assets: &Assets,
     saves: Option<&Files>,
     action: FileAction<'_>,
     shell: impl FnOnce(ShellTarget<'_>) -> io::Result<()>,
-) -> bool {
-    let _ = match action {
+    diagnostics: &mut impl Write,
+) -> io::Result<bool> {
+    let opened = match action {
         // The VM only passes printable ASCII pages.
         FileAction::OpenUrl(url) => match std::str::from_utf8(url) {
             Ok(url) => shell(ShellTarget::Url(url)),
-            Err(_) => return false,
+            Err(_) => return Ok(false),
         },
         FileAction::OpenFolder(path) => match folder(assets, saves, path) {
             Some(folder) => shell(ShellTarget::Folder(&folder)),
-            None => return false,
+            None => return Ok(false),
         },
-        _ => return false,
+        _ => return Ok(false),
     };
-    true
+    if let Err(error) = opened {
+        writeln!(diagnostics, "FILEACT shell diagnostic: {error}")?;
+        return Ok(false);
+    }
+    Ok(true)
 }
 
 /// The folder a CP932 path names, if it lies inside the game folder or the
@@ -124,13 +129,16 @@ mod tests {
     ) -> (bool, Option<String>) {
         let seen = RefCell::new(None);
         let game = Assets::new(game).unwrap();
-        let done = super::open(&game, saves, action, |target| {
+        let mut diagnostics = Vec::new();
+        let shell = |target: ShellTarget<'_>| {
             *seen.borrow_mut() = Some(match target {
                 ShellTarget::Url(url) => format!("url {url}"),
                 ShellTarget::Folder(folder) => format!("folder {}", folder.display()),
             });
             Ok(())
-        });
+        };
+        let done = super::open(&game, saves, action, shell, &mut diagnostics).unwrap();
+        assert!(diagnostics.is_empty());
         (done, seen.into_inner())
     }
 
@@ -273,12 +281,22 @@ mod tests {
     }
 
     #[test]
-    fn a_shell_failure_completes_the_command_like_the_engine() {
+    fn a_shell_failure_leaves_the_stub_and_says_why() {
         let fixture = Folder::new();
         let game = Assets::new(&fixture.game()).unwrap();
-        let done = super::open(&game, None, FileAction::OpenFolder(b"save"), |_| {
-            Err(std::io::Error::other("no shell"))
-        });
-        assert!(done);
+        let mut diagnostics = Vec::new();
+        let done = super::open(
+            &game,
+            None,
+            FileAction::OpenFolder(b"save"),
+            |_| Err(std::io::Error::other("ShellExecuteW returned 2")),
+            &mut diagnostics,
+        )
+        .unwrap();
+        assert!(!done);
+        assert_eq!(
+            String::from_utf8(diagnostics).unwrap(),
+            "FILEACT shell diagnostic: ShellExecuteW returned 2\n"
+        );
     }
 }
