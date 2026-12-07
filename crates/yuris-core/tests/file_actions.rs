@@ -436,6 +436,8 @@ fn exec_hands_web_pages_and_local_paths_to_the_host() {
     let page = quoted("https://Example.com/A?q=1#top");
     let folder = quoted("Save/Pictures/");
     let drive = quoted("C:/Games/Title/");
+    // One leading separator is the current drive, not a share or device.
+    let rooted = quoted("/Games/Title/");
     let (result, probe) = run_case(
         555,
         None,
@@ -448,6 +450,7 @@ fn exec_hands_web_pages_and_local_paths_to_the_host() {
                 field(b"PARAM", b"\"\""),
             ],
             &[field(b"EXEC", b"1"), field(b"FILE", &drive)],
+            &[field(b"EXEC", b"1"), field(b"FILE", &rooted)],
             // An empty FILE skips ShellExecuteExA.
             &[field(b"EXEC", b"1"), field(b"FILE", b"\"\"")],
         ],
@@ -462,6 +465,7 @@ fn exec_hands_web_pages_and_local_paths_to_the_host() {
             ),
             (b"open-folder", br"save\pictures\"),
             (b"open-folder", br"c:\games\title\"),
+            (b"open-folder", br"\games\title\"),
         ]
     );
     assert_eq!(probe.fallbacks, 0);
@@ -487,18 +491,26 @@ fn exec_keeps_the_case_only_where_the_build_does() {
         field(b"CGCASH", b"2"),
         field(b"FILE", &page),
     ];
-    // COPY lowers FILE as well; EXEC after it gets that spelling.
+    // COPY and DELETE lower FILE as well; EXEC after them gets that
+    // spelling. Alone, EXEC hands a folder on as written.
     let copied: &[Field] = &[
         field(b"EXEC", b"1"),
         field(b"COPY", b"1"),
         field(b"FILE", b"\"Save/A.sd\""),
         field(b"FILE2", b"\"save/b.sd\""),
     ];
+    let deleted: &[Field] = &[
+        field(b"EXEC", b"1"),
+        field(b"DELETE", b"1"),
+        field(b"FILE", b"\"Save/C.sd\""),
+    ];
+    let folder = quoted("Save/Pictures/");
+    let spelled: &[Field] = &[field(b"EXEC", b"1"), field(b"FILE", &folder)];
     let (result, probe) = run_case(
         555,
         None,
         Some(FileCase::BeforeFileSteps),
-        &[exec, sound, idle_cache, cache, copied],
+        &[exec, sound, idle_cache, cache, copied, deleted, spelled],
     );
     assert!(matches!(result, Ok(Stop::End)), "{result:?}");
     assert_eq!(
@@ -513,12 +525,14 @@ fn exec_keeps_the_case_only_where_the_build_does() {
             (b"open-url", br"https:\\forms.gle\abc\"),
             (b"copy", br"save\a.sd>save\b.sd"),
             (b"open-folder", br"save\a.sd"),
+            (b"delete", br"save\c.sd"),
+            (b"open-folder", br"save\c.sd"),
+            (b"open-folder", br"Save\Pictures\"),
         ]
     );
     // An unknown build is trusted with a page only where both spellings
     // agree. Windows paths ignore case, so a folder opens either way.
     let lower = quoted("https://forms.gle/abc/");
-    let folder = quoted("Save/Pictures/");
     let (result, probe) = run_case(
         555,
         None,
@@ -560,9 +574,14 @@ fn exec_declines_programs_parameters_and_other_targets() {
         "c:games|",
         "http:example.com|",
         "https://|",
+        "https:///example.com/|",
+        "https:/example.com/|",
         "https://a b/|",
         "https://a\"b/|",
         "https://\u{3042}/|",
+        "Save\tA|",
+        "C:/Save/x:y|",
+        "1:/Save|",
     ];
     let files: Vec<_> = declined
         .iter()
@@ -610,6 +629,9 @@ fn internet_explorer_opens_its_page_parameter() {
     // and eroge `es.SceneTitle.Web` do. PARAM keeps the script's spelling.
     let page = quoted("http://www.Example.net/Form?A=1");
     let full = quoted("C:/Program Files/Internet Explorer/IEXPLORE.EXE");
+    // A drive-relative name, and a scheme in capitals.
+    let drive = quoted("C:IExplore.exe");
+    let loud = quoted("HTTPS://Example.com/");
     for (version, case) in [
         (290, Some(FileCase::OnRead)),
         (481, Some(FileCase::OnRead)),
@@ -633,13 +655,22 @@ fn internet_explorer_opens_its_page_parameter() {
                     field(b"FILE", &full),
                     field(b"PARAM", &page),
                 ],
+                &[
+                    field(b"EXEC", b"1"),
+                    field(b"FILE", &drive),
+                    field(b"PARAM", &loud),
+                ],
             ],
         );
         assert!(matches!(result, Ok(Stop::End)), "{version}: {result:?}");
         let opened = b"http://www.Example.net/Form?A=1".as_slice();
         assert_eq!(
             actions(&probe),
-            [(b"open-url".as_slice(), opened), (b"open-url", opened)],
+            [
+                (b"open-url".as_slice(), opened),
+                (b"open-url", opened),
+                (b"open-url", b"HTTPS://Example.com/"),
+            ],
             "{version}"
         );
         assert_eq!(probe.fallbacks, 0, "{version}");
@@ -684,6 +715,9 @@ fn version_247_gives_a_page_only_to_an_explicit_browser_program() {
 fn version_247_ignores_parameters_but_never_starts_a_program() {
     let page = quoted("https://example.com/");
     let program = quoted("Tools/Editor.EXE");
+    // The extension comes from the last dot of the file name alone.
+    let versioned = quoted("Tools.v1/Tool.v2.exe");
+    let manual = quoted("Data.exe/Manual");
     let (result, probe) = run_case(
         247,
         None,
@@ -695,16 +729,21 @@ fn version_247_ignores_parameters_but_never_starts_a_program() {
                 field(b"PARAM", b"\"x\""),
             ],
             &[field(b"EXEC", b"1"), field(b"FILE", &program)],
-            // ShellExecuteA fails on an empty name and reports 108000.
+            &[field(b"EXEC", b"1"), field(b"FILE", &versioned)],
+            &[field(b"EXEC", b"1"), field(b"FILE", &manual)],
+            // The engine hands the empty name to ShellExecuteA.
             &[field(b"EXEC", b"1"), field(b"FILE", b"\"\"")],
         ],
     );
     assert!(matches!(result, Ok(Stop::End)), "{result:?}");
     assert_eq!(
         actions(&probe),
-        [(b"open-url".as_slice(), br"https:\\example.com\".as_slice())]
+        [
+            (b"open-url".as_slice(), br"https:\\example.com\".as_slice()),
+            (b"open-folder", br"data.exe\manual"),
+        ]
     );
-    assert_eq!(probe.fallbacks, 2);
+    assert_eq!(probe.fallbacks, 3);
 }
 
 #[test]

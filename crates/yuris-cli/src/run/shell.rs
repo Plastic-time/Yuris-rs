@@ -238,9 +238,13 @@ mod tests {
                 String::from_utf8_lossy(path)
             );
         }
-        // Only the two shell actions open anything.
+        // Only the two shell actions open anything, and a page only as text.
         assert_eq!(
             opened(&game, FileAction::CreateFolder(br"save\")),
+            (false, None)
+        );
+        assert_eq!(
+            opened(&game, FileAction::OpenUrl(b"https://example.com/\x82")),
             (false, None)
         );
     }
