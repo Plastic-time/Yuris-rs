@@ -219,7 +219,9 @@ impl Files {
         };
         match action {
             // The shell, not the store, opens pages and folders.
-            FileAction::OpenUrl(_) | FileAction::OpenFolder(_) => return false,
+            FileAction::OpenUrl(_) | FileAction::OpenFolder(_) | FileAction::ExportImage { .. } => {
+                return false;
+            }
             FileAction::CreateFolder(folder) => {
                 if !matches!(self.locate(folder), Some(Located::Root { .. })) {
                     return false;
@@ -288,7 +290,7 @@ impl Files {
         })
     }
 
-    fn filename(name: &[u8]) -> io::Result<std::borrow::Cow<'_, str>> {
+    pub(super) fn filename(name: &[u8]) -> io::Result<std::borrow::Cow<'_, str>> {
         let name = SHIFT_JIS
             .decode_without_bom_handling_and_without_replacement(name)
             .ok_or_else(|| {

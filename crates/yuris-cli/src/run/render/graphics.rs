@@ -165,7 +165,7 @@ impl Graphics {
         })
     }
 
-    pub fn capture_image(&self, name: &[u8]) -> io::Result<SavedImage> {
+    fn image_bitmap(&self, name: &[u8]) -> io::Result<&Bitmap> {
         let id = id(name)?;
         let (name, number) = self.layer_key(&id, None);
         let layer = self
@@ -175,10 +175,24 @@ impl Graphics {
         if layer.ymv.is_some() || layer.texture.is_some() || name.ends_with('/') {
             return Err(invalid("image save requires a plain bitmap"));
         }
-        let bitmap = layer
+        layer
             .bitmap
             .as_ref()
-            .ok_or_else(|| invalid("image save requires a bitmap"))?;
+            .ok_or_else(|| invalid("image save requires a bitmap"))
+    }
+
+    pub fn export_image(
+        &self,
+        name: &[u8],
+        output: impl std::io::Write,
+        format: yuris_core::vm::ImageFormat,
+        setting: u8,
+    ) -> io::Result<()> {
+        yuris_host::export_image(output, self.image_bitmap(name)?, format, setting)
+    }
+
+    pub fn capture_image(&self, name: &[u8]) -> io::Result<SavedImage> {
+        let bitmap = self.image_bitmap(name)?;
         let (width, height) = bitmap.size();
         let width = u32::try_from(width).map_err(|_| invalid("saved image width"))?;
         let height = u32::try_from(height).map_err(|_| invalid("saved image height"))?;
@@ -1893,6 +1907,36 @@ mod tests {
             assert!(!bench.layer("temporary").visible);
             assert!(bench.graphics.scene.get("", 0).is_none());
         }
+    }
+
+    #[test]
+    fn image_export_reads_the_numbered_bitmap_without_drawing_its_effects() {
+        use yuris_core::vm::ImageFormat;
+        let mut bench = Bench::new(555);
+        bench
+            .cg(&[("ID", "image"), ("FILE", "")], &[("NO", 2)])
+            .unwrap();
+        let pixels =
+            yuris_host::Pixels::from_raw(2, 1, vec![17, 29, 53, 255, 83, 143, 197, 255]).unwrap();
+        let layer = bench
+            .graphics
+            .scene
+            .get_mut("image", 2, false)
+            .unwrap()
+            .unwrap();
+        layer.bitmap = Some(Bitmap::with_native_alpha(pixels, false));
+        layer.position = (900, -700);
+        layer.clip = (Some(1), Some(1));
+        layer.visible = false;
+        layer.opacity = 0;
+        let mut output = Vec::new();
+        bench
+            .graphics
+            .export_image(b"image.2", &mut output, ImageFormat::Png, 5)
+            .unwrap();
+        let pixels = yuris_host::decode(&output).unwrap();
+        assert_eq!(pixels.dimensions(), (2, 1));
+        assert_eq!(pixels.as_raw(), &[17, 29, 53, 255, 83, 143, 197, 255]);
     }
 
     #[test]

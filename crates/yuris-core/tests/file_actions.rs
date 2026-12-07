@@ -1,7 +1,9 @@
 use std::collections::HashMap;
 use std::io;
 
-use yuris_core::vm::{Effect, Error, FileAction, FileCase, Host, Limits, Program, Site, Stop};
+use yuris_core::vm::{
+    Effect, Error, FileAction, FileCase, Host, ImageFormat, Limits, Program, Site, Stop,
+};
 use yuris_core::ybn::{
     Argument, Command, CommandArgument, Commands, Label, Labels, Script, Variables,
 };
@@ -54,8 +56,14 @@ const NAMES_500: [&[u8]; 16] = [
 ];
 
 fn names(version: u32) -> &'static [&'static [u8]] {
+    const NAMES_290: [&[u8]; 18] = {
+        let mut names = NAMES;
+        names[11] = b"NO";
+        names
+    };
     match version {
         247 => &NAMES_247,
+        290 => &NAMES_290,
         500 => &NAMES_500,
         _ => &NAMES,
     }
@@ -94,6 +102,7 @@ struct Probe {
     refuse: Option<&'static [u8]>,
     case: Option<FileCase>,
     fallbacks: usize,
+    exports: Vec<(Vec<u8>, ImageFormat, u8)>,
 }
 
 impl Host for Probe {
@@ -103,6 +112,15 @@ impl Host for Probe {
 
     fn file_action(&mut self, action: FileAction<'_>) -> io::Result<bool> {
         let (kind, path): (&'static [u8], Vec<u8>) = match action {
+            FileAction::ExportImage {
+                id,
+                file,
+                format,
+                setting,
+            } => {
+                self.exports.push((id.to_vec(), format, setting));
+                (b"export", file.to_vec())
+            }
             FileAction::CreateFolder(folder) => (b"create", folder.to_vec()),
             FileAction::Copy { from, to } => (b"copy", [from, b">", to].concat()),
             FileAction::DeleteFile(file) => (b"delete", file.to_vec()),
@@ -118,11 +136,205 @@ impl Host for Probe {
         self.case
     }
 
+    fn layer(
+        &mut self,
+        id: &[u8],
+        _: i64,
+        _: yuris_core::vm::LayerOperation<'_>,
+    ) -> io::Result<Option<i64>> {
+        Ok(if id == b"missing" {
+            Some(0)
+        } else if id.starts_with(b"image") || id == b".3" {
+            Some(1)
+        } else {
+            None
+        })
+    }
+
     fn effect(&mut self, command: &Command<'_>, _: &Script, _: &[Argument]) -> Effect {
         assert_eq!(command.name, b"FILEACT");
         self.fallbacks += 1;
         Effect::Ignore
     }
+}
+
+#[test]
+fn missing_export_source_ends_the_command_before_delete() {
+    let (result, probe) = run(
+        555,
+        None,
+        &[&[
+            field(b"ID", b"\"missing\""),
+            field(b"FILE", b"\"save/kept.sd\""),
+            field(b"DELETE", b"1"),
+        ]],
+    );
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    assert!(probe.actions.is_empty());
+    assert_eq!(probe.fallbacks, 0, "a missing export node ends FILEACT");
+}
+
+#[test]
+fn export_selectors_settings_and_extensions_follow_the_native_chain() {
+    let cases: &[(&[Field], ImageFormat, u8, &[u8])] = &[
+        (&[], ImageFormat::Png, 5, b"save\\out.png"),
+        (
+            &[field(b"BMP", b"1")],
+            ImageFormat::Bmp,
+            0,
+            b"save\\out.bmp",
+        ),
+        (
+            &[field(b"BMP", b"0"), field(b"JPG", b"2")],
+            ImageFormat::Png,
+            5,
+            b"save\\out.png",
+        ),
+        (
+            &[
+                field(b"BMP", b"1"),
+                field(b"PNG", b"1"),
+                field(b"JPG", b"1"),
+            ],
+            ImageFormat::Jpeg,
+            90,
+            b"save\\out.jpg",
+        ),
+        (
+            &[field(b"PNG", b"1"), field(b"SET", b"-1")],
+            ImageFormat::Png,
+            0,
+            b"save\\out.png",
+        ),
+        (
+            &[field(b"SET", b"9223372036854775807")],
+            ImageFormat::Png,
+            9,
+            b"save\\out.png",
+        ),
+        (
+            &[field(b"JPG", b"1"), field(b"SET", b"-9223372036854775808")],
+            ImageFormat::Jpeg,
+            1,
+            b"save\\out.jpg",
+        ),
+        (
+            &[field(b"JPG", b"1"), field(b"SET", b"101")],
+            ImageFormat::Jpeg,
+            100,
+            b"save\\out.jpg",
+        ),
+    ];
+    for version in [290, 481, 500, 555] {
+        for (extra, format, setting, file) in cases {
+            let mut fields = vec![
+                field(b"ID", b"\"image\""),
+                field(b"FILE", b"\"Save/OUT\""),
+                field(b"DELETE", b"0"),
+            ];
+            fields.extend_from_slice(extra);
+            let (result, probe) = run(version, None, &[&fields]);
+            assert!(matches!(result, Ok(Stop::End)), "{version}: {result:?}");
+            assert_eq!(probe.exports, [(b"image".to_vec(), *format, *setting)]);
+            let delete = if version == 500 {
+                [*file, b".sd"].concat()
+            } else {
+                file.to_vec()
+            };
+            assert_eq!(
+                probe.actions,
+                [
+                    (b"export".to_vec(), file.to_vec()),
+                    (b"delete".to_vec(), delete)
+                ]
+            );
+            assert_eq!(probe.fallbacks, 0);
+        }
+    }
+}
+
+#[test]
+fn numbered_exports_keep_id_bytes_and_update_the_file_seen_by_copy_and_exec() {
+    for version in [290, 481, 555] {
+        let number = if version == 290 {
+            b"NO".as_slice()
+        } else {
+            b"IDNO"
+        };
+        let (result, probe) = run_case(
+            version,
+            None,
+            Some(FileCase::BeforeFileSteps),
+            &[&[
+                field(b"ID", b"\"image\""),
+                field(number, b"0"),
+                field(b"FILE", b"\"Save/Already.PNG\""),
+                field(b"FILE2", b"\"save/copy.png\""),
+                field(b"COPY", b"1"),
+                field(b"EXEC", b"1"),
+            ]],
+        );
+        assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+        assert_eq!(probe.exports, [(b"image.0".to_vec(), ImageFormat::Png, 5)]);
+        assert_eq!(
+            actions(&probe),
+            [
+                (b"export".as_slice(), b"save\\already.png".as_slice()),
+                (b"copy", b"save\\already.png>save\\copy.png"),
+                (b"open-folder", b"save\\already.png"),
+            ]
+        );
+    }
+    let (_, probe) = run(
+        290,
+        None,
+        &[&[
+            field(b"NO", b"3"),
+            field(b"FILE", b"\"out.jpeg\""),
+            field(b"JPG", b"1"),
+        ]],
+    );
+    assert_eq!(probe.exports, [(b".3".to_vec(), ImageFormat::Jpeg, 90)]);
+    assert_eq!(
+        actions(&probe),
+        [(b"export".as_slice(), b"out.jpeg.jpg".as_slice())]
+    );
+}
+
+#[test]
+fn webp_uses_the_last_selector_and_declined_exports_stop_later_operations() {
+    for (value, setting) in [("-1", 0), ("90", 90), ("101", 101), ("102", 101)] {
+        let (_, probe) = run(
+            555,
+            Some(b"export"),
+            &[&[
+                field(b"ID", b"\"image\""),
+                field(b"FILE", b"\"out\""),
+                field(b"BMP", b"1"),
+                field(b"PNG", b"1"),
+                field(b"JPG", b"1"),
+                field(b"WEBP", b"1"),
+                field(b"SET", value.as_bytes()),
+                field(b"DELETE", b"1"),
+            ]],
+        );
+        assert_eq!(
+            probe.exports,
+            [(b"image".to_vec(), ImageFormat::WebP, setting)]
+        );
+        assert_eq!(
+            actions(&probe),
+            [(b"export".as_slice(), b"out.webp".as_slice())]
+        );
+        assert_eq!(probe.fallbacks, 1);
+    }
+    let (_, probe) = run(
+        555,
+        None,
+        &[&[field(b"ID", b"\"image\""), field(b"DELETE", b"1")]],
+    );
+    assert!(probe.actions.is_empty());
+    assert_eq!(probe.fallbacks, 0);
 }
 
 fn run(

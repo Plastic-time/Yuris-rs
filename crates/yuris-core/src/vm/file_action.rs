@@ -18,13 +18,31 @@
 //! the stub.
 
 use super::native::{Operands, boundaries, lead};
-use super::{Fault, Host, Program, State};
+use super::{Fault, Host, LayerOperation, Program, State};
+
+/// FILEACT's bitmap writers. Compression is selected by its SET operand.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum ImageFormat {
+    Bmp,
+    Png,
+    Jpeg,
+    WebP,
+}
 
 /// One native FILEACT file operation. Paths stop at the first NUL and carry
 /// the engine's in-place normalization: single-byte `A`..`Z` lowered and
 /// `/` turned into `\`, with CP932 pairs left alone.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum FileAction<'a> {
+    /// Write the selected bitmap before CREATE, COPY, DELETE or EXEC.
+    /// FILE includes the extension the engine appends in place. SET is
+    /// clamped to the selected writer's range; WebP 101 means lossless.
+    ExportImage {
+        id: &'a [u8],
+        file: &'a [u8],
+        format: ImageFormat,
+        setting: u8,
+    },
     /// CreateDirectoryA on each prefix that ends before a single-byte `\`.
     /// The folder always ends with one.
     CreateFolder(&'a [u8]),
@@ -70,15 +88,10 @@ pub(super) fn execute<'a>(
     if !matches!(version, 247 | 290 | 481 | 500 | 555) {
         return Ok(false);
     }
-    // The export runs first, and a missing source node ends the command
-    // before any file operation. 290 also exports for NO alone.
-    if input.argument(b"ID").is_some() || version == 290 && input.argument(b"NO").is_some() {
-        return Ok(false);
-    }
     let present = |name: &[u8]| input.argument(name).is_some();
     // EXEC may need FILE as written; the file steps always see it lowered.
     let spelled = path(program, state, input, b"FILE", true)?;
-    let file = spelled.clone().map(lowered);
+    let mut file = spelled.clone().map(lowered);
     let file2 = path(program, state, input, b"FILE2", true)?.map(lowered);
     let folder = path(program, state, input, b"FOLDER", true)?.map(lowered);
     let folder = if version == 247 {
@@ -86,6 +99,75 @@ pub(super) fn execute<'a>(
     } else {
         folder.map(with_separator).transpose()?
     };
+    let exporting = present(b"ID") || version == 290 && present(b"NO");
+    if exporting {
+        let mut id = path(program, state, input, b"ID", false)?.unwrap_or_default();
+        let number = if version == 290 {
+            b"NO".as_slice()
+        } else {
+            b"IDNO"
+        };
+        if present(number) {
+            let value = input.value(program, state, number)?.fistp_int()?;
+            let flags =
+                input.command.arguments[usize::from(input.argument(number).unwrap().id)].flags;
+            if flags == 1 && value < 0 || flags == 2 && value < 1 {
+                return Err(Fault::Invalid("export image number range"));
+            }
+            let suffix = format!(".{value}");
+            id.try_reserve(suffix.len()).map_err(Fault::Allocation)?;
+            id.extend_from_slice(suffix.as_bytes());
+        }
+        match host
+            .layer(&id, 0, LayerOperation::Query(b"EXIST"))
+            .map_err(Fault::Host)?
+        {
+            Some(0) => return Ok(true),
+            None => return Ok(false),
+            Some(_) => {}
+        }
+        // A null FILE crashes the native writer. Nothing names an output,
+        // so this host-safe path ends the command without writing one.
+        let Some(file) = &mut file else {
+            return Ok(true);
+        };
+        let mut format = ImageFormat::Png;
+        for (name, selected) in [
+            (b"BMP".as_slice(), ImageFormat::Bmp),
+            (b"PNG", ImageFormat::Png),
+            (b"JPG", ImageFormat::Jpeg),
+            (b"WEBP", ImageFormat::WebP),
+        ] {
+            if input.int(program, state, name, 0)? == 1 {
+                format = selected;
+            }
+        }
+        let (extension, default, minimum, maximum) = match format {
+            ImageFormat::Bmp => (b".bmp".as_slice(), 0, 0, 0),
+            ImageFormat::Png => (b".png".as_slice(), 5, 0, 9),
+            ImageFormat::Jpeg => (b".jpg".as_slice(), 90, 1, 100),
+            ImageFormat::WebP => (b".webp".as_slice(), 90, 0, 101),
+        };
+        let setting = input
+            .int(program, state, b"SET", default)?
+            .clamp(minimum, maximum) as u8;
+        if !file.ends_with(extension) {
+            file.try_reserve(extension.len())
+                .map_err(Fault::Allocation)?;
+            file.extend_from_slice(extension);
+        }
+        if !host
+            .file_action(FileAction::ExportImage {
+                id: &id,
+                file,
+                format,
+                setting,
+            })
+            .map_err(Fault::Host)?
+        {
+            return Ok(false);
+        }
+    }
     // 500 `0x432de1` extends the name in place, case-insensitively, inside
     // the DELETE branch. EXEC after it sees the longer name.
     let deleted = match &file {
@@ -140,7 +222,8 @@ pub(super) fn execute<'a>(
         let (Some(file), Some(spelled)) = (file, spelled.as_deref()) else {
             return Ok(version != 247);
         };
-        let lowered = present(b"COPY")
+        let lowered = exporting
+            || present(b"COPY")
             || present(b"DELETE")
             || present(b"SOUNDCASH")
             || input.int(program, state, b"CGCASH", 0)? != 0;

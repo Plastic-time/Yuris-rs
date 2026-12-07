@@ -106,6 +106,15 @@ save folder open. Other programs and targets are counted as stubs and never
 started. When the shell fails, the command is counted as a stub and the reason
 goes to standard error.
 
+FILEACT image exports write BMP, PNG, JPEG or WebP from a plain CPU bitmap.
+Desktop play writes below the game folder. Set YURIS_EXPORT_DIR to redirect
+those paths to a separate writable folder. Rendering and oracle playback
+require this variable to export images; otherwise they keep the export stub.
+Existing output images are replaced only after a successful write. The WebP
+encoder always writes losslessly, including native lossy quality requests
+(SET=0..100). See the [file action notes](formats/vm.md#file-actions) for
+format selection and bounds.
+
 Sound keeps playing when the window loses focus. From version 290 on, a game can
 change that with `SYSTEM BACKGROUNDEXEC=0`; version 247 has no such switch.
 Dragging the window by its title bar doesn't interrupt sound either, unless a 555

@@ -1000,7 +1000,33 @@ itself and flat file names directly in it, using the FILEINFO prefix rule.
 Filesystem errors are ignored, as in the engine. Any other path ends the
 command at that step, and FILEACT counts as unsupported. A DELETE after a
 COPY that was not performed therefore never runs. CGCASH and SOUNDCASH
-complete without effect. ID exports keep the stub.
+complete without effect. Bitmap exports use the host writers below.
+
+**Host implementation (bitmap exports).** ID selects an untransformed CPU
+bitmap. In 481/555, IDNO selects its numbered child; 290 uses NO and may
+select a numbered child with no ID. The default is PNG. BMP, PNG, JPG and
+WEBP select only when equal to 1, in that order. The host receives the
+clamped SET value and the normalized FILE with its selected extension.
+Later file steps see that extended name. A missing source ends this command.
+A missing FILE also ends it safely instead of dereferencing the native null
+pointer. Exporting groups, textures and YMV sources remains unsupported.
+
+BMP writes 24-bit RGB. PNG uses the bitmap's alpha flag to choose RGB or
+RGBA and honors compression levels 0..9. JPEG writes RGB at quality 1..100.
+WebP always writes lossless RGBA with the existing encoder. This agrees with
+the native SET=101 mode's compression kind; native SET=0..100 uses lossy
+compression instead. Those quality values still produce an image here, but
+do not change its lossless encoding. Compressed file bytes and JPEG pixels
+have not been established as identical to the original writers.
+
+Desktop play exports below the game folder. YURIS_EXPORT_DIR redirects
+those game-relative names to a separate writable root. Automated rendering
+exports only with that explicit root. Absolute FILE paths must lie below
+the game folder before they can be redirected. The host creates output
+subfolders, rejects parent traversal, device names and existing descendant
+links, and replaces an old image only after successful encoding. An I/O
+failure records the stub and an export diagnostic; later file steps do not
+run. The existing save-folder boundary of COPY/DELETE is unchanged.
 
 CREATE without FOLDER is skipped, and COPY and DELETE still run in order.
 The engine crashes there instead. No folder is named, so a player cannot
