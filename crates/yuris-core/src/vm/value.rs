@@ -337,10 +337,11 @@ impl Lane {
     }
 
     fn push(self, rules: NumericRules, value: Value<'_>) -> Value<'_> {
-        if rules == NumericRules::Version500 {
-            self.convert(value)
-        } else {
-            value
+        match (rules, self) {
+            (NumericRules::Version500, _) | (NumericRules::NativeFloat, Self::Float) => {
+                self.convert(value)
+            }
+            _ => value,
         }
     }
 }

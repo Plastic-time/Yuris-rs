@@ -3331,7 +3331,7 @@ mod tests {
                     if version == 500 {
                         Value::Float(11.0)
                     } else {
-                        Value::Integer(17)
+                        Value::Float(17.0)
                     },
                     "index: {version} {precision:?}"
                 );
@@ -3410,15 +3410,15 @@ mod tests {
                 },
                 "type 3: {version}"
             );
-            assert_eq!(
-                program.evaluate(&state, 1, 4, &quotient).unwrap(),
-                if stacks {
-                    Value::Float(2.5)
-                } else {
-                    Value::Integer(2)
-                },
-                "type 4: {version}"
-            );
+            // The floating stack loads integer literals with FILD, so they
+            // divide as floats.
+            for value_type in [2, 4] {
+                assert_eq!(
+                    program.evaluate(&state, 1, value_type, &quotient).unwrap(),
+                    Value::Float(2.5),
+                    "type {value_type}: {version}"
+                );
+            }
             assert_eq!(
                 program
                     .read(&state, 1, &text)
