@@ -1,6 +1,9 @@
 use std::ffi::OsString;
 use std::os::windows::ffi::OsStringExt;
 use std::path::PathBuf;
+use windows_sys::Win32::Globalization::{
+    CP_ACP, CSTR_EQUAL, CompareStringOrdinal, MB_ERR_INVALID_CHARS, MultiByteToWideChar,
+};
 use windows_sys::Win32::UI::Shell::{
     CSIDL_APPDATA, CSIDL_PERSONAL, SHGetSpecialFolderPathA, SHGetSpecialFolderPathW,
 };
@@ -9,6 +12,51 @@ use windows_sys::Win32::UI::Shell::{
 /// Failed calls remain unknown rather than being replaced with environment paths.
 pub fn system_folders() -> (Option<Vec<u8>>, Option<Vec<u8>>) {
     (folder(CSIDL_APPDATA), folder(CSIDL_PERSONAL))
+}
+
+/// Compare system-folder bytes in their actual Windows code page. Decode before
+/// normalizing separators so a multibyte trail byte is never treated as ASCII.
+pub fn ansi_path_equal(left: &[u8], right: &[u8]) -> bool {
+    if left == right {
+        return true;
+    }
+    let (Some(left), Some(right)) = (wide_path(left), wide_path(right)) else {
+        return false;
+    };
+    unsafe {
+        CompareStringOrdinal(
+            left.as_ptr(),
+            left.len() as i32,
+            right.as_ptr(),
+            right.len() as i32,
+            1,
+        ) == CSTR_EQUAL
+    }
+}
+
+fn wide_path(bytes: &[u8]) -> Option<Vec<u16>> {
+    let count = i32::try_from(bytes.len()).ok()?;
+    let mut units = vec![0; bytes.len()];
+    let length = unsafe {
+        MultiByteToWideChar(
+            CP_ACP,
+            MB_ERR_INVALID_CHARS,
+            bytes.as_ptr(),
+            count,
+            units.as_mut_ptr(),
+            count,
+        )
+    };
+    if length == 0 {
+        return None;
+    }
+    units.truncate(length as usize);
+    for unit in &mut units {
+        if *unit == u16::from(b'/') {
+            *unit = u16::from(b'\\');
+        }
+    }
+    Some(units)
 }
 
 /// The physical folder for modern save modes. Keep its Unicode filesystem name
@@ -40,4 +88,41 @@ fn folder(id: u32) -> Option<Vec<u8>> {
     }
     let end = bytes.iter().position(|&byte| byte == 0)?;
     Some(bytes[..end].to_vec())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use windows_sys::Win32::Globalization::WideCharToMultiByte;
+
+    #[test]
+    fn system_path_aliases_use_the_active_code_page() {
+        let wide = "C:\\native-与ソØ\\Documents"
+            .encode_utf16()
+            .collect::<Vec<_>>();
+        let mut raw = vec![0; wide.len() * 4];
+        let count = unsafe {
+            WideCharToMultiByte(
+                CP_ACP,
+                0,
+                wide.as_ptr(),
+                wide.len() as i32,
+                raw.as_mut_ptr(),
+                raw.len() as i32,
+                std::ptr::null(),
+                std::ptr::null_mut(),
+            )
+        };
+        assert!(count > 0);
+        raw.truncate(count as usize);
+        let mut alias = raw.clone();
+        alias[0] = b'c';
+        assert!(ansi_path_equal(&raw, &alias));
+        alias[2] = b'/';
+        let last_separator = alias.len() - b"\\Documents".len();
+        alias[last_separator] = b'/';
+        assert!(ansi_path_equal(&raw, &alias));
+        alias[0] = b'D';
+        assert!(!ansi_path_equal(&raw, &alias));
+    }
 }

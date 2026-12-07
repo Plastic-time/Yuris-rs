@@ -132,7 +132,27 @@ impl Files {
     pub(super) fn size(&self, name: &[u8], folder: bool) -> Option<io::Result<Option<u64>>> {
         let (version, paths) = self.paths.as_ref()?;
         let prefix = paths.save_path.as_deref()?.strip_suffix(b"\\")?;
-        if name.len() < prefix.len() || !path_prefix_equal(&name[..prefix.len()], prefix) {
+        if name.len() < prefix.len() {
+            return None;
+        }
+        let base_len = match paths.save_mode {
+            1 => paths.app_data.as_ref()?.len(),
+            2 | 3 => paths.documents.as_ref()?.len(),
+            _ => 0,
+        };
+        let (base, suffix) = prefix.split_at_checked(base_len)?;
+        let (query_base, query_suffix) = name[..prefix.len()].split_at(base_len);
+        let same_base = query_base == base || {
+            #[cfg(windows)]
+            {
+                yuris_desktop::ansi_path_equal(query_base, base)
+            }
+            #[cfg(not(windows))]
+            {
+                false
+            }
+        };
+        if !same_base || !path_prefix_equal(query_suffix, suffix) {
             return None;
         }
         let tail = if name.len() == prefix.len() {
@@ -259,7 +279,16 @@ fn path_prefix_equal(left: &[u8], right: &[u8]) -> bool {
         SHIFT_JIS.decode_without_bom_handling_and_without_replacement(left),
         SHIFT_JIS.decode_without_bom_handling_and_without_replacement(right),
     ) {
-        (Some(left), Some(right)) => left.eq_ignore_ascii_case(&right),
+        (Some(left), Some(right)) => {
+            let path_char = |ch: char| {
+                if ch == '/' {
+                    '\\'
+                } else {
+                    ch.to_ascii_lowercase()
+                }
+            };
+            left.chars().map(path_char).eq(right.chars().map(path_char))
+        }
         _ => false,
     }
 }
@@ -449,6 +478,56 @@ mod tests {
             b"C:\\\x81\x41\\save",
             b"C:\\\x81\x61\\save"
         ));
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn absolute_fileinfo_accepts_path_aliases_and_keeps_cp932_characters() {
+        let folder = Folder::new();
+        let mut store = Files {
+            root: Some(folder.0.join("physical-store")),
+            paths: Some((
+                555,
+                SystemPaths {
+                    save_path: Some(
+                        b"C:\\Documents\\Vendor_SaveData\\\x81\x41\x83\x5c\\save\\".to_vec(),
+                    ),
+                    app_data: None,
+                    documents: Some(b"C:\\Documents".to_vec()),
+                    save_mode: 2,
+                },
+            )),
+        };
+        store.write(b"probe.sd", b"native-data").unwrap();
+        for query in [
+            b"C:\\Documents\\Vendor_SaveData\\\x81\x41\x83\x5c\\save\\probe.sd".as_slice(),
+            b"c:\\documents\\vendor_savedata\\\x81\x41\x83\x5c\\SAVE\\probe.sd",
+            b"C:/Documents/Vendor_SaveData/\x81\x41\x83\x5c/save/probe.sd",
+        ] {
+            assert_eq!(
+                store.size(query, false).map(Result::unwrap),
+                Some(Some(11)),
+                "FILEINFO path alias: {query:?}"
+            );
+        }
+        assert!(
+            store
+                .size(
+                    b"C:/Documents/Vendor_SaveData/\x81\x61\x83\x5c/save/probe.sd",
+                    false
+                )
+                .is_none(),
+            "a CP932 trail byte must not be folded as ASCII"
+        );
+        assert!(
+            store
+                .size(
+                    b"C:/Documents/Vendor_SaveData/\x81\x41\x83/save/probe.sd",
+                    false
+                )
+                .is_none(),
+            "a CP932 trail byte must not become a separator"
+        );
     }
 
     #[test]
