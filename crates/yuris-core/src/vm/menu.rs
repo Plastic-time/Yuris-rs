@@ -111,10 +111,34 @@ fn c_string<'a>(value: Bytes<'a>, capacity: usize) -> Result<Bytes<'a>, Fault> {
     if end >= capacity {
         return Err(Fault::Unsupported("menu string exceeds native buffer"));
     }
-    if end == bytes.len() {
+    prefix(value, end)
+}
+
+/// Keeps the longest whole-character prefix that fits `capacity` with its NUL.
+/// Every version copies NAME and the namespace with an unchecked strcpy and
+/// overflows the heap buffer. The VM truncates instead.
+fn truncated<'a>(value: Bytes<'a>, capacity: usize) -> Result<Bytes<'a>, Fault> {
+    let bytes = value.get();
+    let mut end = bytes.iter().position(|&b| b == 0).unwrap_or(bytes.len());
+    if end >= capacity {
+        let mut kept = 0;
+        loop {
+            let next = kept + if lead(bytes[kept]) { 2 } else { 1 };
+            if next >= capacity {
+                break;
+            }
+            kept = next;
+        }
+        end = kept;
+    }
+    prefix(value, end)
+}
+
+fn prefix<'a>(value: Bytes<'a>, end: usize) -> Result<Bytes<'a>, Fault> {
+    if end == value.get().len() {
         Ok(value)
     } else {
-        Bytes::owned(copy(&bytes[..end])?)
+        Bytes::owned(copy(&value.get()[..end])?)
     }
 }
 
@@ -166,7 +190,7 @@ impl<'a> Menus<'a> {
     }
 
     pub(super) fn set_namespace(&mut self, value: Bytes<'a>) -> Result<(), Fault> {
-        self.namespace = c_string(value, 256)?;
+        self.namespace = truncated(value, 256)?;
         Ok(())
     }
 
@@ -400,7 +424,7 @@ pub(super) fn execute<'a>(
         b"MENU" => {
             let name: Option<Bytes<'static>> = argument(b"NAME")
                 .map(|entry| {
-                    let value = c_string(entry.1.clone().string()?, 261)?;
+                    let value = truncated(entry.1.clone().string()?, 261)?;
                     Bytes::owned(copy(value.get())?)
                 })
                 .transpose()?;

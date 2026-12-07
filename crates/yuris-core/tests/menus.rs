@@ -932,3 +932,53 @@ fn eroge_keeps_menuact_on_the_host_fallback() {
     assert!(host.popups.is_empty());
     assert_eq!(host.fallbacks, 1);
 }
+
+#[test]
+fn overlong_names_and_namespaces_keep_the_native_buffer_prefix() {
+    // Every version copies these with an unchecked strcpy and overflows.
+    // The VM keeps what fits with the NUL and never splits a CP932 pair.
+    let name = |prefix: usize, tail: &[u8]| [vec![b'n'; prefix], tail.to_vec()].concat();
+    for version in [247, 290, 555] {
+        let (namespace, _) = slots(version);
+        let mut steps = vec![
+            define(b"exact", &name(258, b"\x82\xa0"), 1),
+            define(b"long", &name(300, b""), 2),
+            define(b"pair", &name(259, b"\x82\xa0"), 3),
+        ];
+        for id in [b"exact".as_slice(), b"long", b"pair"] {
+            query(&mut steps, id, &[2], true);
+        }
+        steps.push((MENU, vec![text(0, b"exact"), text(1, &name(400, b""))]));
+        query(&mut steps, b"exact", &[2], true);
+        steps.extend([
+            (
+                LET,
+                vec![reference(0, b'$', namespace), text(1, &name(300, b""))],
+            ),
+            (PRINT, vec![reference(0, b'$', namespace)]),
+            (
+                LET,
+                vec![
+                    reference(0, b'$', namespace),
+                    text(1, &name(254, b"\x82\xa0")),
+                ],
+            ),
+            (PRINT, vec![reference(0, b'$', namespace)]),
+            (LET, vec![reference(0, b'$', namespace), text(1, b"M0")]),
+        ]);
+        query(&mut steps, b"long", &[3], false);
+        check_version(
+            version,
+            steps,
+            &[
+                &name(258, b"\x82\xa0"),
+                &name(260, b""),
+                &name(259, b""),
+                &name(260, b""),
+                &name(255, b""),
+                &name(254, b""),
+                b"1",
+            ],
+        );
+    }
+}

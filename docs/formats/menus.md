@@ -25,7 +25,7 @@ again moves the node after existing equal values. 247 and 290 differ; see
 
 | Field | Stored value | Initial value |
 | --- | --- | --- |
-| `NAME` | NUL-terminated bytes | Required for creation |
+| `NAME` | NUL-terminated bytes, at most 260 | Required for creation |
 | `Z` | Signed 32-bit result, stored as an integer | Required for creation |
 | `E` | Signed byte | 1 |
 | `A` | Signed 16-bit integer | 256 |
@@ -309,8 +309,11 @@ modal timing, sound/input pause effects, close-mode changes
 during the dialog, close-mode operand truncation, complete native shutdown,
 display recovery and other versions' native close behavior remain unverified.
 
-The implementation rejects boundaries that would exceed the native string
-buffers. Empty definition/query/deletion IDs, repeated path separators, compound namespace assignments,
+Every version copies `NAME` and the namespace with an unchecked `strcpy`, into
+heap buffers of 261 and 256 bytes. A longer value overflows the original.
+The VM keeps the longest prefix that fits with its NUL instead: 260 and 255
+bytes, without splitting a CP932 character. IDs and paths that would exceed
+the native 256-byte buffers are rejected. Empty definition/query/deletion IDs, repeated path separators, compound namespace assignments,
 omitted INFO targets and 555 root-leaf deletion remain unsupported. Empty or omitted
 MENUACT IDs are also unsupported. The native
 root deletion path leaves stale index entries; subsequent access has no safe
