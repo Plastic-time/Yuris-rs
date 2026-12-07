@@ -569,8 +569,8 @@ integer stack. Integer-result entries convert a floating result with
 FISTP (Eroge `0x411220`). An integer destination, call register or
 command operand therefore receives `i64::MIN` for an invalid value.
 
-**Observed (481, 555).** LET evaluates its destination first. For an
-ordinary float variable, at slot 1000 or above and not a whole array, it
+**Observed (481, 555).** LET evaluates its destination first. When the
+variable record has type 2, at slot 1000 or above and not a whole array, it
 evaluates the value with an all-floating table whatever the value's type
 (Erewhon `0x8096CC` at `0x44635b`, Drapri `0x872608`). It then applies the
 assignment operator. System variables, whole arrays, integer variables

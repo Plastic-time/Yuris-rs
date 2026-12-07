@@ -1337,6 +1337,40 @@ fn let_evaluates_float_variable_values_on_the_floating_stack_in_481_and_555() {
 }
 
 #[test]
+fn let_takes_the_floating_stack_from_the_declared_type_not_the_prefix() {
+    // The LET handler checks the variable record's type byte. A `#`
+    // destination reads the float variable as text, but its record is
+    // still FLT (derived from Erewhon 0x44635b, not run).
+    let mut quotient = integer(5);
+    quotient.extend(integer(2));
+    quotient.extend(b"/\0\0");
+    for version in [481, 555] {
+        let mut vm = declaration_fixture();
+        vm.emit(
+            "FLT",
+            &[("SET", reference(b'@', 1000)), ("SET", integer(0))],
+        );
+        vm.retype(2);
+        vm.emit(
+            "LET",
+            &[("LET", reference(b'#', 1000)), ("SET", quotient.clone())],
+        );
+        vm.emit("_", &[("", reference(b'@', 1000))]);
+        vm.retype(2);
+        // A whole float array keeps the value's type.
+        vm.emit("FLT", &[("SET", cell(b'@', 1001, 2)), ("SET", integer(0))]);
+        vm.retype(2);
+        vm.emit(
+            "LET",
+            &[("LET", array(b'@', 1001)), ("SET", quotient.clone())],
+        );
+        vm.emit("_", &[("", cell(b'@', 1001, 1))]);
+        vm.retype(2);
+        assert_eq!(vm.run_version(version, false).0, "2.5\n2\n", "{version}");
+    }
+}
+
+#[test]
 fn runtime_declaration_replaces_the_type_and_shape_of_an_activated_slot() {
     for version in [481, 555] {
         let mut vm = declaration_fixture();

@@ -709,6 +709,32 @@ impl<'a> State<'a> {
             .transpose()
     }
 
+    /// Whether the record that owns an ordinary slot was declared float,
+    /// found in the order variable reads use.
+    fn holds_floats(&self, script: u32, slot: u16) -> Result<bool, Fault> {
+        if let Some(variable) = self
+            .runtime_variables
+            .as_ref()
+            .and_then(|variables| variables.slots.get(&slot))
+        {
+            return Ok(match (&variable.data, variable.definition) {
+                (Some(data), _) => data.holds_floats(),
+                (None, Some(index)) => self.declarations.holds_floats(index),
+                (None, None) => false,
+            });
+        }
+        if let Some(variable) = self.frame.locals.get(&(script, slot)) {
+            return Ok(variable.holds_floats());
+        }
+        Ok(match self.declarations.find(script, slot)? {
+            Some(index) => self.declarations.holds_floats(index),
+            None => matches!(
+                self.local_defaults.get(&(script, slot)),
+                Some(Value::Float(_))
+            ),
+        })
+    }
+
     /// Without a live host no key is down except the left button of a click.
     fn key_count(&self, slot: u16) -> i64 {
         match self.keys.get(&slot) {
@@ -1329,14 +1355,15 @@ impl<'a> Program<'a> {
                         )
                         .map_err(at)?;
                     // The 481 and 555 LET handlers evaluate the value for an
-                    // ordinary float variable on the floating stack, whatever
-                    // its type (Erewhon 0x44635b, Drapri table 0x872608).
-                    // Compound operators follow the same path.
+                    // ordinary variable whose record has type 2 on the
+                    // floating stack, whatever the value's type (Erewhon
+                    // 0x44635b, Drapri table 0x872608). Compound operators
+                    // follow the same path.
                     let floating = command.name == b"LET"
                         && matches!(script.header.version, 481 | 555)
                         && place.slot >= 1000
                         && place.selection != Selection::Array
-                        && matches!(self.read(&state, pc.script, &place), Ok(Value::Float(_)));
+                        && state.holds_floats(pc.script, place.slot).map_err(at)?;
                     let value = self
                         .evaluate(
                             &state,

@@ -116,6 +116,14 @@ impl<'a> Declarations<'a> {
         Some((kind, variable.extension))
     }
 
+    /// Whether the YSVR row declares a float variable (type 2).
+    pub(super) fn holds_floats(&self, index: usize) -> bool {
+        matches!(
+            self.variables.variables[index].initial,
+            VariableInitial::Float(_)
+        )
+    }
+
     pub(super) fn initial(
         &self,
         index: usize,
@@ -151,6 +159,11 @@ pub(super) struct Variable<'a> {
 impl<'a> Variable<'a> {
     pub(super) fn sizes(&self) -> &[u32] {
         &self.dims
+    }
+
+    /// Whether the declaration made this a float variable (type 2).
+    pub(super) fn holds_floats(&self) -> bool {
+        matches!(self.initial, Value::Float(_))
     }
 
     pub(super) fn load_config_integers(&mut self, values: &[i64]) -> Result<(), Fault> {
