@@ -986,6 +986,28 @@ COPY is the same CopyFileA call. euphoria `0x432914` (disc build
 `.sd` to FILE unless FILE already ends with `.sd` in any case. A later
 EXEC in the same command sees the longer name.
 
+**Observed (JPEG writer).** The JPG writer (Drapri `0x43e4fc`) passes RGB
+rows to the IJG libjpeg 6b that the engine links statically. It changes
+only the quality, through `jpeg_set_quality(SET, TRUE)`. The library
+defaults give:
+
+- a JFIF 1.01 APP0 with no density unit and a 1:1 density;
+- 4:2:0 sampling: Y at 2x2, Cb and Cr at 1x1, each chroma sample averaged
+  over 2x2 pixels;
+- the Annex K quantization and Huffman tables, one interleaved baseline
+  scan and no restart markers;
+- the accurate integer DCT, which `0x4a2748` selects.
+
+A SIMD extension picks SSE2 routines at run time (`0x496c20`), such as
+color conversion `0x4afde0` and the DCT `0x4ad5a0`. They use the C code's
+constants. Reading them shows the same integers as the C code for 8-bit
+samples. eroge (290) has no SET or WEBP operand, and its JPG writer always
+uses quality 90. It reads the bitmap's bottom-up rows, so the file is
+upright. The writers in eroge `0x42b5a8`, euphoria `0x433714` (disc
+`0x433618`), Erewhon `0x441aa4`, Maggot Baits `0x441604`, Neko-nin
+`0x43e64c` and Sacrifice Villains `0x43e7b0` link the same library code.
+Four-leaf (247) has no JPEG writer. Fraternite was not inspected.
+
 **Observed (scripts).** Save menus delete and copy `.sd` files in the save
 folder. Drapri also creates that folder at startup and deletes its
 temporary selection saves. `ID` exports screenshots and wallpapers outside
@@ -1025,14 +1047,15 @@ pointer. Exporting groups, textures and YMV sources remains unsupported.
 
 BMP writes 24-bit RGB. PNG writes RGBA and honors compression levels 0..9. When the bitmap has no
 alpha flag, it first sets the stored logical alpha bytes to 255; the flag
-stays clear. This preserves the observed Drapri PNG DLL side effect. JPEG writes RGB at quality 1..100.
+stays clear. This preserves the observed Drapri PNG DLL side effect. JPEG follows
+the libjpeg writer above at quality 1..100 and ignores alpha.
 WebP always writes lossless RGBA with the existing encoder. This agrees with
 the native SET=101 mode's compression kind; native SET=0..100 uses lossy
 compression instead. Those quality values still produce an image here, but
 do not change its lossless encoding. The bounded BMP comparisons have identical decoded pixels, with a different
-pixel-array-size header field. PNG compression streams differ. JPEG
-quality 90 also differs in decoded pixels in the bounded comparison; its
-encoder has not been matched to the original. The bounded
+pixel-array-size header field. PNG compression streams differ. The
+bounded comparison's 3x2 JPEG at quality 90 is byte-identical. No native
+sample covers other sizes, qualities or builds yet. The bounded
 Drapri checks cover its PNG writer at `0x43e74c` and YSPNG ordinal 3: both
 alpha states, compression 0/5/9, and the mutated source cells. They do not
 establish other builds' DLLs or a complete desktop export flow.
