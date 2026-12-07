@@ -3421,15 +3421,23 @@ mod tests {
             buckets: [0; 256],
             labels: vec![],
         };
+        // A bare float variable is pushed onto the integer stack too. The
+        // oracle gave 7 for @1001 = 7.75 in mode 3 in every build.
+        let reference = b"H\x03\0@\x01\x80";
+        let variable = |slot, initial| crate::ybn::Variable {
+            scope: VariableScope::Global,
+            extension: 0,
+            script_id: 1,
+            slot,
+            dimensions: vec![],
+            initial,
+        };
         let variables = Variables {
-            variables: vec![crate::ybn::Variable {
-                scope: VariableScope::Global,
-                extension: 0,
-                script_id: 1,
-                slot: 0x8000,
-                dimensions: vec![],
-                initial: VariableInitial::StringExpression(&initializer),
-            }],
+            variables: vec![
+                variable(0x8000, VariableInitial::StringExpression(&initializer)),
+                variable(0x8001, VariableInitial::Float(7.75)),
+                variable(0x8002, VariableInitial::StringExpression(reference)),
+            ],
         };
         let program = Program {
             scripts: &scripts,
@@ -3461,16 +3469,22 @@ mod tests {
                     "type {value_type}: {version}"
                 );
             }
-            assert_eq!(
-                program
-                    .read(&state, 1, &text)
-                    .unwrap()
-                    .string()
-                    .unwrap()
-                    .get(),
-                b"7",
-                "initializer: {version}"
-            );
+            for slot in [0x8000, 0x8002] {
+                let text = Place {
+                    slot,
+                    ..text.clone()
+                };
+                assert_eq!(
+                    program
+                        .read(&state, 1, &text)
+                        .unwrap()
+                        .string()
+                        .unwrap()
+                        .get(),
+                    b"7",
+                    "initializer {slot:#x}: {version}"
+                );
+            }
         }
     }
 

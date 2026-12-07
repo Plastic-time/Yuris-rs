@@ -1371,6 +1371,30 @@ fn let_takes_the_floating_stack_from_the_declared_type_not_the_prefix() {
 }
 
 #[test]
+fn let_keeps_the_value_stack_for_a_float_system_slot() {
+    // The handler takes the floating stack only for slots from 1000 up
+    // (Erewhon 0x44635b). Slot 900 is declared FLT in the variable table.
+    let mut row = vec![1, 0, 1, 0, 0, 0];
+    row.extend(900u16.to_le_bytes());
+    row.extend([2, 0]);
+    row.extend(0f64.to_le_bytes());
+    let mut quotient = integer(5);
+    quotient.extend(integer(2));
+    quotient.extend(b"/\0\0");
+    for version in [481, 555] {
+        let mut vm = declaration_fixture();
+        vm.variables = Some(row.clone());
+        vm.emit(
+            "LET",
+            &[("LET", reference(b'@', 900)), ("SET", quotient.clone())],
+        );
+        vm.emit("_", &[("", reference(b'@', 900))]);
+        vm.retype(2);
+        assert_eq!(vm.run_version(version, false).0, "2\n", "{version}");
+    }
+}
+
+#[test]
 fn let_keeps_the_text_path_for_a_string_task_argument() {
     // Unverified in the original: a type-3 task argument assigned to a
     // float variable in 481 and 555 keeps its text, as before the
