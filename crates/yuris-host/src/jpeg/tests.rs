@@ -115,13 +115,53 @@ fn restarted_jpeg(progressive: bool) -> Vec<u8> {
     out
 }
 
-fn hash(pixels: &Pixels) -> u64 {
-    pixels
-        .as_raw()
-        .iter()
-        .fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
-            (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+fn hash(bytes: &[u8]) -> u64 {
+    bytes.iter().fold(0xcbf2_9ce4_8422_2325, |hash, &byte| {
+        (hash ^ u64::from(byte)).wrapping_mul(0x0100_0000_01b3)
+    })
+}
+
+/// The engine's writer runs libjpeg 6b's ISLOW encoder. The expected hashes
+/// are libjpeg ISLOW output (libjpeg-turbo through Pillow: 4:2:0, baseline,
+/// standard tables), not native exports. They cover the quality scaling,
+/// color conversion, DCT, entropy coding and edge padding.
+#[test]
+fn encoder_matches_libjpeg_islow_for_noise_and_hard_edges() {
+    let rgba = |rgb: &[u8]| -> Vec<u8> {
+        rgb.as_chunks::<3>()
+            .0
+            .iter()
+            .flat_map(|&[red, green, blue]| [red, green, blue, 255])
+            .collect()
+    };
+    let mut state = 0x2545_f491u32;
+    let noise: Vec<_> = (0..33 * 33 * 3)
+        .map(|_| {
+            state ^= state << 13;
+            state ^= state >> 17;
+            state ^= state << 5;
+            state as u8
         })
+        .collect();
+    for (quality, expected) in [
+        (1, 0x9424_07a9_fcdf_96f4),
+        (24, 0x1a96_b424_8114_92ed),
+        (50, 0x69e9_31dc_10d6_f993),
+        (75, 0xae6c_f278_c790_f04b),
+        (100, 0x20de_1e3f_902c_90f4),
+    ] {
+        let jpeg = encode(&rgba(&noise), 33, 33, quality).unwrap();
+        assert_eq!(hash(&jpeg), expected, "noise at quality {quality}");
+    }
+    // Flat 8x8 tiles, cut off at both edges. Each color sits exactly on the
+    // rounding boundary of one of Y, Cr and Cb.
+    let colors = [[201, 149, 17], [250, 11, 11], [0, 0, 251]];
+    let tiles: Vec<_> = (0..15)
+        .flat_map(|y| (0..17).map(move |x| (x / 8 + y / 8) % 3))
+        .flat_map(|tile| colors[tile])
+        .collect();
+    let jpeg = encode(&rgba(&tiles), 17, 15, 100).unwrap();
+    assert_eq!(hash(&jpeg), 0xe888_b45c_bcc0_0ae2);
 }
 
 #[test]
@@ -204,7 +244,10 @@ fn decodes_color_with_islow_rounding() {
         .encode(&samples, 19, 13, image::ExtendedColorType::Rgb8)
         .unwrap();
     // libjpeg ISLOW. The prior decoder differed in 13 of the 247 pixels.
-    assert_eq!(hash(&crate::decode(&jpeg).unwrap()), 0x1ae5_f01c_e1de_7595);
+    assert_eq!(
+        hash(crate::decode(&jpeg).unwrap().as_raw()),
+        0x1ae5_f01c_e1de_7595
+    );
 }
 
 #[test]
@@ -214,7 +257,7 @@ fn decodes_restart_intervals_and_progressive_refinement_at_odd_dimensions() {
         let pixels = crate::decode(&jpeg).unwrap();
         assert_eq!(pixels.dimensions(), (17, 9));
         // Both scans encode the same blocks. The hash is from libjpeg ISLOW.
-        assert_eq!(hash(&pixels), 0x9635_8c24_f0fd_dd4b);
+        assert_eq!(hash(pixels.as_raw()), 0x9635_8c24_f0fd_dd4b);
         let mut out_of_order = jpeg.clone();
         let restart = jpeg
             .windows(2)
@@ -246,7 +289,8 @@ fn asset(jpeg: &[u8], version: u32) -> u64 {
         crate::decode_asset(jpeg, version)
             .unwrap()
             .pixels_mut()
-            .unwrap(),
+            .unwrap()
+            .as_raw(),
     )
 }
 
