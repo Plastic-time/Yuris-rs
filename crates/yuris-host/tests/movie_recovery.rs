@@ -243,7 +243,10 @@ fn a_single_stream_system_header_allows_fast_open_without_an_eof_search() {
 fn fixed_seed_bit_damage_and_every_prefix_terminate_at_the_unified_boundary() {
     let original = movie();
     let mut seed = 0x7c21_9289_u32;
-    let started = std::time::Instant::now();
+    // Every case fits in one input buffer. Allow the four-byte format sniff,
+    // up to three discovery passes, and one video traversal. Scheduling delays
+    // do not change this byte budget or the decode-call limits below.
+    assert!(original.len() <= 16 * 1024);
     for index in 0..200 {
         let mut bytes = original.clone();
         for _ in 0..8 {
@@ -251,9 +254,12 @@ fn fixed_seed_bit_damage_and_every_prefix_terminate_at_the_unified_boundary() {
             let offset = 12 + seed as usize % (bytes.len() - 12);
             bytes[offset] ^= 1 << ((seed >> 16) & 7);
         }
-        if let Ok(mut movie) =
-            MovieDecoder::open_with_duration(Cursor::new(bytes.clone()), Cursor::new(bytes))
-        {
+        let read = Arc::new(AtomicUsize::new(0));
+        let source = || Counted {
+            inner: Cursor::new(bytes.clone()),
+            count: read.clone(),
+        };
+        if let Ok(mut movie) = MovieDecoder::open_with_duration(source(), source()) {
             let mut ended = false;
             for _ in 0..128 {
                 if matches!(movie.next_video(), Ok(None)) {
@@ -263,12 +269,19 @@ fn fixed_seed_bit_damage_and_every_prefix_terminate_at_the_unified_boundary() {
             }
             assert!(ended, "mutation {index}");
         }
+        assert!(
+            (bytes.len().min(4)..=4 * bytes.len() + 4).contains(&read.load(Ordering::Relaxed)),
+            "read budget for mutation {index}"
+        );
     }
     for end in 0..500 {
         let bytes = original[..end].to_vec();
-        if let Ok(mut movie) =
-            MovieDecoder::open_with_duration(Cursor::new(bytes.clone()), Cursor::new(bytes))
-        {
+        let read = Arc::new(AtomicUsize::new(0));
+        let source = || Counted {
+            inner: Cursor::new(bytes.clone()),
+            count: read.clone(),
+        };
+        if let Ok(mut movie) = MovieDecoder::open_with_duration(source(), source()) {
             for _ in 0..16 {
                 if matches!(movie.next_video(), Ok(None)) {
                     break;
@@ -276,8 +289,11 @@ fn fixed_seed_bit_damage_and_every_prefix_terminate_at_the_unified_boundary() {
             }
             assert!(movie.next_video().unwrap().is_none());
         }
+        assert!(
+            (bytes.len().min(4)..=4 * bytes.len() + 4).contains(&read.load(Ordering::Relaxed)),
+            "read budget for prefix {end}"
+        );
     }
-    assert!(started.elapsed().as_secs() < 20);
 }
 
 struct Failing {
