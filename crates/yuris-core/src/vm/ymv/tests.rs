@@ -397,17 +397,43 @@ fn ymv_vm_bare_commands_and_absent_ids_keep_version_specific_lifetimes() {
                 }
             );
         });
-        Fixture::new(version, b"YMVINFO", vec![]).with_program(|program| {
-            let mut host = Recording::default();
-            let result = run(program, &mut state(program, version), &mut host);
-            assert_eq!(result.is_err(), version != 500);
+        // 481 and 555 crash on the null name. No image has no source, so
+        // zero is written.
+        let mut fixture = Fixture::new(version, b"YMVINFO", vec![]);
+        fixture.variables.variables[0].dimensions = vec![];
+        fixture.with_program(|program| {
+            let mut state = state(program, version);
+            let mut host = Recording {
+                info: (version == 500).then_some(INFO),
+                ..Recording::default()
+            };
+            run(program, &mut state, &mut host).unwrap();
+            assert_eq!(actions(&host), [Action::Info]);
+            assert!(host.calls.iter().all(|call| call.target.is_none()));
+            let written = program
+                .variable_mut(&mut state, 1, 0)
+                .unwrap()
+                .flat_value(0)
+                .clone();
             assert_eq!(
-                actions(&host),
-                if version == 500 {
-                    vec![Action::Info]
-                } else {
-                    vec![]
-                }
+                written,
+                Value::Integer(if version == 500 { 73 } else { 0 }),
+                "{version}"
+            );
+        });
+    }
+    // IDNO alone names the image `.IDNO`.
+    for version in [481, 555] {
+        Fixture::new(version, b"YMVINFO", vec![(b"IDNO", integer(5), 1)]).with_program(|program| {
+            let mut host = Recording::default();
+            run(program, &mut state(program, version), &mut host).unwrap();
+            assert_eq!(
+                host.calls,
+                [Call {
+                    version,
+                    target: Some((vec![], Some(5))),
+                    action: Action::Info
+                }]
             );
         });
     }

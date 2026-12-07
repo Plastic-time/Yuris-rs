@@ -124,6 +124,11 @@ accepts the missing image (`0x458fab`, `0x43b060`). 481 reads its
 attachment through a null pointer and crashes (`0x45b34b`); the host does
 nothing instead.
 
+481 and 555 YMVINFO build the name without checking for ID (`0x45b38c`,
+`0x458fe8`). IDNO alone looks up the image `.IDNO`. With neither, they
+pass a null name to the parser and crash (481 `0x414424`). The VM then
+queries no image, which writes zero like an image without an attachment.
+
 Without drawing the host reads the size from the header of the color plane
 and does not decode the frame. A frame with damaged pixel data only fails
 when it is drawn.

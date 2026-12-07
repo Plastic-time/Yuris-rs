@@ -131,10 +131,15 @@ pub(super) fn execute<'a>(
             Ok(())
         }
         b"YMVINFO" => {
-            if target.is_none() && version != 500 {
-                return Err(Fault::Invalid("YMVINFO requires a CG ID"));
-            }
-            let info = call(host, YmvOperation::Info)?;
+            // 481 and 555 do not check for ID here (`0x45b38c`, `0x458fe8`).
+            // IDNO alone names the image `.IDNO`. With neither, they read a
+            // null name and crash; here that queries no image, which writes
+            // zero, as for an image without a source.
+            let target = target.or(number.map(|number| YmvTarget {
+                id: b"",
+                number: Some(number),
+            }));
+            let info = Host::ymv(host, version, target, YmvOperation::Info).map_err(Fault::Host)?;
             let result = match info {
                 Some(info) => selectors
                     .iter()
