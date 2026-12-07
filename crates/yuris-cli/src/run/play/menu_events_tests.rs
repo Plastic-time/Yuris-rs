@@ -308,3 +308,103 @@ fn system_menu_requires_the_exact_native_command_and_supported_version() {
         }
     });
 }
+
+/// Runs STR and WINDOW CAPTION over the version's own menu command slot.
+fn print_legacy_event_in_caption(host: &mut TextHost<Vec<u8>, Vec<u8>>, version: u32) {
+    let definition = |name, fields: &[&'static [u8]]| Command {
+        name,
+        arguments: fields
+            .iter()
+            .map(|&name| CommandArgument {
+                name,
+                type_code: 0,
+                flags: 0,
+            })
+            .collect(),
+    };
+    let tail = [0; 37 + 256];
+    let commands = Commands {
+        reserved: 0,
+        commands: vec![
+            definition(b"STR", &[b"", b""]),
+            definition(b"WINDOW", &[b"CAPTION"]),
+            definition(b"END", &[]),
+        ],
+        trailing: &tail,
+    };
+    let slot = if version == 247 { 67u16 } else { 69 };
+    let reference = |id: u16, kind: u8, prefix: u8, slot: u16| {
+        let mut payload = vec![b'H', 3, 0, prefix];
+        payload.extend(slot.to_le_bytes());
+        (id, kind, payload)
+    };
+    let bytes = super::menu_bars_tests::script_bytes(
+        version,
+        vec![
+            (
+                0,
+                vec![reference(0, 3, b'$', 1001), reference(1, 1, b'@', slot)],
+            ),
+            (1, vec![reference(0, 3, b'$', 1001)]),
+            (2, vec![]),
+        ],
+    );
+    let scripts = HashMap::from([(1, Script::read(bytes, &commands, Some(0)).unwrap())]);
+    let labels = Labels {
+        buckets: [0; 256],
+        labels: vec![Label {
+            name: b"SYSTEM_START",
+            checksum: 0,
+            instruction: 0,
+            script_id: 1,
+            if_depth: 0,
+            loop_depth: 0,
+        }],
+    };
+    let variables = Variables {
+        variables: vec![Variable {
+            scope: VariableScope::Global,
+            extension: 0,
+            script_id: 0,
+            slot,
+            dimensions: vec![],
+            initial: VariableInitial::Integer(0),
+        }],
+    };
+    let program = Program {
+        scripts: &scripts,
+        commands: &commands,
+        labels: &labels,
+        variables: &variables,
+        script_index: None,
+    };
+    assert!(matches!(
+        program.run(host, Limits::default()),
+        Ok(Stop::End)
+    ));
+}
+
+#[test]
+fn legacy_menu_commands_reach_the_vm_slot_after_the_vm_owns_menus() {
+    yuris_desktop::testing::on_hidden_desktop(|| {
+        for version in [247, 290] {
+            let mut host = host_for_version(version);
+            print_legacy_event_in_caption(&mut host, version);
+            assert_eq!(desktop(&host).views[0].as_ref().unwrap().caption, b"0");
+            let Some(Display::Desktop(play)) = &mut host.display else {
+                unreachable!()
+            };
+            yuris_desktop::testing::post_menu_command(
+                &play.views[0].as_ref().unwrap().native,
+                0xabcd_1234,
+            );
+            play.pump().unwrap();
+            print_legacy_event_in_caption(&mut host, version);
+            assert_eq!(
+                desktop(&host).views[0].as_ref().unwrap().caption,
+                b"4660",
+                "{version}"
+            );
+        }
+    });
+}

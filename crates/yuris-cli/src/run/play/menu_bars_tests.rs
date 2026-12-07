@@ -55,6 +55,68 @@ fn run(steps: Vec<Step>) -> TextHost<Vec<u8>, Vec<u8>> {
 }
 
 fn run_result(
+    steps: Vec<Step>,
+) -> (
+    std::result::Result<Stop, yuris_core::vm::Error>,
+    TextHost<Vec<u8>, Vec<u8>>,
+) {
+    run_version_result(555, steps)
+}
+
+fn run_version(version: u32, steps: Vec<Step>) -> TextHost<Vec<u8>, Vec<u8>> {
+    let (result, host) = run_version_result(version, steps);
+    assert!(matches!(result, Ok(Stop::End)), "{version}: {result:?}");
+    host
+}
+
+/// Encodes one script in the version's own layout. 247 and 290 store each
+/// argument descriptor inline after its instruction.
+pub(super) fn script_bytes(version: u32, steps: Vec<(u8, Vec<Field>)>) -> Vec<u8> {
+    let count = steps.len() as u32;
+    let inline = matches!(version, 247 | 290);
+    let (mut code, mut args, mut data) = (Vec::new(), Vec::new(), Vec::new());
+    for (opcode, fields) in steps {
+        code.extend([opcode, fields.len() as u8]);
+        code.extend(if inline { [0; 4].as_slice() } else { &[0; 2] });
+        let descriptors = if inline { &mut code } else { &mut args };
+        for (id, kind, payload) in fields {
+            descriptors.extend(id.to_le_bytes());
+            descriptors.extend([kind, 0]);
+            descriptors.extend((payload.len() as u32).to_le_bytes());
+            descriptors.extend((data.len() as u32).to_le_bytes());
+            data.extend(payload);
+        }
+    }
+    let mut bytes = b"YSTB".to_vec();
+    bytes.extend(version.to_le_bytes());
+    if inline {
+        for value in [code.len() as u32, data.len() as u32, 32 + code.len() as u32] {
+            bytes.extend(value.to_le_bytes());
+        }
+        bytes.resize(32, 0);
+        bytes.extend(code);
+        bytes.extend(data);
+        return bytes;
+    }
+    for value in [
+        count,
+        code.len() as u32,
+        args.len() as u32,
+        data.len() as u32,
+        count * 4,
+        0,
+    ] {
+        bytes.extend(value.to_le_bytes());
+    }
+    bytes.extend(code);
+    bytes.extend(args);
+    bytes.extend(data);
+    bytes.resize(bytes.len() + count as usize * 4, 0);
+    bytes
+}
+
+fn run_version_result(
+    version: u32,
     mut steps: Vec<Step>,
 ) -> (
     std::result::Result<Stop, yuris_core::vm::Error>,
@@ -90,34 +152,7 @@ fn run_result(
         trailing: &tail,
     };
     steps.push((3, vec![]));
-    let count = steps.len() as u32;
-    let (mut code, mut args, mut data) = (Vec::new(), Vec::new(), Vec::new());
-    for (opcode, fields) in steps {
-        code.extend([opcode, fields.len() as u8, 0, 0]);
-        for (id, kind, payload) in fields {
-            args.extend(id.to_le_bytes());
-            args.extend([kind, 0]);
-            args.extend((payload.len() as u32).to_le_bytes());
-            args.extend((data.len() as u32).to_le_bytes());
-            data.extend(payload);
-        }
-    }
-    let mut bytes = b"YSTB".to_vec();
-    bytes.extend(555u32.to_le_bytes());
-    for value in [
-        count,
-        code.len() as u32,
-        args.len() as u32,
-        data.len() as u32,
-        count * 4,
-        0,
-    ] {
-        bytes.extend(value.to_le_bytes());
-    }
-    bytes.extend(code);
-    bytes.extend(args);
-    bytes.extend(data);
-    bytes.resize(bytes.len() + count as usize * 4, 0);
+    let bytes = script_bytes(version, steps);
     let scripts = HashMap::from([(1, Script::read(bytes, &commands, Some(0)).unwrap())]);
     let labels = Labels {
         buckets: [0; 256],
@@ -159,7 +194,7 @@ fn run_result(
                 (64, 48),
                 b"Hidden menu bar",
                 false,
-                555,
+                version,
             )
             .unwrap(),
         ))),
@@ -664,5 +699,82 @@ fn a_missing_menu_keeps_the_previous_snapshot() {
         let state = menu(&host, 0);
         assert!(state.valid, "{state:?}");
         assert_eq!(state.items[0].name, "Before");
+    });
+}
+
+#[test]
+fn legacy_menu_bars_bind_vm_definitions_and_route_commands() {
+    yuris_desktop::testing::on_hidden_desktop(|| {
+        for version in [247, 290] {
+            let mut save = define(b"bar/save", b"Save", 1);
+            save.1.push(number(4, 0));
+            let mut load = define(b"bar/load", b"Load", 1);
+            load.1.push(number(6, 0xabcd_1234));
+            let mut host = run_version(
+                version,
+                vec![define(b"bar/", b"Bar", 1), save, load, bind(0, b"bar/")],
+            );
+            assert!(!host.stubs.contains_key(b"MENU".as_slice()), "{version}");
+            let state = menu(&host, 0);
+            assert!(state.valid, "{version}: {state:?}");
+            // Equal Z puts the newer Load before Save in these versions.
+            assert_eq!(
+                state
+                    .items
+                    .iter()
+                    .map(|item| (&*item.name, item.state, item.code))
+                    .collect::<Vec<_>>(),
+                [("Load", 0, 0xabcd_1234), ("Save", 3, 0)],
+                "{version}"
+            );
+            let play = desktop(&mut host);
+            assert!(
+                !play.graphics.stubs.contains_key("WINDOW MENUID"),
+                "{version}"
+            );
+            yuris_desktop::testing::post_menu_command(
+                &play.views[0].as_ref().unwrap().native,
+                0xabcd_1234,
+            );
+            play.pump().unwrap();
+            assert_eq!(play.menu_command_slot().get(), 0x1234, "{version}");
+        }
+    });
+}
+
+#[test]
+fn legacy_menu_bars_follow_fullscreen_and_detach_like_555() {
+    yuris_desktop::testing::on_hidden_desktop(|| {
+        for version in [247, 290] {
+            for restore in [false, true] {
+                let mut steps = vec![
+                    define(b"a/", b"A", 1),
+                    define(b"a/item", b"First", 1),
+                    define(b"b/", b"B", 2),
+                    define(b"b/item", b"Second", 1),
+                    bind(0, b"a/"),
+                    (WINDOW, vec![number(0, 0), number(2, 0), number(4, 1)]),
+                    bind(1, b"b/"),
+                ];
+                if restore {
+                    steps.push((WINDOW, vec![number(0, 0), number(2, 0), number(4, 0)]));
+                }
+                let host = run_version(version, steps);
+                let main = menu(&host, 0);
+                assert!(main.valid, "{version}: {main:?}");
+                assert_eq!(main.items[0].name, if restore { "First" } else { "Second" });
+                assert_eq!(menu(&host, 1).handle, 0, "{version}");
+            }
+            let host = run_version(
+                version,
+                vec![
+                    define(b"a/", b"A", 1),
+                    define(b"a/item", b"First", 1),
+                    bind(0, b"a/"),
+                    bind(0, b""),
+                ],
+            );
+            assert_eq!(menu(&host, 0).handle, 0, "{version}");
+        }
     });
 }

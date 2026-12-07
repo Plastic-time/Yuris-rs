@@ -151,14 +151,13 @@ impl View {
 
 fn bind_menu(
     bank: &mut MenuBank,
-    definitions: Option<&Rc<RefCell<MenuDefinitions>>>,
+    definitions: &RefCell<MenuDefinitions>,
     window: &Window,
     id: &[u8],
 ) -> io::Result<()> {
     if id.first().is_none_or(|&byte| byte == 0) {
         return bank.bind(window, None, true);
     }
-    let definitions = definitions.ok_or_else(|| io::Error::other("missing menu definitions"))?;
     let snapshot = definitions
         .borrow()
         .bar_snapshot(id)
@@ -279,6 +278,10 @@ pub(super) struct Play {
     views: [Option<View>; 4],
     application_caption: Vec<u8>,
     menu_command_slot: Rc<Cell<i64>>,
+    /// Game windows report WM_COMMAND to the slot. 555 routes from the
+    /// start; 247 and 290 once their VM supplies menu definitions.
+    routes_menu_commands: bool,
+    /// Present while the VM, not the host fallback, owns the MENU family.
     menu_definitions: Option<Rc<RefCell<MenuDefinitions>>>,
     menu_bank: MenuBank,
     popup_bank: MenuBank,
@@ -349,6 +352,7 @@ impl Play {
             views: [Some(view), None, None, None],
             application_caption: caption.to_vec(),
             menu_command_slot: Rc::new(Cell::new(0)),
+            routes_menu_commands: false,
             menu_definitions: None,
             menu_bank: MenuBank::default(),
             popup_bank: MenuBank::default(),
@@ -376,9 +380,8 @@ impl Play {
     pub(super) fn script_version(&mut self, version: u32) {
         self.graphics.script_version(version);
         if version == 555 {
+            self.route_menu_commands();
             for view in self.views.iter().flatten() {
-                view.native
-                    .route_menu_commands(self.menu_command_slot.clone());
                 view.native.set_close_mode(view.close_mode as u8);
             }
             if let Some(main) = &self.views[0] {
@@ -393,6 +396,15 @@ impl Play {
 
     pub(super) fn menu_definitions(&mut self, definitions: Rc<RefCell<MenuDefinitions>>) {
         self.menu_definitions = Some(definitions);
+        self.route_menu_commands();
+    }
+
+    fn route_menu_commands(&mut self) {
+        self.routes_menu_commands = true;
+        for view in self.views.iter().flatten() {
+            view.native
+                .route_menu_commands(self.menu_command_slot.clone());
+        }
     }
 
     pub(super) fn menu_popup(&mut self, menu: yuris_core::vm::MenuSnapshot) -> io::Result<()> {
@@ -1127,7 +1139,7 @@ impl Play {
         let view = selected[0]
             .as_mut()
             .ok_or_else(|| io::Error::other("WINDOW does not exist"))?;
-        if self.graphics.version == 555 {
+        if self.routes_menu_commands {
             view.native
                 .route_menu_commands(self.menu_command_slot.clone());
         }
@@ -1209,11 +1221,11 @@ impl Play {
             warn("WINDOW REGIONID", set);
         }
         if let Some(menu_id) = raw(command, b"MENUID") {
-            if self.graphics.version == 555 {
+            if let Some(definitions) = &self.menu_definitions {
                 view.menu_id = menu_id.to_vec();
                 bind_menu(
                     &mut self.menu_bank,
-                    self.menu_definitions.as_ref(),
+                    definitions,
                     if main_fullscreen {
                         main.unwrap_or(&view.native)
                     } else {
@@ -1252,14 +1264,15 @@ impl Play {
                 return Err(io::Error::other("WINDOW FULLSCREEN must be 0 or 1"));
             }
             let changed = view.native.fullscreen() != (enabled == 1);
-            if changed && self.graphics.version == 555 {
+            let definitions = self.menu_definitions.as_ref().filter(|_| changed);
+            if definitions.is_some() {
                 view.native.clear_menu()?;
             }
             view.native.set_fullscreen(enabled == 1)?;
-            if changed && self.graphics.version == 555 {
+            if let Some(definitions) = definitions {
                 bind_menu(
                     &mut self.menu_bank,
-                    self.menu_definitions.as_ref(),
+                    definitions,
                     &view.native,
                     &view.menu_id,
                 )?;
@@ -1318,7 +1331,7 @@ impl Play {
         self.graphics.unused(
             site,
             command,
-            if empty_menu || self.graphics.version == 555 {
+            if empty_menu || self.menu_definitions.is_some() {
                 used
             } else {
                 &used[..used.len() - 1]
