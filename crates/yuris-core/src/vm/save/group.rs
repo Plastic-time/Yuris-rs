@@ -84,7 +84,7 @@ pub(super) fn load_arguments<'a>(
             super::super::expression_bytes(input.script, arg)?,
         )?;
         if definition.name.starts_with(b"G_") && definition.flags == 3 {
-            let value = super::super::value::numeric_value(1, value).int()?;
+            let value = value.fistp_int()?;
             if value as u32 > 1 {
                 return Err(Fault::Invalid("group load flag range"));
             }

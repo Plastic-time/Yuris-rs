@@ -2073,7 +2073,7 @@ impl<'a> Program<'a> {
         &self,
         state: &State<'a>,
         script: u32,
-        mode: u8,
+        value_type: u8,
         bytes: &'a [u8],
     ) -> Result<Value<'a>, Fault> {
         let consumed_task = Cell::new(false);
@@ -2083,7 +2083,8 @@ impl<'a> Program<'a> {
             }
             self.read(state, script, place)
         };
-        let operand = value::evaluate_mode(state.precision, state.rules, mode, bytes, read);
+        let lane = value::Lane::for_type(value_type);
+        let operand = value::evaluate_mode(state.precision, state.rules, lane, bytes, read);
         if consumed_task.get() {
             return Err(Fault::Unsupported("compound task parameter expression"));
         }
@@ -2097,17 +2098,17 @@ impl<'a> Program<'a> {
             } else {
                 value
             };
-            return match (mode, value) {
+            return match (value_type, value) {
                 (1 | 2, Value::String(_)) => {
                     Err(Fault::Unsupported("numeric task string expression"))
                 }
-                (1 | 2, value) => Ok(value::numeric_value(mode, value)),
+                (1 | 2, value) => Ok(lane.convert(value)),
                 (3, Value::String(value)) => Ok(Value::String(value)),
                 (3, _) => Ok(Value::EMPTY),
                 _ => Err(Fault::Unsupported("task parameter expression mode")),
             };
         }
-        operand.value(read)
+        operand.pushed(state.rules, lane, read)
     }
 
     fn read(&self, state: &State<'a>, script: u32, place: &Place) -> Result<Value<'a>, Fault> {
@@ -3348,6 +3349,86 @@ mod tests {
                     "conversion: {version} {precision:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn argument_types_and_initializers_select_the_evaluator_stack() {
+        // Types 1 and 3 select integer-stack entries, 2 and 4 floating ones.
+        // YSVR string initializers use the mode-3 entry, on the integer stack.
+        use crate::ybn::{VariableInitial, VariableScope};
+        let mut fraction = b"F\x08\0".to_vec();
+        fraction.extend(7.75f64.to_le_bytes());
+        let mut initializer = fraction.clone();
+        initializer.extend(b"s\0\0");
+        let mut quotient = b"L\x08\0".to_vec();
+        quotient.extend(5i64.to_le_bytes());
+        quotient.extend(b"L\x08\0");
+        quotient.extend(2i64.to_le_bytes());
+        quotient.extend(b"/\0\0");
+        let scripts = HashMap::new();
+        let commands = Commands {
+            reserved: 0,
+            commands: vec![],
+            trailing: &[],
+        };
+        let labels = Labels {
+            buckets: [0; 256],
+            labels: vec![],
+        };
+        let variables = Variables {
+            variables: vec![crate::ybn::Variable {
+                scope: VariableScope::Global,
+                extension: 0,
+                script_id: 1,
+                slot: 0x8000,
+                dimensions: vec![],
+                initial: VariableInitial::StringExpression(&initializer),
+            }],
+        };
+        let program = Program {
+            scripts: &scripts,
+            commands: &commands,
+            labels: &labels,
+            variables: &variables,
+            script_index: None,
+        };
+        let text = Place {
+            slot: 0x8000,
+            prefix: b'$',
+            selection: Selection::Scalar,
+        };
+        for version in [247, 290, 481, 500, 555] {
+            let state = ymv::tests::state(&program, version);
+            let stacks = version == 500;
+            assert_eq!(
+                program.evaluate(&state, 1, 3, &fraction).unwrap(),
+                if stacks {
+                    Value::Integer(7)
+                } else {
+                    Value::Float(7.75)
+                },
+                "type 3: {version}"
+            );
+            assert_eq!(
+                program.evaluate(&state, 1, 4, &quotient).unwrap(),
+                if stacks {
+                    Value::Float(2.5)
+                } else {
+                    Value::Integer(2)
+                },
+                "type 4: {version}"
+            );
+            assert_eq!(
+                program
+                    .read(&state, 1, &text)
+                    .unwrap()
+                    .string()
+                    .unwrap()
+                    .get(),
+                if stacks { b"7".as_slice() } else { b"7.75" },
+                "initializer: {version}"
+            );
         }
     }
 

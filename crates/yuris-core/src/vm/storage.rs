@@ -132,7 +132,7 @@ impl<'a> Declarations<'a> {
                 let read = |place: &Place| read(u32::from(variable.script_id), place);
                 Ok(Value::String(
                     value::evaluate(precision, rules, bytes, read)?
-                        .value(read)?
+                        .pushed(rules, value::Lane::Integer, read)?
                         .string()?,
                 ))
             }

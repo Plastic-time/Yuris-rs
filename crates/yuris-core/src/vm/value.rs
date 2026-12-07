@@ -256,14 +256,18 @@ impl<'a> Stack<'a> {
 }
 
 impl<'a> Operand<'a> {
-    fn numeric(
+    /// The value the evaluator pushes onto `lane` for this operand.
+    pub(super) fn pushed(
         self,
-        mode: u8,
+        rules: NumericRules,
+        lane: Lane,
         read: impl FnMut(&Place) -> Result<Value<'a>, Fault>,
     ) -> Result<Value<'a>, Fault> {
-        // @10 is PI only in the system floating getter. Its raw integer
-        // getter returns zero (500: 0x41b33e in the disc build).
-        if mode == 1
+        // @10 is PI only in the system floating getter. 500's integer stack
+        // reads its raw integer getter, which returns zero (0x41b33e in the
+        // disc build).
+        if rules == NumericRules::Version500
+            && lane == Lane::Integer
             && matches!(
                 &self,
                 Self::Place(Place {
@@ -275,7 +279,7 @@ impl<'a> Operand<'a> {
         {
             return Ok(Value::Integer(0));
         }
-        Ok(numeric_value(mode, self.value(read)?))
+        Ok(lane.push(rules, self.value(read)?))
     }
 
     pub(super) fn value(
@@ -297,35 +301,84 @@ impl<'a> Operand<'a> {
     }
 }
 
+/// One of the native evaluator's two stacks. Each operand is converted as
+/// it is pushed: FISTP truncation onto the integer stack, FILD onto the
+/// floating one. The mode byte picks the stack at the top level; array
+/// indices always use the integer stack. Every build sets mode 1 or 3 for
+/// the integer stack and mode 2, or 4 in 481, 500 and 555, for the floating
+/// one. No entry sets mode 0.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(super) enum Lane {
+    Integer,
+    Float,
+}
+
+impl Lane {
+    /// The stack an argument of this YBN type is evaluated on. The original
+    /// picks its entry from tables indexed by the type: types 1 and 3 hold
+    /// integer-stack entries, 2 and 4 floating ones (290 `0x6DF6DC`, 481
+    /// `0x8096A4`). The type-0 slot holds no entry, so the original calls
+    /// address 0; this evaluates it on the integer stack instead.
+    pub(super) const fn for_type(value_type: u8) -> Self {
+        if matches!(value_type, 2 | 4) {
+            Self::Float
+        } else {
+            Self::Integer
+        }
+    }
+
+    /// The value as this stack holds it.
+    pub(super) fn convert(self, value: Value<'_>) -> Value<'_> {
+        match (self, value) {
+            (Self::Integer, Value::Float(value)) => Value::Integer(fistp(value)),
+            (Self::Float, Value::Integer(value)) => Value::Float(value as f64),
+            (_, value) => value,
+        }
+    }
+
+    fn push(self, rules: NumericRules, value: Value<'_>) -> Value<'_> {
+        if rules == NumericRules::Version500 {
+            self.convert(value)
+        } else {
+            value
+        }
+    }
+}
+
+/// Evaluates on the integer stack, which assignment destinations and YSVR
+/// string initializers use. Declarations call the original's fixed mode-1
+/// entry and LET the entry for the destination's type (290 `0x42d6e4`,
+/// `0x42ee3c`); a destination holds only its variable at the top level, so
+/// only its indices are evaluated. String initializers call the mode-3
+/// entry (290 `0x438104`, 481 `0x453864`).
 pub(super) fn evaluate<'a>(
     precision: Precision,
     rules: NumericRules,
     bytes: &'a [u8],
     read: impl FnMut(&Place) -> Result<Value<'a>, Fault>,
 ) -> Result<Operand<'a>, Fault> {
-    evaluate_mode(precision, rules, 0, bytes, read)
+    evaluate_mode(precision, rules, Lane::Integer, bytes, read)
 }
 
+/// Evaluates a postfix expression with `lane` at the top level. A bare
+/// variable reference is returned as its place, unread; the caller pushes
+/// it with [`Operand::pushed`].
 pub(super) fn evaluate_mode<'a>(
     precision: Precision,
     rules: NumericRules,
-    mode: u8,
+    lane: Lane,
     bytes: &'a [u8],
     mut read: impl FnMut(&Place) -> Result<Value<'a>, Fault>,
 ) -> Result<Operand<'a>, Fault> {
     let version_500 = rules == NumericRules::Version500;
-    let native_float_ops = version_500 || rules == NumericRules::NativeFloat && mode == 2;
-    let mode = if version_500 { mode } else { 0 };
     let mut stack = Stack::default();
     let mut tokens = Expression::new(bytes);
     let mut index_depth = 0;
+    let top = lane;
     while let Some(token) = tokens.next() {
-        let numeric_mode = if index_depth > 0 && version_500 {
-            1
-        } else {
-            mode
-        };
-        let convert = |value| numeric_value(numeric_mode, value);
+        let lane = if index_depth > 0 { Lane::Integer } else { top };
+        let native_float_ops =
+            version_500 || rules == NumericRules::NativeFloat && lane == Lane::Float;
         let operand = match token.map_err(|_| Fault::Invalid("expression framing"))? {
             Token::Integer(value) => Operand::Value(Value::Integer(value)),
             Token::Float(value) => Operand::Value(Value::Float(value)),
@@ -361,13 +414,13 @@ pub(super) fn evaluate_mode<'a>(
                         }
                         operand => {
                             indices.try_reserve(1).map_err(Fault::Allocation)?;
-                            indices.push(operand.numeric(numeric_mode, &mut read)?.int()?);
+                            indices.push(operand.pushed(rules, lane, &mut read)?.int()?);
                         }
                     }
                 }
             }
             Token::Operator(op @ ("neg" | "number" | "string")) => {
-                let arg = stack.pop()?.numeric(numeric_mode, &mut read)?;
+                let arg = stack.pop()?.pushed(rules, lane, &mut read)?;
                 Operand::Value(match op {
                     "neg" => match arg {
                         Value::Integer(value) => Value::Integer(value.wrapping_neg()),
@@ -379,28 +432,18 @@ pub(super) fn evaluate_mode<'a>(
                 })
             }
             Token::Operator(op) => {
-                let rhs = stack.pop()?.numeric(numeric_mode, &mut read)?;
-                let lhs = stack.pop()?.numeric(numeric_mode, &mut read)?;
-                Operand::Value(binary(
-                    precision,
-                    native_float_ops && (index_depth == 0 || version_500),
-                    op,
-                    lhs,
-                    rhs,
-                )?)
+                let rhs = stack.pop()?.pushed(rules, lane, &mut read)?;
+                let lhs = stack.pop()?.pushed(rules, lane, &mut read)?;
+                Operand::Value(binary(precision, native_float_ops, op, lhs, rhs)?)
             }
             Token::Raw { opcode, .. } => return Err(Fault::Token(opcode)),
         };
         let operand = match operand {
-            Operand::Value(value) => Operand::Value(convert(value)),
+            Operand::Value(value) => Operand::Value(lane.push(rules, value)),
             operand => operand,
         };
         if stack.is_empty() && tokens.is_empty() {
-            return if matches!(mode, 1 | 2) {
-                Ok(Operand::Value(operand.numeric(mode, &mut read)?))
-            } else {
-                Ok(operand)
-            };
+            return Ok(operand);
         }
         // An operand needs at least one framed token in the argument.
         stack.push(operand)?;
@@ -410,14 +453,6 @@ pub(super) fn evaluate_mode<'a>(
         return Err(Fault::Invalid("expression result"));
     }
     Ok(result)
-}
-
-pub(super) fn numeric_value(mode: u8, value: Value<'_>) -> Value<'_> {
-    match (mode, value) {
-        (1, Value::Float(value)) => Value::Integer(fistp(value)),
-        (2, Value::Integer(value)) => Value::Float(value as f64),
-        (_, value) => value,
-    }
 }
 
 fn string_literal(bytes: &[u8]) -> Result<Bytes<'_>, Fault> {
@@ -617,7 +652,7 @@ mod tests {
                 expression.extend(b"/\0\0");
                 let read = |_: &Place| panic!("unexpected variable");
                 assert_eq!(
-                    evaluate_mode(precision, rules, 2, &expression, read)
+                    evaluate_mode(precision, rules, Lane::Float, &expression, read)
                         .unwrap()
                         .value(read)
                         .unwrap(),
@@ -835,7 +870,7 @@ mod tests {
         let place = evaluate_mode(
             Precision::Bits53,
             NumericRules::NativeFloat,
-            0,
+            Lane::Integer,
             &expression,
             |_| panic!("unexpected read"),
         )
@@ -860,12 +895,15 @@ mod tests {
         let expression =
             b"L\x08\0\x05\0\0\0\0\0\0\0L\x08\0\x02\0\0\0\0\0\0\0/\0\0F\x08\0\0\0\0\0\0\0\xe0?+\0\0";
         let read = |_: &Place| panic!("unexpected variable");
-        for (mode, expected) in [(1, Value::Integer(2)), (2, Value::Float(3.0))] {
+        for (lane, expected) in [
+            (Lane::Integer, Value::Integer(2)),
+            (Lane::Float, Value::Float(3.0)),
+        ] {
             assert_eq!(
                 evaluate_mode(
                     Precision::Bits24,
                     NumericRules::Version500,
-                    mode,
+                    lane,
                     expression,
                     read
                 )
@@ -883,7 +921,7 @@ mod tests {
             evaluate_mode(
                 Precision::Bits24,
                 NumericRules::Version500,
-                1,
+                Lane::Integer,
                 &expression,
                 read
             )
@@ -928,7 +966,7 @@ mod tests {
                 evaluate_mode(
                     Precision::Bits24,
                     NumericRules::Version500,
-                    1,
+                    Lane::Integer,
                     &expression,
                     read
                 )
