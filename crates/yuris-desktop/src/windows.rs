@@ -441,6 +441,7 @@ struct Events {
     key_pressed: Cell<Option<u8>>,
     mouse_pressed: Cell<Option<u8>>,
     menu_command: RefCell<Option<Rc<Cell<i64>>>>,
+    size_reset_command: Cell<bool>,
     size_reset_menu: Cell<bool>,
     menu_offset: Cell<(i32, i32)>,
     scale_mode: Cell<Option<u8>>,
@@ -627,8 +628,11 @@ impl Window {
     }
 
     /// Routes commands from this window to a slot shared by its game windows.
-    pub fn route_menu_commands(&self, slot: Rc<Cell<i64>>) {
+    /// `size_reset` also routes system command 30001, which only some
+    /// versions' window procedures answer.
+    pub fn route_menu_commands(&self, slot: Rc<Cell<i64>>, size_reset: bool) {
         *self.events.menu_command.borrow_mut() = Some(slot);
+        self.events.size_reset_command.set(size_reset);
     }
 
     /// Adds the main window's ANSI size-reset item once. Win32 owns this menu.
@@ -1572,7 +1576,7 @@ unsafe extern "system" fn window_proc(
                 }
                 // Caption buttons and moving/sizing use the native modal loop.
                 // It supplies the system's pressed appearance and edge snapping.
-                WM_SYSCOMMAND if wparam as u32 == 30001 => {
+                WM_SYSCOMMAND if wparam as u32 == 30001 && events.size_reset_command.get() => {
                     if let Some(slot) = events.menu_command.borrow().as_ref() {
                         slot.set(30001);
                         return 0;

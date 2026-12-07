@@ -281,6 +281,9 @@ pub(super) struct Play {
     /// Game windows report WM_COMMAND to the slot. 555 routes from the
     /// start; 247 and 290 once their VM supplies menu definitions.
     routes_menu_commands: bool,
+    /// Whether routing includes system command 30001. Only the 555 window
+    /// procedure answers it; 247 and 290 leave it to the default handler.
+    routes_size_reset: bool,
     /// Present while the VM, not the host fallback, owns the MENU family.
     menu_definitions: Option<Rc<RefCell<MenuDefinitions>>>,
     menu_bank: MenuBank,
@@ -353,6 +356,7 @@ impl Play {
             application_caption: caption.to_vec(),
             menu_command_slot: Rc::new(Cell::new(0)),
             routes_menu_commands: false,
+            routes_size_reset: false,
             menu_definitions: None,
             menu_bank: MenuBank::default(),
             popup_bank: MenuBank::default(),
@@ -380,6 +384,7 @@ impl Play {
     pub(super) fn script_version(&mut self, version: u32) {
         self.graphics.script_version(version);
         if version == 555 {
+            self.routes_size_reset = true;
             self.route_menu_commands();
             for view in self.views.iter().flatten() {
                 view.native.set_close_mode(view.close_mode as u8);
@@ -403,7 +408,7 @@ impl Play {
         self.routes_menu_commands = true;
         for view in self.views.iter().flatten() {
             view.native
-                .route_menu_commands(self.menu_command_slot.clone());
+                .route_menu_commands(self.menu_command_slot.clone(), self.routes_size_reset);
         }
     }
 
@@ -1141,7 +1146,7 @@ impl Play {
             .ok_or_else(|| io::Error::other("WINDOW does not exist"))?;
         if self.routes_menu_commands {
             view.native
-                .route_menu_commands(self.menu_command_slot.clone());
+                .route_menu_commands(self.menu_command_slot.clone(), self.routes_size_reset);
         }
         let main = before
             .first()

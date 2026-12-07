@@ -74,7 +74,11 @@ Both delete a node by unlinking it from its parent, without a separate index.
 The window procedures publish `LOWORD(wParam)` of every `WM_COMMAND` to the
 command integer (stores at Four-leaf `0x42c1cd` and Eroge `0x4427a8`). `LET` on that slot
 stores the evaluated RHS (Four-leaf `0x42380a`, Eroge `0x42f727`). Neither
-version has the 555 size-reset entry.
+version has the 555 size-reset entry. Their `WM_SYSCOMMAND` handlers
+(Four-leaf `0x42c3fc`, Eroge `0x442a4c`) mask the command with `0xfff0` and
+only act on `SC_CLOSE`, `SC_MAXIMIZE` and, in Eroge, `SC_SCREENSAVE`. A
+system command of 30001 leaves the command integer unchanged and reaches the
+default handler. Desktop play routes 30001 to the slot only for 555.
 
 `WINDOW MENUID` (Four-leaf `0x42b3ab`, Eroge `0x43c1f4`) stores the resolved
 ID and rebuilds the bar with the same 127-call builder. In fullscreen mode

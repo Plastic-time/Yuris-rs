@@ -385,6 +385,32 @@ fn print_legacy_event_in_caption(host: &mut TextHost<Vec<u8>, Vec<u8>>, version:
 }
 
 #[test]
+fn legacy_size_reset_system_command_stays_out_of_the_vm_slot() {
+    // Only the 555 window procedure answers 30001. The 247 and 290 handlers
+    // mask it with 0xfff0, match nothing and leave the slot unchanged.
+    yuris_desktop::testing::on_hidden_desktop(|| {
+        for version in [247, 290] {
+            let mut host = host_for_version(version);
+            print_legacy_event_in_caption(&mut host, version);
+            let Some(Display::Desktop(play)) = &mut host.display else {
+                unreachable!()
+            };
+            play.menu_command_slot().set(0x1122_3344_5566_7788);
+            yuris_desktop::testing::post_system_command(
+                &play.views[0].as_ref().unwrap().native,
+                30001,
+            );
+            play.pump().unwrap();
+            assert_eq!(
+                play.menu_command_slot().get(),
+                0x1122_3344_5566_7788,
+                "{version}"
+            );
+        }
+    });
+}
+
+#[test]
 fn legacy_menu_commands_reach_the_vm_slot_after_the_vm_owns_menus() {
     yuris_desktop::testing::on_hidden_desktop(|| {
         for version in [247, 290] {
