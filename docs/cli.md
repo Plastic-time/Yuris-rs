@@ -94,8 +94,9 @@ audio device. `--mute` sends silence to the device instead, without affecting
 script timing or whether the game sees a working device. It may still open the
 device. Offline rendering never does.
 
-Settings stored in the game's `save` folder aren't read yet, so volumes start
-wherever the scripts set them, usually at maximum.
+Game scripts can save and reload settings through the active save store.
+Drapri's BGM setting has been checked across a save and restart.
+Other settings still need runtime comparisons.
 
 Sound keeps playing when the window loses focus. From version 290 on, a game can
 change that with `SYSTEM BACKGROUNDEXEC=0`; version 247 has no such switch.
