@@ -6,11 +6,15 @@ fn selected_save_engine_reaches_initialization_through_the_oracle_command() {
     run_bundle(
         &folder.0,
         481,
-        1,
-        b"END\0\0",
+        2,
+        b"WORD\0\x01\0\x03\0END\0\0",
         &[("SYSTEM_START", 0)],
         &[0, 0],
-        script(&[[0, 0, 0, 0]], &[], b""),
+        script(
+            &[[0, 1, 0, 0], [1, 0, 0, 0], [1, 0, 0, 0]],
+            &[(0, 7, 0)],
+            b"fixture",
+        ),
     );
     let mut settings = [0; 128];
     settings[84..88].copy_from_slice(&1u32.to_le_bytes());
