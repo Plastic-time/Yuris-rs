@@ -82,6 +82,8 @@ character's trailing `0x5c` remains part of the filename. Names within the store
 are still flat filenames; nested names and metadata larger than a DWORD remain
 unsupported. An explicit oracle config overlay retains its existing priority.
 The override/oracle combination has not received a complete flow comparison.
+FILEACT CREATE, COPY and DELETE use the same mapping in 290, 481 and 555; see
+[file actions](vm.md#file-actions).
 
 For 481/555 and a root named `save`, the bounded filesystem results are `EXIST / SIZE`:
 

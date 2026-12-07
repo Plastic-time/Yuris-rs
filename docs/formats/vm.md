@@ -748,12 +748,14 @@ used by CSV, CSVINFO, YMV and YSTB loading. A complete TEXT-handler probe
 with explicit resource and variable-writer stand-ins isolates this branch;
 it does not establish equivalence of the file and archive backends.
 
-**Derived; host boundary.** These registrations are script-reachable, but
-`FILEACT` remains a host stub. No synthetic registration API is provided.
-Implementing FILEACT must account for raw versus decoded caches, bank
+**Derived; host boundary.** These registrations are script-reachable. The VM
+completes `CGCASH` and `SOUNDCASH` without registering anything; readers load
+the same bytes from the game data. No synthetic registration API is provided.
+Modeling the caches must account for raw versus decoded caches, bank
 selection, eviction, reorder ownership and dependent readers together.
 **Open.** `SOUNDCASH=0`, indirect clearing of banks, shutdown ownership and
-the remaining FILEACT branches have not been established here.
+the Drapri kind-4 read failure have not been modeled. See
+[file actions](#file-actions) for the other FILEACT branches.
 
 **Open (build comparison).** Matching IF/GOSUB/RETURN handler instructions
 do not establish the entire VM. The additional 555 checks reached the
@@ -787,6 +789,60 @@ marker as `#` and advances the source cursor by two at `0x45b2e1`.
 The VM's partial label scanner consumes both bytes before reading the label.
 This does not implement the remaining native tokenizer categories.
 
+## File actions
+
+**Observed.** One FILEACT chain appears in 290 eroge `0x42a8d8`, 481
+Erewhon `0x440c74` and Maggot Baits `0x4409c4`, and 555 Neko-nin
+`0x43d808`, Drapri `0x43da8c` and Sacrifice `0x43dd00`. The parser
+evaluates every operand first. Presence selects a branch; a value of 0
+still selects it. The handlers ignore every Windows API result.
+
+1. Cache requests (`CGCASH`, `SOUNDCASH`) and the bitmap export (`ID`;
+   290 also `NO`) come first. A missing export node reports diagnostic
+   101250 and ends the command.
+2. `CREATE` calls CreateDirectoryA on each prefix of FOLDER that ends before
+   a single-byte `\`.
+3. `COPY` calls `CopyFileA(FILE, FILE2, FALSE)`, which replaces the
+   destination.
+4. `DELETE` calls DeleteFileA on FILE and RemoveDirectoryA on FOLDER, each
+   when present.
+5. `EXEC` passes FILE and PARAM to ShellExecuteExA with SW_SHOWNORMAL.
+   `EXEC2` also waits for the started process.
+
+**Observed (Drapri).** `0x464dac` lowercases FILE, FILE2 and FOLDER in
+place, and `/` becomes `\`. Both steps skip CP932 pairs. FOLDER gains a
+trailing `\` unless a single-byte one already ends it after its first
+character. CREATE without FOLDER dereferences a null pointer. The export
+looks up node `ID` or `ID.IDNO`. The default format is PNG; `BMP=1`,
+`PNG=1`, `JPG=1` and `WEBP=1` select a format, the later one winning. The
+writers are BMP `0x43e7d0`, PNG `0x43e74c` (SET 0..9, default 5), JPG
+`0x43e4fc` (SET 1..100, default 90) and WEBP `0x43e3d4` (SET 0..101,
+default 90). `0x4409e8` appends the extension when FILE lacks it.
+
+**Observed (247 and 500).** Four-leaf has no CREATE, and its DELETE removes
+only FOLDER. In euphoria, DELETE appends `.sd` to a FILE without an
+extension.
+
+**Observed (scripts).** Save menus delete and copy `.sd` files in the save
+folder. Drapri also creates that folder at startup and deletes its
+temporary selection saves. `EXEC` opens web pages and local folders. `ID`
+exports screenshots and wallpapers outside the save folder; no sample
+script reads an exported image back.
+
+**Derived; host boundary.** The VM normalizes the paths and sends CREATE,
+COPY and DELETE in native order through `Host::file_action`. The CLI host
+performs them only inside the save store. It accepts the store folder
+itself and flat file names directly in it, using the FILEINFO prefix rule.
+Filesystem errors are ignored, as in the engine. Any other path ends the
+command at that step, and FILEACT counts as unsupported. A DELETE after a
+COPY that was not performed therefore never runs. CGCASH and SOUNDCASH
+complete without effect. ID exports, EXEC, EXEC2 and all of 247 and 500
+keep the stub. The VM never starts a program or opens a URL.
+
+**Open.** No original run is paired with these effects here. The Drapri
+kind-4 read failure for cached names, eroge's diagnostic for a missing
+cached file, paths beyond MAX_PATH and a null COPY name are not modeled.
+
 ## Native stubs
 
 `MOVIE`, `MOVIEEND` and `MOVIEINFO` have versioned state and duration-based
@@ -819,7 +875,8 @@ next window query or script instruction.
 | `FPS` | Desktop uses native fixed-point pacing and skip gates. Headless replay retains its virtual clock without physical pacing. |
 | `DEBUGLIST` | Empty native release handler; no effect and no unsupported-command count. |
 | `MENU`, `MENUEND`, `MENUINFO`, `MENUACT` | **Derived:** The 555 VM owns menu definitions, deletion and queries. Desktop `WINDOW MENUID` binds their current snapshots; `MENUACT CONTEXT=1` queues an owned popup for the frame tail. Other versions retain the host fallback. See [menus](menus.md). |
-| `FILEACT`, `INPUT`, `MOUSE`, `SYSTEM` | Count unsupported presentation effects. Desktop input and supported SYSTEM effects use the live host. |
+| `FILEACT` | Without a writable save store, every file operation counts as unsupported. Cache requests alone complete. See [file actions](#file-actions). |
+| `INPUT`, `MOUSE`, `SYSTEM` | Count unsupported presentation effects. Desktop input and supported SYSTEM effects use the live host. |
 
 ## Fixed headless answers
 
