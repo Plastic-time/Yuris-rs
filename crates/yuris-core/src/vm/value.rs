@@ -416,10 +416,9 @@ pub(super) fn evaluate_mode<'a>(
                     "number" if version_500 => arg.integer_number(),
                     "number" => arg.converted_number(),
                     // The floating handler formats with sprintf("%f").
-                    // CRT forms for NaN and infinities are unverified.
                     _ => Value::String(match arg {
-                        Value::Float(value) if native_float_ops && value.is_finite() => {
-                            Bytes::owned(format!("{value:.6}").into_bytes())?
+                        Value::Float(value) if native_float_ops => {
+                            Bytes::owned(crt_fixed(value).into_bytes())?
                         }
                         arg => arg.string()?,
                     }),
@@ -447,6 +446,64 @@ pub(super) fn evaluate_mode<'a>(
         return Err(Fault::Invalid("expression result"));
     }
     Ok(result)
+}
+
+/// `sprintf("%f")` as the engines' MSVC runtime writes it. The runtime keeps
+/// 17 significant digits, then rounds that decimal text half away from zero
+/// to six places. An exact -0 loses its sign, while a negative value that
+/// rounds to zero keeps it. Values of 1e121 and above overflow the original's
+/// 128-byte buffer; the whole text is returned here.
+fn crt_fixed(value: f64) -> String {
+    if value.is_nan() {
+        // The x87 indefinite NaN prints as -1.#IND00. Other negative NaNs
+        // are inferred to print as -1.#QNAN0.
+        return if value.to_bits() == 0xfff8_0000_0000_0000 {
+            "-1.#IND00"
+        } else if value.is_sign_negative() {
+            "-1.#QNAN0"
+        } else {
+            "1.#QNAN0"
+        }
+        .to_owned();
+    }
+    if value.is_infinite() {
+        return if value < 0.0 { "-1.#INF00" } else { "1.#INF00" }.to_owned();
+    }
+    // The digits of |value| × 10^6, rounded to an integer.
+    let mut scaled = Vec::new();
+    if value != 0.0 {
+        let text = format!("{:.16e}", value.abs());
+        let (mantissa, exponent) = text.split_once('e').unwrap_or((&text, "0"));
+        let digits: Vec<u8> = mantissa.bytes().filter(u8::is_ascii_digit).collect();
+        let kept = exponent.parse::<i32>().unwrap_or(0) + 7;
+        let digit = |index: i32| {
+            usize::try_from(index)
+                .ok()
+                .and_then(|index| digits.get(index))
+                .copied()
+                .unwrap_or(b'0')
+        };
+        scaled.extend((0..kept.max(0)).map(digit));
+        if kept >= 0 && digit(kept) >= b'5' {
+            let carry = scaled.iter().rposition(|&digit| digit != b'9');
+            for digit in &mut scaled[carry.map_or(0, |index| index + 1)..] {
+                *digit = b'0';
+            }
+            match carry {
+                Some(index) => scaled[index] += 1,
+                None => scaled.insert(0, b'1'),
+            }
+        }
+    }
+    let width = scaled.len().max(7);
+    let mut text = String::with_capacity(width + 2);
+    if value < 0.0 {
+        text.push('-');
+    }
+    text.extend(std::iter::repeat_n('0', width - scaled.len()));
+    text.extend(scaled.iter().map(|&digit| char::from(digit)));
+    text.insert(text.len() - 6, '.');
+    text
 }
 
 fn string_literal(bytes: &[u8]) -> Result<Bytes<'_>, Fault> {
@@ -1081,6 +1138,55 @@ mod tests {
                 .value(read)
                 .unwrap();
             assert_eq!(value.string().unwrap().get(), expected, "{rules:?}");
+        }
+    }
+
+    #[test]
+    fn floating_string_conversion_matches_the_engine_runtime() {
+        // Erewhon, euphoria (both builds) and Drapri gave these texts in
+        // modes 2 and 4.
+        let wide = |digits: &str, width: usize| format!("{digits:0<width$}.000000");
+        for (number, expected) in [
+            (0.0078125, "0.007813".to_owned()),
+            (0.0390625, "0.039063".into()),
+            (1.0078125, "1.007813".into()),
+            (-0.0078125, "-0.007813".into()),
+            (-1e-7, "-0.000000".into()),
+            (-5e-7, "-0.000000".into()),
+            (1e-6, "0.000001".into()),
+            (1.5e-6, "0.000002".into()),
+            (2.5e-6, "0.000003".into()),
+            (-0.0, "0.000000".into()),
+            (0.30000000000000004, "0.300000".into()),
+            (12345678.9, "12345678.900000".into()),
+            (123456789012.345, "123456789012.345000".into()),
+            (1e21, wide("1", 22)),
+            (1e120, wide("99999999999999998", 120)),
+            (1e121, wide("1", 122)),
+            (f64::NAN, "1.#QNAN0".into()),
+            (f64::from_bits(0xfff8_0000_0000_0000), "-1.#IND00".into()),
+            (f64::INFINITY, "1.#INF00".into()),
+            (f64::NEG_INFINITY, "-1.#INF00".into()),
+        ] {
+            let mut expression = b"F\x08\0".to_vec();
+            expression.extend(number.to_le_bytes());
+            expression.extend(b"s\0\0");
+            let read = |_: &Place| panic!("unexpected read");
+            let value = evaluate_mode(
+                Precision::Bits53,
+                NumericRules::NativeFloat,
+                Lane::Float,
+                &expression,
+                read,
+            )
+            .unwrap()
+            .value(read)
+            .unwrap();
+            assert_eq!(
+                value.string().unwrap().get(),
+                expected.as_bytes(),
+                "{number:e}"
+            );
         }
     }
 

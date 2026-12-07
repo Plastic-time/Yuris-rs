@@ -551,6 +551,13 @@ in each build.
   `0x4220f8`). 247 and 290 have no `string` or `number` handler. Those
   tokens reach the default handler, which reports diagnostic `0xDBBBE`
   (Eroge `0x413538`).
+- The runtime's `%f` keeps 17 significant digits, then rounds that text
+  half away from zero to six places. `0.0078125` gives `0.007813` and
+  `1e120` gives `99999999999999998` followed by zeros. An exact `-0.0`
+  gives `0.000000`, while `-1e-7` gives `-0.000000`. NaN gives `1.#QNAN0`,
+  the x87 indefinite NaN `-1.#IND00`, and the infinities `1.#INF00` and
+  `-1.#INF00`. From `1e121` the text exceeds the 128-byte buffer and
+  overruns it. The VM returns the whole text instead.
 
 **Observed (all six builds).** Entry wrappers pick the mode from the
 argument type through per-type tables. Types 1 and 3 select mode 1, and
@@ -575,8 +582,8 @@ accepts type 4 only in 481, 500 and 555. Known differences remain:
 - A type-0 expression consumed as a value uses the integer stack.
 - A string consumer given a type-2 expression uses the floating stack.
   The original uses mode 3.
-- `string` keeps the previous text for NaN and infinities. Their CRT text,
-  and the CRT's digits at 1e11 and above, are unverified.
+- `string` prints a negative NaN other than the indefinite one as
+  `-1.#QNAN0`. That form is inferred, not observed.
 - 247 and 290 still evaluate `string` and `number` tokens.
 
 ### Default version 500 precision
