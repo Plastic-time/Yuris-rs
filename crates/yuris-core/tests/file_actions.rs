@@ -416,15 +416,31 @@ fn version_500_deletes_the_save_with_its_extension() {
 }
 
 #[test]
-fn create_without_a_folder_stops_like_the_engine() {
-    let (result, probe) = run(
-        481,
-        None,
-        &[&[field(b"CREATE", b"1"), field(b"FILE", b"\"a\"")]],
-    );
-    let error = result.unwrap_err().to_string();
-    assert!(error.contains("FILEACT CREATE without FOLDER"), "{error}");
-    assert!(probe.actions.is_empty());
+fn create_without_a_folder_skips_only_the_folder() {
+    // The engine crashes on the missing FOLDER. The later steps still run.
+    for version in [290, 481, 500, 555] {
+        let (result, probe) = run(
+            version,
+            None,
+            &[&[
+                field(b"CREATE", b"1"),
+                field(b"COPY", b"1"),
+                field(b"DELETE", b"1"),
+                field(b"FILE", b"\"save/a.sd\""),
+                field(b"FILE2", b"\"save/b.sd\""),
+            ]],
+        );
+        assert!(matches!(result, Ok(Stop::End)), "{version}: {result:?}");
+        assert_eq!(
+            actions(&probe),
+            [
+                (b"copy".as_slice(), br"save\a.sd>save\b.sd".as_slice()),
+                (b"delete", br"save\a.sd"),
+            ],
+            "{version}"
+        );
+        assert_eq!(probe.fallbacks, 0, "{version}");
+    }
 }
 
 fn quoted(text: &str) -> Vec<u8> {

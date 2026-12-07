@@ -100,11 +100,12 @@ pub(super) fn execute<'a>(
         _ => None,
     };
     let mut actions = Vec::new();
-    if present(b"CREATE") && version != 247 {
-        // The helper reads the first byte of FOLDER before checking it.
-        let folder = folder
-            .as_deref()
-            .ok_or(Fault::Invalid("FILEACT CREATE without FOLDER"))?;
+    // The engine's helper reads the first byte of a missing FOLDER and
+    // crashes. Nothing names a folder then, so CREATE is skipped.
+    if present(b"CREATE")
+        && version != 247
+        && let Some(folder) = &folder
+    {
         actions.push(FileAction::CreateFolder(folder));
     }
     if present(b"COPY") {

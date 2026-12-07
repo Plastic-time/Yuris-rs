@@ -883,6 +883,10 @@ command at that step, and FILEACT counts as unsupported. A DELETE after a
 COPY that was not performed therefore never runs. CGCASH and SOUNDCASH
 complete without effect. ID exports keep the stub.
 
+CREATE without FOLDER is skipped, and COPY and DELETE still run in order.
+The engine crashes there instead. No folder is named, so a player cannot
+tell that one was not made, and no stub is recorded.
+
 The VM hands EXEC on, after the file steps, only as a web page or a local
 path. A page is `http:` or `https:` in printable ASCII without spaces or
 quotes (`FileAction::OpenUrl`). A path has no URL scheme, network or
