@@ -38,6 +38,10 @@ pub(super) struct Layout {
     /// Bytes, NUL included, of the buffers that hold an ID and its resolved
     /// path. 247 and 290 use 1024-byte globals, 555 256-byte buffers.
     id_capacity: usize,
+    /// In 247 and 290, `../` that removes a one-byte first component runs
+    /// the result index below zero. The rest of the path is written into the
+    /// ID copy in front of the result, which stays empty.
+    short_pop_empties: bool,
 }
 
 impl Layout {
@@ -50,6 +54,7 @@ impl Layout {
             stale_root_leaf: false,
             popup: false,
             id_capacity: 1024,
+            short_pop_empties: true,
         };
         Some(match version {
             247 => legacy,
@@ -67,6 +72,7 @@ impl Layout {
                 stale_root_leaf: true,
                 popup: true,
                 id_capacity: 256,
+                short_pop_empties: false,
             },
             _ => return None,
         })
@@ -244,11 +250,12 @@ impl<'a> Menus<'a> {
         }
 
         let slashes = separators(&path)?;
-        let mut components = Vec::new();
+        let mut components: Vec<&[u8]> = Vec::new();
         components
             .try_reserve_exact(slashes.len() + 1)
             .map_err(Fault::Allocation)?;
         let mut start = 0;
+        let mut emptied = false;
         for end in slashes.iter().copied().chain([path.len()]) {
             let part = &path[start..end];
             let followed = end < path.len();
@@ -259,6 +266,8 @@ impl<'a> Menus<'a> {
             } else if part == b"." && followed && !self.layout.literal_dot {
                 // The native resolver removes ./, but preserves a final dot.
             } else if part == b".." && followed {
+                let one_byte_first = matches!(components.as_slice(), [only] if only.len() == 1);
+                emptied |= self.layout.short_pop_empties && one_byte_first;
                 components.pop();
             } else {
                 if part.contains(&b' ') {
@@ -267,6 +276,10 @@ impl<'a> Menus<'a> {
                 components.push(part);
             }
             start = end + 1;
+        }
+        let trailing_slash = slashes.last() == path.len().checked_sub(1).as_ref();
+        if emptied {
+            return Ok((Vec::new(), trailing_slash));
         }
         let mut result = Vec::new();
         result
@@ -278,7 +291,7 @@ impl<'a> Menus<'a> {
             }
             result.extend_from_slice(part);
         }
-        let directory = slashes.last() == path.len().checked_sub(1).as_ref() && !result.is_empty();
+        let directory = trailing_slash && !result.is_empty();
         Ok((result, directory))
     }
 }

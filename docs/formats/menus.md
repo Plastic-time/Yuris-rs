@@ -62,6 +62,7 @@ same tree, field widths, initial values, Z arithmetic, creation errors and
 | New node next to equal Z | Before them | Before them | After them |
 | Update that keeps Z | Stays in place | Stays in place | Moves after equal Z |
 | `./` in an ID | Literal component | Skipped | Skipped |
+| `../` after a one-byte first component | Empty path | Empty path | Removes it |
 | Deleting a root leaf | Unlinks it | Unlinks it | Unsupported |
 | ID and path buffers | 1024 bytes | 1024 bytes | 256 bytes |
 | `MENUACT` | Not in the command table | Host fallback | VM |
@@ -71,6 +72,15 @@ The sibling insert stops at the first node whose Z is not lower (Four-leaf
 change (Four-leaf `0x418fe4`, Eroge `0x41e394`). The Four-leaf resolver
 (`0x404cc8`) only pops `../`; Eroge's (`0x41b608`) also skips `./`.
 Both delete a node by unlinking it from its parent, without a separate index.
+
+When `../` removes a one-byte first component, as in `:/a/../b`, both
+resolvers move the result index below zero (Four-leaf `0x404ea2`, Eroge
+`0x41b8d9`). The rest of the path goes into the handler's ID copy, which sits
+just before its result buffer. The resolved path stays empty, and a trailing
+slash still selects a directory. The VM follows this. Its result
+holds while this ID and the handler's earlier IDs stay under 512 bytes.
+`WINDOW MENUID` resolves into the window record instead, so the same underflow
+overwrites the fields before it. The VM treats that ID as an empty `MENUID`.
 
 The window procedures publish `LOWORD(wParam)` of every `WM_COMMAND` to the
 command integer (stores at Four-leaf `0x42c1cd` and Eroge `0x4427a8`). `LET` on that slot

@@ -1016,3 +1016,22 @@ fn ids_and_paths_fit_each_version_native_buffers() {
         }
     }
 }
+
+#[test]
+fn legacy_pop_of_a_one_byte_first_component_leaves_the_empty_path() {
+    // In 247 and 290, `../` that removes a one-byte first component runs
+    // the resolver's index below zero. Later components land in the ID copy
+    // before the result buffer, so the path stays empty. A trailing slash
+    // still selects a directory. 555 removes the component.
+    let steps = || {
+        let mut steps = vec![define(b":/a/", b"A", 1), define(b":/a/../b", b"B", 2)];
+        for id in [b":/b".as_slice(), b":/a/../c", b":/a/../c/", b":/ab/../b"] {
+            query(&mut steps, id, &[3], false);
+        }
+        steps
+    };
+    for version in [247, 290] {
+        check_version(version, steps(), &[b"0", b"1", b"0", b"0"]);
+    }
+    check_version(555, steps(), &[b"1", b"0", b"0", b"1"]);
+}
