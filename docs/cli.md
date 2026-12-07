@@ -93,6 +93,10 @@ device. Offline rendering never does.
 Settings stored in the game's `save` folder aren't read yet, so volumes start
 wherever the scripts set them, usually at maximum.
 
+A menu entry that opens a web page or a folder through FILEACT EXEC opens it in
+the default browser or file manager. Only folders inside the game directory open;
+programs and other targets are counted as stubs and never started.
+
 Sound keeps playing when the window loses focus. From version 290 on, a game can
 change that with `SYSTEM BACKGROUNDEXEC=0`; version 247 has no such switch.
 Dragging the window by its title bar doesn't interrupt sound either, unless a 555
