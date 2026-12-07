@@ -1163,6 +1163,12 @@ mod tests {
             (2.5e-6, "0.000003".into()),
             (-0.0, "0.000000".into()),
             (0.30000000000000004, "0.300000".into()),
+            (0.99999999, "1.000000".into()),
+            (1.99999999, "2.000000".into()),
+            (0.0999999999, "0.100000".into()),
+            (9.9999999, "10.000000".into()),
+            (-0.9999999, "-1.000000".into()),
+            (999999.9999999, "1000000.000000".into()),
             (12345678.9, "12345678.900000".into()),
             (123456789012.345, "123456789012.345000".into()),
             (1e21, wide("1", 22)),
@@ -1193,6 +1199,47 @@ mod tests {
                 "{number:e}"
             );
         }
+    }
+
+    #[test]
+    fn variable_operands_convert_as_they_are_pushed() {
+        // @1000 holds 7, @1001 holds 7.75 and @1005 holds NaN; a cell of
+        // @1004 reads back as its index. The oracle gave "7.000000" (481,
+        // 500, 555) and 2 (all six builds). 30 / @1001 and the NaN index
+        // follow from FISTP truncation as the variable is pushed.
+        fn run(lane: Lane, expression: &[u8]) -> Value<'_> {
+            let read = |place: &Place| match (place.slot, &place.selection) {
+                (1000, _) => Ok(Value::Integer(7)),
+                (1001, _) => Ok(Value::Float(7.75)),
+                (1005, _) => Ok(Value::Float(f64::NAN)),
+                (1004, Selection::Cell(indices)) => Ok(Value::Integer(indices[0])),
+                _ => panic!("unexpected read"),
+            };
+            evaluate_mode(
+                Precision::Bits53,
+                NumericRules::NativeFloat,
+                lane,
+                expression,
+                read,
+            )
+            .unwrap()
+            .value(read)
+            .unwrap()
+        }
+        let var = |slot: u16| [b"H\x03\0@".as_slice(), &slot.to_le_bytes()].concat();
+        let text = [var(1000), b"s\0\0".to_vec()].concat();
+        assert_eq!(run(Lane::Float, &text).string().unwrap().get(), b"7.000000");
+        let and = [var(1001), b"W\x02\0\x02\0A\0\0".to_vec()].concat();
+        assert_eq!(run(Lane::Integer, &and), Value::Integer(2));
+        let divide = [b"W\x02\0\x1e\0".to_vec(), var(1001), b"/\0\0".to_vec()].concat();
+        assert_eq!(run(Lane::Integer, &divide), Value::Integer(4));
+        let index = [
+            b"V\x03\0@\xec\x03".to_vec(),
+            var(1005),
+            b")\x01\0\0".to_vec(),
+        ]
+        .concat();
+        assert_eq!(run(Lane::Integer, &index), Value::Integer(i64::MIN));
     }
 
     #[test]
