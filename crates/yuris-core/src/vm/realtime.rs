@@ -417,6 +417,39 @@ mod tests {
     }
 
     #[test]
+    fn any_key_slot_counts_exactly_the_engine_codes() {
+        // Every pinned build uses this set: Four-leaf as a 256-byte mask at
+        // 0x475100, the others as a 117-byte list.
+        let expected: Vec<usize> = [
+            8..=9,
+            13..=13,
+            16..=19,
+            27..=27,
+            32..=40,
+            44..=57,
+            65..=90,
+            96..=135,
+            144..=145,
+            160..=165,
+            186..=192,
+            219..=222,
+            226..=226,
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        assert_eq!(expected.len(), 117);
+        let counted: Vec<usize> = (0..INPUT_KEYS)
+            .filter(|&code| {
+                let mut keys = [false; INPUT_KEYS];
+                keys[code] = true;
+                any_key(&keys)
+            })
+            .collect();
+        assert_eq!(counted, expected);
+    }
+
+    #[test]
     fn pointer_aliases_and_message_latches_follow_the_script_slots() {
         let mut live = Live::new(555, &[0; 37 + 256]).unwrap();
         let mut first = input(&[], true);
