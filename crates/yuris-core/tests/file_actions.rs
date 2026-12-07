@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io;
 
-use yuris_core::vm::{Effect, Error, FileAction, Host, Limits, Program, Site, Stop};
+use yuris_core::vm::{Effect, Error, FileAction, FileCase, Host, Limits, Program, Site, Stop};
 use yuris_core::ybn::{
     Argument, Command, CommandArgument, Commands, Label, Labels, Script, Variables,
 };
@@ -92,6 +92,7 @@ impl Number for [u8] {
 struct Probe {
     actions: Vec<(Vec<u8>, Vec<u8>)>,
     refuse: Option<&'static [u8]>,
+    case: Option<FileCase>,
     fallbacks: usize,
 }
 
@@ -106,9 +107,15 @@ impl Host for Probe {
             FileAction::Copy { from, to } => (b"copy", [from, b">", to].concat()),
             FileAction::DeleteFile(file) => (b"delete", file.to_vec()),
             FileAction::RemoveFolder(folder) => (b"remove", folder.to_vec()),
+            FileAction::OpenUrl(url) => (b"open-url", url.to_vec()),
+            FileAction::OpenFolder(folder) => (b"open-folder", folder.to_vec()),
         };
         self.actions.push((kind.to_vec(), path));
         Ok(self.refuse != Some(kind))
+    }
+
+    fn file_action_case(&self) -> Option<FileCase> {
+        self.case
     }
 
     fn effect(&mut self, command: &Command<'_>, _: &Script, _: &[Argument]) -> Effect {
@@ -121,6 +128,15 @@ impl Host for Probe {
 fn run(
     version: u32,
     refuse: Option<&'static [u8]>,
+    steps: &[&[Field]],
+) -> (Result<Stop, Error>, Probe) {
+    run_case(version, refuse, None, steps)
+}
+
+fn run_case(
+    version: u32,
+    refuse: Option<&'static [u8]>,
+    case: Option<FileCase>,
     steps: &[&[Field]],
 ) -> (Result<Stop, Error>, Probe) {
     let commands = Commands {
@@ -167,6 +183,7 @@ fn run(
     };
     let mut host = Probe {
         refuse,
+        case,
         ..Probe::default()
     };
     let result = program.run(&mut host, Limits::default());
@@ -408,4 +425,217 @@ fn create_without_a_folder_stops_like_the_engine() {
     let error = result.unwrap_err().to_string();
     assert!(error.contains("FILEACT CREATE without FOLDER"), "{error}");
     assert!(probe.actions.is_empty());
+}
+
+fn quoted(text: &str) -> Vec<u8> {
+    format!("\"{text}\"").into_bytes()
+}
+
+#[test]
+fn exec_hands_web_pages_and_local_paths_to_the_host() {
+    let page = quoted("https://Example.com/A?q=1#top");
+    let folder = quoted("Save/Pictures/");
+    let drive = quoted("C:/Games/Title/");
+    let (result, probe) = run_case(
+        555,
+        None,
+        Some(FileCase::OnRead),
+        &[
+            &[field(b"EXEC", b"0"), field(b"FILE", &page)],
+            &[
+                field(b"EXEC", b"1"),
+                field(b"FILE", &folder),
+                field(b"PARAM", b"\"\""),
+            ],
+            &[field(b"EXEC", b"1"), field(b"FILE", &drive)],
+            // An empty FILE skips ShellExecuteExA.
+            &[field(b"EXEC", b"1"), field(b"FILE", b"\"\"")],
+        ],
+    );
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    assert_eq!(
+        actions(&probe),
+        [
+            (
+                b"open-url".as_slice(),
+                br"https:\\example.com\a?q=1#top".as_slice()
+            ),
+            (b"open-folder", br"save\pictures\"),
+            (b"open-folder", br"c:\games\title\"),
+        ]
+    );
+    assert_eq!(probe.fallbacks, 0);
+}
+
+#[test]
+fn exec_keeps_the_case_only_where_the_build_does() {
+    let page = quoted("https://forms.gle/AbC/");
+    let exec: &[Field] = &[field(b"EXEC", b"1"), field(b"FILE", &page)];
+    // Sacrifice lowers FILE for SOUNDCASH and a nonzero CGCASH, not for EXEC.
+    let sound: &[Field] = &[
+        field(b"EXEC", b"1"),
+        field(b"SOUNDCASH", b"0"),
+        field(b"FILE", &page),
+    ];
+    let idle_cache: &[Field] = &[
+        field(b"EXEC", b"1"),
+        field(b"CGCASH", b"0"),
+        field(b"FILE", &page),
+    ];
+    let (result, probe) = run_case(
+        555,
+        None,
+        Some(FileCase::BeforeFileSteps),
+        &[exec, sound, idle_cache],
+    );
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    assert_eq!(
+        actions(&probe),
+        [
+            (
+                b"open-url".as_slice(),
+                br"https:\\forms.gle\AbC\".as_slice()
+            ),
+            (b"open-url", br"https:\\forms.gle\abc\"),
+            (b"open-url", br"https:\\forms.gle\AbC\"),
+        ]
+    );
+    // An unknown build is trusted only where both spellings agree.
+    let lower = quoted("https://forms.gle/abc/");
+    let (result, probe) = run_case(
+        555,
+        None,
+        None,
+        &[exec, &[field(b"EXEC", b"1"), field(b"FILE", &lower)]],
+    );
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    assert_eq!(
+        actions(&probe),
+        [(
+            b"open-url".as_slice(),
+            br"https:\\forms.gle\abc\".as_slice()
+        )]
+    );
+    assert_eq!(probe.fallbacks, 1);
+}
+
+#[test]
+fn exec_declines_programs_parameters_and_other_targets() {
+    let declined = [
+        "IExplore|http://example.com/",
+        "readme.txt|/j1",
+        "mailto:someone@example.com|",
+        "file:///c:/games/|",
+        "shell:startup|",
+        "//server/share/|",
+        r"\\?\c:\games\|",
+        "c:games|",
+        "http:example.com|",
+        "https://|",
+        "https://a b/|",
+        "https://a\"b/|",
+        "https://\u{3042}/|",
+    ];
+    let files: Vec<_> = declined
+        .iter()
+        .map(|entry| entry.split_once('|').unwrap())
+        .map(|(file, param)| (quoted(file), quoted(param)))
+        .collect();
+    let mut steps: Vec<Vec<Field>> = files
+        .iter()
+        .map(|(file, param)| {
+            vec![
+                field(b"EXEC", b"1"),
+                field(b"FILE", file),
+                field(b"PARAM", param),
+            ]
+        })
+        .collect();
+    // EXEC2 would wait for the process; an empty FILE starts nothing.
+    let page = quoted("https://example.com/");
+    steps.push(vec![field(b"EXEC2", b"1"), field(b"FILE", &page)]);
+    steps.push(vec![field(b"EXEC2", b"1"), field(b"FILE", b"\"\"")]);
+    let steps: Vec<&[Field]> = steps.iter().map(Vec::as_slice).collect();
+    let (result, probe) = run_case(555, None, Some(FileCase::OnRead), &steps);
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    assert!(probe.actions.is_empty(), "{:?}", actions(&probe));
+    assert_eq!(probe.fallbacks, declined.len() + 1);
+    // A path the host will not open stays with the stub as well.
+    let folder = quoted("save");
+    let (result, probe) = run_case(
+        481,
+        Some(b"open-folder"),
+        Some(FileCase::OnRead),
+        &[&[field(b"EXEC", b"1"), field(b"FILE", &folder)]],
+    );
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    assert_eq!(
+        actions(&probe),
+        [(b"open-folder".as_slice(), b"save".as_slice())]
+    );
+    assert_eq!(probe.fallbacks, 1);
+}
+
+#[test]
+fn version_247_ignores_parameters_but_never_starts_a_program() {
+    let page = quoted("https://example.com/");
+    let program = quoted("Tools/Editor.EXE");
+    let (result, probe) = run_case(
+        247,
+        None,
+        Some(FileCase::OnRead),
+        &[
+            &[
+                field(b"EXEC", b"1"),
+                field(b"FILE", &page),
+                field(b"PARAM", b"\"x\""),
+            ],
+            &[field(b"EXEC", b"1"), field(b"FILE", &program)],
+            // ShellExecuteA fails on an empty name and reports 108000.
+            &[field(b"EXEC", b"1"), field(b"FILE", b"\"\"")],
+        ],
+    );
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    assert_eq!(
+        actions(&probe),
+        [(b"open-url".as_slice(), br"https:\\example.com\".as_slice())]
+    );
+    assert_eq!(probe.fallbacks, 2);
+}
+
+#[test]
+fn version_500_exec_after_delete_sees_the_longer_name() {
+    let (result, probe) = run_case(
+        500,
+        None,
+        None,
+        &[&[
+            field(b"EXEC", b"1"),
+            field(b"DELETE", b"1"),
+            field(b"FILE", b"\"Save\""),
+        ]],
+    );
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    assert_eq!(
+        actions(&probe),
+        [
+            (b"delete".as_slice(), b"save.sd".as_slice()),
+            (b"open-folder", b"save.sd"),
+        ]
+    );
+}
+
+#[test]
+fn exec_without_a_file_stops_like_the_engine() {
+    // Both read the first byte of FILE before checking it.
+    let operands: [(&'static [u8], &str); 2] = [
+        (b"EXEC", "FILEACT EXEC without FILE"),
+        (b"EXEC2", "FILEACT EXEC2 without FILE"),
+    ];
+    for (operand, message) in operands {
+        let (result, probe) = run(555, None, &[&[field(operand, b"1")]]);
+        let error = result.unwrap_err().to_string();
+        assert!(error.contains(message), "{error}");
+        assert!(probe.actions.is_empty());
+    }
 }

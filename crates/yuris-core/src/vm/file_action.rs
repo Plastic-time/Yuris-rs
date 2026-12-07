@@ -10,6 +10,11 @@
 //! 247 has no CREATE, and its DELETE removes only FOLDER, which gets no
 //! trailing separator. 500 appends `.sd` to FILE before DeleteFileA unless
 //! the name already ends with it.
+//!
+//! EXEC hands FILE to the shell. The VM passes on only a web page or a local
+//! path without parameters; the host decides whether the path is a folder it
+//! may open. Everything else, and EXEC2, which waits for the process, stays
+//! with the stub.
 
 use super::native::{Operands, boundaries, lead};
 use super::{Fault, Host, Program, State};
@@ -28,6 +33,27 @@ pub enum FileAction<'a> {
     DeleteFile(&'a [u8]),
     /// RemoveDirectoryA, which removes only an empty folder.
     RemoveFolder(&'a [u8]),
+    /// EXEC of an `http:` or `https:` page without parameters, spelled as
+    /// the engine passes it: printable ASCII without spaces or quotes. The
+    /// engine has already turned its `/` into `\`.
+    OpenUrl(&'a [u8]),
+    /// EXEC of a local path without parameters: no URL scheme, network or
+    /// device prefix, or control character. The engine leaves it to
+    /// ShellExecuteExA, so it may name any file or program; only a host
+    /// check can tell a folder.
+    OpenFolder(&'a [u8]),
+}
+
+/// When a FILEACT handler lowercases FILE. Builds of one version differ, so
+/// the host reads it from the engine it runs.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum FileCase {
+    /// As soon as FILE is read: 247 `0x421130`, 290, 481, 500 and Neko-nin
+    /// and Drapri among 555.
+    OnRead,
+    /// Only before CGCASH with a nonzero value, SOUNDCASH, the export, COPY
+    /// and DELETE (Sacrifice Villains `0x43dd00`). EXEC alone keeps the case.
+    BeforeFileSteps,
 }
 
 /// True when the command is complete. False leaves it, or the part after
@@ -48,9 +74,11 @@ pub(super) fn execute<'a>(
         return Ok(false);
     }
     let present = |name: &[u8]| input.argument(name).is_some();
-    let file = path(program, state, input, b"FILE")?;
-    let file2 = path(program, state, input, b"FILE2")?;
-    let folder = path(program, state, input, b"FOLDER")?;
+    // EXEC may need FILE as written; the file steps always see it lowered.
+    let spelled = path(program, state, input, b"FILE", true)?;
+    let file = spelled.clone().map(lowered);
+    let file2 = path(program, state, input, b"FILE2", true)?.map(lowered);
+    let folder = path(program, state, input, b"FOLDER", true)?.map(lowered);
     let folder = if version == 247 {
         folder
     } else {
@@ -99,16 +127,121 @@ pub(super) fn execute<'a>(
             return Ok(false);
         }
     }
-    // EXEC and EXEC2 pass FILE and PARAM to ShellExecuteExA; EXEC2 waits for
-    // the process. The VM never starts one.
-    Ok(!present(b"EXEC") && !present(b"EXEC2"))
+    let file = deleted.as_ref().or(file.as_ref());
+    if present(b"EXEC") {
+        // `*FILE` is read before anything else, even without FILE.
+        let (Some(file), Some(spelled)) = (file, spelled.as_deref()) else {
+            return Err(Fault::Invalid("FILEACT EXEC without FILE"));
+        };
+        let lowered = present(b"COPY")
+            || present(b"DELETE")
+            || present(b"SOUNDCASH")
+            || input.int(program, state, b"CGCASH", 0)? != 0;
+        let target = match (host.file_action_case(), lowered) {
+            (Some(FileCase::OnRead), _) | (_, true) => file,
+            (Some(FileCase::BeforeFileSteps), false) => spelled,
+            (None, false) if file.as_slice() == spelled => file,
+            // The build decides which spelling the shell receives.
+            (None, false) => return Ok(false),
+        };
+        let param = path(program, state, input, b"PARAM", false)?;
+        return exec(version, target, param.as_deref(), host);
+    }
+    if present(b"EXEC2") {
+        // Like EXEC, then WaitForSingleObject(INFINITE) on the main thread.
+        // No sample script uses it, so it is never started here.
+        let file = file.ok_or(Fault::Invalid("FILEACT EXEC2 without FILE"))?;
+        return Ok(file.is_empty());
+    }
+    Ok(true)
 }
 
+/// EXEC from the engine's spelling of FILE. 290 and later skip an empty
+/// FILE, then call ShellExecuteExA(NULL verb, FILE, PARAM, SW_SHOWNORMAL)
+/// and ignore the result. 247 `0x4211ec` starts an `.exe` with
+/// CreateProcessA and FILE plus PARAM; it gives anything else to
+/// ShellExecuteA("open", FILE, no parameters, SW_SHOWNORMAL) and reports a
+/// failure as diagnostic 108000.
+fn exec(
+    version: u32,
+    target: &[u8],
+    param: Option<&[u8]>,
+    host: &mut impl Host,
+) -> Result<bool, Fault> {
+    if version == 247 {
+        if target.is_empty() || extension(target).eq_ignore_ascii_case(b".exe") {
+            return Ok(false);
+        }
+    } else if target.is_empty() {
+        return Ok(true);
+    } else if param.is_some_and(|param| !param.is_empty()) {
+        return Ok(false);
+    }
+    let action = if web_page(target) {
+        FileAction::OpenUrl(target)
+    } else if local_path(target) {
+        FileAction::OpenFolder(target)
+    } else {
+        return Ok(false);
+    };
+    host.file_action(action).map_err(Fault::Host)
+}
+
+/// `_splitpath`'s extension: from the last `.` after the last separator.
+fn extension(path: &[u8]) -> &[u8] {
+    let name = boundaries(path)
+        .filter(|&at| matches!(path[at], b'\\' | b'/' | b':'))
+        .last()
+        .map_or(path, |at| &path[at + 1..]);
+    boundaries(name)
+        .filter(|&at| name[at] == b'.')
+        .last()
+        .map_or(&[], |at| &name[at..])
+}
+
+fn web_page(target: &[u8]) -> bool {
+    let separator = |byte: &u8| matches!(byte, b'\\' | b'/');
+    let rest = [b"https:".as_slice(), b"http:"]
+        .into_iter()
+        .find_map(|scheme| {
+            target
+                .get(..scheme.len())
+                .filter(|head| head.eq_ignore_ascii_case(scheme))
+                .map(|_| &target[scheme.len()..])
+        });
+    matches!(rest, Some([first, second, host, ..])
+        if separator(first) && separator(second) && !separator(host))
+        && target
+            .iter()
+            .all(|&byte| byte.is_ascii_graphic() && byte != b'"')
+}
+
+fn local_path(target: &[u8]) -> bool {
+    let separator = |byte: u8| matches!(byte, b'\\' | b'/');
+    // `\\server`, `\\?\` and `\\.\` reach the network or a device.
+    if let [first, second, ..] = target
+        && separator(*first)
+        && separator(*second)
+    {
+        return false;
+    }
+    let drive = matches!(target, [letter, b':', next, ..]
+        if letter.is_ascii_alphabetic() && separator(*next));
+    // A colon is never a CP932 trail byte.
+    target
+        .iter()
+        .enumerate()
+        .all(|(at, &byte)| byte >= 0x20 && (byte != b':' || drive && at == 1))
+}
+
+/// The operand up to its first NUL. FILE, FILE2 and FOLDER also get `/`
+/// turned into `\`, with CP932 pairs left alone.
 fn path<'a>(
     program: &Program<'a>,
     state: &State<'a>,
     input: &Operands<'a, '_>,
     name: &[u8],
+    separators: bool,
 ) -> Result<Option<Vec<u8>>, Fault> {
     if input.argument(name).is_none() {
         return Ok(None);
@@ -120,20 +253,32 @@ fn path<'a>(
     path.try_reserve_exact(bytes.len() + 1)
         .map_err(Fault::Allocation)?;
     path.extend_from_slice(bytes);
+    if separators {
+        single_bytes(&mut path, |byte| {
+            if *byte == b'/' {
+                *byte = b'\\';
+            }
+        });
+    }
+    Ok(Some(path))
+}
+
+/// Single-byte `A`..`Z` lowered, as the engine does in place.
+fn lowered(mut path: Vec<u8>) -> Vec<u8> {
+    single_bytes(&mut path, u8::make_ascii_lowercase);
+    path
+}
+
+fn single_bytes(path: &mut [u8], mut each: impl FnMut(&mut u8)) {
     let mut index = 0;
     while let Some(byte) = path.get_mut(index) {
         if lead(*byte) {
             index += 2;
             continue;
         }
-        if *byte == b'/' {
-            *byte = b'\\';
-        } else {
-            byte.make_ascii_lowercase();
-        }
+        each(byte);
         index += 1;
     }
-    Ok(Some(path))
 }
 
 fn ends_with_sd(name: &[u8]) -> bool {

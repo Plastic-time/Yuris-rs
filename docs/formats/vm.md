@@ -795,7 +795,8 @@ This does not implement the remaining native tokenizer categories.
 Erewhon `0x440c74` and Maggot Baits `0x4409c4`, and 555 Neko-nin
 `0x43d808`, Drapri `0x43da8c` and Sacrifice `0x43dd00`. The parser
 evaluates every operand first. Presence selects a branch; a value of 0
-still selects it. The handlers ignore every Windows API result.
+still selects it. The handlers ignore the Windows API results of the file
+steps.
 
 1. Cache requests (`CGCASH`, `SOUNDCASH`) and the bitmap export (`ID`;
    290 also `NO`) come first. A missing export node reports diagnostic
@@ -808,6 +809,33 @@ still selects it. The handlers ignore every Windows API result.
    when present.
 5. `EXEC` passes FILE and PARAM to ShellExecuteExA with SW_SHOWNORMAL.
    `EXEC2` also waits for the started process.
+
+**Observed (EXEC).** In the 290, 481, 500 and 555 handlers, EXEC and
+EXEC2 read `*FILE` first, so a missing FILE dereferences a null pointer, and an empty FILE
+starts nothing. EXEC wins when both are present. Both fill
+SHELLEXECUTEINFOA with a NULL verb and directory, the main window,
+`SEE_MASK_NOCLOSEPROCESS`, FILE and PARAM. EXEC ignores the result and
+never closes the process handle. EXEC2 then waits with
+`WaitForSingleObject(INFINITE)` on the script thread when `hInstApp` is
+above 32. PARAM is passed unchanged. FILE gets the separator rewrite of
+the other paths, so a URL reaches the shell with backslashes. Builds
+differ in when FILE is lowercased:
+
+| Build | FILE lowercased | Evidence |
+| --- | --- | --- |
+| 247 Four-leaf | When read | `0x421130` |
+| 290 eroge | When read | `0x42a916` |
+| 481 Erewhon, Maggot Baits | When read | `0x440cb2`, `0x440a02` |
+| 500 euphoria | When read | `0x432952`; disc build `0x432856` |
+| 555 Neko-nin, Drapri | When read | `0x43d846`, `0x43daca` |
+| 555 Sacrifice Villains | Only before CGCASH (nonzero), SOUNDCASH, the export, COPY and DELETE | `0x43df92`..`0x43e20a` |
+
+Four-leaf `0x4211ec` differs. It checks the `_splitpath` extension of
+FILE. `.exe` runs CreateProcessA on FILE, followed by a space and PARAM
+when PARAM is present. Anything else goes to
+`ShellExecuteA(NULL, "open", FILE, NULL, NULL, SW_SHOWNORMAL)`, so PARAM
+is ignored. A failure in either path reports diagnostic 108000 and ends
+the command.
 
 **Observed (Drapri).** `0x464dac` lowercases FILE, FILE2 and FOLDER in
 place, and `/` becomes `\`. Both steps skip CP932 pairs. FOLDER gains a
@@ -829,9 +857,22 @@ EXEC in the same command sees the longer name.
 
 **Observed (scripts).** Save menus delete and copy `.sd` files in the save
 folder. Drapri also creates that folder at startup and deletes its
-temporary selection saves. `EXEC` opens web pages and local folders. `ID`
-exports screenshots and wallpapers outside the save folder; no sample
-script reads an exported image back.
+temporary selection saves. `ID` exports screenshots and wallpapers outside
+the save folder; no sample script reads an exported image back.
+
+The nine sample games contain 34 EXEC calls and no EXEC2:
+
+- Every game has a debug routine, `es.OpenScriptFile`. It passes the
+  program associated with the script source and editor-specific PARAM.
+- Title and system menus open web pages. Most use `FILE="IExplore"` with
+  the URL in PARAM: eroge, euphoria, Erewhon, Maggot Baits, Fraternite and
+  the `ES.STARTWEB` mode 0 in Neko-nin and Drapri. Sacrifice Villains
+  passes its page in FILE (`ES.STARTWEB` mode 1).
+- The same routine passes local files in FILE: Erewhon `manual.html`,
+  Neko-nin and Drapri `readme.txt` under the working folder (`$104`).
+- Neko-nin and Drapri create and then open the folders they export system
+  voices and wallpapers to. They sit under `$103`, the engine's folder
+  (Drapri getter `0x4212e0`, case 103), unless a folder dialog moved them.
 
 **Derived; host boundary.** The VM normalizes the paths and sends CREATE,
 COPY and DELETE in native order through `Host::file_action`. The CLI host
@@ -840,8 +881,18 @@ itself and flat file names directly in it, using the FILEINFO prefix rule.
 Filesystem errors are ignored, as in the engine. Any other path ends the
 command at that step, and FILEACT counts as unsupported. A DELETE after a
 COPY that was not performed therefore never runs. CGCASH and SOUNDCASH
-complete without effect. ID exports, EXEC and EXEC2 keep the stub. The VM
-never starts a program or opens a URL.
+complete without effect. ID exports keep the stub.
+
+The VM hands EXEC on only in two forms, after the file steps and with an
+empty or missing PARAM: an `http:` or `https:` page in printable ASCII
+without spaces or quotes (`FileAction::OpenUrl`), or a local path without
+a URL scheme, a network or device prefix, or control characters
+(`FileAction::OpenFolder`). It passes FILE in the engine's spelling. For
+that it asks `Host::file_action_case` when the build lowercases FILE; if
+the host does not know and the two spellings differ, EXEC stays a stub.
+Programs, other schemes, a PARAM and EXEC2 stay with the stub. In 247 an
+`.exe` stays with the stub, and PARAM is ignored as in the engine. From 290
+on, an empty FILE completes without effect, as in the engine.
 
 247 and 500 send their variants through the same host call. The CLI host
 has no save namespace for them yet (see [save records](save.md)), so it

@@ -218,6 +218,8 @@ impl Files {
             return false;
         };
         match action {
+            // The shell, not the store, opens pages and folders.
+            FileAction::OpenUrl(_) | FileAction::OpenFolder(_) => return false,
             FileAction::CreateFolder(folder) => {
                 if !matches!(self.locate(folder), Some(Located::Root { .. })) {
                     return false;

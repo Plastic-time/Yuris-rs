@@ -47,7 +47,7 @@ pub use calendar::CalendarSource;
 use calls::Parameters;
 use clocks::Clocks;
 use control::Blocks;
-pub use file_action::FileAction;
+pub use file_action::{FileAction, FileCase};
 use interaction::{Input, Interaction};
 pub use layer::{
     CgActPlan, LayerChange, LayerOperation, VisualCommand, VisualOperand, cgact_field,
@@ -465,10 +465,17 @@ pub trait Host {
     }
 
     /// A FILEACT file operation in native order. The host owns the writable
-    /// namespace. False leaves it undone and sends the command to `effect`.
-    /// Native API failures, such as a missing source, still return true.
+    /// namespace and the shell. False leaves it undone and sends the command
+    /// to `effect`. Native API failures, such as a missing source, still
+    /// return true.
     fn file_action(&mut self, _action: FileAction<'_>) -> io::Result<bool> {
         Ok(false)
+    }
+
+    /// When this engine build's FILEACT lowercases FILE. None when unknown;
+    /// EXEC then declines a FILE whose case would matter.
+    fn file_action_case(&self) -> Option<FileCase> {
+        None
     }
 
     fn product_code(&mut self) -> io::Result<Option<i64>> {
