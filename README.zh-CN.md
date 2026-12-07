@@ -108,6 +108,9 @@ cargo run --release --bin yuris -- render "游戏目录" --at line:30 --out scen
 
 完整的命令说明见[命令行文档](docs/cli.md)。
 
+Windows 的 `oracle` 回放也可用 `--save-engine` 指定存档目录身份。
+用 `YURIS_SAVE_DIR` 指定回放写入的目录，范围见[存档记录](docs/formats/save.md)。
+
 ## 项目结构
 
 | crate | 用途 |

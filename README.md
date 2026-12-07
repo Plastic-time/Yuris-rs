@@ -133,6 +133,9 @@ cargo run --release --bin yuris -- render "game-dir" --at line:30 --out scene.pn
 
 See [docs/cli.md](docs/cli.md) for every command.
 
+Windows `oracle` replays also accept `--save-engine` for save-path identity.
+Set `YURIS_SAVE_DIR` to the replay's physical store; see [save records](docs/formats/save.md).
+
 ## Layout
 
 | Crate | Role |

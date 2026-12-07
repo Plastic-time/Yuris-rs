@@ -80,6 +80,10 @@ directory. It is inspected for save-directory identity and is never launched.
 Unrecognized images leave the natural save path unsupported. Mode 0 needs no
 executable selection.
 
+The Windows `oracle` diagnostic command accepts the same `--save-engine` option.
+It requires `YURIS_SAVE_DIR` for its physical replay store. The selected image
+supplies the logical path identity; the override supplies the writable location.
+
 `game-data-dir` is the folder that contains `pac/bn.ypf` or `pac/ysbin.ypf`. The
 preview runs the game's title screen and story in real time, with mouse and
 keyboard input. If a font the game asks for isn't the one you want, use
@@ -90,8 +94,9 @@ audio device. `--mute` sends silence to the device instead, without affecting
 script timing or whether the game sees a working device. It may still open the
 device. Offline rendering never does.
 
-Settings stored in the game's `save` folder aren't read yet, so volumes start
-wherever the scripts set them, usually at maximum.
+Game scripts can save and reload settings through the active save store.
+Drapri's BGM setting has been checked across a save and restart.
+Other settings still need runtime comparisons.
 
 A menu entry that opens a web page or a folder through FILEACT EXEC opens it in
 the default browser or file manager. Many games ask for Internet Explorer with

@@ -17,6 +17,9 @@ mod common;
 mod math3d;
 #[path = "ybn/native_math.rs"]
 mod native_math;
+#[cfg(windows)]
+#[path = "ybn/oracle.rs"]
+mod oracle;
 #[path = "ybn/save.rs"]
 mod save;
 #[path = "ybn/scan.rs"]
