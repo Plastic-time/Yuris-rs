@@ -48,6 +48,14 @@ fn yscfg_scale_modes_reach_the_viewport_and_cached_window_paint() {
                 height: 100,
             },
         ];
+        // Three vertical bands make the centered cover crop observable.
+        let rgba: Vec<u8> = (0..300 * 100)
+            .flat_map(|pixel| match (pixel % 300) / 100 {
+                0 => [255, 0, 0, 255],
+                1 => [0, 255, 0, 255],
+                _ => [0, 0, 255, 255],
+            })
+            .collect();
         for (mode, expected) in expected.into_iter().enumerate() {
             let mut config = [0; 128];
             config[28..32].copy_from_slice(&(mode as u32).to_le_bytes());
@@ -65,17 +73,16 @@ fn yscfg_scale_modes_reach_the_viewport_and_cached_window_paint() {
                     ((75, 25), true)
                 );
             }
-            let rgba = [60, 160, 224, 255].repeat(300 * 100);
             view.native.present((300, 100), &rgba).unwrap();
             assert_eq!(
                 yuris_desktop::testing::client_pixel(&view.native, (client.0 / 2, client.1 / 2))
                     .unwrap(),
-                0x00e0_a03c
+                0x0000_ff00
             );
             assert_eq!(
                 yuris_desktop::testing::client_pixel(&view.native, (0, 0)).unwrap(),
                 if mode == 1 || mode == 2 {
-                    0x00e0_a03c
+                    0x0000_00ff
                 } else {
                     0
                 }
