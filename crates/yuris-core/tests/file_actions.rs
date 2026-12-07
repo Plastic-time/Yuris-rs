@@ -482,11 +482,23 @@ fn exec_keeps_the_case_only_where_the_build_does() {
         field(b"CGCASH", b"0"),
         field(b"FILE", &page),
     ];
+    let cache: &[Field] = &[
+        field(b"EXEC", b"1"),
+        field(b"CGCASH", b"2"),
+        field(b"FILE", &page),
+    ];
+    // COPY lowers FILE as well; EXEC after it gets that spelling.
+    let copied: &[Field] = &[
+        field(b"EXEC", b"1"),
+        field(b"COPY", b"1"),
+        field(b"FILE", b"\"Save/A.sd\""),
+        field(b"FILE2", b"\"save/b.sd\""),
+    ];
     let (result, probe) = run_case(
         555,
         None,
         Some(FileCase::BeforeFileSteps),
-        &[exec, sound, idle_cache],
+        &[exec, sound, idle_cache, cache, copied],
     );
     assert!(matches!(result, Ok(Stop::End)), "{result:?}");
     assert_eq!(
@@ -498,6 +510,9 @@ fn exec_keeps_the_case_only_where_the_build_does() {
             ),
             (b"open-url", br"https:\\forms.gle\abc\"),
             (b"open-url", br"https:\\forms.gle\AbC\"),
+            (b"open-url", br"https:\\forms.gle\abc\"),
+            (b"copy", br"save\a.sd>save\b.sd"),
+            (b"open-folder", br"save\a.sd"),
         ]
     );
     // An unknown build is trusted with a page only where both spellings
