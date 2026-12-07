@@ -14,10 +14,16 @@ struct Fixture {
 
 impl Fixture {
     fn emit(&mut self, opcode: u8, operands: &[(u16, &[u8])]) {
+        self.emit_typed(opcode, 1, operands);
+    }
+
+    /// The compiler types a floating expression 2, which selects the
+    /// floating stack.
+    fn emit_typed(&mut self, opcode: u8, value_type: u8, operands: &[(u16, &[u8])]) {
         self.code.push([opcode, operands.len() as u8]);
         for &(id, bytes) in operands {
             self.args
-                .push((id, 1, bytes.len() as u32, self.data.len() as u32));
+                .push((id, value_type, bytes.len() as u32, self.data.len() as u32));
             self.data.extend(bytes);
         }
     }
@@ -87,7 +93,7 @@ fn project(version: u32, int_len: u32, float_len: u32, ints: [i16; 8], operands:
         8., 200., 50., 6., 8., 290., 5., 9., 140., 8., 4., 25., -999., -999., -999., -999., 123.,
     ];
     for (index, value) in (0..).zip(inputs).take(float_len as usize) {
-        vm.emit(0, &[(0, &cell(FLT, index)), (0, &float(value))]);
+        vm.emit_typed(0, 2, &[(0, &cell(FLT, index)), (0, &float(value))]);
     }
     let [i, j] = INT;
     let [x, y] = FLT;
@@ -100,7 +106,7 @@ fn project(version: u32, int_len: u32, float_len: u32, ints: [i16; 8], operands:
     };
     vm.emit(1, supplied);
     for index in 31..float_len {
-        vm.emit(2, &[(0, &cell(FLT, index as u8))]);
+        vm.emit_typed(2, 2, &[(0, &cell(FLT, index as u8))]);
     }
     vm.run(version, &variables(int_len, float_len))
 }

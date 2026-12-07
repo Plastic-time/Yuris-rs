@@ -41,6 +41,16 @@ impl Fixture {
         self.args.push((0, 0, 0, 0));
     }
 
+    /// Gives the last instruction's operands one type. The compiler types
+    /// a floating expression 2, which selects the floating stack.
+    pub(super) fn retype(&mut self, value_type: u8) {
+        let count = usize::from(self.code.last().unwrap()[1]);
+        let start = self.args.len() - count;
+        for arg in &mut self.args[start..] {
+            arg.1 = value_type;
+        }
+    }
+
     pub(super) fn emit(&mut self, name: &'static str, fields: &[(&'static str, Vec<u8>)]) {
         let opcode = self
             .commands
@@ -1071,23 +1081,33 @@ fn declaration_fixture() -> Fixture {
 fn nested_declarations(command: &'static str, prefix: u8, values: [Vec<u8>; 3]) -> Fixture {
     let mut vm = declaration_fixture();
     let place = reference(prefix, 1000);
+    let floating = |vm: &mut Fixture| {
+        if command == "FLT" {
+            vm.retype(2);
+        }
+    };
     vm.emit(
         command,
         &[("SET", place.clone()), ("SET", values[0].clone())],
     );
+    floating(&mut vm);
     vm.emit("GOSUB", &[("#", string("middle"))]);
     vm.emit("_", &[("", place.clone())]);
+    floating(&mut vm);
     vm.emit("END", &[]);
     vm.label("middle");
     vm.emit(
         command,
         &[("SET", place.clone()), ("SET", values[1].clone())],
     );
+    floating(&mut vm);
     vm.emit("GOSUB", &[("#", string("inner"))]);
     vm.emit("_", &[("", place.clone())]);
+    floating(&mut vm);
     vm.emit("RETURN", &[]);
     vm.label("inner");
     vm.emit(command, &[("SET", place), ("SET", values[2].clone())]);
+    floating(&mut vm);
     vm.emit("RETURN", &[]);
     vm
 }

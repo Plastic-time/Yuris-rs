@@ -124,6 +124,9 @@ fn round_trip_with_load_flags(
                     ("SET", changed(variable)),
                 ],
             );
+            if variable.kind == 2 {
+                vm.retype(2);
+            }
         }
         let source = if memory {
             ("MEM", integer(0))
@@ -144,6 +147,9 @@ fn round_trip_with_load_flags(
                     "_",
                     &[("", place(variable, variable.array.then_some(index), false))],
                 );
+                if variable.kind == 2 {
+                    vm.retype(2);
+                }
                 output.push_str(&expected(variable, restored));
                 output.push('\n');
             }

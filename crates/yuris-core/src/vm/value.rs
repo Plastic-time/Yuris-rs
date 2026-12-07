@@ -337,11 +337,10 @@ impl Lane {
     }
 
     fn push(self, rules: NumericRules, value: Value<'_>) -> Value<'_> {
-        match (rules, self) {
-            (NumericRules::Version500, _) | (NumericRules::NativeFloat, Self::Float) => {
-                self.convert(value)
-            }
-            _ => value,
+        if rules == NumericRules::Legacy {
+            value
+        } else {
+            self.convert(value)
         }
     }
 }
@@ -372,14 +371,15 @@ pub(super) fn evaluate_mode<'a>(
     mut read: impl FnMut(&Place) -> Result<Value<'a>, Fault>,
 ) -> Result<Operand<'a>, Fault> {
     let version_500 = rules == NumericRules::Version500;
+    // Native operands match the stack, so floating arithmetic happens only
+    // on the floating stack and follows its handlers.
+    let native_float_ops = rules != NumericRules::Legacy;
     let mut stack = Stack::default();
     let mut tokens = Expression::new(bytes);
     let mut index_depth = 0;
     let top = lane;
     while let Some(token) = tokens.next() {
         let lane = if index_depth > 0 { Lane::Integer } else { top };
-        let native_float_ops =
-            version_500 || rules == NumericRules::NativeFloat && lane == Lane::Float;
         let operand = match token.map_err(|_| Fault::Invalid("expression framing"))? {
             Token::Integer(value) => Operand::Value(Value::Integer(value)),
             Token::Float(value) => Operand::Value(Value::Float(value)),
@@ -615,13 +615,14 @@ mod tests {
     fn number_rules_do_not_follow_arithmetic_precision() {
         let read = |_: &Place| panic!("unexpected variable");
         for (precision, version_500, expected) in [
-            (Precision::Bits53, true, Value::Integer(1)),
+            (Precision::Bits53, true, Value::Float(1.0)),
             (Precision::Bits24, false, Value::Float(1.5)),
         ] {
             assert_eq!(
-                evaluate(
+                evaluate_mode(
                     precision,
                     NumericRules::for_version(if version_500 { 500 } else { 290 }),
+                    Lane::Float,
                     b"M\x05\0'1.5'i\0\0",
                     read
                 )
@@ -802,9 +803,10 @@ mod tests {
     fn unproved_number_rule_keeps_its_previous_53_bit_behavior() {
         let read = |_: &Place| panic!("unexpected read");
         assert_eq!(
-            evaluate(
+            evaluate_mode(
                 Precision::Bits53,
                 NumericRules::NativeFloat,
+                Lane::Float,
                 b"M\x05\0'1.5'i\0\0",
                 read
             )
@@ -934,7 +936,7 @@ mod tests {
     }
 
     #[test]
-    fn only_500_evaluates_array_indices_in_integer_mode() {
+    fn native_array_indices_use_the_integer_stack() {
         let mut expression = b"V\x03\0@\0\x80F\x08\0".to_vec();
         expression.extend(0.9f64.to_le_bytes());
         expression.extend(b"F\x08\0");
@@ -942,13 +944,17 @@ mod tests {
         expression.extend(b"+\0\0)\x01\0\0");
         for (precision, rules, index) in [
             (Precision::Bits24, NumericRules::Version500, 0),
-            (Precision::Bits53, NumericRules::NativeFloat, 1),
+            (Precision::Bits53, NumericRules::NativeFloat, 0),
+            (Precision::Bits53, NumericRules::Legacy, 1),
         ] {
-            let place = evaluate(precision, rules, &expression, |_| panic!("unexpected read"))
-                .unwrap()
-                .place()
-                .unwrap();
-            assert_eq!(place.selection, Selection::Cell(vec![index]));
+            for lane in [Lane::Integer, Lane::Float] {
+                let read = |_: &Place| panic!("unexpected read");
+                let place = evaluate_mode(precision, rules, lane, &expression, read)
+                    .unwrap()
+                    .place()
+                    .unwrap();
+                assert_eq!(place.selection, Selection::Cell(vec![index]), "{rules:?}");
+            }
         }
     }
 

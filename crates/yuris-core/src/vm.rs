@@ -3294,26 +3294,17 @@ mod tests {
             for precision in [Precision::Bits24, Precision::Bits53] {
                 let mut state = ymv::tests::state(&program, version);
                 state.precision = precision;
-                let expected = if version == 500 {
-                    Value::Integer(1)
-                } else {
-                    Value::Float(1.5)
-                };
                 assert_eq!(
                     program
                         .evaluate(&state, 1, 3, b"M\x05\0'1.5'i\0\0")
                         .unwrap(),
-                    expected,
+                    Value::Integer(1),
                     "number: {version} {precision:?}"
                 );
-                let expected = if version == 500 {
-                    Value::Integer(2)
-                } else {
-                    Value::Float(3.0)
-                };
+                // The integer stack truncates each operand with FISTP.
                 assert_eq!(
                     program.evaluate(&state, 1, 1, &sum).unwrap(),
-                    expected,
+                    Value::Integer(2),
                     "mode: {version} {precision:?}"
                 );
                 for (cell, value) in [(0, 11), (1, 17)] {
@@ -3328,11 +3319,7 @@ mod tests {
                 }
                 assert_eq!(
                     program.evaluate(&state, 1, 2, &index).unwrap(),
-                    if version == 500 {
-                        Value::Float(11.0)
-                    } else {
-                        Value::Float(17.0)
-                    },
+                    Value::Float(11.0),
                     "index: {version} {precision:?}"
                 );
                 let place = Place {
@@ -3400,16 +3387,13 @@ mod tests {
         };
         for version in [247, 290, 481, 500, 555] {
             let state = ymv::tests::state(&program, version);
-            let stacks = version == 500;
-            assert_eq!(
-                program.evaluate(&state, 1, 3, &fraction).unwrap(),
-                if stacks {
-                    Value::Integer(7)
-                } else {
-                    Value::Float(7.75)
-                },
-                "type 3: {version}"
-            );
+            for value_type in [1, 3] {
+                assert_eq!(
+                    program.evaluate(&state, 1, value_type, &fraction).unwrap(),
+                    Value::Integer(7),
+                    "type {value_type}: {version}"
+                );
+            }
             // The floating stack loads integer literals with FILD, so they
             // divide as floats.
             for value_type in [2, 4] {
@@ -3426,7 +3410,7 @@ mod tests {
                     .string()
                     .unwrap()
                     .get(),
-                if stacks { b"7".as_slice() } else { b"7.75" },
+                b"7",
                 "initializer: {version}"
             );
         }
