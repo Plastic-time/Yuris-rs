@@ -234,6 +234,27 @@ mod tests {
         assert_eq!(fs::read_dir(&outside.0).unwrap().count(), 0);
     }
 
+    #[cfg(windows)]
+    #[test]
+    fn opaque_reparse_directories_are_rejected_before_following_the_tag() {
+        // The offline Windows evidence harness supplies an owned opaque
+        // reparse point. Unlike a junction, its std file type is a directory.
+        let Some(root) = std::env::var_os("YURIS_TEST_EXPORT_REPARSE_ROOT") else {
+            return;
+        };
+        let root = PathBuf::from(root);
+        let metadata = fs::symlink_metadata(root.join("opaque")).unwrap();
+        assert!(metadata.is_dir());
+        assert!(!metadata.file_type().is_symlink());
+        assert!(link(&metadata));
+        let error = write(&root, &root, b"opaque/image.png", |_| {
+            panic!("an opaque reparse point reached the encoder")
+        })
+        .unwrap_err();
+        assert_eq!(error.kind(), io::ErrorKind::InvalidInput);
+        assert_eq!(error.to_string(), "export parent is not an ordinary folder");
+    }
+
     #[test]
     fn rejects_escapes_devices_and_invalid_paths_before_creating_outputs() {
         let game = Folder::new();
