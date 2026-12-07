@@ -900,8 +900,12 @@ device prefix, or control characters (`FileAction::OpenFolder`).
 - 247 runs an `.exe` with CreateProcessA on FILE, a space and PARAM, so
   only `iexplore.exe` with a page in PARAM is handed on. Other names go
   to ShellExecuteA, which drops PARAM, so FILE is classified alone.
-- EXEC2 stays a stub. From 290 on, an empty FILE completes without
-  effect, as in the engine.
+- EXEC2 stays a stub.
+- From 290 on, an empty FILE completes without effect and without a stub,
+  as in the engine. In 247 it stays a stub; that engine passes the empty
+  name to ShellExecuteA.
+- A missing FILE is a VM error, `invalid FILEACT EXEC without FILE` (or
+  `EXEC2`), where the 290 to 555 handlers read a null pointer.
 
 The CLI host finds the build by the instructions that load FILE, which are
 unique in each sample program. Only programs with a 555 text outline count
@@ -909,12 +913,26 @@ in 555, because Sacrifice Villains comes with a 481 installer that lowers
 FILE on read. All nine sample games are identified.
 
 In desktop play on Windows, the CLI host opens a page with `ShellExecuteW`
-and the `open` verb, spelled as the engine passes it. It opens a path only
-when it names an existing folder inside the game folder once links and
-`..` are resolved. Relative paths start at the game folder. A shell
-failure completes the command, as in the engine. Other paths keep the
-stub, and so does EXEC in text, scan, capture and oracle runs, so their
-output does not depend on the shell.
+and the `open` verb, spelled as the engine passes it.
+
+- The call runs in a single-threaded COM apartment with OLE1 DDE off,
+  entered and left around it. A thread already in the multithreaded
+  apartment stays there. The main game window owns the call, as from 290
+  on (247 passes none); once that window is gone, the call has no owner.
+- A path opens only when it names an existing folder inside the game
+  folder or the save folder of the run, once links and `..` are resolved.
+  Relative paths start at the game folder. A path in the engine's save
+  folder leads where the saves are kept, as for the other steps, so
+  `YURIS_SAVE_DIR` and the mode 1..3 folders count.
+- The shell gets the folder without the `\\?\` prefix. Read back, that
+  path must name the same folder, so a name that ends in a dot or a space
+  stays closed.
+- A shell failure keeps the stub and writes `FILEACT shell diagnostic:`
+  with the reason to standard error. The script goes on, as from 290 on.
+  The 247 engine reports 108000 there and ends the command.
+
+Other paths keep the stub, and so does EXEC in text, scan, capture and
+oracle runs, so their output does not depend on the shell.
 
 247 and 500 send their variants through the same host call. The CLI host
 has no save namespace for them yet (see [save records](save.md)), so it

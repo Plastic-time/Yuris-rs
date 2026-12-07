@@ -94,8 +94,12 @@ Settings stored in the game's `save` folder aren't read yet, so volumes start
 wherever the scripts set them, usually at maximum.
 
 A menu entry that opens a web page or a folder through FILEACT EXEC opens it in
-the default browser or file manager. Only folders inside the game directory open;
-programs and other targets are counted as stubs and never started.
+the default browser or file manager. Many games ask for Internet Explorer with
+the page as a parameter; the page opens in the default browser instead, and
+Internet Explorer isn't started. Only folders inside the game directory or the
+save folder open. Other programs and targets are counted as stubs and never
+started. When the shell fails, the command is counted as a stub and the reason
+goes to standard error.
 
 Sound keeps playing when the window loses focus. From version 290 on, a game can
 change that with `SYSTEM BACKGROUNDEXEC=0`; version 247 has no such switch.
