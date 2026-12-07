@@ -133,9 +133,10 @@ pub(super) fn execute<'a>(
     }
     let file = deleted.as_ref().or(file.as_ref());
     if present(b"EXEC") {
-        // `*FILE` is read before anything else, even without FILE.
+        // The engine reads `*FILE` first and crashes without FILE. Nothing
+        // is named then, so nothing starts, as for an empty FILE.
         let (Some(file), Some(spelled)) = (file, spelled.as_deref()) else {
-            return Err(Fault::Invalid("FILEACT EXEC without FILE"));
+            return Ok(true);
         };
         let lowered = present(b"COPY")
             || present(b"DELETE")
@@ -152,9 +153,9 @@ pub(super) fn execute<'a>(
     }
     if present(b"EXEC2") {
         // Like EXEC, then WaitForSingleObject(INFINITE) on the main thread.
-        // No sample script uses it, so it is never started here.
-        let file = file.ok_or(Fault::Invalid("FILEACT EXEC2 without FILE"))?;
-        return Ok(file.is_empty());
+        // No sample script uses it, so it is never started here. Without
+        // FILE, as with an empty one, there is nothing to start.
+        return Ok(file.is_none_or(|file| file.is_empty()));
     }
     Ok(true)
 }

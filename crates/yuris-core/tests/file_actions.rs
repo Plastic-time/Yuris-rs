@@ -808,16 +808,33 @@ fn version_500_adds_the_save_extension_only_for_delete() {
 }
 
 #[test]
-fn exec_without_a_file_stops_like_the_engine() {
-    // Both read the first byte of FILE before checking it.
-    let operands: [(&'static [u8], &str); 2] = [
-        (b"EXEC", "FILEACT EXEC without FILE"),
-        (b"EXEC2", "FILEACT EXEC2 without FILE"),
-    ];
-    for (operand, message) in operands {
-        let (result, probe) = run(555, None, &[&[field(operand, b"1")]]);
-        let error = result.unwrap_err().to_string();
-        assert!(error.contains(message), "{error}");
-        assert!(probe.actions.is_empty());
+fn exec_without_a_file_completes_after_the_file_steps() {
+    // The engine reads the first byte of the missing FILE and crashes.
+    // Nothing is named, so nothing starts and no stub is recorded.
+    for version in [247, 290, 481, 500, 555] {
+        let mut steps = vec![vec![
+            field(b"DELETE", b"1"),
+            field(b"FOLDER", b"\"save/x\""),
+            field(b"EXEC", b"1"),
+            field(b"PARAM", b"\"https://example.com/\""),
+        ]];
+        // 247 has no EXEC2.
+        if version != 247 {
+            steps.push(vec![field(b"EXEC2", b"1")]);
+        }
+        let steps: Vec<&[Field]> = steps.iter().map(Vec::as_slice).collect();
+        let (result, probe) = run(version, None, &steps);
+        assert!(matches!(result, Ok(Stop::End)), "{version}: {result:?}");
+        let folder = if version == 247 {
+            br"save\x".as_slice()
+        } else {
+            br"save\x\"
+        };
+        assert_eq!(
+            actions(&probe),
+            [(b"remove".as_slice(), folder)],
+            "{version}"
+        );
+        assert_eq!(probe.fallbacks, 0, "{version}");
     }
 }

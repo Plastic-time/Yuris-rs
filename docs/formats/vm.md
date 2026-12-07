@@ -908,8 +908,11 @@ device prefix, or control characters (`FileAction::OpenFolder`).
 - From 290 on, an empty FILE completes without effect and without a stub,
   as in the engine. In 247 it stays a stub; that engine passes the empty
   name to ShellExecuteA.
-- A missing FILE is a VM error, `invalid FILEACT EXEC without FILE` (or
-  `EXEC2`), where the 290 to 555 handlers read a null pointer.
+- A missing FILE completes EXEC and EXEC2 without effect and without a
+  stub, after the file steps. The engine reads a null pointer there and
+  crashes: 290 to 555 read `*FILE`, and 247 passes it to `_splitpath`
+  (Four-leaf `0x421310`). No program or page is named, so a player cannot
+  tell that nothing started.
 
 The CLI host finds the build by the instructions that load FILE, which are
 unique in each sample program. Only programs with a 555 text outline count
