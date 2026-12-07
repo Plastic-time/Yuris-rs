@@ -1,5 +1,7 @@
-//! Eight-bit Huffman JPEG decoding for the host's image loader.
+//! Eight-bit Huffman JPEG decoding for the host's image loader, and the
+//! FILEACT export encoder.
 
+mod encode;
 mod pixels;
 #[cfg(test)]
 mod tests;
@@ -7,6 +9,7 @@ mod tests;
 use std::io;
 
 use crate::{Pixels, dimensions};
+pub(crate) use encode::encode;
 use pixels::{ColorSpace, Plane, expand_row, inverse_dct, raw_cmyk, rgba_row};
 
 const ZIGZAG: [usize; 64] = [
