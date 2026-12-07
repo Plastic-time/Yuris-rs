@@ -84,7 +84,9 @@ fn configured_viewports_reject_empty_drawable_areas() {
     for mode in 0..4 {
         assert!(Viewport::scaled((0, 720), (1920, 1080), (1920, 1080), mode).is_none());
         assert!(Viewport::scaled((1280, 0), (1920, 1080), (1920, 1080), mode).is_none());
-        assert!(Viewport::scaled((1280, 720), (0, 1080), (1920, 1080), mode).is_none());
-        assert!(Viewport::scaled((1280, 720), (1920, 1080), (0, 1080), mode).is_none());
+        for size in [(0, 1080), (1920, 0), (-1, 1080), (1920, -1)] {
+            assert!(Viewport::scaled((1280, 720), size, (1920, 1080), mode).is_none());
+            assert!(Viewport::scaled((1280, 720), (1920, 1080), size, mode).is_none());
+        }
     }
 }
