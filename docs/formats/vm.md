@@ -998,15 +998,21 @@ defaults give:
   scan and no restart markers;
 - the accurate integer DCT, which `0x4a2748` selects.
 
-A SIMD extension picks SSE2 routines at run time (`0x496c20`), such as
-color conversion `0x4afde0` and the DCT `0x4ad5a0`. They use the C code's
-constants. Reading them shows the same integers as the C code for 8-bit
-samples. eroge (290) has no SET or WEBP operand, and its JPG writer always
-uses quality 90. It reads the bitmap's bottom-up rows, so the file is
-upright. The writers in eroge `0x42b5a8`, euphoria `0x433714` (disc
-`0x433618`), Erewhon `0x441aa4`, Maggot Baits `0x441604`, Neko-nin
-`0x43e64c` and Sacrifice Villains `0x43e7b0` link the same library code.
-Four-leaf (247) has no JPEG writer. Fraternite was not inspected.
+A SIMD extension picks SSE2 routines at run time (`0x496c20`): color
+conversion `0x4afde0`, the DCT `0x4ad5a0` and quantization `0x4ae3b0`. The
+color conversion uses the C code's constants. eroge (290) has no SET or
+WEBP operand, and its JPG writer always uses quality 90. It reads the
+bitmap's bottom-up rows, so the file is upright. The writers in eroge
+`0x42b5a8`, euphoria `0x433714` (disc `0x433618`), Erewhon `0x441aa4`,
+Maggot Baits `0x441604`, Neko-nin `0x43e64c` and Sacrifice Villains
+`0x43e7b0` link the same library code. Four-leaf (247) has no JPEG writer.
+Fraternite was not inspected.
+
+**Derived (SSE2 quantization).** `0x4ae3b0` multiplies by the reciprocals
+that `0x4a2544` computes. A model of both equals the C division for every
+table value and every coefficient below 15996 in magnitude. Coefficients
+of 8-bit samples stay within 8192. The SSE2 DCT and downsampling were not
+modeled. The host follows the C code, which reproduces the 3x2 sample.
 
 **Observed (scripts).** Save menus delete and copy `.sd` files in the save
 folder. Drapri also creates that folder at startup and deletes its

@@ -4,10 +4,12 @@
 //! links statically and keeps the library defaults apart from the quality:
 //! JFIF 1.01 without density, one Cb and one Cr sample per 2x2 pixels, the
 //! standard tables scaled by `jpeg_set_quality(quality, TRUE)`, the accurate
-//! integer DCT and the standard Huffman tables. Current CPUs run the SSE2
-//! color conversion, downsampling, DCT and quantization of the linked SIMD
-//! extension. They compute the same integers as the C code for every 8-bit
-//! input, so this follows the C code.
+//! integer DCT and the standard Huffman tables. Current CPUs run the linked
+//! SIMD extension's SSE2 routines instead. Their color conversion uses the C
+//! code's constants. A model of their reciprocal quantization (`0x4ae3b0`)
+//! equals the C division for every coefficient that 8-bit samples produce.
+//! The SSE2 DCT and downsampling were not checked against the C code. This
+//! follows the C code, which reproduces the native 3x2 sample.
 
 use std::io;
 
