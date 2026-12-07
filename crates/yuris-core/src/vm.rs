@@ -63,7 +63,7 @@ pub use native_text::{NativeTextActions, NativeTextState};
 pub use observation::{VariableView, WaitCheckpoint};
 pub use paths::SystemPaths;
 use realtime::Live;
-pub use realtime::{INPUT_KEYS, InputFrame, Time};
+pub use realtime::{INPUT_KEYS, InputFrame, Time, any_key};
 pub use save::{SaveStorage, SavedImage};
 pub use sound::{
     SoundAsset, SoundBuffer, SoundCursor, SoundDriver, SoundFile, SoundOutput, SoundPlayRetry,

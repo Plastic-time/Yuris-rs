@@ -4,6 +4,24 @@ use super::{Fault, value::Selection};
 
 pub const INPUT_KEYS: usize = 1024;
 
+/// Virtual-key codes that the engine ORs into the any-key slot 0. Every
+/// sampled build carries this set in `.rdata` instead of reading the YSCM
+/// mapping, so Pause, Print Screen, the separator key and the left/right
+/// modifier codes count even though no sample YSCM lists them.
+const ANY_KEY_CODES: [u8; 117] = [
+    8, 9, 13, 16, 17, 18, 19, 27, 32, 33, 34, 35, 36, 37, 38, 39, 40, 44, 45, 46, 47, 48, 49, 50,
+    51, 52, 53, 54, 55, 56, 57, 65, 66, 67, 68, 69, 70, 71, 72, 73, 74, 75, 76, 77, 78, 79, 80, 81,
+    82, 83, 84, 85, 86, 87, 88, 89, 90, 96, 97, 98, 99, 100, 101, 102, 103, 104, 105, 106, 107,
+    108, 109, 110, 111, 112, 113, 114, 115, 116, 117, 118, 119, 120, 121, 122, 123, 124, 125, 126,
+    127, 128, 129, 130, 131, 132, 133, 134, 135, 144, 145, 160, 161, 162, 163, 164, 165, 186, 187,
+    188, 189, 190, 191, 192, 219, 220, 221, 222, 226,
+];
+
+/// Whether the engine's any-key slot 0 is held for this device state.
+pub fn any_key(keys: &[bool; INPUT_KEYS]) -> bool {
+    ANY_KEY_CODES.iter().any(|&code| keys[usize::from(code)])
+}
+
 /// Milliseconds sampled by a real-time host.
 #[derive(Clone, Copy, Debug, Default)]
 pub struct Time {
@@ -119,11 +137,7 @@ impl Live {
         if let Some(window) = input.minimize_requested {
             self.minimize_requested = i64::from(window);
         }
-        input.keys[0] = self
-            .key_map
-            .iter()
-            .copied()
-            .any(|key| key >= 8 && input.keys[usize::from(key)]);
+        input.keys[0] = any_key(&input.keys);
         for button in [1, 2, 4] {
             input.keys[button] &=
                 self.key_down[button] || input.cursors.iter().any(|point| point.2);
@@ -384,6 +398,55 @@ mod tests {
         live.advance(input(&[], false));
         live.advance(input(&[1], false));
         assert_eq!(live.read(147, &scalar), Some(-2));
+    }
+
+    #[test]
+    fn any_key_slot_uses_the_engine_table_instead_of_the_yscm_mapping() {
+        // This mapping lists Enter and the left Windows key. Every fixed slot
+        // that maps to code zero reads the any-key counter.
+        let mut tail = [0; 37 + 256];
+        tail[37 + 1] = 13;
+        tail[37 + 2] = 0x5b;
+        let mut live = Live::new(290, &tail).unwrap();
+        let any = Selection::Scalar;
+        // Pause, Home and the left Shift code are in the engine table only.
+        for (held, count) in [(19, 1), (36, 2), (0xa0, 3), (0x5b, -1), (13, 1)] {
+            live.advance(input(&[held], false));
+            assert_eq!(live.read(82, &any), Some(count), "{held}");
+        }
+    }
+
+    #[test]
+    fn any_key_slot_counts_exactly_the_engine_codes() {
+        // Every pinned build uses this set: Four-leaf as a 256-byte mask at
+        // 0x475100, the others as a 117-byte list.
+        let expected: Vec<usize> = [
+            8..=9,
+            13..=13,
+            16..=19,
+            27..=27,
+            32..=40,
+            44..=57,
+            65..=90,
+            96..=135,
+            144..=145,
+            160..=165,
+            186..=192,
+            219..=222,
+            226..=226,
+        ]
+        .into_iter()
+        .flatten()
+        .collect();
+        assert_eq!(expected.len(), 117);
+        let counted: Vec<usize> = (0..INPUT_KEYS)
+            .filter(|&code| {
+                let mut keys = [false; INPUT_KEYS];
+                keys[code] = true;
+                any_key(&keys)
+            })
+            .collect();
+        assert_eq!(counted, expected);
     }
 
     #[test]
