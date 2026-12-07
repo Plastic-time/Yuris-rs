@@ -791,6 +791,11 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
         self.sound.play_retry
     }
 
+    fn file_action_case(&self) -> Option<yuris_core::vm::FileCase> {
+        // `run` reads the engine behaviors before the program starts.
+        self.assets.known_behaviors()?.file_case
+    }
+
     fn sound_driver(&mut self) -> Option<&mut dyn yuris_core::vm::SoundDriver> {
         #[cfg(windows)]
         {

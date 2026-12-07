@@ -60,6 +60,11 @@ impl Assets {
         Ok(behaviors)
     }
 
+    /// What `engine_behaviors` found, once it has run.
+    pub(super) fn known_behaviors(&self) -> Option<super::product::Behaviors> {
+        self.behaviors.get()
+    }
+
     /// Resolve native FILE bytes once, using the shared sound path rules and
     /// loose-file lookup. Movie sources never fall through to YPF members.
     pub(super) fn loose_native_file(

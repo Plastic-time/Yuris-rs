@@ -890,6 +890,10 @@ a URL scheme, a network or device prefix, or control characters
 (`FileAction::OpenFolder`). It passes FILE in the engine's spelling. For
 that it asks `Host::file_action_case` when the build lowercases FILE; if
 the host does not know and the two spellings differ, EXEC stays a stub.
+The CLI host finds the build by the instructions that load FILE, which are
+unique in each sample program. Only programs with a 555 text outline count
+in 555, because Sacrifice Villains comes with a 481 installer that lowers
+FILE on read. All nine sample games are identified.
 Programs, other schemes, a PARAM and EXEC2 stay with the stub. In 247 an
 `.exe` stays with the stub, and PARAM is ignored as in the engine. From 290
 on, an empty FILE completes without effect, as in the engine.

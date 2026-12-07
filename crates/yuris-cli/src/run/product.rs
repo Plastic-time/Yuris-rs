@@ -4,7 +4,7 @@ use std::fs::{self, File};
 use std::io::{self, Read};
 use std::path::Path;
 
-use yuris_core::vm::SoundPlayRetry;
+use yuris_core::vm::{FileCase, SoundPlayRetry};
 
 const MAX_IMAGE_SIZE: u64 = 8 * 1024 * 1024;
 const MAX_IMAGES: usize = 32;
@@ -15,6 +15,7 @@ pub(super) struct Behaviors {
     pub blur: Option<BlurVariant>,
     pub text_cross: Option<bool>,
     pub sound_play_retry: Option<SoundPlayRetry>,
+    pub file_case: Option<FileCase>,
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -107,6 +108,7 @@ pub(super) fn read(root: &Path, version: u32) -> io::Result<Behaviors> {
     let mut blur = Field::new();
     let mut text_cross = Field::new();
     let mut sound_play_retry = Field::new();
+    let mut file_case = Field::new();
     let mut images = 0;
     for entry in fs::read_dir(root)? {
         let entry = entry?;
@@ -138,6 +140,7 @@ pub(super) fn read(root: &Path, version: u32) -> io::Result<Behaviors> {
             if version != 555 || outline.is_some() {
                 blur.add(Ok(blur_variant(code)));
                 sound_play_retry.add(play_retry(code));
+                file_case.add(file_case_of(code));
             }
         }
     }
@@ -146,7 +149,78 @@ pub(super) fn read(root: &Path, version: u32) -> io::Result<Behaviors> {
         blur: blur.get(),
         text_cross: text_cross.get(),
         sound_play_retry: sound_play_retry.get(),
+        file_case: file_case.get(),
     })
+}
+
+/// When FILEACT lowercases FILE, from the instructions that load it. `??`
+/// stands for an address or a short jump offset.
+fn file_case_of(code: &[u8]) -> Result<Option<FileCase>, ()> {
+    const LOAD: &str = "85 c0 75 04 33 db eb ?? 8b 1c 85 ?? ?? ?? ??";
+    let signatures = [
+        // 481, 500 and 555: clear a flag, test FILE's presence byte, load
+        // its value and call the routine that lowers it in place.
+        (
+            [
+                "c6 05 ?? ?? ?? ?? 00 0f b6 05 ?? ?? ?? ??",
+                LOAD,
+                "8b c3 e8",
+            ],
+            FileCase::OnRead,
+        ),
+        // Sacrifice Villains `0x43dd00` only rewrites separators inline.
+        (
+            [
+                "c6 05 ?? ?? ?? ?? 00 0f b6 05 ?? ?? ?? ??",
+                LOAD,
+                "8b eb 0f be 0b",
+            ],
+            FileCase::BeforeFileSteps,
+        ),
+        // 290 clears two flags with AL.
+        (
+            [
+                "33 c0 a2 ?? ?? ?? ?? a2 ?? ?? ?? ?? 0f b6 05 ?? ?? ?? ??",
+                LOAD,
+                "8b c3 e8",
+            ],
+            FileCase::OnRead,
+        ),
+        // 247 lowers FILE, then turns '/' into '\'.
+        (
+            [
+                "8b 3c 85 ?? ?? ?? ?? 8b c7 e8 ?? ?? ?? ??",
+                "8b c7 6a 2f 5a 6a 5c 59",
+                "e8",
+            ],
+            FileCase::OnRead,
+        ),
+    ];
+    let mut found = None;
+    for (parts, case) in signatures {
+        // A malformed pattern never matches.
+        let Some(pattern) = parts
+            .iter()
+            .flat_map(|part| part.split_ascii_whitespace())
+            .map(|byte| match byte {
+                "??" => Some(None),
+                hex => u8::from_str_radix(hex, 16).ok().map(Some),
+            })
+            .collect::<Option<Vec<_>>>()
+        else {
+            continue;
+        };
+        for window in code.windows(pattern.len()) {
+            let hit = window
+                .iter()
+                .zip(&pattern)
+                .all(|(byte, expected)| expected.is_none_or(|expected| *byte == expected));
+            if hit && found.replace(case).is_some() {
+                return Err(());
+            }
+        }
+    }
+    Ok(found)
 }
 
 fn play_retry(code: &[u8]) -> Result<Option<SoundPlayRetry>, ()> {
@@ -377,6 +451,84 @@ mod tests {
             damaged[at] ^= 0x40;
             assert_eq!(super::play_retry(&damaged), Ok(None), "byte {at}");
         }
+    }
+
+    /// Instruction bytes with sample address operands.
+    fn hex(text: &str) -> Vec<u8> {
+        text.split_ascii_whitespace()
+            .map(|byte| u8::from_str_radix(byte, 16).unwrap())
+            .collect()
+    }
+
+    const EAGER: &str = "c6 05 11 22 55 66 00 0f b6 05 11 22 55 66 85 c0 75 04 33 db eb 77 8b 1c 85 11 22 55 66 8b c3 e8";
+    const LAZY: &str = "c6 05 11 22 55 66 00 0f b6 05 11 22 55 66 85 c0 75 04 33 db eb 77 8b 1c 85 11 22 55 66 8b eb 0f be 0b";
+    const EAGER_290: &str = "33 c0 a2 11 22 55 66 a2 11 22 55 66 0f b6 05 11 22 55 66 85 c0 75 04 33 db eb 77 8b 1c 85 11 22 55 66 8b c3 e8";
+    const EAGER_247: &str = "8b 3c 85 11 22 55 66 8b c7 e8 11 22 55 66 8b c7 6a 2f 5a 6a 5c 59 e8";
+
+    #[test]
+    fn fileact_case_comes_from_the_load_of_file() {
+        use yuris_core::vm::FileCase::{BeforeFileSteps, OnRead};
+        for (code, case) in [
+            (EAGER, OnRead),
+            (LAZY, BeforeFileSteps),
+            (EAGER_290, OnRead),
+            (EAGER_247, OnRead),
+        ] {
+            let code = hex(code);
+            assert_eq!(super::file_case_of(&code), Ok(Some(case)), "{code:02x?}");
+            // Addresses and the short jump are relocation operands.
+            let mut relocated = code.clone();
+            for byte in &mut relocated {
+                if matches!(*byte, 0x11 | 0x22 | 0x55 | 0x66 | 0x77) {
+                    *byte = 0x99;
+                }
+            }
+            assert_eq!(super::file_case_of(&relocated), Ok(Some(case)));
+            for at in 0..code.len() {
+                if matches!(code[at], 0x11 | 0x22 | 0x55 | 0x66 | 0x77) {
+                    continue;
+                }
+                let mut damaged = code.clone();
+                damaged[at] ^= 0x40;
+                assert_eq!(
+                    super::file_case_of(&damaged),
+                    Ok(None),
+                    "{code:02x?} byte {at}"
+                );
+            }
+        }
+        assert_eq!(super::file_case_of(b""), Ok(None));
+        let both = [hex(EAGER), hex(LAZY)].concat();
+        assert_eq!(super::file_case_of(&both), Err(()));
+        let twice = [hex(EAGER_247), hex(EAGER_247)].concat();
+        assert_eq!(super::file_case_of(&twice), Err(()));
+    }
+
+    #[test]
+    fn the_fileact_case_of_a_bundled_481_installer_does_not_count_in_555() {
+        use yuris_core::vm::FileCase::{BeforeFileSteps, OnRead};
+        // Sacrifice Villains lowers FILE late; its 481 installer does not.
+        let installer = image(&hex(EAGER));
+        let game = image(&[nine(), hex(LAZY)].concat());
+        let folder = Folder::new("fileact", &[("inst.exe", &installer), ("game.exe", &game)]);
+        assert_eq!(
+            super::read(folder.path(), 555).unwrap().file_case,
+            Some(BeforeFileSteps)
+        );
+        // In 481 both count, and the disagreement leaves the case unknown.
+        assert_eq!(super::read(folder.path(), 481).unwrap().file_case, None);
+        // euphoria ships a 290 installer; both lower FILE when reading it.
+        let folder = Folder::new(
+            "fileact-500",
+            &[
+                ("inst.exe", &image(&hex(EAGER_290))),
+                ("game.exe", &image(&hex(EAGER))),
+            ],
+        );
+        assert_eq!(
+            super::read(folder.path(), 500).unwrap().file_case,
+            Some(OnRead)
+        );
     }
 
     fn nine() -> Vec<u8> {
