@@ -84,9 +84,10 @@ pub(super) fn execute<'a>(
     } else {
         folder.map(with_separator).transpose()?
     };
-    // 500 `0x432de1` extends the name in place, case-insensitively.
+    // 500 `0x432de1` extends the name in place, case-insensitively, inside
+    // the DELETE branch. EXEC after it sees the longer name.
     let deleted = match &file {
-        Some(file) if version == 500 && !ends_with_sd(file) => {
+        Some(file) if version == 500 && present(b"DELETE") && !ends_with_sd(file) => {
             let mut name = Vec::new();
             name.try_reserve_exact(file.len() + 3)
                 .map_err(Fault::Allocation)?;

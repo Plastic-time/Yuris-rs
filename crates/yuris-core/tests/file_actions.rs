@@ -626,6 +626,29 @@ fn version_500_exec_after_delete_sees_the_longer_name() {
 }
 
 #[test]
+fn version_500_adds_the_save_extension_only_for_delete() {
+    // `0x432de1` sits inside the DELETE branch; EXEC alone keeps FILE.
+    let page = quoted("https://example.com/");
+    let (result, probe) = run_case(
+        500,
+        None,
+        Some(FileCase::OnRead),
+        &[
+            &[field(b"EXEC", b"1"), field(b"FILE", &page)],
+            // An empty FILE starts nothing.
+            &[field(b"EXEC", b"1"), field(b"FILE", b"\"\"")],
+            &[field(b"EXEC2", b"1"), field(b"FILE", b"\"\"")],
+        ],
+    );
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    assert_eq!(
+        actions(&probe),
+        [(b"open-url".as_slice(), br"https:\\example.com\".as_slice())]
+    );
+    assert_eq!(probe.fallbacks, 0);
+}
+
+#[test]
 fn exec_without_a_file_stops_like_the_engine() {
     // Both read the first byte of FILE before checking it.
     let operands: [(&'static [u8], &str); 2] = [
