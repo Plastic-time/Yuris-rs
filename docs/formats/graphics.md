@@ -438,8 +438,10 @@ the key leaves the interval running. `INPUT KEY=0` skips the keyboard
 update, so the counter keeps its last value (Four-leaf `0x405704`, Eroge
 `0x4069d4`). A key held at that moment keeps starting the interval; the
 host keeps the any-key state from its last keyboard round for the cursor.
-Leaving the client area, or an event
-selected by `MOVE/CLICK/WHEEL`, stops the interval and shows the cursor.
+While the interval runs, leaving the client area, or an event selected
+by `MOVE/CLICK/WHEEL`, stops it and shows the cursor. Without an interval
+the engine skips these checks (Four-leaf `0x40579d`), so a cursor hidden
+by `INPUT MOUSE=0` stays hidden outside the window.
 `MODE=0` and `MODE=2` also stop it. `MODE=1` shows a hidden cursor only
 when no interval is running (Four-leaf `0x425230`). Other modes are
 ignored.
