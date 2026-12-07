@@ -266,7 +266,13 @@ before a 256-byte mapping from fixed key aliases to virtual-key counters.
 Erewhon copies it at `0x45ef00–0x45ef36` and reads it at `0x44a76b`.
 Presses count `1, 2, …` and releases count `-1, -2, …`. The indexed
 getter uses the virtual-key code. The last fixed slot reads the aggregate
-keyboard state. The latest keyboard and mouse press are separate latches.
+keyboard state. That aggregate, virtual-key slot 0, ORs a fixed table of
+117 codes in the executable rather than the YSCM mapping (Four-leaf
+`0x475100`, Eroge `0x4a5060`, euphoria `0x55e000`, Erewhon `0x5909a0`,
+Drapri `0x5797c0`). The table also counts Pause, Print Screen, the
+separator key and the left and right modifier codes. No sample YSCM lists
+them, and the 247 and 290 mappings also omit End and Home.
+The latest keyboard and mouse press are separate latches.
 The script can clear them or write a counter. Erewhon checks the sign of
 a write against the current physical state at `0x447038`.
 
