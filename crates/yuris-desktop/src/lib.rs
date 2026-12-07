@@ -1,5 +1,8 @@
 //! CPU presentation and Win32 input for the desktop host.
 
+#[cfg(test)]
+mod viewport_tests;
+
 use std::time::{Duration, Instant};
 #[cfg(any(windows, test))]
 mod movie;
@@ -42,6 +45,55 @@ pub struct Viewport {
 }
 
 impl Viewport {
+    /// Native settings modes: 0 keeps the canvas size, 1 contains it, 2 covers
+    /// the client and 3 stretches it. The display cap does not apply to cover.
+    pub fn scaled(
+        (width, height): (u32, u32),
+        (client_w, client_h): (i32, i32),
+        (limit_w, limit_h): (i32, i32),
+        mode: u8,
+    ) -> Option<Self> {
+        if width == 0
+            || height == 0
+            || client_w <= 0
+            || client_h <= 0
+            || limit_w <= 0
+            || limit_h <= 0
+        {
+            return None;
+        }
+        let (w, h) = (i64::from(width), i64::from(height));
+        let (cw, ch) = (i64::from(client_w), i64::from(client_h));
+        let (mut width, mut height) = match mode {
+            0 => (w, h),
+            3 => (cw, ch),
+            _ => {
+                let height_axis = if mode == 2 {
+                    ch * w > cw * h
+                } else {
+                    ch * w <= cw * h
+                };
+                if height_axis {
+                    (ch * w / h, ch)
+                } else {
+                    (cw, cw * h / w)
+                }
+            }
+        };
+        if mode != 2 && (width > i64::from(limit_w) || height > i64::from(limit_h)) {
+            width = i64::from(limit_w);
+            height = i64::from(limit_h);
+        }
+        let width = i32::try_from(width.max(1)).ok()?;
+        let height = i32::try_from(height.max(1)).ok()?;
+        Some(Self {
+            x: (client_w - width) / 2,
+            y: (client_h - height) / 2,
+            width,
+            height,
+        })
+    }
+
     /// Fits the logical canvas into a client rectangle, preserving its aspect ratio.
     pub fn fit((width, height): (u32, u32), (client_w, client_h): (i32, i32)) -> Option<Self> {
         let (w, h) = (i64::from(width), i64::from(height));
