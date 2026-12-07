@@ -735,17 +735,18 @@ mod tests {
                     };
                     assert_eq!(result.to_bits(), 5.5f64.to_bits(), "5.5 {op}= {zero}");
                 }
-                assert_eq!(
-                    compound(
-                        Precision::Bits53,
-                        rules,
-                        op,
-                        Value::Integer(7),
-                        Value::Integer(0)
-                    )
-                    .unwrap(),
-                    Value::Integer(7)
-                );
+                // Outside 500 the right operand keeps its own type, so a
+                // script's `@f /= 0` divides a float by the integer 0.
+                for (lhs, expected) in [
+                    (Value::Float(5.5), Value::Float(5.5)),
+                    (Value::Integer(7), Value::Integer(7)),
+                ] {
+                    assert_eq!(
+                        compound(Precision::Bits53, rules, op, lhs, Value::Integer(0)).unwrap(),
+                        expected,
+                        "{rules:?} {op}= 0"
+                    );
+                }
             }
             assert_eq!(
                 compound(
