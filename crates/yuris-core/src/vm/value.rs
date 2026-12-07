@@ -1028,6 +1028,12 @@ mod tests {
                     &integers,
                     Value::Integer(integer),
                 ),
+                (
+                    NumericRules::Legacy,
+                    Lane::Float,
+                    &fraction,
+                    Value::Integer(integer),
+                ),
             ] {
                 let mut expression = lhs.clone();
                 expression.extend([op, 0, 0]);
@@ -1072,6 +1078,25 @@ mod tests {
                     "{op} {lhs} {rules:?}"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn floating_string_conversion_uses_percent_f_outside_legacy() {
+        let mut expression = b"F\x08\0".to_vec();
+        expression.extend(2.5f64.to_le_bytes());
+        expression.extend(b"s\0\0");
+        for (rules, expected) in [
+            (NumericRules::NativeFloat, &b"2.500000"[..]),
+            (NumericRules::Version500, b"2.500000"),
+            (NumericRules::Legacy, b"2.5"),
+        ] {
+            let read = |_: &Place| panic!("unexpected read");
+            let value = evaluate_mode(Precision::Bits53, rules, Lane::Float, &expression, read)
+                .unwrap()
+                .value(read)
+                .unwrap();
+            assert_eq!(value.string().unwrap().get(), expected, "{rules:?}");
         }
     }
 

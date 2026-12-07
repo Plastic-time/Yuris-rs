@@ -1284,7 +1284,8 @@ fn startup_folder_variables_use_the_activated_global_slot() {
 #[test]
 fn let_evaluates_float_variable_values_on_the_floating_stack_in_481_and_555() {
     // Both values have type 1. 481 and 555 still evaluate them on the
-    // floating stack for an ordinary float variable, including for +=.
+    // floating stack for an ordinary float variable, from slot 1000 and
+    // including for +=. Declarations keep the value's type.
     let mut quotient = integer(5);
     quotient.extend(integer(2));
     quotient.extend(b"/\0\0");
@@ -1293,38 +1294,43 @@ fn let_evaluates_float_variable_values_on_the_floating_stack_in_481_and_555() {
         let mut vm = declaration_fixture();
         vm.emit(
             "FLT",
-            &[("SET", reference(b'@', 1001)), ("SET", integer(0))],
+            &[("SET", reference(b'@', 1000)), ("SET", integer(0))],
         );
         vm.retype(2);
         vm.emit(
             "INT",
-            &[("SET", reference(b'@', 1002)), ("SET", integer(0))],
+            &[("SET", reference(b'@', 1001)), ("SET", integer(0))],
         );
         let print_float = |vm: &mut Fixture| {
-            vm.emit("_", &[("", reference(b'@', 1001))]);
+            vm.emit("_", &[("", reference(b'@', 1000))]);
             vm.retype(2);
         };
-        for slot in [1001, 1002] {
+        for slot in [1000, 1001] {
             vm.emit(
                 "LET",
                 &[("LET", reference(b'@', slot)), ("SET", quotient.clone())],
             );
         }
         print_float(&mut vm);
-        vm.emit("_", &[("", reference(b'@', 1002))]);
+        vm.emit("_", &[("", reference(b'@', 1001))]);
         // The inline 247 and 290 fixtures cannot encode an operator.
         if !matches!(version, 247 | 290) {
             vm.emit(
                 "LET",
-                &[("LET", reference(b'@', 1001)), ("SET", half.clone())],
+                &[("LET", reference(b'@', 1000)), ("SET", half.clone())],
             );
             vm.assignments.push((vm.args.len() - 2, 1));
             print_float(&mut vm);
         }
+        vm.emit(
+            "FLT",
+            &[("SET", reference(b'@', 1000)), ("SET", quotient.clone())],
+        );
+        print_float(&mut vm);
         let expected = match version {
-            481 | 555 => "2.5\n2\n3\n",
-            500 => "2\n2\n2\n",
-            _ => "2\n2\n",
+            481 | 555 => "2.5\n2\n3\n2\n",
+            500 => "2\n2\n2\n2\n",
+            _ => "2\n2\n2\n",
         };
         assert_eq!(vm.run_version(version, false).0, expected, "{version}");
     }
