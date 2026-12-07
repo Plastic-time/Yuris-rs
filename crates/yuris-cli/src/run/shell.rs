@@ -333,7 +333,12 @@ mod tests {
             Err(error) if error.raw_os_error() == Some(1314) => {
                 eprintln!("skipped symbolic link check: {error}")
             }
-            Err(error) => panic!("symbolic link failed: {error}"),
+            // As for the junction, only another file system may refuse it.
+            Err(error) => {
+                let system = yuris_desktop::testing::file_system(&game).unwrap();
+                assert_ne!(system, "NTFS", "symbolic link failed: {error}");
+                eprintln!("skipped symbolic link check on {system}: {error}");
+            }
         }
     }
 
