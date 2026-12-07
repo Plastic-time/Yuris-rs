@@ -116,14 +116,6 @@ impl<'a> Declarations<'a> {
         Some((kind, variable.extension))
     }
 
-    /// Whether the YSVR row declares a float variable (type 2).
-    pub(super) fn holds_floats(&self, index: usize) -> bool {
-        matches!(
-            self.variables.variables[index].initial,
-            VariableInitial::Float(_)
-        )
-    }
-
     pub(super) fn initial(
         &self,
         index: usize,
