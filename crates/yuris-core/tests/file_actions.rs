@@ -522,7 +522,11 @@ fn exec_keeps_the_case_only_where_the_build_does() {
 #[test]
 fn exec_declines_programs_parameters_and_other_targets() {
     let declined = [
-        "IExplore|http://example.com/",
+        "Tools/Editor.exe|https://example.com/",
+        "IExplorer|https://example.com/",
+        "IExplore|mailto:someone@example.com",
+        "IExplore|https://a b/",
+        "IExplore|https://example.com/ -k",
         "readme.txt|/j1",
         "mailto:someone@example.com|",
         "file:///c:/games/|",
@@ -572,6 +576,82 @@ fn exec_declines_programs_parameters_and_other_targets() {
     assert_eq!(
         actions(&probe),
         [(b"open-folder".as_slice(), b"save".as_slice())]
+    );
+    assert_eq!(probe.fallbacks, 1);
+}
+
+#[test]
+fn internet_explorer_opens_its_page_parameter() {
+    // Title menus pass the page to IExplore, as Drapri `ES.STARTWEB` mode 0
+    // and eroge `es.SceneTitle.Web` do. PARAM keeps the script's spelling.
+    let page = quoted("http://www.Example.net/Form?A=1");
+    let full = quoted("C:/Program Files/Internet Explorer/IEXPLORE.EXE");
+    for (version, case) in [
+        (290, Some(FileCase::OnRead)),
+        (481, Some(FileCase::OnRead)),
+        (500, Some(FileCase::OnRead)),
+        (555, Some(FileCase::BeforeFileSteps)),
+        // The program name does not depend on the build's spelling.
+        (555, None),
+    ] {
+        let (result, probe) = run_case(
+            version,
+            None,
+            case,
+            &[
+                &[
+                    field(b"EXEC", b"1"),
+                    field(b"FILE", b"\"IExplore\""),
+                    field(b"PARAM", &page),
+                ],
+                &[
+                    field(b"EXEC", b"1"),
+                    field(b"FILE", &full),
+                    field(b"PARAM", &page),
+                ],
+            ],
+        );
+        assert!(matches!(result, Ok(Stop::End)), "{version}: {result:?}");
+        let opened = b"http://www.Example.net/Form?A=1".as_slice();
+        assert_eq!(
+            actions(&probe),
+            [(b"open-url".as_slice(), opened), (b"open-url", opened)],
+            "{version}"
+        );
+        assert_eq!(probe.fallbacks, 0, "{version}");
+    }
+}
+
+#[test]
+fn version_247_gives_a_page_only_to_an_explicit_browser_program() {
+    // `.exe` goes to CreateProcessA with FILE and PARAM. Without the
+    // extension ShellExecuteA drops PARAM and gets the bare name.
+    let page = quoted("https://example.com/");
+    let (result, probe) = run_case(
+        247,
+        None,
+        Some(FileCase::OnRead),
+        &[
+            &[
+                field(b"EXEC", b"1"),
+                field(b"FILE", b"\"IExplore.exe\""),
+                field(b"PARAM", &page),
+            ],
+            &[
+                field(b"EXEC", b"1"),
+                field(b"FILE", b"\"IExplore\""),
+                field(b"PARAM", &page),
+            ],
+            &[field(b"EXEC", b"1"), field(b"FILE", b"\"IExplore.exe\"")],
+        ],
+    );
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    assert_eq!(
+        actions(&probe),
+        [
+            (b"open-url".as_slice(), b"https://example.com/".as_slice()),
+            (b"open-folder", b"iexplore"),
+        ]
     );
     assert_eq!(probe.fallbacks, 1);
 }

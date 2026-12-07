@@ -11,10 +11,11 @@
 //! trailing separator. 500 appends `.sd` to FILE before DeleteFileA unless
 //! the name already ends with it.
 //!
-//! EXEC hands FILE to the shell. The VM passes on only a web page or a local
-//! path without parameters; the host decides whether the path is a folder it
-//! may open. Everything else, and EXEC2, which waits for the process, stays
-//! with the stub.
+//! EXEC hands FILE and PARAM to the shell. The VM passes on only web pages
+//! and local paths; the host decides whether a path is a folder it may open.
+//! A page given to Internet Explorer as its parameter opens as that page.
+//! Every other program, and EXEC2, which waits for the process, stays with
+//! the stub.
 
 use super::native::{Operands, boundaries, lead};
 use super::{Fault, Host, Program, State};
@@ -138,15 +139,14 @@ pub(super) fn execute<'a>(
             || present(b"DELETE")
             || present(b"SOUNDCASH")
             || input.int(program, state, b"CGCASH", 0)? != 0;
-        let target = match (host.file_action_case(), lowered) {
-            (Some(FileCase::OnRead), _) | (_, true) => file,
-            (Some(FileCase::BeforeFileSteps), false) => spelled,
-            (None, false) if file.as_slice() == spelled => file,
-            // The build decides which spelling the shell receives.
-            (None, false) => return Ok(false),
+        // The build decides which spelling the shell receives.
+        let exact = match (host.file_action_case(), lowered) {
+            (Some(FileCase::OnRead), _) | (_, true) => Some(file.as_slice()),
+            (Some(FileCase::BeforeFileSteps), false) => Some(spelled),
+            (None, false) => (file.as_slice() == spelled).then_some(spelled),
         };
         let param = path(program, state, input, b"PARAM", false)?;
-        return exec(version, target, param.as_deref(), host);
+        return exec(version, file, exact, param.as_deref(), host);
     }
     if present(b"EXEC2") {
         // Like EXEC, then WaitForSingleObject(INFINITE) on the main thread.
@@ -157,43 +157,60 @@ pub(super) fn execute<'a>(
     Ok(true)
 }
 
-/// EXEC from the engine's spelling of FILE. 290 and later skip an empty
-/// FILE, then call ShellExecuteExA(NULL verb, FILE, PARAM, SW_SHOWNORMAL)
-/// and ignore the result. 247 `0x4211ec` starts an `.exe` with
-/// CreateProcessA and FILE plus PARAM; it gives anything else to
-/// ShellExecuteA("open", FILE, no parameters, SW_SHOWNORMAL) and reports a
-/// failure as diagnostic 108000.
+/// EXEC of FILE, lowered, and of `exact`, the spelling the engine gives the
+/// shell when the build is known. 290 and later skip an empty FILE, then
+/// call ShellExecuteExA(NULL verb, FILE, PARAM, SW_SHOWNORMAL) and ignore
+/// the result. 247 `0x4211ec` starts an `.exe` with CreateProcessA on FILE,
+/// a space and PARAM; it gives anything else to ShellExecuteA("open", FILE,
+/// no parameters, SW_SHOWNORMAL) and reports a failure as diagnostic 108000.
 fn exec(
     version: u32,
-    target: &[u8],
+    file: &[u8],
+    exact: Option<&[u8]>,
     param: Option<&[u8]>,
     host: &mut impl Host,
 ) -> Result<bool, Fault> {
-    if version == 247 {
-        if target.is_empty() || extension(target).eq_ignore_ascii_case(b".exe") {
-            return Ok(false);
-        }
-    } else if target.is_empty() {
-        return Ok(true);
-    } else if param.is_some_and(|param| !param.is_empty()) {
+    let open = |host: &mut _, action| Host::file_action(host, action).map_err(Fault::Host);
+    if file.is_empty() {
+        return Ok(version != 247);
+    }
+    let param = param.filter(|param| !param.is_empty());
+    let started = version != 247 || extension(file).eq_ignore_ascii_case(b".exe");
+    if let Some(param) = param
+        && started
+    {
+        // Internet Explorer opens its parameter; PARAM keeps its spelling.
+        let browser = [b"iexplore".as_slice(), b"iexplore.exe"]
+            .iter()
+            .any(|name| file_name(file).eq_ignore_ascii_case(name));
+        return if browser && web_page(param) {
+            open(host, FileAction::OpenUrl(param))
+        } else {
+            Ok(false)
+        };
+    }
+    // 247 never runs an `.exe` through the shell.
+    if version == 247 && started {
         return Ok(false);
     }
-    let action = if web_page(target) {
-        FileAction::OpenUrl(target)
-    } else if local_path(target) {
-        FileAction::OpenFolder(target)
-    } else {
-        return Ok(false);
-    };
-    host.file_action(action).map_err(Fault::Host)
+    match exact {
+        Some(page) if web_page(file) => open(host, FileAction::OpenUrl(page)),
+        Some(path) if local_path(file) => open(host, FileAction::OpenFolder(path)),
+        _ => Ok(false),
+    }
 }
 
-/// `_splitpath`'s extension: from the last `.` after the last separator.
-fn extension(path: &[u8]) -> &[u8] {
-    let name = boundaries(path)
+/// `_splitpath`'s file name: after the last separator.
+fn file_name(path: &[u8]) -> &[u8] {
+    boundaries(path)
         .filter(|&at| matches!(path[at], b'\\' | b'/' | b':'))
         .last()
-        .map_or(path, |at| &path[at + 1..]);
+        .map_or(path, |at| &path[at + 1..])
+}
+
+/// `_splitpath`'s extension: from the last `.` in the file name.
+fn extension(path: &[u8]) -> &[u8] {
+    let name = file_name(path);
     boundaries(name)
         .filter(|&at| name[at] == b'.')
         .last()

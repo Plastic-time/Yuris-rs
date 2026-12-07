@@ -223,3 +223,38 @@ fn other_paths_exports_and_programs_stay_undone() {
         assert!(!folder.0.join("save/nested").exists());
     }
 }
+
+#[test]
+fn title_menu_pages_and_folders_stay_stubs_without_a_window() {
+    // The shapes of Drapri `ES.STARTWEB` (mode 0 and 1) and eroge
+    // `es.SceneTitle.Web`, plus a folder in the game. Only a player's window
+    // opens them, so a text run keeps its output and counts four stubs.
+    let page = "http://www.example.net/Form?A=1";
+    for version in [290, 481, 500, 555] {
+        let run = |exec: bool| {
+            let folder = Temp::new();
+            let mut vm = fixture(&folder);
+            if exec {
+                for (file, param) in [
+                    ("IExplore", Some(page)),
+                    (
+                        "C:/Program Files/Internet Explorer/iexplore.exe",
+                        Some(page),
+                    ),
+                    (page, None),
+                    (".", None),
+                ] {
+                    let mut fields = vec![("EXEC", integer(1)), ("FILE", string(file))];
+                    fields.extend(param.map(|param| ("PARAM", string(param))));
+                    vm.emit("FILEACT", &fields);
+                }
+            }
+            exists(&mut vm, "FOLDER", "save");
+            vm.execute_version(version, false).0
+        };
+        let (quiet, opened) = (run(false), run(true));
+        assert_eq!(stubs(&quiet.stderr), 0, "version {version}");
+        assert_eq!(stubs(&opened.stderr), 4, "version {version}");
+        assert_eq!(success(opened), success(quiet), "version {version}");
+    }
+}

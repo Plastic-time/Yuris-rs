@@ -883,13 +883,25 @@ command at that step, and FILEACT counts as unsupported. A DELETE after a
 COPY that was not performed therefore never runs. CGCASH and SOUNDCASH
 complete without effect. ID exports keep the stub.
 
-The VM hands EXEC on only in two forms, after the file steps and with an
-empty or missing PARAM: an `http:` or `https:` page in printable ASCII
-without spaces or quotes (`FileAction::OpenUrl`), or a local path without
-a URL scheme, a network or device prefix, or control characters
-(`FileAction::OpenFolder`). It passes FILE in the engine's spelling. For
-that it asks `Host::file_action_case` when the build lowercases FILE; if
-the host does not know and the two spellings differ, EXEC stays a stub.
+The VM hands EXEC on, after the file steps, only as a web page or a local
+path. A page is `http:` or `https:` in printable ASCII without spaces or
+quotes (`FileAction::OpenUrl`). A path has no URL scheme, network or
+device prefix, or control characters (`FileAction::OpenFolder`).
+
+- With an empty or missing PARAM, FILE is classified, in the spelling
+  the engine gives the shell. For that the VM asks
+  `Host::file_action_case` when the build lowercases FILE. If the host
+  does not know and the two spellings differ, EXEC stays a stub.
+- With PARAM, only Internet Explorer is accepted: FILE whose name is
+  `iexplore` or `iexplore.exe` in any case, after any folder. Its PARAM
+  must be a page by the same rule, and it is handed on as written. Any
+  other program or PARAM stays a stub.
+- 247 runs an `.exe` with CreateProcessA on FILE, a space and PARAM, so
+  only `iexplore.exe` with a page in PARAM is handed on. Other names go
+  to ShellExecuteA, which drops PARAM, so FILE is classified alone.
+- EXEC2 stays a stub. From 290 on, an empty FILE completes without
+  effect, as in the engine.
+
 The CLI host finds the build by the instructions that load FILE, which are
 unique in each sample program. Only programs with a 555 text outline count
 in 555, because Sacrifice Villains comes with a 481 installer that lowers
@@ -902,9 +914,6 @@ when it names an existing folder inside the game folder once links and
 failure completes the command, as in the engine. Other paths keep the
 stub, and so does EXEC in text, scan, capture and oracle runs, so their
 output does not depend on the shell.
-Programs, other schemes, a PARAM and EXEC2 stay with the stub. In 247 an
-`.exe` stays with the stub, and PARAM is ignored as in the engine. From 290
-on, an empty FILE completes without effect, as in the engine.
 
 247 and 500 send their variants through the same host call. The CLI host
 has no save namespace for them yet (see [save records](save.md)), so it
