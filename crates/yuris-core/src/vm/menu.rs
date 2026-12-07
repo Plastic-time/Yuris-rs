@@ -35,6 +35,9 @@ pub(super) struct Layout {
     /// 290 also has MENUACT, but it keeps the raw cursor position and no
     /// sample uses it, so only 555 gives the command to the VM.
     popup: bool,
+    /// Bytes, NUL included, of the buffers that hold an ID and its resolved
+    /// path. 247 and 290 use 1024-byte globals, 555 256-byte buffers.
+    id_capacity: usize,
 }
 
 impl Layout {
@@ -46,6 +49,7 @@ impl Layout {
             literal_dot: true,
             stale_root_leaf: false,
             popup: false,
+            id_capacity: 1024,
         };
         Some(match version {
             247 => legacy,
@@ -62,6 +66,7 @@ impl Layout {
                 literal_dot: false,
                 stale_root_leaf: true,
                 popup: true,
+                id_capacity: 256,
             },
             _ => return None,
         })
@@ -195,7 +200,7 @@ impl<'a> Menus<'a> {
     }
 
     pub(super) fn window_id(&self, value: Bytes<'a>) -> Result<Vec<u8>, Fault> {
-        let value = c_string(value, 256)?;
+        let value = c_string(value, self.layout.id_capacity)?;
         if value.get().is_empty() {
             Ok(Vec::new())
         } else {
@@ -204,7 +209,7 @@ impl<'a> Menus<'a> {
     }
 
     fn resolve(&self, id: Bytes<'a>) -> Result<(Vec<u8>, bool), Fault> {
-        let id = c_string(id, 256)?;
+        let id = c_string(id, self.layout.id_capacity)?;
         let id = id.get();
         if id.is_empty() {
             return Err(Fault::Unsupported("empty menu ID"));
@@ -224,7 +229,7 @@ impl<'a> Menus<'a> {
             (self.namespace.get(), id.strip_prefix(b"/").unwrap_or(id))
         };
         let length = namespace.len() + usize::from(!namespace.is_empty()) + id.len();
-        if length >= 256 {
+        if length >= self.layout.id_capacity {
             return Err(Fault::Unsupported("menu path exceeds native buffer"));
         }
         let mut path = Vec::new();

@@ -982,3 +982,37 @@ fn overlong_names_and_namespaces_keep_the_native_buffer_prefix() {
         );
     }
 }
+
+#[test]
+fn ids_and_paths_fit_each_version_native_buffers() {
+    // 247 and 290 copy IDs and resolved paths into 1024-byte globals.
+    // 555 uses 256-byte buffers. The original overflows past either size.
+    let a = |count: usize| vec![b'a'; count];
+    let nested = |depth: usize| b"aaa/".repeat(depth);
+    for (version, capacity) in [(247, 1024), (290, 1024), (555, 256)] {
+        // The longest absolute ID, and a relative ID whose `M0/` path is the
+        // longest, still resolve. So does the deepest 4-byte directory chain.
+        let mut steps = Vec::new();
+        query(
+            &mut steps,
+            &[b":".as_slice(), &a(capacity - 2)].concat(),
+            &[3],
+            false,
+        );
+        query(&mut steps, &a(capacity - 4), &[3], false);
+        let depth = capacity / 4 - 1;
+        steps.extend((1..=depth).map(|level| define(&nested(level), b"d", 1)));
+        query(&mut steps, &nested(depth), &[3], false);
+        check_version(version, steps, &[b"0", b"0", b"1"]);
+        for id in [
+            [b":".as_slice(), &a(capacity - 1)].concat(),
+            a(capacity - 3),
+        ] {
+            let mut steps = Vec::new();
+            query(&mut steps, &id, &[3], false);
+            let (result, host) = run(version, steps);
+            assert!(result.is_err(), "{version}");
+            assert!(host.text.is_empty(), "{version}");
+        }
+    }
+}

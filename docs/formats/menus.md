@@ -63,6 +63,7 @@ same tree, field widths, initial values, Z arithmetic, creation errors and
 | Update that keeps Z | Stays in place | Stays in place | Moves after equal Z |
 | `./` in an ID | Literal component | Skipped | Skipped |
 | Deleting a root leaf | Unlinks it | Unlinks it | Unsupported |
+| ID and path buffers | 1024 bytes | 1024 bytes | 256 bytes |
 | `MENUACT` | Not in the command table | Host fallback | VM |
 
 The sibling insert stops at the first node whose Z is not lower (Four-leaf
@@ -316,8 +317,13 @@ display recovery and other versions' native close behavior remain unverified.
 Every version copies `NAME` and the namespace with an unchecked `strcpy`, into
 heap buffers of 261 and 256 bytes. A longer value overflows the original.
 The VM keeps the longest prefix that fits with its NUL instead: 260 and 255
-bytes, without splitting a CP932 character. IDs and paths that would exceed
-the native 256-byte buffers are rejected. Empty definition/query/deletion IDs, repeated path separators, compound namespace assignments,
+bytes, without splitting a CP932 character. IDs and resolved paths that would
+not fit the native buffers with their NUL are rejected. Those buffers hold
+1024 bytes in 247 and 290 (Four-leaf `0x496620`, `0x496a20`; Eroge `0x4ccd00`,
+`0x4cd100`) and 256 bytes in 555. In 247 and 290, IDs containing `/`, `.` or
+`:` also pass a shorter scratch buffer (Four-leaf `0x4926c0`, Eroge
+`0x4c43e0`) that a long ID overruns. The VM follows the 1024-byte limit and
+does not model that overrun. Empty definition/query/deletion IDs, repeated path separators, compound namespace assignments,
 omitted INFO targets and 555 root-leaf deletion remain unsupported. Empty or omitted
 MENUACT IDs are also unsupported. The native
 root deletion path leaves stale index entries; subsequent access has no safe
