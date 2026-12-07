@@ -423,9 +423,22 @@ branches are at `0x43d2b5`, `0x43d3be`, `0x43d6f3` and `0x43d7b8`.
 Four-leaf reads `ONMOUSE` in the option loop at `yst00063.ybn:0x15e6`.
 The desktop reads the queried bitmap at the pointer or `SET/SET2`
 coordinates, including numbered layers and parent-group offsets. Ordinary
-cursor shapes and `MOUSE MODE/TIME` follow the manual. `MOVE/CLICK/WHEEL`
-select the events that show the cursor again.
+cursor shapes follow the manual.
 [MOUSE](https://yu-ris.net/manual/yu-ris/html/system/mouse.html) · [WINDOWINFO](https://yu-ris.net/manual/yu-ris/html/window/windowinfo.html)
+
+**Observed (247, 290, 481, 500, 555).** Cursor auto-hide starts on, with a
+2500 ms interval and a visible cursor (Four-leaf `0x47f2b4`, `0x47f2b8`,
+`0x47f2ac`; Drapri `0x59b79c`, `0x59b7a0`, `0x59b794`). While it is on,
+555 starts the interval on every input round (Neko-nin `0x410bba`,
+Sacrifice `0x410132`). Earlier versions start it only on a round whose
+any-key counter is positive (Four-leaf `0x405766`, Eroge `0x406a67`,
+euphoria `0x410172`, Erewhon `0x41a956`, Maggot `0x41a7c6`). Their cursor
+therefore hides after keyboard play, not while the mouse rests. Releasing
+the key leaves the interval running. Leaving the client area, or an event
+selected by `MOVE/CLICK/WHEEL`, stops the interval and shows the cursor.
+`MODE=0` and `MODE=2` also stop it. `MODE=1` shows a hidden cursor only
+when no interval is running (Four-leaf `0x425230`). Other modes are
+ignored.
 
 **Observed and derived (481 and 555).** WINDOW A stores a signed low-32-bit
 value; its query returns that value, initially 256. The Win32 alpha byte

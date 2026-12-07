@@ -191,23 +191,27 @@ struct Pointer {
     respond_to_wheel: bool,
     idle_since: Option<u32>,
     hidden: bool,
+    /// Before version 555, a round starts the idle interval only while the
+    /// any-key slot is held, so the cursor hides after keyboard play.
+    waits_for_key: bool,
 }
 
-impl Default for Pointer {
-    fn default() -> Self {
+impl Pointer {
+    /// Every build starts with auto-hide on, a 2500 ms interval and a
+    /// visible cursor.
+    fn new(version: u32) -> Self {
         Self {
-            mode: 2,
+            mode: 1,
             timeout_ms: 2500,
             respond_to_move: true,
             respond_to_click: true,
             respond_to_wheel: true,
             idle_since: None,
             hidden: false,
+            waits_for_key: version != 555,
         }
     }
-}
 
-impl Pointer {
     fn set_mode(&mut self, mode: i64) {
         match mode {
             0 | 2 => {
@@ -224,13 +228,17 @@ impl Pointer {
         self.mode = mode;
     }
 
-    fn hidden(&mut self, now: i64, moved: bool, clicked: bool, wheel: bool) -> bool {
+    fn hidden(&mut self, now: i64, key: bool, moved: bool, clicked: bool, wheel: bool) -> bool {
         if self.mode != 1 {
             return self.hidden;
         }
         let now = now as u32;
-        let start = *self.idle_since.get_or_insert(now);
-        if start.wrapping_add(self.timeout_ms) < now {
+        if self.idle_since.is_none() && (key || !self.waits_for_key) {
+            self.idle_since = Some(now);
+        }
+        if let Some(start) = self.idle_since
+            && start.wrapping_add(self.timeout_ms) < now
+        {
             self.hidden = true;
         }
         if (self.respond_to_move && moved)
@@ -342,7 +350,7 @@ impl Play {
             accept_pad: false,
             gamepads: Gamepads::new(),
             drag_id: None,
-            pointer: Pointer::default(),
+            pointer: Pointer::new(version),
         })
     }
 
@@ -811,6 +819,7 @@ impl Play {
         }
         let mut hide = self.pointer.hidden(
             time.system_ms,
+            yuris_core::vm::any_key(&keys),
             moved,
             keys[1] || keys[2] || keys[4],
             keys[5] || keys[6],
@@ -1984,32 +1993,54 @@ mod tests {
     }
 
     #[test]
+    fn cursor_auto_hide_starts_on_and_waits_for_a_key_before_555() {
+        // Four-leaf 0x405766, Eroge 0x406a67, euphoria 0x410172, Erewhon
+        // 0x41a956 and Maggot 0x41a7c6 test the any-key counter before
+        // starting the interval. Neko-nin 0x410bba and Sacrifice 0x410132
+        // start it on every round.
+        for version in [247, 290, 481, 500, 555] {
+            let mut pointer = Pointer::new(version);
+            assert_eq!((pointer.mode, pointer.timeout_ms), (1, 2500));
+            assert!(!pointer.hidden(100, false, false, false, false));
+            let hides_at_rest = pointer.hidden(2601, false, false, false, false);
+            assert_eq!(hides_at_rest, version == 555, "{version}");
+            assert!(!pointer.hidden(2602, false, true, false, false));
+            // A released key leaves the interval running.
+            assert!(!pointer.hidden(3000, true, false, false, false));
+            assert!(!pointer.hidden(5500, false, false, false, false));
+            assert!(
+                pointer.hidden(5501, false, false, false, false),
+                "{version}"
+            );
+        }
+    }
+
+    #[test]
     fn cursor_timeout_uses_mouse_idle_time_and_only_enabled_activity() {
         yuris_desktop::testing::on_hidden_desktop(move || {
             let mut pointer = Pointer {
-                mode: 1,
                 timeout_ms: 25,
                 respond_to_click: false,
-                ..Pointer::default()
+                ..Pointer::new(555)
             };
-            assert!(!pointer.hidden(100, false, false, false));
-            assert!(!pointer.hidden(125, false, false, false));
-            assert!(pointer.hidden(126, false, true, false));
-            assert!(!pointer.hidden(127, false, false, true));
-            assert!(!pointer.hidden(200, false, false, false));
-            assert!(pointer.hidden(226, false, false, false));
+            assert!(!pointer.hidden(100, false, false, false, false));
+            assert!(!pointer.hidden(125, false, false, false, false));
+            assert!(pointer.hidden(126, false, false, true, false));
+            assert!(!pointer.hidden(127, false, false, false, true));
+            assert!(!pointer.hidden(200, false, false, false, false));
+            assert!(pointer.hidden(226, false, false, false, false));
             pointer.timeout_ms = 1000;
-            assert!(pointer.hidden(227, false, false, false));
-            assert!(!pointer.hidden(228, true, false, false));
+            assert!(pointer.hidden(227, false, false, false, false));
+            assert!(!pointer.hidden(228, false, true, false, false));
             pointer.set_mode(0);
-            assert!(pointer.hidden(229, true, false, false));
+            assert!(pointer.hidden(229, false, true, false, false));
             pointer.set_mode(2);
-            assert!(!pointer.hidden(230, false, false, false));
+            assert!(!pointer.hidden(230, false, false, false, false));
             pointer.set_mode(3);
             assert_eq!(pointer.mode, 2);
             pointer.set_mode(1);
             pointer.timeout_ms = u32::MAX;
-            assert!(pointer.hidden(231, false, false, false));
+            assert!(pointer.hidden(231, false, false, false, false));
         });
     }
 
@@ -2151,7 +2182,7 @@ mod tests {
                 ],
             )
             .unwrap();
-            assert_eq!(play.pointer.mode, 2);
+            assert_eq!(play.pointer.mode, 1);
             assert!(!play.pointer.respond_to_move);
             assert!(play.pointer.respond_to_click);
             assert!(play.pointer.respond_to_wheel);
@@ -2230,17 +2261,17 @@ mod tests {
             assert!(play.next_frame().unwrap().unwrap().keys[7]);
             assert!(!play.next_frame().unwrap().unwrap().keys[7]);
             run(&mut play, b"INPUT", &[("MOUSE", 0)]).unwrap();
-            assert!(play.pointer.hidden(0, false, false, false));
+            assert!(play.pointer.hidden(0, false, false, false, false));
             yuris_desktop::testing::send_mouse_move(&play.views[0].as_ref().unwrap().native);
             assert!(!play.next_frame().unwrap().unwrap().keys[7]);
             run(&mut play, b"INPUT", &[("MOUSE", 1)]).unwrap();
-            assert!(!play.pointer.hidden(0, false, false, false));
+            assert!(!play.pointer.hidden(0, false, false, false, false));
             run(&mut play, b"INPUT", &[("MOUSE", 256)]).unwrap();
-            assert!(!play.pointer.hidden(0, false, false, false));
+            assert!(!play.pointer.hidden(0, false, false, false, false));
             run(&mut play, b"INPUT", &[("MOUSE", 1)]).unwrap();
             run(&mut play, b"INPUT", &[("MOUSE", -1)]).unwrap();
             run(&mut play, b"INPUT", &[("MOUSE", 0)]).unwrap();
-            assert!(!play.pointer.hidden(0, false, false, false));
+            assert!(!play.pointer.hidden(0, false, false, false, false));
         });
     }
 
@@ -2405,7 +2436,7 @@ mod tests {
             assert!(
                 matches!(result, VisualResult::DialogInput { result: 1, text } if text == b"ab")
             );
-            assert!(!play.pointer.hidden(0, false, false, false));
+            assert!(!play.pointer.hidden(0, false, false, false, false));
             assert!(play.graphics.stubs.is_empty());
         });
     }

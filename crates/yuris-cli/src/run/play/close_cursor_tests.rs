@@ -61,8 +61,9 @@ fn hide(play: &mut Play, mode: i64) {
         ],
     );
     if mode == 1 {
-        assert!(!play.pointer.hidden(100, false, false, false));
-        assert!(play.pointer.hidden(126, false, false, false));
+        // A held key starts the interval in every version.
+        assert!(!play.pointer.hidden(100, true, false, false, false));
+        assert!(play.pointer.hidden(126, false, false, false, false));
     }
     assert!(play.pointer.hidden);
     for view in play.views.iter().flatten() {
@@ -118,9 +119,9 @@ fn cancelled_confirmation_restarts_an_expired_auto_hide_interval() {
         hide(&mut play, 1);
         confirm(&mut play, 0, 7);
         assert_visible(&play);
-        assert!(!play.pointer.hidden(200, false, false, false));
-        assert!(!play.pointer.hidden(225, false, false, false));
-        assert!(play.pointer.hidden(226, false, false, false));
+        assert!(!play.pointer.hidden(200, false, false, false, false));
+        assert!(!play.pointer.hidden(225, false, false, false, false));
+        assert!(play.pointer.hidden(226, false, false, false, false));
     });
 }
 
@@ -129,10 +130,10 @@ fn confirmation_keeps_a_visible_cursors_existing_auto_hide_interval() {
     testing::on_hidden_desktop(|| {
         let mut play = play(555);
         command(&mut play, b"MOUSE", &[(b"MODE", 1), (b"TIME", 25)]);
-        assert!(!play.pointer.hidden(100, false, false, false));
+        assert!(!play.pointer.hidden(100, false, false, false, false));
         confirm(&mut play, 0, 7);
         assert_eq!(play.pointer.idle_since, Some(100));
-        assert!(play.pointer.hidden(126, false, false, false));
+        assert!(play.pointer.hidden(126, false, false, false, false));
     });
 }
 
