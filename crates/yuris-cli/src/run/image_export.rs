@@ -286,14 +286,18 @@ mod tests {
     fn accepts_absolute_game_paths_and_rejects_other_roots() {
         let game = Folder::new();
         let out = Folder::new();
-        let name = game
-            .0
+        // Spell the script's name and the verbatim game folder alike. A
+        // temporary folder may contain an 8.3 alias such as RUNNER~1 that
+        // only canonicalization expands.
+        let canonical_game = game.0.canonicalize().unwrap();
+        let name = canonical_game
             .join("absolute.png")
             .to_string_lossy()
+            .strip_prefix(r"\\?\")
+            .unwrap()
             .to_ascii_uppercase();
         let (bytes, _, bad) = SHIFT_JIS.encode(&name);
         assert!(!bad);
-        let canonical_game = game.0.canonicalize().unwrap();
         write(&canonical_game, &out.0, &bytes, |file| {
             file.write_all(b"absolute")
         })
