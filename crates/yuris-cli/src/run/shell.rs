@@ -318,16 +318,22 @@ mod tests {
                 (false, None)
             );
         } else {
-            // A junction needs NTFS.
-            eprintln!("skipped junction check: {made:?}");
+            // A junction needs NTFS. Any other failure would hide the check.
+            let system = yuris_desktop::testing::file_system(&game).unwrap();
+            assert_ne!(system, "NTFS", "mklink failed: {made:?}");
+            eprintln!("skipped junction check on {system}: {made:?}");
         }
         match std::os::windows::fs::symlink_dir(&target, game.join("link")) {
             Ok(()) => assert_eq!(
                 opened(&game, FileAction::OpenFolder(b"link")),
                 (false, None)
             ),
-            // A symbolic link needs Developer Mode or elevation.
-            Err(error) => eprintln!("skipped symbolic link check: {error}"),
+            // A symbolic link needs Developer Mode or elevation. Windows
+            // reports ERROR_PRIVILEGE_NOT_HELD without them.
+            Err(error) if error.raw_os_error() == Some(1314) => {
+                eprintln!("skipped symbolic link check: {error}")
+            }
+            Err(error) => panic!("symbolic link failed: {error}"),
         }
     }
 

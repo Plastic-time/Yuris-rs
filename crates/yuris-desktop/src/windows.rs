@@ -1932,6 +1932,7 @@ unsafe fn image_viewport(
 #[cfg(any(test, feature = "testing"))]
 pub mod testing {
     use super::*;
+    pub use crate::files::file_system;
     pub use crate::paths::testing_ansi_bytes as ansi_bytes;
 
     thread_local! {
