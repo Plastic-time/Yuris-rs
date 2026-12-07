@@ -24,6 +24,7 @@ mod play;
 mod product;
 pub(crate) mod render;
 mod save;
+#[cfg(windows)]
 mod shell;
 mod sound;
 mod text_font;

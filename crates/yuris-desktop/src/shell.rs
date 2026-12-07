@@ -12,8 +12,6 @@ pub enum ShellTarget<'a> {
 
 /// Opens the target with the shell's `open` verb in a normal window, without
 /// parameters or a working folder.
-#[cfg(windows)]
-#[allow(unsafe_code)]
 pub fn shell_open(target: ShellTarget<'_>) -> io::Result<()> {
     use std::ffi::OsStr;
     use std::os::windows::ffi::OsStrExt;
@@ -47,7 +45,6 @@ pub fn shell_open(target: ShellTarget<'_>) -> io::Result<()> {
     }
 }
 
-#[cfg(windows)]
 fn wide(units: impl Iterator<Item = u16>) -> io::Result<Vec<u16>> {
     let mut wide: Vec<u16> = units.collect();
     if wide.contains(&0) {
@@ -55,29 +52,4 @@ fn wide(units: impl Iterator<Item = u16>) -> io::Result<Vec<u16>> {
     }
     wide.push(0);
     Ok(wide)
-}
-
-/// Opens the target with `xdg-open`, or `open` on macOS, without a shell.
-#[cfg(not(windows))]
-pub fn shell_open(target: ShellTarget<'_>) -> io::Result<()> {
-    use std::ffi::OsStr;
-    use std::process::{Command, Stdio};
-
-    let program = if cfg!(target_os = "macos") {
-        "open"
-    } else {
-        "xdg-open"
-    };
-    let mut child = Command::new(program)
-        .arg(match target {
-            ShellTarget::Url(url) => OsStr::new(url),
-            ShellTarget::Folder(folder) => folder.as_os_str(),
-        })
-        .stdin(Stdio::null())
-        .stdout(Stdio::null())
-        .stderr(Stdio::null())
-        .spawn()?;
-    // Reap the launcher without blocking the script.
-    std::thread::spawn(move || child.wait());
-    Ok(())
 }

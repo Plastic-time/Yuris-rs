@@ -11,7 +11,6 @@ use yuris_desktop::ShellTarget;
 /// path opens only when it names a folder inside the game folder, after
 /// links and `..` are resolved. Like the engine, a shell failure still
 /// completes the command.
-#[cfg_attr(not(windows), allow(dead_code))]
 pub(super) fn open(
     game: &Path,
     action: FileAction<'_>,
@@ -37,11 +36,6 @@ pub(super) fn open(
 fn folder(game: &Path, path: &[u8]) -> Option<PathBuf> {
     let game = game.canonicalize().ok()?;
     let path = SHIFT_JIS.decode_without_bom_handling_and_without_replacement(path)?;
-    let path = if cfg!(windows) {
-        path
-    } else {
-        path.replace('\\', "/").into()
-    };
     let folder = game.join(path.as_ref()).canonicalize().ok()?;
     if !folder.starts_with(&game) || !folder.is_dir() {
         return None;
@@ -186,16 +180,7 @@ mod tests {
         let fixture = Folder::new();
         let game = fixture.game();
         let target = fixture.0.join("outside");
-        #[cfg(windows)]
-        let linked = std::os::windows::fs::symlink_dir(&target, game.join("link"));
-        #[cfg(unix)]
-        let linked = std::os::unix::fs::symlink(&target, game.join("link"));
-        #[cfg(not(any(windows, unix)))]
-        let linked: std::io::Result<()> = {
-            let _ = target;
-            Err(std::io::ErrorKind::Unsupported.into())
-        };
-        if let Err(error) = linked {
+        if let Err(error) = std::os::windows::fs::symlink_dir(&target, game.join("link")) {
             // Windows allows links only with Developer Mode or elevation.
             eprintln!("skipped folder link check: {error}");
             return;

@@ -22,7 +22,10 @@ mod paths;
 #[cfg(windows)]
 pub use paths::{ansi_path_equal, save_folder, system_folders};
 
+#[cfg(windows)]
+#[allow(unsafe_code)]
 mod shell;
+#[cfg(windows)]
 pub use shell::{ShellTarget, shell_open};
 
 #[cfg(windows)]
