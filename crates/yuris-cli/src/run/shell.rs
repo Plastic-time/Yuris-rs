@@ -38,7 +38,10 @@ pub(super) fn open(
 fn folder(assets: &Assets, path: &[u8]) -> Option<PathBuf> {
     let path = SHIFT_JIS.decode_without_bom_handling_and_without_replacement(path)?;
     let folder = assets::inside(assets.root(), Path::new(&*path))?;
-    folder.is_dir().then(|| shell_path(folder))
+    let shell = shell_path(folder.clone());
+    // The shell reads the path the Win32 way, which drops a trailing dot or
+    // space from a name. Hand on only a path that still names this folder.
+    (folder.is_dir() && shell.canonicalize().ok()? == folder).then_some(shell)
 }
 
 /// The shell does not take every extended-length path that `canonicalize`
@@ -174,6 +177,24 @@ mod tests {
             opened(&game, FileAction::CreateFolder(br"save\")),
             (false, None)
         );
+    }
+
+    #[test]
+    fn a_folder_the_shell_would_read_as_a_file_stays_closed() {
+        let fixture = Folder::new();
+        let game = fixture.game();
+        // Only an extended-length path keeps a trailing dot or space. The
+        // shell drops it and would find the program next to the folder.
+        let root = game.canonicalize().unwrap();
+        for (folder, file) in [("x.exe.", "x.exe"), ("y.exe ", "y.exe")] {
+            fs::create_dir(root.join(folder)).unwrap();
+            fs::write(root.join(file), b"").unwrap();
+            assert_eq!(
+                opened(&game, FileAction::OpenFolder(folder.as_bytes())),
+                (false, None),
+                "{folder:?}"
+            );
+        }
     }
 
     #[test]
