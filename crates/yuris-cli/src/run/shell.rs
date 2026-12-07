@@ -7,12 +7,14 @@ use encoding_rs::SHIFT_JIS;
 use yuris_core::vm::FileAction;
 use yuris_desktop::ShellTarget;
 
+use super::assets::{self, Assets};
+
 /// True when the action is complete. A page opens as the engine spells it. A
 /// path opens only when it names a folder inside the game folder, after
 /// links and `..` are resolved. Like the engine, a shell failure still
 /// completes the command.
 pub(super) fn open(
-    game: &Path,
+    assets: &Assets,
     action: FileAction<'_>,
     shell: impl FnOnce(ShellTarget<'_>) -> io::Result<()>,
 ) -> bool {
@@ -22,7 +24,7 @@ pub(super) fn open(
             Ok(url) => shell(ShellTarget::Url(url)),
             Err(_) => return false,
         },
-        FileAction::OpenFolder(path) => match folder(game, path) {
+        FileAction::OpenFolder(path) => match folder(assets, path) {
             Some(folder) => shell(ShellTarget::Folder(&folder)),
             None => return false,
         },
@@ -33,14 +35,10 @@ pub(super) fn open(
 
 /// The folder a CP932 path names, relative to the game folder as the
 /// engine's working folder, if it lies inside that folder.
-fn folder(game: &Path, path: &[u8]) -> Option<PathBuf> {
-    let game = game.canonicalize().ok()?;
+fn folder(assets: &Assets, path: &[u8]) -> Option<PathBuf> {
     let path = SHIFT_JIS.decode_without_bom_handling_and_without_replacement(path)?;
-    let folder = game.join(path.as_ref()).canonicalize().ok()?;
-    if !folder.starts_with(&game) || !folder.is_dir() {
-        return None;
-    }
-    Some(shell_path(folder))
+    let folder = assets::inside(assets.root(), Path::new(&*path))?;
+    folder.is_dir().then(|| shell_path(folder))
 }
 
 /// The shell does not take every extended-length path that `canonicalize`
@@ -67,6 +65,8 @@ mod tests {
 
     use yuris_core::vm::FileAction;
     use yuris_desktop::ShellTarget;
+
+    use super::Assets;
 
     struct Folder(PathBuf);
 
@@ -99,7 +99,8 @@ mod tests {
     /// What the fake shell received, or None when it was not asked.
     fn opened(game: &Path, action: FileAction<'_>) -> (bool, Option<String>) {
         let seen = RefCell::new(None);
-        let done = super::open(game, action, |target| {
+        let game = Assets::new(game).unwrap();
+        let done = super::open(&game, action, |target| {
             *seen.borrow_mut() = Some(match target {
                 ShellTarget::Url(url) => format!("url {url}"),
                 ShellTarget::Folder(folder) => format!("folder {}", folder.display()),
@@ -194,7 +195,8 @@ mod tests {
     #[test]
     fn a_shell_failure_completes_the_command_like_the_engine() {
         let fixture = Folder::new();
-        let done = super::open(&fixture.game(), FileAction::OpenFolder(b"save"), |_| {
+        let game = Assets::new(&fixture.game()).unwrap();
+        let done = super::open(&game, FileAction::OpenFolder(b"save"), |_| {
             Err(std::io::Error::other("no shell"))
         });
         assert!(done);

@@ -179,8 +179,7 @@ impl Assets {
     }
 
     fn loose(&self, path: &str) -> Option<PathBuf> {
-        let path = self.root.join(path).canonicalize().ok()?;
-        path.starts_with(&self.root).then_some(path)
+        inside(&self.root, Path::new(path))
     }
 
     pub(super) fn size(&mut self, raw: &[u8], folder: bool) -> io::Result<Option<u64>> {
@@ -476,6 +475,14 @@ fn add_filename(files: &mut BTreeMap<String, (usize, Vec<u8>)>, filename: &str) 
         files.insert(key, (files.len(), encoded.into_owned()));
     }
     Ok(())
+}
+
+/// The canonical path that `path` names from the canonical folder `root`, if
+/// it stays inside `root` once links and `..` resolve. Loose game files and
+/// the folders FILEACT opens share this rule.
+pub(super) fn inside(root: &Path, path: &Path) -> Option<PathBuf> {
+    let path = root.join(path).canonicalize().ok()?;
+    path.starts_with(root).then_some(path)
 }
 
 fn name(bytes: &[u8]) -> Option<String> {
