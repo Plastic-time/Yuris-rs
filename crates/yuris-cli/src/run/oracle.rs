@@ -1057,6 +1057,10 @@ mod tests {
             super::super::save::Files::for_run(&game, Some(555), false, Some(physical.clone()))
                 .unwrap();
         assert_eq!(store.as_ref().unwrap().system_paths().unwrap().save_mode, 1);
+        assert_eq!(
+            store.as_ref().unwrap().system_paths().unwrap().save_path,
+            None
+        );
         let result = super::super::select_save_engine(&game, store, &output);
         assert!(result.is_err());
         let error = result.err().unwrap();
