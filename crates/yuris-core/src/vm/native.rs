@@ -342,10 +342,11 @@ pub(super) fn math<'a>(
         let rhs = input.int(program, state, b"SET2", 0)?;
         let (low, high) = (lhs.min(rhs), lhs.max(rhs));
         let span = high.wrapping_sub(low).wrapping_add(1);
-        if span == 0 {
-            return Err(Fault::Invalid("MATH RND zero divisor"));
-        }
-        let chosen = low.wrapping_add(i64::from(state.random.next()) % span);
+        // The whole range wraps the span to 0, and the engine crashes in
+        // `__allrem` (Four-leaf `0x424b82`). The remainder is taken as 0,
+        // as for the spans 1 and -1 beside it.
+        let word = i64::from(state.random.next());
+        let chosen = low.wrapping_add(word.checked_rem(span).unwrap_or(0));
         return input.let_value(program, state, Value::Integer(chosen));
     }
     use crate::math::{Operand, Operation};

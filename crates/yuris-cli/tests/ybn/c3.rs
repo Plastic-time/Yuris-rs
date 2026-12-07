@@ -2159,18 +2159,30 @@ fn text_queries_need_a_string_destination() {
 }
 
 #[test]
-fn rnd_over_the_whole_integer_range_is_an_error() {
+fn rnd_over_the_whole_integer_range_returns_the_low_end() {
+    // The whole range wraps the span to 0, and the engine crashes dividing
+    // by it. The remainder is taken as 0, as for the spans 1 and -1 beside
+    // it; the word is still consumed.
     let mut vm = Fixture::default();
-    let range = [
-        ("SET", integer(i64::MIN)),
-        ("SET2", integer(i64::MAX)),
-        ("RND", integer(1)),
-        ("LET", output()),
-    ];
-    vm.emit("MATH", &range);
-    let (output, _) = vm.execute_version(555, false);
-    let stderr = String::from_utf8_lossy(&output.stderr);
-    assert!(stderr.contains("MATH RND zero divisor"), "{stderr}");
+    for (low, high) in [
+        (i64::MIN, i64::MAX),
+        (i64::MIN + 1, i64::MAX),
+        (0, 0xffff_ffff),
+    ] {
+        vm.emit(
+            "MATH",
+            &[
+                ("SET", integer(low)),
+                ("SET2", integer(high)),
+                ("RND", integer(1)),
+                ("LET", output()),
+            ],
+        );
+        vm.emit("_", &[("", output())]);
+    }
+    // Seed 1's third word is 3093770124.
+    let expected = format!("{}\n{}\n3093770124\n", i64::MIN, i64::MIN + 1);
+    assert_eq!(vm.run(false).0, expected);
 }
 
 /// Compares by configuring the task whose name the register holds.

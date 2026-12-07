@@ -444,7 +444,10 @@ that seed. Headless replay uses seed 1 as an explicit replay policy.
 Each RND consumes one unsigned 32-bit word, including equal endpoints.
 SET2 defaults to zero. Signed 64-bit endpoints are sorted, and the result
 is `low + word % (high - low + 1)` with native wrapping arithmetic.
-A zero divisor returns a fault instead of invoking undefined native code.
+The whole 64-bit range wraps the divisor to 0. The engine then crashes
+in `__allrem` (Four-leaf `0x424b82`, `0x434ae9`). The VM takes the
+remainder as 0, as for the divisors 1 and -1 beside it, so the result is
+the low end. The word is still consumed.
 
 **Observed and derived (555).** `VARINFO STRFIRST` returns the earliest
 index with the smallest string in the inclusive NO..NO2 range. It compares
