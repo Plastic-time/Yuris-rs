@@ -20,6 +20,7 @@ pub(super) struct Fixture {
     pub(super) argument_flags: Vec<(&'static str, &'static str, u8)>,
     pub(super) binary: Option<std::path::PathBuf>,
     pub(super) game_root: Option<std::path::PathBuf>,
+    pub(super) export_root: Option<std::path::PathBuf>,
     pub(super) variables: Option<Vec<u8>>,
 }
 
@@ -186,6 +187,10 @@ impl Fixture {
             .arg(if render { "render" } else { "run" })
             .arg(folder);
         command.env_remove("YURIS_SAVE_DIR");
+        command.env_remove("YURIS_EXPORT_DIR");
+        if let Some(root) = self.export_root {
+            command.env("YURIS_EXPORT_DIR", root);
+        }
         if self.game_root.is_some() {
             command.env("YURIS_SAVE_DIR", folder.join("save"));
         }

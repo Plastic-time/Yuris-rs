@@ -47,7 +47,7 @@ pub use calendar::CalendarSource;
 use calls::Parameters;
 use clocks::Clocks;
 use control::Blocks;
-pub use file_action::{FileAction, FileCase};
+pub use file_action::{FileAction, FileCase, ImageFormat};
 use interaction::{Input, Interaction};
 pub use layer::{
     CgActPlan, LayerChange, LayerOperation, VisualCommand, VisualOperand, cgact_field,

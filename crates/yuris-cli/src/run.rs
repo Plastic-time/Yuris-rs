@@ -16,6 +16,7 @@ use yuris_core::ybn::{
 use crate::Result;
 use crate::ybn::source::{COMMANDS, CONFIG, INDEX, LABELS, Source, VARIABLES, script_id};
 mod assets;
+mod image_export;
 mod layer;
 mod movie;
 pub(crate) mod oracle;
@@ -1070,6 +1071,48 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
     }
 
     fn file_action(&mut self, action: yuris_core::vm::FileAction<'_>) -> io::Result<bool> {
+        if let yuris_core::vm::FileAction::ExportImage {
+            id,
+            file,
+            format,
+            setting,
+        } = action
+        {
+            // Automated outputs never write into their read-only game input.
+            // Desktop play uses the game folder unless explicitly redirected.
+            #[cfg(windows)]
+            let desktop = matches!(self.display, Some(Display::Desktop(_)));
+            #[cfg(not(windows))]
+            let desktop = false;
+            let root = std::env::var_os("YURIS_EXPORT_DIR")
+                .map(std::path::PathBuf::from)
+                .or_else(|| desktop.then(|| self.assets.root().to_path_buf()));
+            let Some(root) = root else { return Ok(false) };
+            let game = self.assets.root().to_path_buf();
+            let graphics = match &mut self.display {
+                Some(Display::Capture(capture)) => &mut capture.graphics,
+                #[cfg(windows)]
+                Some(Display::Desktop(play)) => &mut play.graphics,
+                None => return Ok(false),
+            };
+            let encode =
+                |output: &mut std::fs::File| graphics.export_image(id, output, format, setting);
+            // COPY/DELETE already translate the engine's save prefix to
+            // this physical store. An exported save image must use it too.
+            let result = match self
+                .saves
+                .as_ref()
+                .and_then(|saves| saves.below(file).map(|name| (saves, name)))
+            {
+                Some((saves, name)) => saves.replace(name, encode),
+                None => image_export::write(&game, &root, file, encode),
+            };
+            if let Err(error) = result {
+                writeln!(self.stderr, "FILEACT export diagnostic: {error}")?;
+                return Ok(false);
+            }
+            return Ok(true);
+        }
         use yuris_core::vm::FileAction::{OpenFolder, OpenUrl};
         if let OpenUrl(_) | OpenFolder(_) = action {
             #[cfg(windows)]

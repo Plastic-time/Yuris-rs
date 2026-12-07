@@ -11,6 +11,7 @@ mod composite;
 mod effects;
 mod fixed_resize;
 mod font;
+mod image_export;
 mod jpeg;
 mod layer_key;
 mod math;
@@ -44,6 +45,7 @@ pub use composite::{Blend, Rect, SoftwareBlend, blit, blit_native, merge_native}
 pub use effects::PixelEffect;
 pub use fixed_resize::{ResizeAxes, ResizePass};
 pub use font::{FontCharset, FontEntry, Fonts, GlyphPaint, TextStyle, TextVersion};
+pub use image_export::export_image;
 pub use layer_key::{layer_key, main_layer_name};
 pub use math::NativeMath;
 pub use mixer::{AudioMixer, AudioSink, PcmWaveWriter};
