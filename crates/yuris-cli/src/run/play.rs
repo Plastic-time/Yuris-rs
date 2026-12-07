@@ -2735,6 +2735,27 @@ mod tests {
     }
 
     #[test]
+    fn a_held_key_starts_the_cursor_interval_before_555() {
+        yuris_desktop::testing::on_hidden_desktop(move || {
+            let mut play =
+                Play::new(Options::default(), (320, 200), b"Cursor keys", true, 481).unwrap();
+            play.script_version(481);
+            let native = &play.views[0].as_ref().unwrap().native;
+            yuris_desktop::testing::set_active(native, true);
+            native.set_mouse_position((10, 10)).unwrap();
+            let round = |play: &mut Play, keys: &[u8]| {
+                yuris_desktop::testing::hold_keys(keys);
+                assert!(play.next_frame().unwrap().unwrap().cursors[0].2);
+                play.pointer.idle_since.is_some()
+            };
+            assert!(!round(&mut play, &[]));
+            // Home is in the engine's any-key table.
+            assert!(round(&mut play, &[0x24]));
+            yuris_desktop::testing::hold_keys(&[]);
+        });
+    }
+
+    #[test]
     fn a_hidden_window_has_no_cursor_and_mode_1_shows_it_again_outside() {
         yuris_desktop::testing::on_hidden_desktop(move || {
             let mut play = play_on_hidden_desktop(555, "YU-RIS cursor rounds");
