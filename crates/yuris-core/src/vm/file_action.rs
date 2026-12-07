@@ -1,10 +1,15 @@
-//! FILEACT in versions 290, 481 and 555.
+//! FILEACT in versions 247, 290, 481, 500 and 555.
 //!
-//! The handlers (290 `0x42a8d8`; 481 `0x440c74` and `0x4409c4`; 555
-//! `0x43d808`, `0x43da8c` and `0x43dd00`) share one file chain: CREATE,
-//! then COPY, then DELETE, each selected by presence alone. EXEC and EXEC2
-//! follow it; a bitmap export (ID) precedes it. CGCASH and SOUNDCASH only
-//! fill a cache of resources that are read the same way without it.
+//! The handlers (247 `0x4210f4`; 290 `0x42a8d8`; 481 `0x440c74` and
+//! `0x4409c4`; 500 `0x432914` and `0x432818`; 555 `0x43d808`, `0x43da8c`
+//! and `0x43dd00`) share one file chain: CREATE, then COPY, then DELETE,
+//! each selected by presence alone. EXEC and EXEC2 follow it; a bitmap
+//! export (ID) precedes it. CGCASH and SOUNDCASH only fill a cache of
+//! resources that are read the same way without it.
+//!
+//! 247 has no CREATE, and its DELETE removes only FOLDER, which gets no
+//! trailing separator. 500 appends `.sd` to FILE before DeleteFileA unless
+//! the name already ends with it.
 
 use super::native::{Operands, boundaries, lead};
 use super::{Fault, Host, Program, State};
@@ -34,7 +39,7 @@ pub(super) fn execute<'a>(
     host: &mut impl Host,
 ) -> Result<bool, Fault> {
     let version = input.script.header.version;
-    if !matches!(version, 290 | 481 | 555) {
+    if !matches!(version, 247 | 290 | 481 | 500 | 555) {
         return Ok(false);
     }
     // The export runs first, and a missing source node ends the command
@@ -45,11 +50,26 @@ pub(super) fn execute<'a>(
     let present = |name: &[u8]| input.argument(name).is_some();
     let file = path(program, state, input, b"FILE")?;
     let file2 = path(program, state, input, b"FILE2")?;
-    let folder = path(program, state, input, b"FOLDER")?
-        .map(with_separator)
-        .transpose()?;
+    let folder = path(program, state, input, b"FOLDER")?;
+    let folder = if version == 247 {
+        folder
+    } else {
+        folder.map(with_separator).transpose()?
+    };
+    // 500 `0x432de1` extends the name in place, case-insensitively.
+    let deleted = match &file {
+        Some(file) if version == 500 && !ends_with_sd(file) => {
+            let mut name = Vec::new();
+            name.try_reserve_exact(file.len() + 3)
+                .map_err(Fault::Allocation)?;
+            name.extend_from_slice(file);
+            name.extend_from_slice(b".sd");
+            Some(name)
+        }
+        _ => None,
+    };
     let mut actions = Vec::new();
-    if present(b"CREATE") {
+    if present(b"CREATE") && version != 247 {
         // The helper reads the first byte of FOLDER before checking it.
         let folder = folder
             .as_deref()
@@ -64,7 +84,9 @@ pub(super) fn execute<'a>(
         }
     }
     if present(b"DELETE") {
-        if let Some(file) = &file {
+        if let Some(file) = deleted.as_ref().or(file.as_ref())
+            && version != 247
+        {
             actions.push(FileAction::DeleteFile(file));
         }
         if let Some(folder) = &folder {
@@ -112,6 +134,10 @@ fn path<'a>(
         index += 1;
     }
     Ok(Some(path))
+}
+
+fn ends_with_sd(name: &[u8]) -> bool {
+    name.len() >= 3 && name[name.len() - 3..].eq_ignore_ascii_case(b".sd")
 }
 
 /// The engine appends `\` unless a character after the first one is a

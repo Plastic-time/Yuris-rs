@@ -819,9 +819,13 @@ writers are BMP `0x43e7d0`, PNG `0x43e74c` (SET 0..9, default 5), JPG
 `0x43e4fc` (SET 1..100, default 90) and WEBP `0x43e3d4` (SET 0..101,
 default 90). `0x4409e8` appends the extension when FILE lacks it.
 
-**Observed (247 and 500).** Four-leaf has no CREATE, and its DELETE removes
-only FOLDER. In euphoria, DELETE appends `.sd` to a FILE without an
-extension.
+**Observed (247 and 500).** Four-leaf `0x4210f4` has no CREATE, and its
+DELETE calls only RemoveDirectoryA on FOLDER. It lowercases FILE, FILE2
+and FOLDER and turns `/` into `\`, but adds no trailing `\` to FOLDER.
+COPY is the same CopyFileA call. euphoria `0x432914` (disc build
+`0x432818`) follows the chain above, except that DELETE first appends
+`.sd` to FILE unless FILE already ends with `.sd` in any case. A later
+EXEC in the same command sees the longer name.
 
 **Observed (scripts).** Save menus delete and copy `.sd` files in the save
 folder. Drapri also creates that folder at startup and deletes its
@@ -836,8 +840,14 @@ itself and flat file names directly in it, using the FILEINFO prefix rule.
 Filesystem errors are ignored, as in the engine. Any other path ends the
 command at that step, and FILEACT counts as unsupported. A DELETE after a
 COPY that was not performed therefore never runs. CGCASH and SOUNDCASH
-complete without effect. ID exports, EXEC, EXEC2 and all of 247 and 500
-keep the stub. The VM never starts a program or opens a URL.
+complete without effect. ID exports, EXEC and EXEC2 keep the stub. The VM
+never starts a program or opens a URL.
+
+247 and 500 send their variants through the same host call. The CLI host
+has no save namespace for them yet (see [save records](save.md)), so it
+declines these steps and FILEACT stays a stub there. In 500 the save path
+`$57` is the fixed `save\` (getter `0x41abd0`, case 57); the natural store
+that would use it is not built.
 
 **Open.** No original run is paired with these effects here. The Drapri
 kind-4 read failure for cached names, eroge's diagnostic for a missing

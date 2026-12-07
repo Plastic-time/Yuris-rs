@@ -28,10 +28,42 @@ const NAMES: [&[u8]; 18] = [
     b"SOUNDCASH",
 ];
 
-type Field = (u16, u8, Vec<u8>);
+// Four-leaf's table.
+const NAMES_247: [&[u8]; 7] = [
+    b"FILE", b"FILE2", b"FOLDER", b"COPY", b"DELETE", b"EXEC", b"PARAM",
+];
 
-fn field(name: &[u8], value: &[u8]) -> Field {
-    let id = NAMES.iter().position(|&n| n == name).unwrap() as u16;
+// euphoria's table.
+const NAMES_500: [&[u8]; 16] = [
+    b"FILE",
+    b"FILE2",
+    b"FOLDER",
+    b"CREATE",
+    b"COPY",
+    b"DELETE",
+    b"EXEC",
+    b"EXEC2",
+    b"PARAM",
+    b"SET",
+    b"ID",
+    b"BMP",
+    b"PNG",
+    b"JPG",
+    b"CGCASH",
+    b"SOUNDCASH",
+];
+
+fn names(version: u32) -> &'static [&'static [u8]] {
+    match version {
+        247 => &NAMES_247,
+        500 => &NAMES_500,
+        _ => &NAMES,
+    }
+}
+
+type Field = (&'static [u8], u8, Vec<u8>);
+
+fn field(name: &'static [u8], value: &[u8]) -> Field {
     let token = |kind: u8, payload: &[u8]| {
         [
             vec![kind],
@@ -41,8 +73,8 @@ fn field(name: &[u8], value: &[u8]) -> Field {
         .concat()
     };
     match value {
-        [b'"', ..] => (id, 3, token(b'M', value)),
-        _ => (id, 1, token(b'L', &value.parse_ascii_i64().to_le_bytes())),
+        [b'"', ..] => (name, 3, token(b'M', value)),
+        _ => (name, 1, token(b'L', &value.parse_ascii_i64().to_le_bytes())),
     }
 }
 
@@ -96,7 +128,7 @@ fn run(
         commands: vec![
             Command {
                 name: b"FILEACT",
-                arguments: NAMES
+                arguments: names(version)
                     .iter()
                     .map(|&name| CommandArgument {
                         name,
@@ -112,35 +144,7 @@ fn run(
         ],
         trailing: &[],
     };
-    let (mut code, mut args, mut data) = (Vec::new(), Vec::new(), Vec::<u8>::new());
-    for fields in steps {
-        code.extend([0, fields.len() as u8, 0, 0]);
-        for (id, kind, payload) in fields.iter() {
-            args.extend(id.to_le_bytes());
-            args.extend([*kind, 0]);
-            args.extend((payload.len() as u32).to_le_bytes());
-            args.extend((data.len() as u32).to_le_bytes());
-            data.extend(payload);
-        }
-    }
-    code.extend([1, 0, 0, 0]);
-    let count = steps.len() as u32 + 1;
-    let mut bytes = b"YSTB".to_vec();
-    bytes.extend(version.to_le_bytes());
-    for value in [
-        count,
-        code.len() as u32,
-        args.len() as u32,
-        data.len() as u32,
-        count * 4,
-        0,
-    ] {
-        bytes.extend(value.to_le_bytes());
-    }
-    bytes.extend(code);
-    bytes.extend(args);
-    bytes.extend(data);
-    bytes.resize(bytes.len() + count as usize * 4, 0);
+    let bytes = script(version, steps);
     let scripts = HashMap::from([(1, Script::read(bytes, &commands, Some(0)).unwrap())]);
     let labels = Labels {
         buckets: [0; 256],
@@ -167,6 +171,60 @@ fn run(
     };
     let result = program.run(&mut host, Limits::default());
     (result, host)
+}
+
+/// One FILEACT per step, then END. 247 and 290 keep their operand
+/// descriptors inline after each instruction.
+fn script(version: u32, steps: &[&[Field]]) -> Vec<u8> {
+    let inline = matches!(version, 247 | 290);
+    let (mut code, mut args, mut data) = (Vec::new(), Vec::new(), Vec::<u8>::new());
+    for (line, fields) in steps.iter().enumerate() {
+        code.extend([0, fields.len() as u8]);
+        if inline {
+            code.extend((line as u32 + 1).to_le_bytes());
+        } else {
+            code.extend([0, 0]);
+        }
+        for (name, kind, payload) in fields.iter() {
+            let id = names(version).iter().position(|n| n == name).unwrap() as u16;
+            let descriptor = if inline { &mut code } else { &mut args };
+            descriptor.extend(id.to_le_bytes());
+            descriptor.extend([*kind, 0]);
+            descriptor.extend((payload.len() as u32).to_le_bytes());
+            descriptor.extend((data.len() as u32).to_le_bytes());
+            data.extend(payload);
+        }
+    }
+    let mut bytes = b"YSTB".to_vec();
+    bytes.extend(version.to_le_bytes());
+    if inline {
+        code.extend([1, 0]);
+        code.extend((steps.len() as u32 + 1).to_le_bytes());
+        for value in [code.len() as u32, data.len() as u32, 32 + code.len() as u32] {
+            bytes.extend(value.to_le_bytes());
+        }
+        bytes.resize(32, 0);
+        bytes.extend(code);
+        bytes.extend(data);
+        return bytes;
+    }
+    code.extend([1, 0, 0, 0]);
+    let count = steps.len() as u32 + 1;
+    for value in [
+        count,
+        code.len() as u32,
+        args.len() as u32,
+        data.len() as u32,
+        count * 4,
+        0,
+    ] {
+        bytes.extend(value.to_le_bytes());
+    }
+    bytes.extend(code);
+    bytes.extend(args);
+    bytes.extend(data);
+    bytes.resize(bytes.len() + count as usize * 4, 0);
+    bytes
 }
 
 fn actions(probe: &Probe) -> Vec<(&[u8], &[u8])> {
@@ -275,12 +333,69 @@ fn caches_finish_and_programs_exports_and_other_versions_fall_back() {
         [(b"delete".as_slice(), b"save\\a.sd".as_slice())]
     );
     assert_eq!(probe.fallbacks, 3);
-    // 247 skips DeleteFileA and 500 appends .sd; neither is implemented.
-    let delete: &[Field] = &[field(b"DELETE", b"1"), field(b"FILE", b"\"save/a\"")];
-    let (result, probe) = run(500, None, &[delete, cache]);
+}
+
+#[test]
+fn version_247_copies_and_removes_only_the_folder() {
+    // Four-leaf `0x4210f4`: no CREATE, no DeleteFileA, and FOLDER keeps its
+    // spelling apart from case and separators.
+    let (result, probe) = run(
+        247,
+        None,
+        &[&[
+            field(b"DELETE", b"0"),
+            field(b"COPY", b"0"),
+            field(b"FILE", b"\"Save/A.SD\""),
+            field(b"FILE2", b"\"save/B.sd\""),
+            field(b"FOLDER", b"\"Save/Old\""),
+        ]],
+    );
     assert!(matches!(result, Ok(Stop::End)), "{result:?}");
-    assert!(probe.actions.is_empty());
-    assert_eq!(probe.fallbacks, 2);
+    assert_eq!(
+        actions(&probe),
+        [
+            (b"copy".as_slice(), b"save\\a.sd>save\\b.sd".as_slice()),
+            (b"remove", b"save\\old"),
+        ]
+    );
+    assert_eq!(probe.fallbacks, 0);
+}
+
+#[test]
+fn version_500_deletes_the_save_with_its_extension() {
+    // euphoria `0x432de1`: `.sd` is added unless the name ends with it. The
+    // copy before it still uses the name as written.
+    let (result, probe) = run(
+        500,
+        None,
+        &[
+            &[
+                field(b"DELETE", b"1"),
+                field(b"FILE", b"\"save/save50001.SD\""),
+            ],
+            &[
+                field(b"COPY", b"1"),
+                field(b"DELETE", b"1"),
+                field(b"FILE", b"\"save/Save3\""),
+                field(b"FILE2", b"\"save/save4\""),
+            ],
+            &[field(b"DELETE", b"1"), field(b"FILE", b"\"save/x.txt\"")],
+            &[field(b"CREATE", b"1"), field(b"FOLDER", b"\"Save\"")],
+            &[field(b"FILE", b"\"cg/a\""), field(b"CGCASH", b"2")],
+        ],
+    );
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    assert_eq!(
+        actions(&probe),
+        [
+            (b"delete".as_slice(), b"save\\save50001.sd".as_slice()),
+            (b"copy", b"save\\save3>save\\save4"),
+            (b"delete", b"save\\save3.sd"),
+            (b"delete", b"save\\x.txt.sd"),
+            (b"create", b"save\\"),
+        ]
+    );
+    assert_eq!(probe.fallbacks, 0);
 }
 
 #[test]
