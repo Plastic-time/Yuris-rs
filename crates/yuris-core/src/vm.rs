@@ -3327,12 +3327,13 @@ mod tests {
                     prefix: b'@',
                     selection: Selection::Cell(vec![2]),
                 };
+                // An integer variable receives a floating value through FISTP.
                 program
                     .store(&mut state, 1, &place, Value::Float(f64::INFINITY))
                     .unwrap();
                 assert_eq!(
                     program.read(&state, 1, &place).unwrap(),
-                    Value::Integer(if version == 500 { i64::MIN } else { i64::MAX }),
+                    Value::Integer(i64::MIN),
                     "conversion: {version} {precision:?}"
                 );
             }

@@ -365,36 +365,36 @@ fn version_500_uses_the_system_integer_getter_for_pi_in_integer_mode() {
 }
 
 #[test]
-fn version_500_float_results_use_fistp_at_integer_consumers() {
+fn float_results_use_fistp_at_integer_consumers() {
     let mut expression = b"L\x08\0".to_vec();
     expression.extend((1i64 << 62).to_le_bytes());
     expression.extend(b"L\x08\0");
     expression.extend(2i64.to_le_bytes());
     expression.extend(b"*\0\0");
-    assert_eq!(coordinate(500, expression), i64::MIN);
-    for number in [f64::NAN, f64::INFINITY, -f64::INFINITY, 2f64.powi(63)] {
-        assert_eq!(coordinate(500, floating(number)), i64::MIN);
-    }
-    for version in [247, 290, 481, 555] {
-        assert_eq!(coordinate(version, floating(2f64.powi(63))), i64::MAX);
+    for version in [247, 290, 481, 500, 555] {
+        assert_eq!(
+            coordinate(version, expression.clone()),
+            i64::MIN,
+            "{version}"
+        );
+        for number in [f64::NAN, f64::INFINITY, -f64::INFINITY, 2f64.powi(63)] {
+            assert_eq!(coordinate(version, floating(number)), i64::MIN, "{version}");
+        }
     }
 }
 
 #[test]
-fn version_500_integer_declarations_and_writes_use_fistp() {
+fn integer_declarations_and_writes_use_fistp() {
     let reference = b"H\x03\0@\0\x80".to_vec();
     for (operation, lhs, rhs) in [
         (b"INT".as_slice(), 2f64.powi(63), 0.0),
         (b"INT*=", 2f64.powi(62), 2.0),
     ] {
-        assert_eq!(
-            coordinate_after(500, 1, reference.clone(), Some((operation, lhs, rhs))),
-            i64::MIN
-        );
-        for version in [247, 290, 481, 555] {
+        for version in [247, 290, 481, 500, 555] {
             assert_eq!(
                 coordinate_after(version, 1, reference.clone(), Some((operation, lhs, rhs))),
-                i64::MAX
+                i64::MIN,
+                "{version}"
             );
         }
     }

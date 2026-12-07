@@ -213,8 +213,9 @@ fn math_atan2_uses_the_native_positive_axis_zero() {
 
 #[test]
 fn math_atan2_keeps_the_unproved_exceptional_input_fallback() {
+    // The fallback stores NaN. The integer operand converts it with FISTP.
+    let nan_coordinate = i64::MIN;
     for version in [247, 290, 481, 500, 555] {
-        let nan_coordinate = if version == 500 { i64::MIN } else { 0 };
         for (a, b) in [
             (f64::NAN, f64::INFINITY),
             (-f64::NAN, f64::INFINITY),

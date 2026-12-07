@@ -1597,7 +1597,7 @@ fn configuring_a_missing_task_is_an_error() {
 }
 
 #[test]
-fn typed_call_arguments_and_results_keep_version_specific_integer_conversion() {
+fn typed_call_arguments_and_results_convert_floats_with_fistp() {
     let inputs = [
         7.5,
         f64::from_bits(0x43df_ffff_ffff_ffff),
@@ -1644,13 +1644,8 @@ fn typed_call_arguments_and_results_keep_version_specific_integer_conversion() {
         for arg in &mut vm.args[first..] {
             arg.1 = 2;
         }
-        // The 500 integer-result wrapper uses FISTP for both precision modes.
-        let expected = if version == 500 {
-            [7, i64::MAX - 1023, i64::MIN, i64::MIN, i64::MIN]
-        } else {
-            [7, i64::MAX - 1023, i64::MAX, i64::MAX, 0]
-        };
-        let expected: String = expected
+        // Every integer-result entry uses FISTP for both precision modes.
+        let expected: String = [7, i64::MAX - 1023, i64::MIN, i64::MIN, i64::MIN]
             .into_iter()
             .map(|value| format!("{value}\n"))
             .collect();

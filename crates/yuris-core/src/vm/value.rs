@@ -143,8 +143,10 @@ impl<'a> Value<'a> {
         }
     }
 
+    /// The integer an integer consumer receives. Native builds convert a
+    /// floating value with FISTP, as their integer-result entries do.
     pub(super) fn int_at(&self, rules: NumericRules) -> Result<i64, Fault> {
-        if rules == NumericRules::Version500 {
+        if rules != NumericRules::Legacy {
             self.fistp_int()
         } else {
             self.int()
@@ -642,7 +644,7 @@ mod tests {
                 NumericRules::NativeFloat,
                 NumericRules::Version500,
             ] {
-                let native = rules == NumericRules::Version500;
+                let native = rules != NumericRules::Legacy;
                 assert_eq!(
                     compound(precision, rules, "/", Value::Float(5.5), Value::Float(0.0)).unwrap(),
                     Value::Float(5.5)
