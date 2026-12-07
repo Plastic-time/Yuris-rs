@@ -175,14 +175,15 @@ fn exec(
         return Ok(version != 247);
     }
     let param = param.filter(|param| !param.is_empty());
-    let started = version != 247 || extension(file).eq_ignore_ascii_case(b".exe");
+    // FILE is lowered and has only single-byte `\` separators by now. No
+    // byte of `.exe` can be a CP932 trail byte, so `_splitpath` finds that
+    // extension exactly when FILE ends with it.
+    let started = version != 247 || file.ends_with(b".exe");
     if let Some(param) = param
         && started
     {
         // Internet Explorer opens its parameter; PARAM keeps its spelling.
-        let browser = [b"iexplore".as_slice(), b"iexplore.exe"]
-            .iter()
-            .any(|name| file_name(file).eq_ignore_ascii_case(name));
+        let browser = [b"iexplore".as_slice(), b"iexplore.exe"].contains(&file_name(file));
         return if browser && web_page(param) {
             open(host, FileAction::OpenUrl(param))
         } else {
@@ -204,23 +205,16 @@ fn exec(
     Ok(false)
 }
 
-/// `_splitpath`'s file name: after the last separator.
+/// `_splitpath`'s file name of FILE: after the last `\` or drive colon.
 fn file_name(path: &[u8]) -> &[u8] {
     boundaries(path)
-        .filter(|&at| matches!(path[at], b'\\' | b'/' | b':'))
+        .filter(|&at| matches!(path[at], b'\\' | b':'))
         .last()
         .map_or(path, |at| &path[at + 1..])
 }
 
-/// `_splitpath`'s extension: from the last `.` in the file name.
-fn extension(path: &[u8]) -> &[u8] {
-    let name = file_name(path);
-    boundaries(name)
-        .filter(|&at| name[at] == b'.')
-        .last()
-        .map_or(&[], |at| &name[at..])
-}
-
+/// Whether FILE or PARAM is an `http:` or `https:` page. PARAM keeps the
+/// script's case and its `/`.
 fn web_page(target: &[u8]) -> bool {
     let separator = |byte: &u8| matches!(byte, b'\\' | b'/');
     let rest = [b"https:".as_slice(), b"http:"]
@@ -238,8 +232,9 @@ fn web_page(target: &[u8]) -> bool {
             .all(|&byte| byte.is_ascii_graphic() && byte != b'"')
 }
 
+/// Whether FILE, whose `/` the engine has turned into `\`, is a local path.
 fn local_path(target: &[u8]) -> bool {
-    let separator = |byte: u8| matches!(byte, b'\\' | b'/');
+    let separator = |byte: u8| byte == b'\\';
     // `\\server`, `\\?\` and `\\.\` reach the network or a device.
     if let [first, second, ..] = target
         && separator(*first)
@@ -303,8 +298,10 @@ fn single_bytes(path: &mut [u8], mut each: impl FnMut(&mut u8)) {
     }
 }
 
+/// The engine compares without case. FILE is lowered already, and neither
+/// `s` nor `d` can be a CP932 trail byte after `.`.
 fn ends_with_sd(name: &[u8]) -> bool {
-    name.len() >= 3 && name[name.len() - 3..].eq_ignore_ascii_case(b".sd")
+    name.ends_with(b".sd")
 }
 
 /// The engine appends `\` unless a character after the first one is a
