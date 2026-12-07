@@ -133,10 +133,12 @@ pub(super) fn execute<'a>(
     }
     let file = deleted.as_ref().or(file.as_ref());
     if present(b"EXEC") {
-        // The engine reads `*FILE` first and crashes without FILE. Nothing
-        // is named then, so nothing starts, as for an empty FILE.
+        // The engine crashes without FILE: 290 and later read `*FILE`, and
+        // 247 passes the null name to `_splitpath`. It is handled as an
+        // empty FILE. Nothing starts, and 247 records the stub of its
+        // failed open.
         let (Some(file), Some(spelled)) = (file, spelled.as_deref()) else {
-            return Ok(true);
+            return Ok(version != 247);
         };
         let lowered = present(b"COPY")
             || present(b"DELETE")

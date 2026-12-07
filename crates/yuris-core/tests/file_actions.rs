@@ -809,8 +809,9 @@ fn version_500_adds_the_save_extension_only_for_delete() {
 
 #[test]
 fn exec_without_a_file_completes_after_the_file_steps() {
-    // The engine reads the first byte of the missing FILE and crashes.
-    // Nothing is named, so nothing starts and no stub is recorded.
+    // The engine reads the missing FILE through a null pointer and crashes.
+    // Nothing starts, as for an empty FILE. Only 247 records a stub for an
+    // empty FILE, after its failed ShellExecuteA.
     for version in [247, 290, 481, 500, 555] {
         let mut steps = vec![vec![
             field(b"DELETE", b"1"),
@@ -835,6 +836,6 @@ fn exec_without_a_file_completes_after_the_file_steps() {
             [(b"remove".as_slice(), folder)],
             "{version}"
         );
-        assert_eq!(probe.fallbacks, 0, "{version}");
+        assert_eq!(probe.fallbacks, usize::from(version == 247), "{version}");
     }
 }
