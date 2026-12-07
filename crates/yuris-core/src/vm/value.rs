@@ -19,7 +19,7 @@ impl NumericRules {
     pub(super) const fn for_version(version: u32) -> Self {
         match version {
             500 => Self::Version500,
-            247 | 481 | 555 => Self::NativeFloat,
+            247 | 290 | 481 | 555 => Self::NativeFloat,
             _ => Self::Legacy,
         }
     }
@@ -512,7 +512,8 @@ pub(super) fn binary<'a>(
                     "+" => precision.add(a, b),
                     "-" => precision.sub(a, b),
                     "*" => precision.mul(a, b),
-                    "/" if native_float_ops && b == 0.0 => 0.0,
+                    // The native zero test is unordered, so NaN also gives 0.
+                    "/" if native_float_ops && (b == 0.0 || b.is_nan()) => 0.0,
                     "/" => precision.div(a, b),
                     _ if native_float_ops => a,
                     _ => a % b,
@@ -654,8 +655,13 @@ mod tests {
     }
 
     #[test]
-    fn version_500_keeps_the_native_float_division_and_remainder_rules() {
-        for (op, rhs, expected) in [("/", 0.0, 0.0), ("/", -0.0, 0.0), ("%", 2.0, 5.5)] {
+    fn native_float_division_and_remainder_rules() {
+        for (op, rhs, expected) in [
+            ("/", 0.0, 0.0),
+            ("/", -0.0, 0.0),
+            ("/", f64::NAN, 0.0),
+            ("%", 2.0, 5.5),
+        ] {
             assert_eq!(
                 binary(
                     Precision::Bits24,

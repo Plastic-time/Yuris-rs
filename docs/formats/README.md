@@ -40,7 +40,7 @@ are separate properties.
 | [YSVR extension / YSTL text count](ybn.md) | Absent / absent | Absent / absent | Present / present | Absent / absent | Present / present |
 | [Sampled YSCM command count](ybn.md#companion-tables) | 85 | 93 | 119 | 99 | 121 |
 | [Main-thread x87 precision](vm.md#default-version-500-precision) | 53 bits | 53 bits | 53 bits | 24 bits with the default D3D renderer | 53 bits in the sampled configurations |
-| [Floating expression `/0`; `%`](vm.md#default-version-500-precision) | 0; left operand | Not established here | 0; left operand | 0; left operand | 0; left operand |
+| [Floating expression `/0`; `%`](vm.md#default-version-500-precision) | 0; left operand | 0; left operand | 0; left operand | 0; left operand | 0; left operand |
 | [Font banks](graphics.md#text-and-windows-font-selection) | One | One | Eight | Eight | Eight |
 | [SOUND PAUSE / SOUNDINFO CODEC](sound.md#command-tables-and-native-entries) | Absent / absent | Present / absent | Present / present | Present / absent | Present / present |
 | [PCM ring duration](sound.md#software-output-and-native-buffer-controls) | Two seconds | Two seconds | One second | Two seconds | One second |
@@ -48,8 +48,8 @@ are separate properties.
 
 The floating-expression row covers those two operators in the checked
 expression modes. It does not generalize to compound assignments, conversions
-or array indices. The 290 rules remain open. The 500 build with 121 commands
-also remains outside the sampled runtime coverage.
+or array indices. The 500 build with 121 commands remains outside the
+sampled runtime coverage.
 
 Build differences matter within one version. The 481 FILEACT tables differ
 between Erewhon and Maggot Baits. The 555 builds differ in

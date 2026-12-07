@@ -541,8 +541,9 @@ apply that rule even when the expression uses floating evaluation.
 For example, floating-mode `2^62 * 2` becomes `i64::MIN` at an integer
 command operand or destination. This rule also covers integer declarations,
 typed call registers and renderer operands in the 500 implementation.
-Floating `/0` returns zero (`0x41c554` / `0x41c458`). Floating `%` discards its right
-operand without calculating a remainder (`0x41c608` / `0x41c50c`).
+Floating `/0` returns zero (`0x41c554` / `0x41c458`). The zero test is
+unordered, so a NaN divisor also returns zero. Floating `%` discards its
+right operand without calculating a remainder (`0x41c608` / `0x41c50c`).
 The number operator uses a wrapping decimal integer-prefix parser,
 including C whitespace and an optional sign (`0x41bdb8 → 0x456bfe` /
 `0x41bcbc → 0x4569fe`). `"1.5"` and `"1e6"` both give 1.
@@ -551,21 +552,23 @@ These literals and conversion operators do not use decimal strtod.
 Compound `/=` and `%=` use the same handlers in every version; see
 [Expression evaluation](#expression-evaluation).
 
-**Observed (one manual cross-version round).** The same seven synthetic
-operand pairs matched 500's floating division and remainder behavior in
-the following original handlers. Only those two expression operators change;
-their 53-bit arithmetic precision is retained.
+**Observed (one manual cross-version round, extended later).** The same
+seven synthetic operand pairs matched 500's floating division and remainder
+behavior in the following original handlers. A later emulator run of the
+handlers of all six pinned builds agreed on 304 operand pairs, NaN divisors
+included. Only those two expression operators change; their 53-bit
+arithmetic precision is retained.
 
 | YSTB | Division | Remainder | Other two conversion/assignment checks |
 | --- | --- | --- | --- |
 | 247 | `0x411e68` | `0x411f14` | Open; previous behavior retained |
-| 290 | Open | Open | Open; all four previous rules retained |
+| 290 | `0x4131e4` | `0x413298` | Open; previous behavior retained |
 | 481 | `0x428cf0` | `0x428da4` | Open; previous behavior retained |
 | 555 (Drapri) | `0x422d30` | `0x422de4` | Open; previous behavior retained |
 
-The compound-division and number-operator chains were not closed for
-those builds in that round. The 290 operator anchor was not available
-from the existing notes. Compound division and remainder were closed later; see
+Like 247, 290 takes the floating branch when its mode byte is 2 and no
+index is open. The number-operator chain was not closed for those builds.
+Compound division and remainder were closed later; see
 [Expression evaluation](#expression-evaluation).
 
 **Observed.** MATH SQRT uses caller-PC FSQRT at 1.02 `0x4399f6` (disc

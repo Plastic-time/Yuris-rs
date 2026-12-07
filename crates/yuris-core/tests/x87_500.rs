@@ -427,22 +427,28 @@ fn compound_float_remainder_truncates_both_operands_in_every_version() {
 }
 
 #[test]
-fn the_other_proved_float_division_paths_return_zero_for_zero_divisors() {
-    for version in [247, 481, 555] {
-        assert_eq!(coordinate(version, binary(5.5, b'/', 0.0)), 0, "{version}");
+fn floating_division_by_zero_or_nan_returns_zero_in_every_version() {
+    for version in [247, 290, 481, 500, 555] {
+        for divisor in [0.0, -0.0, f64::NAN] {
+            // Adding 1 tells a zero result from NaN, which converts to 0
+            // outside 500.
+            let mut expression = binary(5.5, b'/', divisor);
+            expression.extend(floating(1.0));
+            expression.extend(b"+\0\0");
+            assert_eq!(
+                coordinate(version, expression),
+                1,
+                "{version}: 5.5 / {divisor}"
+            );
+        }
     }
 }
 
 #[test]
-fn the_other_proved_float_remainder_paths_discard_the_right_operand() {
-    for version in [247, 481, 555] {
+fn floating_remainder_discards_the_right_operand_in_every_version() {
+    for version in [247, 290, 481, 500, 555] {
         assert_eq!(coordinate(version, binary(5.5, b'%', 2.0)), 5, "{version}");
     }
-}
-
-#[test]
-fn the_unproved_290_float_remainder_keeps_its_existing_result() {
-    assert_eq!(coordinate(290, binary(5.5, b'%', 2.0)), 1);
 }
 
 #[test]
