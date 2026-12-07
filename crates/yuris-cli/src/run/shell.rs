@@ -1,20 +1,22 @@
 //! Opens the FILEACT EXEC targets that the VM hands on, in desktop play.
 
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 
 use encoding_rs::SHIFT_JIS;
 use yuris_core::vm::FileAction;
 use yuris_desktop::ShellTarget;
 
 use super::assets::{self, Assets};
+use super::save::Files;
 
 /// True when the action is complete. A page opens as the engine spells it. A
-/// path opens only when it names a folder inside the game folder, after
-/// links and `..` are resolved. Like the engine, a shell failure still
-/// completes the command.
+/// path opens only when it names a folder inside the game folder or the
+/// save folder, after links and `..` are resolved. Like the engine, a shell
+/// failure still completes the command.
 pub(super) fn open(
     assets: &Assets,
+    saves: Option<&Files>,
     action: FileAction<'_>,
     shell: impl FnOnce(ShellTarget<'_>) -> io::Result<()>,
 ) -> bool {
@@ -24,7 +26,7 @@ pub(super) fn open(
             Ok(url) => shell(ShellTarget::Url(url)),
             Err(_) => return false,
         },
-        FileAction::OpenFolder(path) => match folder(assets, path) {
+        FileAction::OpenFolder(path) => match folder(assets, saves, path) {
             Some(folder) => shell(ShellTarget::Folder(&folder)),
             None => return false,
         },
@@ -33,11 +35,22 @@ pub(super) fn open(
     true
 }
 
-/// The folder a CP932 path names, relative to the game folder as the
-/// engine's working folder, if it lies inside that folder.
-fn folder(assets: &Assets, path: &[u8]) -> Option<PathBuf> {
-    let path = SHIFT_JIS.decode_without_bom_handling_and_without_replacement(path)?;
-    let folder = assets::inside(assets.root(), Path::new(&*path))?;
+/// The folder a CP932 path names, if it lies inside the game folder or the
+/// folder that holds the saves in this run.
+fn folder(assets: &Assets, saves: Option<&Files>, path: &[u8]) -> Option<PathBuf> {
+    let game = assets.root();
+    let kept = saves.and_then(|saves| saves.root().ok());
+    // A path in the engine's save folder leads where the saves are kept, as
+    // for the other FILEACT steps. Other paths start from the game folder,
+    // the engine's working folder.
+    let (base, rest) = match (kept, saves.and_then(|saves| saves.below(path))) {
+        (Some(kept), Some(rest)) => (kept, rest),
+        _ => (game, path),
+    };
+    let rest = SHIFT_JIS.decode_without_bom_handling_and_without_replacement(rest)?;
+    let path = base.join(&*rest);
+    let folder = assets::inside(game, &path)
+        .or_else(|| assets::inside(&kept?.canonicalize().ok()?, &path))?;
     let shell = shell_path(folder.clone());
     // The shell reads the path the Win32 way, which drops a trailing dot or
     // space from a name. Hand on only a path that still names this folder.
@@ -69,7 +82,7 @@ mod tests {
     use yuris_core::vm::FileAction;
     use yuris_desktop::ShellTarget;
 
-    use super::Assets;
+    use super::{Assets, Files};
 
     struct Folder(PathBuf);
 
@@ -101,9 +114,17 @@ mod tests {
 
     /// What the fake shell received, or None when it was not asked.
     fn opened(game: &Path, action: FileAction<'_>) -> (bool, Option<String>) {
+        opened_with(game, None, action)
+    }
+
+    fn opened_with(
+        game: &Path,
+        saves: Option<&Files>,
+        action: FileAction<'_>,
+    ) -> (bool, Option<String>) {
         let seen = RefCell::new(None);
         let game = Assets::new(game).unwrap();
-        let done = super::open(&game, action, |target| {
+        let done = super::open(&game, saves, action, |target| {
             *seen.borrow_mut() = Some(match target {
                 ShellTarget::Url(url) => format!("url {url}"),
                 ShellTarget::Folder(folder) => format!("folder {}", folder.display()),
@@ -180,6 +201,44 @@ mod tests {
     }
 
     #[test]
+    fn the_save_folder_opens_where_the_saves_are_kept() {
+        let fixture = Folder::new();
+        let game = fixture.game();
+        // As with YURIS_SAVE_DIR or an engine that keeps saves in AppData.
+        let kept = fixture.0.join("kept");
+        fs::create_dir_all(kept.join("sub")).unwrap();
+        let saves = Files::for_run(&game, Some(481), true, Some(kept.clone()))
+            .unwrap()
+            .unwrap();
+        let shown = |path: PathBuf| {
+            format!(
+                "folder {}",
+                super::shell_path(path.canonicalize().unwrap()).display()
+            )
+        };
+        let absolute = super::shell_path(kept.join("sub").canonicalize().unwrap());
+        for (path, folder) in [
+            (b"save".as_slice(), Some(shown(kept.clone()))),
+            (br"Save\SUB\", Some(shown(kept.join("sub")))),
+            (
+                absolute.to_str().unwrap().as_bytes(),
+                Some(shown(kept.join("sub"))),
+            ),
+            (br"save\..\game", Some(shown(game.clone()))),
+            (br"save\..", None),
+            (br"save\..\outside", None),
+            (b"sub", None),
+        ] {
+            assert_eq!(
+                opened_with(&game, Some(&saves), FileAction::OpenFolder(path)),
+                (folder.is_some(), folder),
+                "{}",
+                String::from_utf8_lossy(path)
+            );
+        }
+    }
+
+    #[test]
     fn a_folder_the_shell_would_read_as_a_file_stays_closed() {
         let fixture = Folder::new();
         let game = fixture.game();
@@ -217,7 +276,7 @@ mod tests {
     fn a_shell_failure_completes_the_command_like_the_engine() {
         let fixture = Folder::new();
         let game = Assets::new(&fixture.game()).unwrap();
-        let done = super::open(&game, FileAction::OpenFolder(b"save"), |_| {
+        let done = super::open(&game, None, FileAction::OpenFolder(b"save"), |_| {
             Err(std::io::Error::other("no shell"))
         });
         assert!(done);

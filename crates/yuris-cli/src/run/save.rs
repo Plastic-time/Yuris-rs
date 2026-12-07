@@ -268,7 +268,18 @@ impl Files {
         true
     }
 
-    fn root(&self) -> io::Result<&Path> {
+    /// The rest of a native path below the engine's save folder, empty for
+    /// the folder itself, if the path lies there.
+    #[cfg(windows)]
+    pub(super) fn below<'n>(&self, name: &'n [u8]) -> Option<&'n [u8]> {
+        Some(match self.locate(name)? {
+            Located::Root { .. } => b"",
+            Located::Entry(rest) => rest,
+        })
+    }
+
+    /// The folder that holds the saves in this run.
+    pub(super) fn root(&self) -> io::Result<&Path> {
         self.root.as_deref().ok_or_else(|| {
             io::Error::new(
                 io::ErrorKind::Unsupported,

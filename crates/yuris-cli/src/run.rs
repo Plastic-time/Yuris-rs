@@ -1061,7 +1061,12 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
             // keep the stub, so their results do not depend on the shell.
             #[cfg(windows)]
             if let Some(Display::Desktop(_)) = &self.display {
-                return Ok(shell::open(&self.assets, action, yuris_desktop::shell_open));
+                return Ok(shell::open(
+                    &self.assets,
+                    self.saves.as_ref(),
+                    action,
+                    yuris_desktop::shell_open,
+                ));
             }
             return Ok(false);
         }
