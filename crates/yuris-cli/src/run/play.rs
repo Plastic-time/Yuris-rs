@@ -746,11 +746,15 @@ impl Play {
                 .filter(|(_, view)| view.native.visible())
             {
                 let logical = view.logical(self.graphics.size);
-                let frame = self.graphics.scene.frame(
-                    &view.root,
-                    (i64::from(logical.0), i64::from(logical.1)),
-                    [0, 0, 0, 255],
-                )?;
+                let size = (i64::from(logical.0), i64::from(logical.1));
+                let frame = if index == 0 && view.root.is_empty() && size == self.graphics.size {
+                    self.graphics.present()?;
+                    self.graphics.draw()?
+                } else {
+                    self.graphics
+                        .scene
+                        .frame(&view.root, size, [0, 0, 0, 255])?
+                };
                 frames.push((index, logical, frame));
             }
         }

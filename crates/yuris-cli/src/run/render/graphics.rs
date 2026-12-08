@@ -5,8 +5,8 @@ use std::io;
 use encoding_rs::SHIFT_JIS;
 use yuris_core::vm::{SavedImage, Site, VisualCommand, cgact_field, cgact_operations};
 use yuris_host::{
-    Bitmap, BitmapFade, Blend, Blur5, Layer, PixelEffect, Pixels, Rect, ResizeAxes, ResizeFilter,
-    ResizePass, Scene, Stacking, Texture, dimensions, merge_native,
+    Bitmap, BitmapFade, Blend, Blur5, Layer, PixelEffect, Pixels, Presenter, Rect, ResizeAxes,
+    ResizeFilter, ResizePass, Scene, Stacking, Texture, dimensions, merge_native,
 };
 
 use super::Assets;
@@ -37,6 +37,19 @@ pub(in crate::run) struct Graphics {
     capture: Option<(String, i64)>,
     texture_backend: bool,
     error_flags: HashMap<Vec<u8>, u8>,
+    /// 555 keeps the window bitmap and redraws only what changed.
+    presenter: Option<Presenter>,
+    draw_workers: usize,
+}
+
+/// 555 draws on min(4, CPUs) threads, or on one when the settings file
+/// turns them off (yscfg.dat +0x10 is 0 at 0x46667d; 0x46891f). The count
+/// of four assumes at least four CPUs.
+pub(in crate::run) fn draw_workers(settings: Option<&[u8]>) -> usize {
+    match settings.and_then(|settings| settings.get(0x10..0x14)) {
+        Some([0, 0, 0, 0]) => 1,
+        _ => 4,
+    }
 }
 
 impl Graphics {
@@ -58,6 +71,8 @@ impl Graphics {
             capture: None,
             texture_backend: false,
             error_flags: HashMap::new(),
+            presenter: None,
+            draw_workers: draw_workers(None),
         })
     }
 
@@ -65,8 +80,37 @@ impl Graphics {
         self.texture_backend && self.version >= 481
     }
 
+    /// The frame the window shows next.
     pub fn draw(&self) -> io::Result<Pixels> {
-        self.scene.frame(&self.root, self.size, [0, 0, 0, 255])
+        match self.presenter() {
+            Some(presenter) => presenter.frame(&self.scene, &self.root, self.size),
+            None => self.scene.frame(&self.root, self.size, [0, 0, 0, 255]),
+        }
+    }
+
+    /// Ends a frame: a kept window bitmap takes the changes made since the
+    /// last one.
+    pub fn present(&mut self) -> io::Result<()> {
+        if !self.uses_texture_backend()
+            && let Some(presenter) = &mut self.presenter
+        {
+            presenter.present(&self.scene, &self.root, self.size)?;
+        }
+        self.scene.presented();
+        Ok(())
+    }
+
+    fn presenter(&self) -> Option<&Presenter> {
+        self.presenter
+            .as_ref()
+            .filter(|_| !self.uses_texture_backend())
+    }
+
+    pub fn set_draw_workers(&mut self, workers: usize) {
+        if self.draw_workers != workers {
+            self.draw_workers = workers;
+            self.presenter = (self.version == 555).then(|| Presenter::new(workers));
+        }
     }
 
     pub fn hit_main(
@@ -120,6 +164,11 @@ impl Graphics {
             self.text_window.script_version(version, state);
         }
         self.scene.version = version;
+        if version != 555 {
+            self.presenter = None;
+        } else if self.presenter.is_none() {
+            self.presenter = Some(Presenter::new(self.draw_workers));
+        }
         self.scene.byte_masks = version == 247;
         self.scene.stacking = if matches!(version, 247 | 290) {
             Stacking::NewestBelow
@@ -1572,6 +1621,18 @@ mod tests {
         line: 0,
         opcode: 0,
     };
+
+    // 0x46667d sets one drawing thread when yscfg.dat's word at 0x10 is 0;
+    // otherwise 0x46891f starts min(4, CPUs).
+    #[test]
+    fn the_settings_file_selects_one_or_four_drawing_workers() {
+        let mut settings = vec![0xff; 0x20];
+        assert_eq!(draw_workers(None), 4);
+        assert_eq!(draw_workers(Some(&settings)), 4);
+        settings[0x10..0x14].fill(0);
+        assert_eq!(draw_workers(Some(&settings)), 1);
+        assert_eq!(draw_workers(Some(&settings[..0x12])), 4);
+    }
 
     #[test]
     fn layer_numbers_distinguish_missing_zero_and_literal_names() {

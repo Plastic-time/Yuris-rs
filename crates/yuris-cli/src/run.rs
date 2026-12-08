@@ -786,17 +786,24 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
 
     fn headless_frame(&mut self, clock_ms: i64) -> io::Result<bool> {
         match &mut self.display {
-            Some(Display::Capture(capture)) => Ok(capture.headless_frame(clock_ms)),
+            Some(Display::Capture(capture)) => capture.headless_frame(clock_ms),
             _ => Ok(false),
         }
     }
 
     fn script_version(&mut self, version: u32) {
         self.sound.script_version(version);
+        let workers = render::draw_workers(self.movie.settings.as_deref());
         match &mut self.display {
-            Some(Display::Capture(capture)) => capture.script_version(version),
+            Some(Display::Capture(capture)) => {
+                capture.script_version(version);
+                capture.graphics.set_draw_workers(workers);
+            }
             #[cfg(windows)]
-            Some(Display::Desktop(play)) => play.script_version(version),
+            Some(Display::Desktop(play)) => {
+                play.script_version(version);
+                play.graphics.set_draw_workers(workers);
+            }
             None => self.fonts.script_version(version),
         }
     }
@@ -909,8 +916,11 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
 
     fn next_frame(&mut self) -> io::Result<Option<InputFrame>> {
         if let Some(session) = &mut self.oracle {
-            let graphics = match &self.display {
-                Some(Display::Capture(capture)) => Some(&capture.graphics),
+            let graphics = match &mut self.display {
+                Some(Display::Capture(capture)) => {
+                    capture.graphics.present()?;
+                    Some(&capture.graphics)
+                }
                 _ => None,
             };
             session.capture_round(graphics)?;
