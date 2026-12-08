@@ -4,15 +4,25 @@
 
 ## Runtime comparison
 
-With a fixed clock and the same recorded input, the first 400 selected dialogue
+With a fixed clock and the same recorded input, the first 715 selected dialogue
 pauses from startup match the original engine in script position and frame/time.
 Four sampled text fields, 17 sampled integer fields and a 256-by-256 integer
 matrix also match at every selected pause.
 
-Of the corresponding completed frames, 399 match exactly in RGB. Pause 212 has
-ten pixels that differ by at most one level per channel. The cause of this
-difference is unconfirmed. Complete layer state and device audio have not been
-compared at these pauses.
+Of the corresponding completed frames, 712 match exactly in RGB. Pause 212 has
+ten pixels, and pauses 401 and 410 one pixel each, that differ by one level in
+a channel. The cause of these differences is unconfirmed. Complete layer state
+and device audio have not been compared at these pauses.
+
+The per-pause fields above were compared before the scenario tokenizer change
+that keeps read flags. With that change, a replay of all 715 pauses from
+startup gives the same frames, and the sampled fields match at the last pause
+of every 64-pause group.
+
+A save made by either engine at the 352nd pause loads in the other, and the
+next 21 pauses match. Starting on a save folder written by the original, the
+engine rewrites `kidoku.sd` with the same six records as the original, so read
+flags survive a restart.
 
 ## YPF archives
 

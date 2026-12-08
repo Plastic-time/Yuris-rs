@@ -76,14 +76,13 @@ option at every choice. No game has been played to the end yet. Six title screen
 have been compared pixel by pixel with the original engine: five match exactly,
 and the sixth has three pixels that are off by one level. For 竜姫ぐーたらいふ,
 both engines ran from startup on the same fixed clock and the same input. At
-each of the first 400 selected dialogue pauses, the script position, timing,
+each of the first 715 selected dialogue pauses, the script position, timing,
 text and sampled variables match the original. Of their completed frames,
-399 match pixel for pixel. The remaining frame has ten pixels off by at most
-one level per channel. Device audio at those pauses has not been compared. A save
-made by either engine at the 352nd pause loads in the other, and the next 21
-pauses match. Some of
-these games are for adults only. The files and
-hashes of the tested builds are listed in [`docs/games/`](docs/games/).
+712 match pixel for pixel. The other three have at most ten pixels off by one
+level. Device audio at those pauses has not been compared. A save made by
+either engine at the 352nd pause loads in the other, and the next 21 pauses
+match. Some of these games are for adults only. The files and hashes of the
+tested builds are listed in [`docs/games/`](docs/games/).
 
 Builds of YU-RIS can share a YSTB number and still differ. A game whose command
 table has another size than the tested games of its version is refused.
