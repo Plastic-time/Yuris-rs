@@ -129,6 +129,11 @@ impl Graphics {
         }
     }
 
+    /// How many drawing workers split 555's rows.
+    pub fn workers(&self) -> usize {
+        self.draw_workers
+    }
+
     pub fn hit_main(
         &self,
         command: &VisualCommand<'_>,

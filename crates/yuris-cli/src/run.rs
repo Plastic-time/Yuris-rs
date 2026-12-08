@@ -143,6 +143,19 @@ fn processors() -> u32 {
     std::thread::available_parallelism().map_or(1, |count| count.get() as u32)
 }
 
+/// Offline captures take the processor count from YURIS_PROCESSORS when it
+/// is set, so that their frames can match the machine that recorded the
+/// original and do not change from one machine to the next.
+fn capture_processors() -> Result<u32> {
+    match std::env::var_os("YURIS_PROCESSORS") {
+        None => Ok(processors()),
+        Some(value) => value
+            .to_str()
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| "YURIS_PROCESSORS must be a decimal processor count".into()),
+    }
+}
+
 fn execute(
     game: &Path,
     limits: Limits,
@@ -220,8 +233,13 @@ fn execute(
     )?;
     #[cfg(windows)]
     let saves = select_save_engine(assets.root(), saves, &output)?;
+    let processors = match &output {
+        Output::Capture(_) | Output::Oracle(_) => capture_processors()?,
+        _ => processors(),
+    };
     let mut oracle = None;
     let mut host = TextHost {
+        processors,
         scan: matches!(output, Output::Scan).then(Scan::default),
         stdout: BufWriter::new(io::stdout().lock()),
         stderr: io::stderr().lock(),
@@ -403,6 +421,8 @@ struct TextHost<O, E> {
     ymv: ymv::Global,
     movie: movie::MovieHost,
     dimensions: (i64, i64),
+    /// The processor count that sizes 555's drawing workers.
+    processors: u32,
     display: Option<Display>,
     steps: usize,
     words: usize,
@@ -801,7 +821,12 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
 
     fn script_version(&mut self, version: u32) {
         self.sound.script_version(version);
-        let workers = render::draw_workers(self.movie.settings.as_deref(), processors());
+        let workers = render::draw_workers(self.movie.settings.as_deref(), self.processors);
+        if version == 555
+            && let Some(session) = &mut self.oracle
+        {
+            session.draw_workers = Some(workers);
+        }
         match &mut self.display {
             Some(Display::Capture(capture)) => {
                 capture.script_version(version);

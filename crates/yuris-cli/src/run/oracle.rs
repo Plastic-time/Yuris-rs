@@ -38,6 +38,8 @@ pub(super) struct Session {
     capture_rounds: std::collections::BTreeSet<usize>,
     input_files: Option<InputFiles>,
     commands: Box<dyn BufRead>,
+    /// The drawing workers of a 555 game, for result.txt.
+    pub(super) draw_workers: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -164,6 +166,7 @@ pub(crate) fn run(game: &Path, args: &[OsString]) -> Result<()> {
             capture_rounds,
             input_files: Some(files),
             commands: Box::new(BufReader::new(io::stdin())),
+            draw_workers: None,
         })),
     )
 }
@@ -609,10 +612,13 @@ impl Session {
     ) -> io::Result<()> {
         self.flush_sound()?;
         self.sound.flush()?;
+        let workers = self
+            .draw_workers
+            .map_or_else(String::new, |workers| format!("draw_workers={workers}\n"));
         fs::write(
             self.out.join("result.txt"),
             format!(
-                "{result:?}\nframes={}\npoints={}\n",
+                "{result:?}\nframes={}\npoints={}\n{workers}",
                 self.frame, self.points
             ),
         )?;
@@ -683,6 +689,7 @@ mod tests {
             capture_rounds: Default::default(),
             input_files: None,
             commands: Box::new(io::Cursor::new(b"stop\n".to_vec())),
+            draw_workers: None,
         }
     }
 

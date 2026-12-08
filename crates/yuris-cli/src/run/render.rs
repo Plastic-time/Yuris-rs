@@ -306,6 +306,9 @@ impl Capture {
         let frame = self.graphics.draw()?;
         let draw = start.elapsed();
         save_png(&self.options.out, &frame)?;
+        if self.graphics.version == 555 {
+            eprintln!("555 drawing workers: {}", self.graphics.workers());
+        }
         for (requested, installed, source) in self.graphics.fonts.resolved_faces {
             eprintln!("font resolved {requested:?} -> {installed:?} ({source})");
         }
