@@ -327,21 +327,27 @@ natural-end step, so a sound that a fade or a command ended keeps the time
 of its last one. Native states are 0 unloaded, 1 ready, 2 fading in/changing level,
 3 playing and 4 fading out. Loading does not automatically play.
 
-**Observed.** A command that waits for its operation also waits for the rest
-of that iteration. PLAY=1 and PAUSE wait for the pass that consumes them.
-The fade step of that pass already runs, so a new PLAY writes its fade's
-start level before the command returns. FILE checks the state first and
-queues a clear only for an object that plays (555 `0x44db7c`). SOUNDEND
-queues a clear for every object it frees and then checks the state (247
-`0x427a12..0x427a24`, 555 `0x44eab4..0x44eb43`). Both wait for state zero
-only when it was not zero (FILE: 247 `0x4274bc`, 290 `0x435202`, 481
-`0x44fe32`, 500 `0x43d915`, 555 `0x44dc18`; SOUNDEND: 247 `0x427a26`, 290
-`0x436274`, 481 `0x450ecb`, 500 `0x43e626`, 555 `0x44eb45`). The pass that
-consumes the clear sets state zero and then runs its fades for the objects
-that still play. A clear that nothing waits for stays queued for the next
-pass. SOUNDEND clears each child before its group, in list order. FILE then
-waits for its load in another pass. A PLAY that a dispatcher retains at the
-head of the queue completes one pass later.
+**Observed.** PLAY=1 and PAUSE wait for the pass that consumes them. FILE
+checks the state first and queues a clear only for an object that plays
+(555 `0x44db7c`). SOUNDEND queues a clear for every object it frees and then
+checks the state (247 `0x427a12..0x427a24`, 555 `0x44eab4..0x44eb43`). Both
+wait for state zero only when it was not zero (FILE: 247 `0x4274bc`, 290
+`0x435202`, 481 `0x44fe32`, 500 `0x43d915`, 555 `0x44dc18`; SOUNDEND: 247
+`0x427a26`, 290 `0x436274`, 481 `0x450ecb`, 500 `0x43e626`, 555
+`0x44eb45`). The pass that consumes the clear sets state zero and then runs
+its fades for the objects that still play. A clear that nothing waits for
+stays queued for the next pass. SOUNDEND clears each child before its group,
+in list order. FILE then waits for its load in another pass (247
+`0x42766d`, 290 `0x43531c`, 481 `0x44ff69`, 500 `0x43da31`, 555
+`0x44dd95`). A PLAY that a dispatcher retains at the head of the queue
+completes one pass later.
+
+**Derived.** A command that waits for its operation also waits for the rest
+of that iteration. The script thread reads the acknowledgement or the state
+without the lock (555 `0x44e563`, `0x44dc23`), so it can go on while the
+worker finishes the pass. A later SOUND or SOUNDINFO takes the lock, so a
+script cannot tell the difference. A new PLAY has written the start level of
+its fade before the script can query it.
 
 **Observed.** Fades use a wrapping signed 32-bit slope:
 `((target - origin) << 10) / FADE`, with division toward zero. FADE=0 skips
