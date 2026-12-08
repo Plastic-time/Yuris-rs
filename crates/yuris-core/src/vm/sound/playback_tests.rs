@@ -500,6 +500,42 @@ fn commands_that_wait_for_nothing_do_not_hold_up_the_worker() {
 }
 
 #[test]
+fn freeing_silent_objects_keeps_the_worker_schedule() {
+    // SOUNDEND leaves the clear of an object that does not play in the
+    // queue, and the worker consumes it at the pass it would run anyway. The
+    // fade therefore moves as if no command came. The levels come from the
+    // original handlers and worker.
+    for version in [247, 290, 481, 500, 555] {
+        for noise in 0..3 {
+            if noise == 2 && version == 247 {
+                continue;
+            }
+            let mut steps = vec![
+                File(b"v", b"tone44k"),
+                Sound(b"v", &[(b"VOLUME", 0)]),
+                Sound(b"v", &[(b"VOLUME", 256), (b"PLAY", 1), (b"FADE", 1000)]),
+            ];
+            for step in 1..=20 {
+                steps.push(Wait(10));
+                match noise {
+                    1 => steps.extend([File(b"silent", b"absent"), End(b"silent")]),
+                    2 => steps.extend([Sound(b"group/", &[]), End(b"group/")]),
+                    _ => {}
+                }
+                if step >= 10 {
+                    steps.push(Query(b"v", &[b"VOLUME"]));
+                }
+            }
+            check(
+                version,
+                &steps,
+                &[25, 25, 30, 30, 35, 35, 40, 40, 46, 46, 51],
+            );
+        }
+    }
+}
+
+#[test]
 fn a_resume_at_or_beyond_end_starts_again_only_from_481() {
     for version in MODERN {
         // At 1.5 times the speed, 670 ms reaches 1004 ms of 1000.

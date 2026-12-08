@@ -330,17 +330,20 @@ of its last one. Native states are 0 unloaded, 1 ready, 2 fading in/changing lev
 **Observed.** PLAY=1 and PAUSE wait for the pass that consumes them. FILE
 checks the state first and queues a clear only for an object that plays
 (555 `0x44db7c`). SOUNDEND queues a clear for every object it frees and then
-checks the state (247 `0x427a12..0x427a24`, 555 `0x44eab4..0x44eb43`). Both
-wait for state zero only when it was not zero (FILE: 247 `0x4274bc`, 290
+checks the state (247 `0x427a12..0x427a24`, 290 `0x43621f..0x436270`, 481
+`0x450e5f..0x450ec9`, 500 `0x43e5d3..0x43e624`, 555 `0x44eab4..0x44eb43`).
+Both wait for state zero only when it was not zero (FILE: 247 `0x4274bc`, 290
 `0x435202`, 481 `0x44fe32`, 500 `0x43d915`, 555 `0x44dc18`; SOUNDEND: 247
 `0x427a26`, 290 `0x436274`, 481 `0x450ecb`, 500 `0x43e626`, 555
 `0x44eb45`). The pass that consumes the clear sets state zero and then runs
 its fades for the objects that still play. A clear that nothing waits for
-stays queued for the next pass. SOUNDEND clears each child before its group,
-in list order. FILE then waits for its load in another pass (247
-`0x42766d`, 290 `0x43531c`, 481 `0x44ff69`, 500 `0x43da31`, 555
-`0x44dd95`). A PLAY that a dispatcher retains at the head of the queue
-completes one pass later.
+stays queued for the next pass. The worker chooses its sleep from the queue
+before it sleeps and is not woken early (481 `0x4225ed..0x422604`, 500
+`0x4178b1..0x4178ca`, 555 `0x41c6ed..0x41c731`), so that pass comes at its
+usual time. SOUNDEND clears each child before its group, in list order. FILE
+then waits for its load in another pass (247 `0x42766d`, 290 `0x43531c`, 481
+`0x44ff69`, 500 `0x43da31`, 555 `0x44dd95`). A PLAY that a dispatcher retains
+at the head of the queue completes one pass later.
 
 **Derived.** A command that waits for its operation also waits for the rest
 of that iteration. The script thread reads the acknowledgement or the state
@@ -1002,8 +1005,9 @@ does not move the next timed pass. It is a host policy. It differs from the
 original only for FILE on an unloaded object whose file is missing, which
 queues nothing and leaves earlier operations for the next pass, and for
 SOUNDEND of unloaded objects, which frees them with operations still queued.
-The VM does not queue the clear that SOUNDEND leaves for such an object. It
-only brings the next timed pass forward, as that queued clear would.
+The VM does not queue the clear that SOUNDEND leaves for such an object.
+The original consumes it at the next pass, which keeps its usual time, so
+the schedule is the same.
 The clock
 takes positive virtual game-clock deltas and adds
 one millisecond per 1024 instructions without a yield while sound work is
