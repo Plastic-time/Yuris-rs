@@ -404,8 +404,12 @@ impl FontState {
                 (face, None, if mapped { "GDI" } else { "installed" })
             };
         // The width mode is the pitch of the record that the native name
-        // search selects. A Japanese system lists a face under its Japanese
-        // name, so a face drawn by name takes the pitch of its own record.
+        // search selects. A Japanese system lists an installed face under its
+        // Japanese name, so a face drawn by name takes the pitch of its own
+        // record. A face that is not installed matches no native record and
+        // keeps the prior selection. The host instead takes the record of the
+        // face that GDI maps it to, and the selected record's pitch only when
+        // that face has none.
         let pitch = match record_pitch {
             Some(pitch) => pitch,
             None => {
