@@ -883,12 +883,31 @@ mod tests {
         }
     }
 
+    /// The installed fonts with these records, or `None` without MS Gothic.
+    #[cfg(windows)]
+    fn with_ms_gothic(catalog: Vec<FontEntry>) -> Option<Fonts> {
+        let mut fonts = Fonts::windows().with_catalog(catalog);
+        match fonts.require("MS Gothic") {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                eprintln!("skipped: MS Gothic is not installed");
+                None
+            }
+            result => {
+                result.unwrap();
+                Some(fonts)
+            }
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn default_font_is_ms_gothic_when_the_records_use_another_code_page() {
         let system = vec![record(b"System", 1), record(b"MS Gothic", 0)];
         let mut fonts = FontState::new(BTreeMap::new());
-        fonts.fonts = Fonts::windows().with_catalog(system);
+        let Some(installed) = with_ms_gothic(system) else {
+            return;
+        };
+        fonts.fonts = installed;
         for version in [247, 290, 481, 500, 555] {
             fonts.script_version(version);
             let raster = fonts.raster_version(false);
@@ -924,7 +943,10 @@ mod tests {
         };
         let mut fonts = FontState::new(BTreeMap::new());
         let catalog = vec![record(b"System", 1), record(b"MS Gothic", 0)];
-        fonts.fonts = Fonts::windows().with_catalog(catalog);
+        let Some(installed) = with_ms_gothic(catalog) else {
+            return;
+        };
+        fonts.fonts = installed;
         for version in [247, 290, 481, 500, 555] {
             fonts.script_version(version);
             fonts.command(&font(&[])).unwrap();
