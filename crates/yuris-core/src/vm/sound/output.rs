@@ -508,41 +508,11 @@ impl Runtime {
         node.output_play(id, host)
     }
 
-    pub(super) fn output_remove(&mut self, id: &[u8], host: &mut impl Host) -> Result<(), Fault> {
-        if !host.sound_output_enabled() {
-            return Ok(());
-        }
-        let mut targets = self.output_order(|key| key == id || descendant(key, id))?;
-        targets.sort_by(|a, b| {
-            if a != b && descendant(a, b) {
-                std::cmp::Ordering::Less
-            } else if a != b && descendant(b, a) {
-                std::cmp::Ordering::Greater
-            } else {
-                names::parents(a)
-                    .chain([a.as_slice()])
-                    .map(|id| self.rank(id))
-                    .cmp(
-                        names::parents(b)
-                            .chain([b.as_slice()])
-                            .map(|id| self.rank(id)),
-                    )
-            }
-        });
-        for key in targets {
-            if self.nodes[&key].state != 0 {
-                self.output_apply_volume(&key, 0, None, false, host)?;
-                if self.nodes[&key].buffer {
-                    stop_release(host, &key)?;
-                    // Native SOUNDEND unlinks each child before stopping its
-                    // parent. It must no longer receive a group gain refresh.
-                    self.nodes
-                        .get_mut(&key)
-                        .ok_or(Fault::Invalid("sound output node"))?
-                        .buffer = false;
-                }
-            }
-            host.sound_output_dispose(&key).map_err(Fault::Host)?;
+    /// The clear that FILE and SOUNDEND queue for an object that plays.
+    pub(super) fn output_clear(&self, id: &[u8], host: &mut impl Host) -> Result<(), Fault> {
+        self.output_apply_volume(id, 0, None, false, host)?;
+        if self.nodes[id].buffer {
+            stop_release(host, id)?;
         }
         Ok(())
     }
