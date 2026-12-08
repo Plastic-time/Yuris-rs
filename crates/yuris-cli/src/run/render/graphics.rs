@@ -92,13 +92,29 @@ impl Graphics {
         }
     }
 
+    /// The frame that `present` has just ended. A kept window bitmap is lent
+    /// as it is.
+    pub fn shown(&self) -> io::Result<Cow<'_, Pixels>> {
+        match self
+            .presenter()
+            .and_then(|presenter| presenter.shown(self.size))
+        {
+            Some(canvas) => Ok(Cow::Borrowed(canvas)),
+            None => self.draw().map(Cow::Owned),
+        }
+    }
+
     /// Ends a frame: a kept window bitmap takes the changes made since the
-    /// last one.
-    pub fn present(&mut self) -> io::Result<()> {
+    /// last one. An error names `frame` and stops the run.
+    pub fn present(&mut self, frame: impl std::fmt::Display) -> io::Result<()> {
         if !self.uses_texture_backend()
             && let Some(presenter) = &mut self.presenter
         {
-            presenter.present(&self.scene, &self.root, self.size)?;
+            presenter
+                .present(&self.scene, &self.root, self.size)
+                .map_err(|error| {
+                    io::Error::new(error.kind(), format!("cannot draw {frame}: {error}"))
+                })?;
         }
         self.scene.presented();
         Ok(())
@@ -115,6 +131,11 @@ impl Graphics {
             self.draw_workers = workers;
             self.presenter = (self.version == 555).then(|| Presenter::new(workers));
         }
+    }
+
+    /// How many drawing workers split 555's rows.
+    pub fn workers(&self) -> usize {
+        self.draw_workers
     }
 
     pub fn hit_main(
@@ -1626,8 +1647,8 @@ mod tests {
         opcode: 0,
     };
 
-    // 0x46667d caps the drawing threads at one when yscfg.dat's word at
-    // 0x10 is 0. 0x4688f0-0x46892c then takes min(cap, max(1, processors)),
+    // 0x46667d caps the drawing threads at one when the 32-bit value at 0x10
+    // of yscfg.dat is 0. 0x4688f0-0x46892c then takes min(cap, max(1, processors)),
     // with the processor count read as a signed byte.
     #[test]
     fn drawing_workers_follow_the_settings_and_processor_count() {
@@ -1651,10 +1672,37 @@ mod tests {
             );
         }
         assert_eq!(draw_workers(Some(&settings[..0x12]), 8), 4);
+        // The test reads the whole word.
+        for byte in 0x10..0x14 {
+            settings[0x10..0x14].fill(0);
+            settings[byte] = 1;
+            assert_eq!(draw_workers(Some(&settings), 8), 4, "{byte:#x}");
+        }
         settings[0x10..0x14].fill(0);
         for processors in [1, 2, 8, 128] {
             assert_eq!(draw_workers(Some(&settings), processors), 1, "{processors}");
         }
+    }
+
+    #[test]
+    fn a_frame_that_cannot_be_drawn_is_named_in_the_error() {
+        let mut bench = Bench::new(555);
+        let scene = &mut bench.graphics.scene;
+        let set = scene.get_mut("mask/", 0, true).unwrap().unwrap();
+        set.visible = false;
+        // Drawing the set as a mask would exceed the scratch pixel limit.
+        set.clip = (Some(7000), Some(7000));
+        let member = scene.get_mut("mask/dot", 0, true).unwrap().unwrap();
+        member.bitmap = Some(Bitmap::solid(1, 1, [0, 0, 255, 255]).unwrap());
+        let fade = scene.get_mut("fade", 0, true).unwrap().unwrap();
+        fade.bitmap = Some(Bitmap::solid(1, 1, [9, 9, 9, 255]).unwrap());
+        fade.transition.mask = Some(("mask/".into(), 0));
+        fade.transition.progress = 128;
+        let error = bench.graphics.present("frame 7").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "cannot draw frame 7: layer-set mask exceeds the scratch pixel limit"
+        );
     }
 
     #[test]

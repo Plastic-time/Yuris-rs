@@ -905,10 +905,11 @@ fn sound_all_numeric_fields_and_query_priority_use_the_native_order() {
         fixture.selectors(b"voice", &[]);
         let mut host = Recording::default();
         assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
+        // The fade of the pass that PLAY waits for stores VOLUME 0.
         assert_eq!(
             host.lines,
             lines(&[
-                256, 17, 73, 341, 3, 0, 17, 0, 173, 73, 389, 1, 2, 500, 2, 16, 1000, 1, 1000, 1000
+                256, 17, 73, 341, 3, 0, 17, 0, 0, 73, 389, 1, 2, 500, 2, 16, 1000, 1, 1000, 1000
             ]),
             "{version}"
         );
@@ -1269,7 +1270,10 @@ fn host_sound_position_separates_worker_time_from_instant_samples_and_padding() 
                 record_output,
                 ..Recording::default()
             },
+            // The natural ends of the pass that PLAY waits for and of the
+            // pass at 20 read the first two.
             positions: [
+                (0, SoundSamplePosition::Unavailable),
                 (148, SoundSamplePosition::Unavailable),
                 (812, SoundSamplePosition::SourceByte(364)),
                 (812, SoundSamplePosition::SourceByte(364)),
@@ -1293,7 +1297,7 @@ fn host_sound_position_separates_worker_time_from_instant_samples_and_padding() 
             lines(&[37, 460, 473, 37, 13460, 13473, 0, -1, -1, 37]),
             "{version}"
         );
-        assert_eq!(host.calls, 8);
+        assert_eq!(host.calls, 9);
 
         let mut fixture = Fixture::new(version);
         fixture.file(b"voice", b"tone");
@@ -1307,12 +1311,12 @@ fn host_sound_position_separates_worker_time_from_instant_samples_and_padding() 
                 record_output,
                 ..Recording::default()
             },
-            positions: [None; 3].into(),
+            positions: [None; 4].into(),
             calls: 0,
         };
         assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
         assert_eq!(host.recording.lines, lines(&[20, 463, 450, 20]));
-        assert_eq!(host.calls, 3);
+        assert_eq!(host.calls, 4);
     }
 }
 
@@ -2777,7 +2781,13 @@ fn virtual_pcm_padding_keeps_negative_loop_controls_silent_after_the_first_pass(
 #[test]
 fn virtual_pcm_padding_honors_zero_end_and_the_vorbis_short_read_threshold() {
     for version in [481, 555] {
-        for (file, end) in [(b"tone".as_slice(), 0), (b"vorbis", 7)] {
+        // With END 0 the prefill reads nothing, and the natural end of the
+        // pass that PLAY waits for ends the sound, which leaves no buffer.
+        // Vorbis treats the 28 bytes before END 7 as the end and pads zero.
+        for (file, end, expected) in [
+            (b"tone".as_slice(), 0, [-1, -1, 0]),
+            (b"vorbis", 7, [0, 0, 1]),
+        ] {
             let mut fixture = Fixture::new(version);
             fixture.file(b"voice", file);
             fixture.sound(b"voice", &[(b"LOOP", 1), (b"END", end), (b"PLAY", 1)]);
@@ -2786,7 +2796,7 @@ fn virtual_pcm_padding_honors_zero_end_and_the_vorbis_short_read_threshold() {
             fixture.query(b"voice", b"PLAY");
             let mut host = Recording::default();
             assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
-            assert_eq!(host.lines, lines(&[0, 0, 1]), "{version}/{file:?}");
+            assert_eq!(host.lines, lines(&expected), "{version}/{file:?}");
         }
     }
 }

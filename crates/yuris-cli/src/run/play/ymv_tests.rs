@@ -57,6 +57,7 @@ impl Fixture {
         )
         .unwrap();
         let mut host = TextHost {
+            processors: 1,
             scan: None,
             oracle: None,
             stdout: Vec::new(),

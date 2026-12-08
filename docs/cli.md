@@ -149,6 +149,15 @@ choices for you, and `--font-substitute requested=installed` replaces one font w
 another. The fonts actually used and any stubbed graphics operands are printed to
 stderr.
 
+A 555 game splits each layer's rows between drawing workers, and some blend rows
+round differently where a split falls. As in the original, the number of workers
+follows the processor count, so a frame can differ slightly from one machine to
+the next. `render` and the `oracle` diagnostic command take the processor count
+from `YURIS_PROCESSORS` when it is set, for example `YURIS_PROCESSORS=4`. `render`
+prints the number of workers to stderr, and `oracle` writes it to `result.txt` as
+`draw_workers=N`. `play` always uses the machine's own count. See the
+[555 worker notes](formats/graphics.md) for the rule.
+
 Line captures wait for the click checkpoint after the requested text record.
 When scripts draw the text, capture holds its producing task after `RETURNCODE`
 queues that record. The text consumer continues to its click wait. The capture
@@ -181,4 +190,5 @@ for supported formats, worker interfaces and native compatibility limits.
 Set `YURIS_EREWHON` to a local Erewhon data directory and `YURIS_SAMPLES` to the
 folder that holds the other eight games. Then run
 `cargo test --release --test real_games -- --nocapture` to run the optional
-real-game tests, or to see which ones are skipped.
+real-game tests, or to see which ones are skipped. The tests set
+`YURIS_PROCESSORS=4`, so their expected frames don't depend on the machine.

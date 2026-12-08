@@ -14,7 +14,6 @@ use std::io;
 use crate::scene::Mark;
 use crate::{Pixels, Rect, Scene, surface};
 
-#[derive(Clone)]
 pub struct Presenter {
     canvas: Option<Pixels>,
     marks: BTreeMap<(String, i64), Mark>,
@@ -36,32 +35,52 @@ impl Presenter {
     /// canvas size redraw everything.
     pub fn present(&mut self, scene: &Scene, group: &str, size: (i64, i64)) -> io::Result<()> {
         let marks = scene.marks(group);
-        let full = Rect::new(0, 0, size.0, size.1);
-        let kept = self
-            .canvas
-            .as_ref()
-            .is_some_and(|canvas| (i64::from(canvas.width()), i64::from(canvas.height())) == size);
-        if !kept {
+        let dirty = self.dirty(scene, &marks, size);
+        if self.shown(size).is_none() {
             self.canvas = Some(surface(size.0, size.1, [0, 0, 0, 255])?);
         }
-        let canvas = self.canvas.as_mut().expect("kept canvas");
-        let dirty = if kept {
-            changed(&self.marks, &marks, scene.retouched(), full)
-        } else {
-            Some(full)
-        };
-        if let Some(rect) = dirty.filter(|rect| rect.left < rect.right && rect.top < rect.bottom) {
+        if let Some(rect) = dirty {
+            let canvas = self.canvas.as_mut().expect("kept canvas");
             scene.redraw(group, canvas, rect, &self.workers)?;
         }
         self.marks = marks;
         Ok(())
     }
 
+    /// The canvas that the last frame presented, if it has this size.
+    pub fn shown(&self, size: (i64, i64)) -> Option<&Pixels> {
+        self.canvas
+            .as_ref()
+            .filter(|canvas| (i64::from(canvas.width()), i64::from(canvas.height())) == size)
+    }
+
     /// The canvas the next frame would present, leaving this one as it is.
     pub fn frame(&self, scene: &Scene, group: &str, size: (i64, i64)) -> io::Result<Pixels> {
-        let mut next = self.clone();
-        next.present(scene, group, size)?;
-        Ok(next.canvas.expect("presented canvas"))
+        let marks = scene.marks(group);
+        let dirty = self.dirty(scene, &marks, size);
+        let mut canvas = match self.shown(size) {
+            Some(canvas) => canvas.clone(),
+            None => surface(size.0, size.1, [0, 0, 0, 255])?,
+        };
+        if let Some(rect) = dirty {
+            scene.redraw(group, &mut canvas, rect, &self.workers.clone())?;
+        }
+        Ok(canvas)
+    }
+
+    fn dirty(
+        &self,
+        scene: &Scene,
+        marks: &BTreeMap<(String, i64), Mark>,
+        size: (i64, i64),
+    ) -> Option<Rect> {
+        let full = Rect::new(0, 0, size.0, size.1);
+        if self.shown(size).is_some() {
+            changed(&self.marks, marks, scene.retouched(), full)
+        } else {
+            Some(full)
+        }
+        .filter(|rect| rect.left < rect.right && rect.top < rect.bottom)
     }
 }
 
@@ -148,7 +167,16 @@ mod tests {
 
     /// The second pixel's color after the first frame and after `change`.
     fn frames(change: impl FnOnce(&mut Scene)) -> [[u8; 3]; 2] {
+        frames_with(|_| {}, change)
+    }
+
+    /// As `frames`, with `setup` adding to the scene before the first frame.
+    fn frames_with(
+        setup: impl FnOnce(&mut Scene),
+        change: impl FnOnce(&mut Scene),
+    ) -> [[u8; 3]; 2] {
         let mut scene = scene();
+        setup(&mut scene);
         let mut presenter = Presenter::new(4);
         let mut frame = |scene: &mut Scene| {
             presenter.present(scene, "", (2, 1)).unwrap();
@@ -193,5 +221,98 @@ mod tests {
             set_opacity(scene, "far", 100);
         });
         assert_eq!(colors, [PAIRED, FROM_X1]);
+    }
+
+    // 0x410550 passes a mark up through each parent, and 0x41060c clips it
+    // to every parent set that has a size, dropping it when nothing is left.
+    // Here a hidden member reaches left out of a 1x1 set at x=1.
+    #[test]
+    fn a_mark_is_clipped_to_each_layer_set_above_it() {
+        let set = |width| {
+            move |scene: &mut Scene| {
+                let set = scene.get_mut("set/", 0, true).unwrap().unwrap();
+                set.position = (1, 0);
+                set.clip = (Some(1), Some(1));
+                let member = scene.get_mut("set/member", 0, true).unwrap().unwrap();
+                member.bitmap = Some(Bitmap::solid(width, 1, [0, 0, 0, 255]).unwrap());
+                member.position = (-1, 0);
+                member.visible = false;
+            }
+        };
+        let colors = frames_with(set(2), |scene| set_opacity(scene, "set/member", 100));
+        assert_eq!(colors, [PAIRED, FROM_X1]);
+        let colors = frames_with(set(1), |scene| {
+            set_opacity(scene, "set/member", 100);
+            set_opacity(scene, "dot", 100);
+        });
+        assert_eq!(colors, [PAIRED, FROM_X1]);
+    }
+
+    // CGEND marks the layer before deleting it (0x43ad20), so its place is
+    // redrawn.
+    #[test]
+    fn a_deleted_layer_redraws_its_old_place() {
+        let colors = frames(|scene| scene.remove("dot", None));
+        assert_eq!(colors, [PAIRED, FROM_X1]);
+    }
+
+    // A change of a set marks its visible members (0x425e84 through
+    // 0x425f58), here one below the opaque layer.
+    #[test]
+    fn a_changed_layer_set_redraws_its_members_places() {
+        let set = |scene: &mut Scene| {
+            scene.get_mut("set/", 0, true).unwrap().unwrap().z = -1;
+            let member = scene.get_mut("set/member", 0, true).unwrap().unwrap();
+            member.bitmap = Some(Bitmap::solid(1, 1, [0, 0, 0, 255]).unwrap());
+            member.position = (1, 0);
+        };
+        let colors = frames_with(set, |scene| set_opacity(scene, "set/", 100));
+        assert_eq!(colors, [PAIRED, FROM_X1]);
+    }
+
+    // Reading a set as a mask leaves the workers' registers as the layers
+    // below left them.
+    #[test]
+    fn a_layer_set_read_as_a_mask_leaves_the_workers_alone() {
+        let workers = |masked| {
+            let mut scene = scene();
+            let set = scene.get_mut("mask/", 0, true).unwrap().unwrap();
+            set.visible = false;
+            let member = scene.get_mut("mask/member", 0, true).unwrap().unwrap();
+            let pixels = Pixels::from_fn(2, 1, |_, _| Pixel([12, 90, 166, 88]));
+            member.bitmap = Some(Bitmap::with_native_alpha(pixels, true));
+            let fade = scene.get_mut("fade", 0, true).unwrap().unwrap();
+            fade.bitmap = Some(Bitmap::solid(2, 1, [69, 184, 93, 255]).unwrap());
+            fade.transition.mask = Some(("mask/".to_owned(), 0));
+            fade.transition.progress = 128;
+            fade.visible = masked;
+            let mut presenter = Presenter::new(4);
+            presenter.present(&scene, "", (2, 1)).unwrap();
+            presenter.workers.iter().map(Cell::get).collect::<Vec<_>>()
+        };
+        let plain = workers(false);
+        assert_ne!(plain[3], 0);
+        assert_eq!(workers(true), plain);
+    }
+
+    // A layer set never covers what lies below it (Scene::covers), so
+    // moving a member inside a clipped set redraws the layers below.
+    #[test]
+    fn a_change_inside_a_layer_set_redraws_the_layers_below_it() {
+        let mut scene = Scene::default();
+        scene.version = 555;
+        scene.get_mut("back", 0, true).unwrap().unwrap().bitmap =
+            Some(Bitmap::solid(8, 4, [200, 100, 50, 255]).unwrap());
+        scene.get_mut("ui/", 0, true).unwrap().unwrap().clip = (Some(4), Some(4));
+        scene.get_mut("ui/a", 0, true).unwrap().unwrap().bitmap =
+            Some(Bitmap::solid(2, 2, [10, 20, 30, 255]).unwrap());
+        let mut presenter = Presenter::new(4);
+        presenter.present(&scene, "", (8, 4)).unwrap();
+        scene.presented();
+        scene.get_mut("ui/a", 0, false).unwrap().unwrap().position = (2, 2);
+        presenter.present(&scene, "", (8, 4)).unwrap();
+        let kept = presenter.canvas.as_ref().unwrap();
+        assert_eq!(kept.get_pixel(0, 0).0[..3], [200, 100, 50]);
+        assert_eq!(kept.get_pixel(2, 2).0[..3], [10, 20, 30]);
     }
 }

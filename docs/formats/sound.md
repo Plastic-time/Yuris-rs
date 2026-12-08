@@ -318,11 +318,39 @@ worker's cursor to the time of the query, too.
 **Observed.** Sound workers use `timeGetTime`, separate from caption-
 compensated script game time. The older worker sleeps 20 ms. The sampled
 481, 500 and 555 workers sleep 3 ms with pending queue entries and 20 ms while
-idle (555 `0x41c725` and `0x41c72f`). One iteration consumes the queue, then
-runs all fades, all natural ends and all refills. TIME moves only in the
+idle (555 `0x41c725` and `0x41c72f`). Every iteration consumes the queue,
+then runs all fades, all natural ends and all refills, whatever it consumed
+(247 `0x40d688..0x40d69f`, 290 `0x40d852..0x40d8d8`, 481
+`0x422698..0x42289e`, 500 `0x41795c..0x4179e2`, euphoria 1.02
+`0x417a58..0x417ade`, 555 `0x41c7cd..0x41c7f6`). TIME moves only in the
 natural-end step, so a sound that a fade or a command ended keeps the time
 of its last one. Native states are 0 unloaded, 1 ready, 2 fading in/changing level,
 3 playing and 4 fading out. Loading does not automatically play.
+
+**Observed.** PLAY=1 and PAUSE wait for the pass that consumes them. FILE
+checks the state first and queues a clear only for an object that plays
+(555 `0x44db7c`). SOUNDEND queues a clear for every object it frees and then
+checks the state (247 `0x427a12..0x427a24`, 290 `0x43621f..0x436270`, 481
+`0x450e5f..0x450ec9`, 500 `0x43e5d3..0x43e624`, 555 `0x44eab4..0x44eb43`).
+Both wait for state zero only when it was not zero (FILE: 247 `0x4274bc`, 290
+`0x435202`, 481 `0x44fe32`, 500 `0x43d915`, 555 `0x44dc18`; SOUNDEND: 247
+`0x427a26`, 290 `0x436274`, 481 `0x450ecb`, 500 `0x43e626`, 555
+`0x44eb45`). The pass that consumes the clear sets state zero and then runs
+its fades for the objects that still play. A clear that nothing waits for
+stays queued for the next pass. The worker chooses its sleep from the queue
+before it sleeps and is not woken early (481 `0x4225ed..0x422604`, 500
+`0x4178b1..0x4178ca`, 555 `0x41c6ed..0x41c731`), so that pass comes at its
+usual time. SOUNDEND clears each child before its group, in list order. FILE
+then waits for its load in another pass (247 `0x42766d`, 290 `0x43531c`, 481
+`0x44ff69`, 500 `0x43da31`, 555 `0x44dd95`). A PLAY that a dispatcher retains
+at the head of the queue completes one pass later.
+
+**Derived.** A command that waits for its operation also waits for the rest
+of that iteration. The script thread reads the acknowledgement or the state
+without the lock (555 `0x44e563`, `0x44dc23`), so it can go on while the
+worker finishes the pass. A later SOUND or SOUNDINFO takes the lock, so a
+script cannot tell the difference. A new PLAY has written the start level of
+its fade before the script can query it.
 
 **Observed.** Fades use a wrapping signed 32-bit slope:
 `((target - origin) << 10) / FADE`, with division toward zero. FADE=0 skips
@@ -354,13 +382,19 @@ An object's own pause stops its position and refills but not a buffer that
 PLAY started afterwards. PLAY does not clear the stored pause time, so a
 later resume moves the fade's start by the time since that pause. A resume
 whose buffer already exists fails: 555 ignores the failure after it has
-cleared the position (`0x41cb4d..0x41cbb9`), and the older workers report it.
+cleared the position (`0x41cb4d..0x41cbb9`). The older resumes return -10500
+in 290 and 500 and -1060 in 481 (290 `0x40e6d3..0x40e6dc`, 481
+`0x423116..0x42311f`, 500 `0x418529..0x418536`). The worker then shows the
+code in a message box, requests termination and exits (500
+`0x417965..0x4179cd`). A script reaches this with FILE, PAUSE=1, PLAY=1 and
+PAUSE=0, because PLAY on a paused object keeps the buffer that FILE created.
 A resume clears the position and the decoded bytes that are left over before
 it loads the source (555 `0x41cb4d..0x41cba4`). A failure keeps this, and a
 buffer failure has set END to TOTALTIME as well.
 A failed resume ends the whole recursive visit (555 `0x41c8e8`), so the rest
 of a group stays paused.
-**Host policy.** The VM rebuilds that buffer in the older versions.
+**Host policy.** The VM rebuilds that buffer in the older versions, keeps
+its worker running and plays the sound from its saved time.
 
 **Observed.** The worker visits a group's objects recursively, in creation
 order, or in reverse order in 247 and 290. Natural end and refill return from the
@@ -955,8 +989,26 @@ Public API references: [preferred endpoint query](https://learn.microsoft.com/en
 ## Open
 
 **Inferred: deterministic scheduling.** Headless playback uses a separate
-virtual audio clock. A synchronous command only consumes the queue, unless
-20 ms have passed since the last complete iteration. The clock
+virtual audio clock. Each wait of a synchronous command runs a complete
+iteration at the current virtual time. A retained PLAY gets a second one at
+the same time. The native worker sleeps between such passes, 20 ms in 247
+and 290, so a fade started by one waited command can advance before the
+next. The virtual clock does not move between them. The next timed pass
+comes 20 ms after the last waited one. A command that waits for nothing
+keeps the schedule, as in the original: SOUNDEND of an unknown ID returns
+at once (247 `0x427a00..0x427a08`, 555 `0x44ea30..0x44ea49`), and FILE on an
+object in state zero queues no clear (555 `0x44db7c`) and returns when its
+file is missing (555 `0x44dc4a`).
+Before FILE and SOUNDEND, the virtual worker consumes the queue without the
+rest of an iteration, so no queued operation refers to a freed object. This
+does not move the next timed pass. It is a host policy. It differs from the
+original only for FILE on an unloaded object whose file is missing, which
+queues nothing and leaves earlier operations for the next pass, and for
+SOUNDEND of unloaded objects, which frees them with operations still queued.
+The VM does not queue the clear that SOUNDEND leaves for such an object.
+The original consumes it at the next pass, which keeps its usual time, so
+the schedule is the same.
+The clock
 takes positive virtual game-clock deltas and adds
 one millisecond per 1024 instructions without a yield while sound work is
 pending, and more after each 500 of those, so that a loop without WAIT sees
@@ -970,9 +1022,6 @@ state, with the same result as running every update. Beyond 46 hours without
 such a period, only the time and the loop count stay exact. The existing
 instruction budget still applies to a busy loop without dialogue or choices;
 sound progress and the reserved ROOT leaf do not reset that limit.
-Synchronous virtual barriers fold the pre-555 zero-return retries into
-completion, preserving the final state and target rules without reproducing
-the OS sleep or intervening thread updates.
 
 **Inferred: virtual Vorbis read sizes.** The virtual streaming buffer stores
 source-byte intervals and silent padding, rather than a second PCM copy.

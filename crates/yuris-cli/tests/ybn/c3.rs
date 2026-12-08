@@ -22,6 +22,8 @@ pub(super) struct Fixture {
     pub(super) game_root: Option<std::path::PathBuf>,
     pub(super) export_root: Option<std::path::PathBuf>,
     pub(super) variables: Option<Vec<u8>>,
+    // Follows the command table, as YSCM's messages and input map do.
+    pub(super) command_tail: Vec<u8>,
 }
 
 impl Fixture {
@@ -97,6 +99,42 @@ impl Fixture {
         version: u32,
         render: bool,
     ) -> (std::process::Output, Option<yuris_host::Pixels>) {
+        let temporary = Temp::new();
+        let game_root = self.game_root.take();
+        let folder = game_root.as_deref().unwrap_or(&temporary.0).to_path_buf();
+        let binary = self.binary.take();
+        let export_root = self.export_root.take();
+        let target = match self.capture_line {
+            Some(line) => format!("line:{line}"),
+            None => format!("frame:{}", self.capture_frame.unwrap_or(1)),
+        };
+        self.write_version(version, &folder);
+        let mut command =
+            Command::new(binary.unwrap_or_else(|| env!("CARGO_BIN_EXE_yuris").into()));
+        command
+            .arg(if render { "render" } else { "run" })
+            .arg(&folder);
+        command.env_remove("YURIS_SAVE_DIR");
+        command.env_remove("YURIS_EXPORT_DIR");
+        if let Some(root) = export_root {
+            command.env("YURIS_EXPORT_DIR", root);
+        }
+        if game_root.is_some() {
+            command.env("YURIS_SAVE_DIR", folder.join("save"));
+        }
+        let png = folder.join("frame.png");
+        if render {
+            command.arg("--at").arg(target).arg("--out").arg(&png);
+        }
+        let output = command.output().unwrap();
+        let pixels = (render && output.status.success())
+            .then(|| yuris_host::decode(&fs::read(png).unwrap()).unwrap());
+        (output, pixels)
+    }
+
+    /// Writes the game for `version` into `folder`, which gets its archive
+    /// at `pac/bn.ypf` and the assets around it.
+    pub(super) fn write_version(mut self, version: u32, folder: &std::path::Path) {
         self.emit("END", &[]);
         let mut table = Vec::new();
         for (name, args) in &self.commands {
@@ -153,6 +191,7 @@ impl Fixture {
             &variables,
             script,
         );
+        members[0].1.extend(&self.command_tail);
         let mut config = file(b"YSCF");
         config[4..8].copy_from_slice(&version.to_le_bytes());
         config.resize(78, 0);
@@ -169,8 +208,6 @@ impl Fixture {
         index.extend(b"source/main.ks");
         index.resize(index.len() + if modern { 20 } else { 16 }, 0);
         members.push(("yst_list.ybn", index));
-        let temporary = Temp::new();
-        let folder = self.game_root.as_deref().unwrap_or(&temporary.0);
         fs::create_dir(folder.join("pac")).unwrap();
         members.append(&mut self.packed);
         write_archive(&folder.join("pac/bn.ypf"), &members);
@@ -179,36 +216,6 @@ impl Fixture {
             fs::create_dir_all(path.parent().unwrap()).unwrap();
             fs::write(path, bytes).unwrap();
         }
-        let mut command = Command::new(
-            self.binary
-                .unwrap_or_else(|| env!("CARGO_BIN_EXE_yuris").into()),
-        );
-        command
-            .arg(if render { "render" } else { "run" })
-            .arg(folder);
-        command.env_remove("YURIS_SAVE_DIR");
-        command.env_remove("YURIS_EXPORT_DIR");
-        if let Some(root) = self.export_root {
-            command.env("YURIS_EXPORT_DIR", root);
-        }
-        if self.game_root.is_some() {
-            command.env("YURIS_SAVE_DIR", folder.join("save"));
-        }
-        let png = folder.join("frame.png");
-        if render {
-            command
-                .arg("--at")
-                .arg(match self.capture_line {
-                    Some(line) => format!("line:{line}"),
-                    None => format!("frame:{}", self.capture_frame.unwrap_or(1)),
-                })
-                .arg("--out")
-                .arg(&png);
-        }
-        let output = command.output().unwrap();
-        let pixels = (render && output.status.success())
-            .then(|| yuris_host::decode(&fs::read(png).unwrap()).unwrap());
-        (output, pixels)
     }
 }
 

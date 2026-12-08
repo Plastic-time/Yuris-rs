@@ -38,6 +38,8 @@ pub(super) struct Session {
     capture_rounds: std::collections::BTreeSet<usize>,
     input_files: Option<InputFiles>,
     commands: Box<dyn BufRead>,
+    /// The drawing workers of a 555 game, for result.txt.
+    pub(super) draw_workers: Option<usize>,
 }
 
 #[derive(Debug)]
@@ -164,6 +166,7 @@ pub(crate) fn run(game: &Path, args: &[OsString]) -> Result<()> {
             capture_rounds,
             input_files: Some(files),
             commands: Box::new(BufReader::new(io::stdin())),
+            draw_workers: None,
         })),
     )
 }
@@ -192,6 +195,13 @@ fn parse_capture_rounds(
 }
 
 impl Session {
+    /// The rounds consumed so far, which number the frame being presented.
+    pub(super) fn round(&self) -> usize {
+        self.frame
+    }
+
+    /// Saves the frame that the caller has just presented, if this round is
+    /// one to capture.
     pub(super) fn capture_round(&mut self, graphics: Option<&Graphics>) -> io::Result<()> {
         if !self.capture_rounds.contains(&self.frame) {
             return Ok(());
@@ -203,7 +213,7 @@ impl Session {
             .and_then(|count| count.checked_mul(4))
             .filter(|&bytes| width > 0 && height > 0 && bytes <= 64 * 1024 * 1024)
             .ok_or_else(|| io::Error::other("oracle round canvas exceeds 64 MiB"))?;
-        let image = graphics.draw()?;
+        let image = graphics.shown()?;
         let rounds = self.out.join("rounds");
         fs::create_dir_all(&rounds)?;
         let out = rounds.join(format!("round-{:06}", self.frame));
@@ -607,10 +617,13 @@ impl Session {
     ) -> io::Result<()> {
         self.flush_sound()?;
         self.sound.flush()?;
+        let workers = self
+            .draw_workers
+            .map_or_else(String::new, |workers| format!("draw_workers={workers}\n"));
         fs::write(
             self.out.join("result.txt"),
             format!(
-                "{result:?}\nframes={}\npoints={}\n",
+                "{result:?}\nframes={}\npoints={}\n{workers}",
                 self.frame, self.points
             ),
         )?;
@@ -681,6 +694,7 @@ mod tests {
             capture_rounds: Default::default(),
             input_files: None,
             commands: Box::new(io::Cursor::new(b"stop\n".to_vec())),
+            draw_workers: None,
         }
     }
 

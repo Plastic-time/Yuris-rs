@@ -219,10 +219,13 @@ fn game_dir(sample_subdir: Option<&str>) -> Option<PathBuf> {
 }
 
 fn run(path: &Path, args: &[&str], tail: &[&str]) -> Output {
+    // 555 frames depend on the drawing workers, which follow the processor
+    // count. Four keeps the expected hashes the same on every machine.
     let result = Command::new(env!("CARGO_BIN_EXE_yuris"))
         .args(args)
         .arg(path)
         .args(tail)
+        .env("YURIS_PROCESSORS", "4")
         .output()
         .unwrap();
     assert!(

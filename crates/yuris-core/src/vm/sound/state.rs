@@ -491,7 +491,6 @@ pub(super) struct Runtime {
     queue: VecDeque<Pending>,
     now: i64,
     next_worker: i64,
-    last_update: i64,
     output_attached: bool,
     global_paused: bool,
     window: Option<(bool, bool, bool)>,
@@ -519,7 +518,6 @@ impl Runtime {
             queue: VecDeque::new(),
             now: 0,
             next_worker: 20,
-            last_update: 0,
             output_attached: false,
             global_paused: false,
             window: None,
@@ -598,14 +596,18 @@ impl Runtime {
         }
         self.window_pause(host);
         while let Some(pending) = self.queue.pop_front() {
-            self.apply(&pending.id, pending.operation, host)?;
+            if self.apply(&pending.id, pending.operation, host)? {
+                // The dispatcher keeps the entry at the head and ends this
+                // step. The next pass retries it.
+                self.queue.push_front(pending);
+                break;
+            }
         }
         Ok(())
     }
 
     /// The rest of a worker iteration.
     fn update(&mut self, host: &mut impl Host) -> Result<(), Fault> {
-        self.last_update = self.now;
         if self.global_paused {
             for id in &self.active {
                 if let Some(node) = self.nodes.get_mut(id) {
@@ -758,12 +760,31 @@ impl Runtime {
         Ok(())
     }
 
-    fn flush(&mut self, host: &mut impl Host) -> Result<(), Fault> {
+    /// One iteration of the worker. Every native pass consumes the queue and
+    /// then runs the fades, natural ends and refills, whatever it consumed
+    /// (247 `0x40d688..0x40d69f`, 290 `0x40d852..0x40d8d8`, 481
+    /// `0x422698..0x42289e`, 500 `0x41795c..0x4179e2`, euphoria 1.02
+    /// `0x417a58..0x417ade`, 555 `0x41c7cd..0x41c7f6`).
+    fn pass(&mut self, host: &mut impl Host) -> Result<(), Fault> {
         self.consume(host)?;
-        // Each flush postpones the worker, so frequent ones must not stop it.
-        if self.now.saturating_sub(self.last_update) >= 20 {
-            self.update(host)?;
+        self.update(host)
+    }
+
+    /// The passes that PLAY=1 and PAUSE wait for. A PLAY that the dispatcher
+    /// keeps at the head completes in the next pass.
+    fn flush(&mut self, host: &mut impl Host) -> Result<(), Fault> {
+        self.pass(host)?;
+        if !self.queue.is_empty() {
+            self.pass(host)?;
         }
+        self.next_worker = self.now.saturating_add(20);
+        Ok(())
+    }
+
+    /// The rest of the pass that FILE or SOUNDEND waits for, after the
+    /// operation it queued. The worker then sleeps before its next pass.
+    fn waited_pass(&mut self, host: &mut impl Host) -> Result<(), Fault> {
+        self.update(host)?;
         self.next_worker = self.now.saturating_add(20);
         Ok(())
     }
@@ -775,7 +796,6 @@ impl Runtime {
     pub(super) fn clock_origin(&mut self, now: i64) {
         self.now = now;
         self.next_worker = now.saturating_add(20);
-        self.last_update = now;
         for node in self.nodes.values_mut() {
             node.position_tick = now;
             node.fade_start = node.fade_start.wrapping_add(now as u32);
@@ -790,28 +810,28 @@ impl Runtime {
         Ok(())
     }
 
+    /// Run one queued operation. Returns whether the dispatcher keeps it at
+    /// the head of the queue.
     fn apply(
         &mut self,
         id: &[u8],
         operation: Operation,
         host: &mut impl Host,
-    ) -> Result<(), Fault> {
+    ) -> Result<bool, Fault> {
         if let Operation::Pause(pause) = operation {
-            return self.pause(id, pause, host);
+            self.pause(id, pause, host)?;
+            return Ok(false);
         }
         if host.sound_output_enabled()
             && matches!(operation, Operation::Play(_))
             && self.nodes.get(id).is_some_and(|node| node.state == 4)
         {
-            self.output_apply_volume(id, 0, None, false, host)?;
-            if self.nodes[id].buffer {
-                output::stop_release(host, id)?;
-            }
+            self.output_clear(id, host)?;
         }
         let mut volume_request = None;
         let mut started = false;
         let Some(node) = self.nodes.get_mut(id) else {
-            return Ok(());
+            return Ok(false);
         };
         match operation {
             Operation::Volume(_) | Operation::Target(_)
@@ -862,19 +882,17 @@ impl Runtime {
                     }
                     node.state = 0;
                     node.cleanup();
-                    if self.play_retry == super::SoundPlayRetry::Acknowledge {
-                        return Ok(());
-                    }
-                    // Earlier dispatchers retain this entry after return 0.
-                    // Synchronous PLAY drains its state-0 retry before return.
+                    // Earlier dispatchers keep this entry after return 0 and
+                    // retry it in state 0.
+                    return Ok(self.play_retry == super::SoundPlayRetry::Retry);
                 }
                 match node.state {
                     0 | 1 => {
                         if node.file.name.is_empty() {
-                            return Ok(());
+                            return Ok(false);
                         }
                         if node.source_failed {
-                            return Ok(());
+                            return Ok(false);
                         }
                         let create = !node.buffer;
                         if node.state == 0 {
@@ -888,7 +906,7 @@ impl Runtime {
                         {
                             if self.version == 555 {
                                 node.source_failed = node.state == 0;
-                                return Ok(());
+                                return Ok(false);
                             }
                             return Err(Fault::Invalid("sound decoding"));
                         }
@@ -914,7 +932,7 @@ impl Runtime {
                             node.prepared = false;
                             if self.version == 555 {
                                 node.source_failed = node.state == 0;
-                                return Ok(());
+                                return Ok(false);
                             }
                             return Err(Fault::Invalid("sound decoding"));
                         }
@@ -946,7 +964,7 @@ impl Runtime {
         if started {
             self.output_start(id, false, host)?;
         }
-        Ok(())
+        Ok(false)
     }
 
     fn effective_switches(&self, id: &[u8]) -> (i8, bool) {
@@ -1125,15 +1143,22 @@ impl Runtime {
             self.insert(id)?;
         }
         if let Some(file) = &input.file {
-            self.flush(host)?;
-            if self.nodes.get(id).is_some_and(|node| node.state != 0) {
-                self.output_apply_volume(id, 0, None, false, host)?;
-                if self.nodes[id].buffer {
-                    output::stop_release(host, id)?;
-                }
+            // Host policy: the operations queued before FILE run first.
+            self.consume(host)?;
+            // FILE queues a clear and waits for state zero (247 `0x4274bc`,
+            // 290 `0x435202`, 481 `0x44fe32`, 500 `0x43d915`, 555
+            // `0x44dc18`), which the pass that consumes the clear sets
+            // before its fades. In state zero it queues nothing (555
+            // `0x44db7c`).
+            let clear = self.nodes.get(id).is_some_and(|node| node.state != 0);
+            if clear {
+                self.output_clear(id, host)?;
             }
             if let Some(node) = self.nodes.get_mut(id) {
                 node.delete_file();
+            }
+            if clear {
+                self.waited_pass(host)?;
             }
             let asset = host.sound_asset(file.get()).map_err(Fault::Host)?;
             if matches!(asset, SoundAsset::Missing) {
@@ -1189,11 +1214,11 @@ impl Runtime {
                         if self.version != 555 {
                             return Err(Fault::Invalid("sound decoding"));
                         }
-                        return self.arguments(id, input, host);
+                    } else {
+                        node.state = 1;
+                        node.buffer = true;
+                        node.output_create(id, self.version, host)?;
                     }
-                    node.state = 1;
-                    node.buffer = true;
-                    node.output_create(id, self.version, host)?;
                 }
                 SoundAsset::Invalid { name, file_type } => {
                     node.file.name = name;
@@ -1208,6 +1233,11 @@ impl Runtime {
                 }
                 SoundAsset::Missing => unreachable!(),
             }
+            // FILE then queues the load and waits for it (247 `0x42766d`,
+            // 290 `0x43531c`, 481 `0x44ff69`, 500 `0x43da31`, 555
+            // `0x44dd95`). The rest of that pass runs before the other fields
+            // are queued.
+            self.waited_pass(host)?;
         }
         self.arguments(id, input, host)
     }
@@ -1284,13 +1314,60 @@ impl Runtime {
     }
 
     pub(super) fn remove(&mut self, id: &[u8], host: &mut impl Host) -> Result<(), Fault> {
-        self.flush(host)?;
-        self.output_remove(id, host)?;
+        // Host policy: the operations queued before SOUNDEND run first, so
+        // none of them refers to a freed object.
+        self.consume(host)?;
+        // Children go before their group, in list order. Each one queues a
+        // clear (247 `0x427a12..0x427a24`, 290 `0x43621f..0x436270`, 481
+        // `0x450e5f..0x450ec9`, 500 `0x43e5d3..0x43e624`, 555
+        // `0x44eab4..0x44eb43`). For one that plays, SOUNDEND waits for state
+        // zero (247 `0x427a26`, 290 `0x436274`, 481 `0x450ecb`, 500
+        // `0x43e626`, 555 `0x44eb45`), so the rest of that pass runs with the
+        // objects behind it. The clear of a silent object stays queued. The
+        // worker chose its sleep before it slept (481 `0x4225ed..0x422604`,
+        // 500 `0x4178b1..0x4178ca`, 555 `0x41c6ed..0x41c731`), so it consumes
+        // that clear at the pass it runs anyway. An unknown ID queues nothing
+        // (247 `0x427a00`, 555 `0x44ea30`).
+        for key in self.removal_order(id)? {
+            if self.nodes[&key].state != 0 {
+                self.output_clear(&key, host)?;
+                if let Some(node) = self.nodes.get_mut(&key) {
+                    node.delete_file();
+                }
+                self.waited_pass(host)?;
+            }
+            if host.sound_output_enabled() {
+                host.sound_output_dispose(&key).map_err(Fault::Host)?;
+            }
+        }
         self.nodes
             .retain(|key, _| key != id && !descendant(key, id));
         self.order.retain(|id| self.nodes.contains_key(id));
         self.active.retain(|id| self.nodes.contains_key(id));
         Ok(())
+    }
+
+    /// An object and its descendants, each child before its group, in the
+    /// native list order (555 `0x44ea70`).
+    fn removal_order(&self, id: &[u8]) -> Result<Vec<Vec<u8>>, Fault> {
+        let mut targets = self.output_order(|key| key == id || descendant(key, id))?;
+        targets.sort_by(|a, b| {
+            if a != b && descendant(a, b) {
+                std::cmp::Ordering::Less
+            } else if a != b && descendant(b, a) {
+                std::cmp::Ordering::Greater
+            } else {
+                names::parents(a)
+                    .chain([a.as_slice()])
+                    .map(|id| self.rank(id))
+                    .cmp(
+                        names::parents(b)
+                            .chain([b.as_slice()])
+                            .map(|id| self.rank(id)),
+                    )
+            }
+        });
+        Ok(targets)
     }
 
     pub(super) fn exists(&self, id: &[u8]) -> bool {

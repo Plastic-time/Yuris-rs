@@ -459,6 +459,83 @@ fn frequent_synchronous_commands_do_not_hold_up_the_worker() {
 }
 
 #[test]
+fn commands_that_wait_for_nothing_do_not_hold_up_the_worker() {
+    // SOUNDEND of an unknown ID returns without queueing anything (247
+    // `0x427a00..0x427a08`, 555 `0x44ea30..0x44ea49`). FILE queues no clear
+    // for an object in state zero (555 `0x44db7c`) and returns when the
+    // lookup fails (555 `0x44dc4a`). Neither waits, so the worker keeps its
+    // schedule. The values come from the original handlers and worker.
+    for version in [247, 290, 481, 500, 555] {
+        for end in [true, false] {
+            let mut steps = vec![
+                File(b"v", b"tone44k"),
+                Sound(b"v", &[(b"VOLUME", 0)]),
+                Sound(b"v", &[(b"VOLUME", 256), (b"PLAY", 1), (b"FADE", 1000)]),
+            ];
+            for _ in 0..30 {
+                steps.push(Wait(10));
+                steps.push(if end {
+                    End(b"absent")
+                } else {
+                    File(b"other", b"absent")
+                });
+            }
+            steps.push(Query(b"v", &[b"VOLUME", b"TIME"]));
+            check(version, &steps, &[76, 300]);
+        }
+        let mut steps = vec![
+            File(b"v", b"tone44k"),
+            Sound(b"v", &[(b"LOOP", 1), (b"PLAY", 1)]),
+        ];
+        for step in 0..150 {
+            steps.push(Wait(10));
+            steps.push(End(b"absent"));
+            if step == 89 {
+                steps.push(Query(b"v", &[b"PLAY", b"TIME"]));
+            }
+        }
+        steps.push(Query(b"v", &[b"PLAY", b"TIME"]));
+        check(version, &steps, &[1, 900, 0, 0]);
+    }
+}
+
+#[test]
+fn freeing_silent_objects_keeps_the_worker_schedule() {
+    // SOUNDEND leaves the clear of an object that does not play in the
+    // queue, and the worker consumes it at the pass it would run anyway. The
+    // fade therefore moves as if no command came. The levels come from the
+    // original handlers and worker.
+    for version in [247, 290, 481, 500, 555] {
+        for noise in 0..3 {
+            if noise == 2 && version == 247 {
+                continue;
+            }
+            let mut steps = vec![
+                File(b"v", b"tone44k"),
+                Sound(b"v", &[(b"VOLUME", 0)]),
+                Sound(b"v", &[(b"VOLUME", 256), (b"PLAY", 1), (b"FADE", 1000)]),
+            ];
+            for step in 1..=20 {
+                steps.push(Wait(10));
+                match noise {
+                    1 => steps.extend([File(b"silent", b"absent"), End(b"silent")]),
+                    2 => steps.extend([Sound(b"group/", &[]), End(b"group/")]),
+                    _ => {}
+                }
+                if step >= 10 {
+                    steps.push(Query(b"v", &[b"VOLUME"]));
+                }
+            }
+            check(
+                version,
+                &steps,
+                &[25, 25, 30, 30, 35, 35, 40, 40, 46, 46, 51],
+            );
+        }
+    }
+}
+
+#[test]
 fn a_resume_at_or_beyond_end_starts_again_only_from_481() {
     for version in MODERN {
         // At 1.5 times the speed, 670 ms reaches 1004 ms of 1000.
@@ -497,6 +574,8 @@ fn a_source_loaded_during_a_pause_blocks_the_resume_in_555() {
             Wait(200),
             // The new buffer kept playing, uncounted, and keeps playing.
             Query(b"v", &[b"TIME"]),
+            // The resume forgot the counted cursor, so the natural end of
+            // the pass that PAUSE waits for counts all of it.
             Sound(b"v", &[(b"PAUSE", 0)]),
             Query(b"v", &[b"PAUSE", b"PLAY", b"START", b"TIME"]),
             // The source was read before the buffer failed.
@@ -504,8 +583,7 @@ fn a_source_loaded_during_a_pause_blocks_the_resume_in_555() {
             Wait(20),
             Query(b"v", &[b"TIME"]),
         ],
-        // The resume forgot the counted cursor, so it counts all of it.
-        &[0, 0, 1, 0, 0, 1000, 30, 220],
+        &[0, 0, 1, 0, 200, 1000, 30, 220],
     );
 }
 
@@ -541,5 +619,36 @@ fn a_failed_resume_leaves_the_rest_of_the_group_paused_in_555() {
         assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
         let z = if late { 0 } else { 40 };
         assert_eq!(host.lines, lines(&[140, 1, 100, z]), "{late}");
+    }
+}
+
+#[test]
+fn a_resume_before_the_first_play_keeps_the_worker_running() {
+    // PAUSE=1 before PLAY=1 keeps the buffer that FILE created. The resume
+    // in 290, 481 and 500 then finds that buffer and returns a fatal code,
+    // which ends the native worker thread (290 `0x40e6d3..0x40e6dc`, 481
+    // `0x423116..0x42311f`, 500 `0x418529..0x418536`). Headless playback
+    // keeps the worker and starts the sound from its time. The 555 values
+    // come from the original, which resumes it.
+    for version in MODERN {
+        check(
+            version,
+            &[
+                File(b"v", FILE),
+                Sound(b"v", &[(b"PAUSE", 1)]),
+                Sound(b"v", &[(b"PLAY", 1)]),
+                Wait(100),
+                Query(b"v", &[b"PAUSE", b"PLAY", b"TIME"]),
+                Sound(b"v", &[(b"PAUSE", 0)]),
+                Query(b"v", &[b"PAUSE", b"PLAY", b"TIME"]),
+                Wait(100),
+                Query(b"v", &[b"PAUSE", b"PLAY", b"TIME"]),
+            ],
+            if version == 555 {
+                &[1, 1, 0, 0, 1, 100, 0, 1, 200]
+            } else {
+                &[1, 1, 0, 0, 1, 0, 0, 1, 100]
+            },
+        );
     }
 }

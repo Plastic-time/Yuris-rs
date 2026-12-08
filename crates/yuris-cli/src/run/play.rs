@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -738,6 +739,20 @@ impl Play {
         let redraw = self.dirty && !self.clock.skips_frame();
         let mut frames = Vec::new();
         if redraw {
+            let canvas = self.graphics.size;
+            let logical_size = |view: &View| {
+                let logical = view.logical(canvas);
+                (i64::from(logical.0), i64::from(logical.1))
+            };
+            // The main window at its own size shows the kept window bitmap.
+            let kept = self.views[0].as_ref().is_some_and(|view| {
+                view.native.visible()
+                    && view.root.is_empty()
+                    && logical_size(view) == self.graphics.size
+            });
+            if kept {
+                self.graphics.present("the main window")?;
+            }
             for (index, view) in self
                 .views
                 .iter()
@@ -746,14 +761,14 @@ impl Play {
                 .filter(|(_, view)| view.native.visible())
             {
                 let logical = view.logical(self.graphics.size);
-                let size = (i64::from(logical.0), i64::from(logical.1));
-                let frame = if index == 0 && view.root.is_empty() && size == self.graphics.size {
-                    self.graphics.present()?;
-                    self.graphics.draw()?
+                let frame = if index == 0 && kept {
+                    self.graphics.shown()?
                 } else {
-                    self.graphics
-                        .scene
-                        .frame(&view.root, size, [0, 0, 0, 255])?
+                    Cow::Owned(self.graphics.scene.frame(
+                        &view.root,
+                        logical_size(view),
+                        [0, 0, 0, 255],
+                    )?)
                 };
                 frames.push((index, logical, frame));
             }

@@ -34,12 +34,10 @@ pub(super) fn run(runtime: &mut Runtime, until: i64, host: &mut impl Host) -> Re
     }
     let iterations = wait / ITERATION_MS;
     let skipped = runtime.skipped()?;
-    // The worker rests while nothing plays.
-    let mut last = runtime.now;
     for id in &runtime.active {
         let reached = !skipped.contains(id);
         if let Some(node) = runtime.nodes.get_mut(id) {
-            last = last.max(run_node(
+            run_node(
                 node,
                 id,
                 runtime.version,
@@ -47,7 +45,7 @@ pub(super) fn run(runtime: &mut Runtime, until: i64, host: &mut impl Host) -> Re
                 iterations,
                 reached,
                 host,
-            )?);
+            )?;
         }
     }
     runtime
@@ -55,11 +53,9 @@ pub(super) fn run(runtime: &mut Runtime, until: i64, host: &mut impl Host) -> Re
         .retain(|id| runtime.nodes.get(id).is_some_and(Node::playing));
     runtime.now += iterations * ITERATION_MS;
     runtime.next_worker = runtime.now.saturating_add(ITERATION_MS);
-    runtime.last_update = last;
     Ok(())
 }
 
-/// Returns the time of the last iteration, which can end the sound.
 fn run_node(
     node: &mut Node,
     id: &[u8],
@@ -68,7 +64,7 @@ fn run_node(
     mut left: i64,
     reached: bool,
     host: &mut impl Host,
-) -> Result<i64, Fault> {
+) -> Result<(), Fault> {
     // Brent's search: compare every iteration with a snapshot, and take a new
     // one after twice as many iterations.
     let mut seen: Option<(Node, i32, i32)> = None;
@@ -129,7 +125,7 @@ fn run_node(
             }
         }
     }
-    Ok(now)
+    Ok(())
 }
 
 /// A fade that its own pause moves along with the clock.
