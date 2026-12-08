@@ -1599,7 +1599,8 @@ fn speed_is_a_noop_but_occupies_only_the_versions_native_queue() {
                 assert_eq!(result.unwrap(), Stop::End, "{version}/{count}");
                 assert_eq!(host.lines, lines(&[256]), "{version}/{count}");
             }
-            // At most 2 virtual ms elapse, before the 3/20 ms worker can run.
+            // At most 2 virtual ms elapse, before the next pass 20 ms after
+            // FILE's waited pass.
             assert_eq!(host.prepared, 0);
         }
     }

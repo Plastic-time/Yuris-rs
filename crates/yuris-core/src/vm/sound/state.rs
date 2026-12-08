@@ -740,6 +740,9 @@ impl Runtime {
             self.now = self.next_worker;
             self.consume(host)?;
             self.update(host)?;
+            // From 481 the worker sleeps 3 ms when the queue is not empty. A
+            // retained PLAY retries within its pass, so the queue is empty
+            // here in practice; the branch keeps the native rule.
             self.next_worker =
                 self.now
                     .saturating_add(if self.queue.is_empty() || self.version <= 290 {

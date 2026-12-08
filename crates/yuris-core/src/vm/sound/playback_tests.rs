@@ -538,7 +538,9 @@ fn freeing_silent_objects_keeps_the_worker_schedule() {
 fn an_operation_that_nothing_waits_for_keeps_the_worker_schedule() {
     // The worker passes at 20 and 40 ms. VOLUME at 25 ms waits for the pass
     // at 40 ms, and the pass after it comes at 60 ms. The levels and the time
-    // come from the original handlers and worker.
+    // come from the original handlers and worker. 247 (`0x40d715`) and 290
+    // (`0x40d7f1`) always sleep 20 ms, so their passes never moved earlier;
+    // their cases keep it that way.
     for version in [247, 290, 481, 500, 555] {
         check(
             version,

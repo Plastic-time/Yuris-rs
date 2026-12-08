@@ -320,8 +320,8 @@ compensated script game time. The older worker sleeps 20 ms (247 `0x40d715`,
 290 `0x40d7f1`). The sampled 481, 500 and 555 workers read the queue before
 they sleep: 3 ms with pending entries and 20 ms without (481
 `0x4225ed..0x422604`, 500 `0x4178b1..0x4178ca`, 555 `0x41c6ed..0x41c731`).
-Nothing wakes a sleeping worker. An operation that no command waits for is
-consumed at the next pass, at its usual time. Every iteration consumes the
+Nothing wakes a sleeping worker, so an operation that no command waits for
+is consumed at the next pass, at its usual time (derived). Every iteration consumes the
 queue, then runs all fades, all natural ends and all refills, whatever it
 consumed (247 `0x40d688..0x40d69f`, 290 `0x40d852..0x40d8d8`, 481
 `0x422698..0x42289e`, 500 `0x41795c..0x4179e2`, euphoria 1.02
@@ -1016,9 +1016,11 @@ one millisecond per 1024 instructions without a yield while sound work is
 pending, and more after each 500 of those, so that a loop without WAIT sees
 the end of a long sound before the instruction budget ends. It does not advance `@1` or the rendering clock. The virtual
 worker consumes queued operations at its timed passes and at synchronous
-command barriers. A timed pass comes 20 ms after the last one, or 3 ms after
-one that left a retained PLAY in the queue from 481 onward. Live operation
-uses host system time.
+command barriers. A timed pass comes 20 ms after the last one. While nothing
+plays and nothing is queued, it comes 20 ms after the latest clock advance
+instead. From 481 onward the native worker sleeps only 3 ms after a pass that
+leaves the queue non-empty. The VM retries a retained PLAY within its pass, so
+that interval does not occur here. Live operation uses host system time.
 Native OS scheduling and the first DirectSound cursor value are not
 deterministic. These virtual update points are a replay policy. A wait of
 ten seconds or more runs each sound by itself and skips whole periods of its
