@@ -238,10 +238,18 @@ fn play_trace_keeps_queued_controls_before_prefill_and_initial_mute() {
                 Call::Volume(-10000),
                 Call::Pan(-1204),
                 Call::Play(0, 0, 1),
+                // The rest of the pass that PLAY waits for.
+                Call::Volume(-10000),
+                Call::Position(true, true),
+                Call::Position(true, true),
+                Call::Lock(half, half, 0),
+                Call::Write(half, Some(half), half),
+                Call::Unlock(half, 0),
             ],
             "{version}"
         );
-        assert_eq!(runtime.query(b"voice", b"VOLUME", &mut trace).unwrap(), 256);
+        // That pass stores the fade's first level.
+        assert_eq!(runtime.query(b"voice", b"VOLUME", &mut trace).unwrap(), 0);
     }
 }
 
@@ -397,6 +405,57 @@ fn volumes(trace: &Trace, id: &[u8]) -> Vec<Call> {
     let mut calls = trace.calls(id);
     calls.retain(|call| matches!(call, Call::Volume(_)));
     calls
+}
+
+/// Drapri's PLAY=1 polls at 0x44e55d..0x44e57f for the ACK that the consumer
+/// 0x41d8a0 writes. Every pass of the worker 0x41c6e8 calls that consumer, the
+/// fades 0x41d950, the natural ends 0x46abcc and the refills 0x41dc00, so the
+/// pass that completes PLAY applies the new fade at once (elapsed 0: volume 0)
+/// and stores current 0. A group refresh consumed later reads that 0. Here the
+/// previous pass was only 5 ms earlier.
+#[test]
+fn a_waited_play_runs_the_fades_of_its_own_worker_pass() {
+    let mut runtime = Runtime::new(555, false).unwrap();
+    let mut trace = Trace::default();
+    command(&mut runtime, &mut trace, b"g/", false, &[]);
+    runtime.advance(25, &mut trace).unwrap();
+    command(&mut runtime, &mut trace, b"g/x", true, &[]);
+    runtime.advance(30, &mut trace).unwrap();
+    trace.calls.clear();
+    command(
+        &mut runtime,
+        &mut trace,
+        b"g/x",
+        false,
+        &[(b"VOLUME", 210), (b"PLAY", 1)],
+    );
+    let calls = trace.calls(b"g/x");
+    let play = calls
+        .iter()
+        .position(|call| *call == Call::Play(0, 0, 1))
+        .unwrap();
+    // The rest of the same pass: the fade at elapsed 0, the natural-end check
+    // and the refill of the second half.
+    assert_eq!(
+        calls[play + 1..],
+        [
+            Call::Volume(-10000),
+            Call::Position(true, true),
+            Call::Position(true, true),
+            Call::Lock(2000, 2000, 0),
+            Call::Write(2000, Some(2000), 2000),
+            Call::Unlock(2000, 0),
+        ]
+    );
+    assert_eq!(runtime.query(b"g/x", b"VOLUME", &mut trace).unwrap(), 0);
+    command(&mut runtime, &mut trace, b"g/", false, &[(b"VOLUME", 256)]);
+    runtime.advance(33, &mut trace).unwrap();
+    // Mute before Play, the waited fade, the refresh of current 0, and the
+    // fade that reaches its target 210 three milliseconds later.
+    assert_eq!(
+        volumes(&trace, b"g/x"),
+        [-10000, -10000, -10000, -344].map(Call::Volume)
+    );
 }
 
 #[test]
@@ -635,6 +694,12 @@ fn resume_rebuilds_prefills_then_sets_target_pan_frequency_and_play() {
                 Call::Pan(1204),
                 Call::Frequency(1001),
                 Call::Play(0, 0, 1),
+                // The rest of the pass that PAUSE waits for.
+                Call::Position(true, true),
+                Call::Position(true, true),
+                Call::Lock(half, half, 0),
+                Call::Write(half, Some(80 + half), half),
+                Call::Unlock(half, 0),
             ],
             "{version}"
         );
@@ -918,7 +983,19 @@ fn failed_555_resume_retains_pause_time_and_ends_the_recursive_visit() {
         (second.state, second.pause_tick, second.buffer),
         (3, 20, false)
     );
-    assert_eq!(trace.calls(b"g/a"), [Call::Create(4000, false)]);
+    // The failed prefill, then the natural end and the refill of the same
+    // pass, which the failure does not stop.
+    assert_eq!(
+        trace.calls(b"g/a"),
+        [
+            Call::Create(4000, false),
+            Call::Position(true, true),
+            Call::Position(true, true),
+            Call::Lock(2000, 2000, 0),
+            Call::Write(2000, Some(2000), 2000),
+            Call::Unlock(2000, 0),
+        ]
+    );
     assert!(trace.calls(b"g/b").is_empty());
     assert!(!runtime.nodes[b"g/".as_slice()].paused);
     assert_eq!(runtime.query(b"g/a", b"DATALEFT", &mut trace).unwrap(), 0);
@@ -933,18 +1010,28 @@ fn failed_555_refill_preserves_ring_and_skips_only_its_current_sibling_list() {
     let mut runtime = Runtime::new(555, false).unwrap();
     let mut trace = Trace::default();
     command(&mut runtime, &mut trace, b"g/", false, &[]);
+    // The pass that each PLAY waits for fills the second half.
     for id in [b"g/a".as_slice(), b"g/b", b"outside"] {
         command(&mut runtime, &mut trace, id, true, &[(b"PLAY", 1)]);
+    }
+    for id in [b"g/a".as_slice(), b"g/b", b"outside"] {
+        trace.cursors.insert(
+            id.to_vec(),
+            SoundCursor {
+                bytes: 2004,
+                fraction: 0,
+            },
+        );
     }
     trace.calls.clear();
     trace.fail_read = Some(trace.reads.len() + 1);
     runtime.advance(20, &mut trace).unwrap();
     let first = &runtime.nodes[b"g/a".as_slice()];
-    assert_eq!(first.refill_half, 2);
+    assert_eq!(first.refill_half, 1);
     assert_eq!(first.pcm.source_at(0), Some(Some(0)));
-    assert_eq!(first.pcm.source_at(2000), None);
-    assert_eq!(runtime.nodes[b"g/b".as_slice()].refill_half, 1);
-    assert_eq!(runtime.nodes[b"outside".as_slice()].refill_half, 2);
+    assert_eq!(first.pcm.source_at(2000), Some(Some(2000)));
+    assert_eq!(runtime.nodes[b"g/b".as_slice()].refill_half, 2);
+    assert_eq!(runtime.nodes[b"outside".as_slice()].refill_half, 1);
     for id in [b"g/a".as_slice(), b"g/b"] {
         assert!(
             !trace
@@ -957,7 +1044,7 @@ fn failed_555_refill_preserves_ring_and_skips_only_its_current_sibling_list() {
         trace
             .calls(b"outside")
             .iter()
-            .any(|call| matches!(call, Call::Lock(2000, 2000, 0)))
+            .any(|call| matches!(call, Call::Lock(0, 2000, 0)))
     );
 }
 
@@ -972,7 +1059,11 @@ fn padding_is_written_without_source_reads_and_failed_prefixes_are_not_locked() 
         true,
         &[(b"START", -20), (b"PLAY", 1)],
     );
-    assert_eq!(trace.reads, [(b"tone".to_vec(), 0, 1920)]);
+    // The prefill and the refill of the second half in the same pass.
+    assert_eq!(
+        trace.reads,
+        [(b"tone".to_vec(), 0, 1920), (b"tone".to_vec(), 1920, 2000)]
+    );
     assert!(trace.calls(b"voice").contains(&Call::Write(0, None, 80)));
 
     let mut runtime = Runtime::new(555, false).unwrap();
@@ -1323,7 +1414,8 @@ fn old_247_enable_mutes_immediate_volume_and_fade_until_enabled_again() {
         .into_iter()
         .filter(|call| matches!(call, Call::Volume(_)))
         .collect();
-    assert_eq!(volumes, [Call::Volume(-10000)]);
+    // The fade in the pass that PLAY waits for and its end at 60, both muted.
+    assert_eq!(volumes, [Call::Volume(-10000), Call::Volume(-10000)]);
     assert_eq!(runtime.query(b"voice", b"VOLUME", &mut trace).unwrap(), 128);
     trace.calls.clear();
     command(&mut runtime, &mut trace, b"voice", false, &[(b"E", 1)]);
@@ -1377,6 +1469,13 @@ fn play_interrupts_an_unfinished_fade_out_with_versioned_retry_calls() {
                 Call::Volume(-10000),
                 Call::Pan(1204),
                 Call::Play(0, 0, 1),
+                // The rest of the second pass, which retries PLAY.
+                Call::Volume(-10000),
+                Call::Position(true, true),
+                Call::Position(true, true),
+                Call::Lock(half, half, 0),
+                Call::Write(half, Some(half), half),
+                Call::Unlock(half, 0),
             ]);
         }
         assert_eq!(trace.calls(b"voice"), expected, "{version}");
@@ -1395,14 +1494,97 @@ fn play_interrupts_an_unfinished_fade_out_with_versioned_retry_calls() {
             .collect();
         assert_eq!(
             volumes,
+            // 247 and 290 retry with the target zero, which the fade of the
+            // retry's own pass already reaches.
             match version {
-                247 | 290 => vec![Call::Volume(-10000)],
+                247 | 290 | 555 => vec![],
                 481 | 500 => vec![Call::Volume(-680)],
-                555 => vec![],
                 _ => unreachable!(),
             },
             "{version}"
         );
+    }
+}
+
+/// The pass that keeps a PLAY at the head of the queue runs its fades,
+/// natural ends and refills before the next pass retries it. The calls come
+/// from the original handlers and worker.
+#[test]
+fn a_retained_play_waits_for_the_rest_of_its_pass() {
+    use Call::*;
+    for version in [247, 290, 481, 500, 555] {
+        let mut runtime = Runtime::new(version, false).unwrap();
+        let mut trace = Trace::default();
+        command(&mut runtime, &mut trace, b"voice", true, &[(b"PLAY", 1)]);
+        command(&mut runtime, &mut trace, b"other", true, &[(b"VOLUME", 0)]);
+        command(
+            &mut runtime,
+            &mut trace,
+            b"other",
+            false,
+            &[(b"VOLUME", 256), (b"PLAY", 1), (b"FADE", 1000)],
+        );
+        runtime.advance(20, &mut trace).unwrap();
+        command(
+            &mut runtime,
+            &mut trace,
+            b"voice",
+            false,
+            &[(b"PLAY", 0), (b"FADE", 100)],
+        );
+        runtime.advance(60, &mut trace).unwrap();
+        trace.calls.clear();
+        command(&mut runtime, &mut trace, b"voice", false, &[(b"PLAY", 1)]);
+        let voice = |call| (b"voice".to_vec(), call);
+        let other = |call| (b"other".to_vec(), call);
+        let mut expected = vec![
+            voice(Volume(-10000)),
+            voice(Stop),
+            voice(Release),
+            other(Volume(-4928)),
+            other(Position(true, true)),
+            other(Position(true, true)),
+        ];
+        if version != 555 {
+            let half = if version == 481 { 2000 } else { 4000 };
+            expected.extend([
+                voice(Create(half * 2, false)),
+                voice(Lock(0, half, 0)),
+                voice(Write(0, Some(0), half)),
+                voice(Unlock(half, 0)),
+                voice(Volume(-10000)),
+                voice(Pan(0)),
+                voice(Play(0, 0, 1)),
+            ]);
+            let refill = [
+                voice(Lock(half, half, 0)),
+                voice(Write(half, Some(half), half)),
+                voice(Unlock(half, 0)),
+            ];
+            if version <= 290 {
+                // These workers visit the list backwards.
+                expected.extend([
+                    other(Volume(-4928)),
+                    voice(Volume(-10000)),
+                    other(Position(true, true)),
+                    voice(Position(true, true)),
+                    other(Position(true, true)),
+                    voice(Position(true, true)),
+                ]);
+                expected.extend(refill);
+            } else {
+                expected.extend([
+                    voice(Volume(-10000)),
+                    other(Volume(-4928)),
+                    voice(Position(true, true)),
+                    other(Position(true, true)),
+                    voice(Position(true, true)),
+                ]);
+                expected.extend(refill);
+                expected.push(other(Position(true, true)));
+            }
+        }
+        assert_eq!(trace.calls, expected, "{version}");
     }
 }
 
@@ -1555,6 +1737,23 @@ fn failed_source_group_skips_its_descendants_and_siblings_but_not_the_outer_list
     ] {
         command(&mut runtime, &mut trace, id, true, &[(b"PLAY", 1)]);
     }
+    // The pass that each PLAY waits for fills the second half. The timed
+    // pass refills the first one.
+    for id in [
+        b"outer/bad/".as_slice(),
+        b"outer/bad/deep/x",
+        b"outer/bad/y",
+        b"outer/later",
+        b"outside",
+    ] {
+        trace.cursors.insert(
+            id.to_vec(),
+            SoundCursor {
+                bytes: 2004,
+                fraction: 0,
+            },
+        );
+    }
     trace.calls.clear();
     trace.fail_read = Some(trace.reads.len() + 1);
     runtime.advance(20, &mut trace).unwrap();
@@ -1566,16 +1765,16 @@ fn failed_source_group_skips_its_descendants_and_siblings_but_not_the_outer_list
             failed.prepared,
             failed.refill_half
         ),
-        (3, true, true, 2)
+        (3, true, true, 1)
     );
     assert_eq!(failed.pcm.source_at(0), Some(Some(0)));
-    assert_eq!(failed.pcm.source_at(2000), None);
+    assert_eq!(failed.pcm.source_at(2000), Some(Some(2000)));
     for id in [
         b"outer/bad/deep/x".as_slice(),
         b"outer/bad/y",
         b"outer/later",
     ] {
-        assert_eq!(runtime.nodes[id].refill_half, 1, "{id:?}");
+        assert_eq!(runtime.nodes[id].refill_half, 2, "{id:?}");
         assert!(
             !trace
                 .calls(id)
@@ -1597,11 +1796,11 @@ fn failed_source_group_skips_its_descendants_and_siblings_but_not_the_outer_list
             .iter()
             .any(|call| matches!(call, Call::Lock(_, _, _) | Call::Write(_, _, _)))
     );
-    assert_eq!(runtime.nodes[b"outside".as_slice()].refill_half, 2);
+    assert_eq!(runtime.nodes[b"outside".as_slice()].refill_half, 1);
     assert!(trace.calls(b"outside").ends_with(&[
         Call::Position(true, true),
-        Call::Lock(2000, 2000, 0),
-        Call::Write(2000, Some(2000), 2000),
+        Call::Lock(0, 2000, 0),
+        Call::Write(0, Some(4000), 2000),
         Call::Unlock(2000, 0),
     ]));
     assert!(trace.disposed.is_empty());

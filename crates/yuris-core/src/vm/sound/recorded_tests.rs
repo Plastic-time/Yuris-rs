@@ -104,6 +104,15 @@ fn parse(words: &str) -> Decoded<'_> {
     command
 }
 
+/// A command after "! " made the original's worker return a fatal code and
+/// exit, and the recording stops there. Headless playback goes on, so the
+/// command still has to succeed. A handler that returns a negative code is
+/// not recorded at all.
+fn fatal(line: &str) -> (bool, &str) {
+    line.strip_prefix("! ")
+        .map_or((false, line), |command| (true, command))
+}
+
 /// Run one sequence. Commands start with "s" for SOUND, "e" for SOUNDEND or
 /// "t" for elapsed milliseconds. A line that starts with "=" has the fields of
 /// an object that changed, which are zero at first.
@@ -114,6 +123,7 @@ fn run(version: u32, lines: &[&str]) {
     let mut expected = BTreeMap::new();
     let mut lines = lines.iter().peekable();
     while let Some(line) = lines.next() {
+        let (fatal, line) = fatal(line);
         let mut words = line.split(' ');
         let kind = words.next().unwrap();
         let mut id = None;
@@ -129,6 +139,10 @@ fn run(version: u32, lines: &[&str]) {
                 runtime.remove(&name, &mut Files).unwrap();
             }
             id = Some(name);
+        }
+        if fatal {
+            assert!(lines.next().is_none(), "{line}");
+            return;
         }
         while let Some(change) = lines.next_if(|line| line.starts_with("= ")) {
             let mut words = change[2..].split(' ');
@@ -353,6 +367,7 @@ fn run_calls(version: u32, lines: &[&str]) {
 
     let mut lines = lines.iter().peekable();
     while let Some(line) = lines.next() {
+        let (fatal, line) = fatal(line);
         let (kind, rest) = line.split_once(' ').unwrap();
         if kind == "t" {
             now += rest.parse::<i64>().unwrap();
@@ -368,6 +383,10 @@ fn run_calls(version: u32, lines: &[&str]) {
                 runtime.remove(&name, &mut host).unwrap();
                 silent.remove(&name, &mut Files).unwrap();
             }
+        }
+        if fatal {
+            assert!(lines.next().is_none(), "{line}");
+            return;
         }
         let mut expected = Vec::new();
         if let Some(calls) = lines.next_if(|line| line.starts_with("> ")) {
