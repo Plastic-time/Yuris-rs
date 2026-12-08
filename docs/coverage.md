@@ -30,13 +30,14 @@ The operand audit reduced 47 broad family-level comparison entries to their docu
 Read at source commit `38f16c740ccf1d5c2f1c4d20fc1357e1667fb31c`. This is a gap ledger, not a fresh play test. Graphics, projection, sound, movies, YMV, font effects and desktop input now have implementation paths. The former M3-only list does not describe this source.
 
 The save/load rows additionally describe typed groups at `9953b637546e70463a8cda8b3351bd11b42c9165`.
+The FILEACT image-export descriptions were additionally read at `1aec371ed71ff8e02167399082a58b762fbfc0e3`.
 The other gap rows and static corpus counts retain their stated audit scope.
 
 | Area | Current gap | Native evidence | M |
 |---|---|---|---|
 | Saves and loads | Ordinary variable FILE saves and 481/555 memory banks and typed groups use host storage; desktop mode 0 has a natural root in 481/555. Windows modes 1..3 resolve paths from an explicitly selected, recognized PE identity. Graphical hosts also implement their CPU bitmap records. Older/GPU/YMV images, other legacy paths, unselected engine identities, configuration flows and complete game recovery remain open. Kind2 FILE/MEM LOAD accepts parsed G flags within the documented scope. | Bidirectional ordinary, typed-group and CPU bitmap FILE/MEM comparisons execute original handlers, codecs, file I/O and apply with resolved parser/descriptor fixtures; bitmap comparisons cover fixed 481/555 builds; complete game recovery remains open | M5 |
 | Menus and configuration | 247, 290 and 555 run MENU, MENUINFO and MENUEND in the VM, and desktop play binds WINDOW MENUID bars; 555 also queues MENUACT. 481/500 menus, the 290 MENUACT, TRAY menus, configuration UI and exclusive display-mode switching are not exposed. | Disassembly only for selected window branches; complete menu/configuration flow open | M5 |
-| File and registered resources | FILEACT performs CREATE, COPY and DELETE inside the save store in 290/481/555. Cache requests complete without registering resources. In Windows desktop play, EXEC opens web pages, including those given to Internet Explorer, and folders inside the game or save folder. Image exports (ID), other programs and targets, EXEC2, other paths and 247/500 storage remain stubs. | Disassembly only for nine handlers; no paired original run; the real shell call has not run | M5 |
+| File and registered resources | FILEACT performs CREATE, COPY and DELETE inside the save store in 290/481/555. Cache requests complete without registering resources. ID/numbered CPU bitmaps export as BMP, PNG, JPG or always-lossless WebP; groups, textures and YMV sources remain unsupported. In Windows desktop play, EXEC opens web pages, including those given to Internet Explorer, and folders inside the game or save folder. Other file/shell branches retain their earlier audit limits. | [Bounded image-writer function comparisons](#fileact-image-writer-scope); node selection, full export flow and the real shell call remain unpaired | M5 |
 | Extended timers | SYSTEM TIMECOUNT2/3/4 and reads of @1[2..4] retain a warning and zero/ignored behavior. | Not inspected (complete four-timer contract) | M5 |
 | Text and private commands | PRODUCT COM=22 implements only part of the tokenizer. Legacy native text binding, invalid controls and unobserved private COM paths remain limited. | Disassembly only and selected 555 TEXT-handler comparison; full tokenizer/consumer open | M2/M3 |
 | Numerical and rendering fidelity | MATH uses hardware x87 on x86; the portable POW fallback is approximate. CRT exception paths, extreme MATH3D last bits, cross-job packed-register state, GPU edges and the full rotated texture chain remain open. | Bounded function comparisons and static/hardware instruction evidence; no universal pixel/numeric equivalence | M3 |
@@ -55,9 +56,10 @@ The other gap rows and static corpus counts retain their stated audit scope.
 
 ## Function comparison scopes
 
-These scopes inventory historical receipts. They were not rerun for this
-ledger. The historical comparator binaries have not been bound to the
-current source commit. Their results do not certify the current player.
+These scopes inventory execution receipts. They were not rerun for this
+ledger. Except for the source bindings stated within a scope, historical
+comparator binaries have not been bound to the current source commit.
+Their results do not certify the complete current player.
 Build names below refer to the [executable pin table](formats/README.md#executables-behind-the-addresses).
 
 ### CG function scope
@@ -133,6 +135,41 @@ It checks ACK/index writes with the operation leaf replaced. It does
 not execute codecs/devices or establish each SOUND operand separately.
 See [queue completion](formats/sound.md#queue-completion-within-555).
 
+### FILEACT image-writer scope
+
+The implementation exports untransformed CPU bitmaps selected by ID or a
+numbered child (290 also accepts NO without ID). Groups, textures and YMV
+sources are unsupported. WebP always uses lossless encoding, including
+SET 0..100 requests that the original encodes lossily. These are host
+implementation limits, separate from the comparisons below.
+
+For fixed Drapri (555), `original-host-comparison.json` records three BMP
+cases: 1x2, 3x2 and 4x2. Decoded pixels match; the pixel-array-size header
+field differs. Its six 3x2 PNG cases cover zero/nonzero alpha flags and
+compression 0/5/9. Decoded RGBA and the post-call source cells match;
+compressed streams differ. `formats-result.json` and `native-report.json`
+record the original PNG writer and its pinned YSPNG ordinal 3, including
+the opaque source's alpha mutation. These BMP/PNG receipts use the frozen
+host probe at `107b9cfb496985e0ea45fb5a94c01170b0cf07d2`.
+
+`jpeg20-summary.json` records 20 byte-identical original JPEG outputs,
+including the retained 650-byte Drapri 3x2 quality-90 reference. Drapri
+covers seven quality-90 size/noise cases through 640x480, a 32x32 gradient
+at qualities 1/49/50/75/100, and black, white and red/blue checker inputs.
+The other cases are an asymmetric eroge (290) bitmap and the same 3x2
+input in Erewhon (481), euphoria 1.02 (500) and Neko-nin disc (555).
+The eroge comparison uses the recorded bottom-up-row control. The Rust
+probe compiles the production JPEG encoder and its three unchanged
+helpers from `14aa8e68dd25758b4b7a4fee462c26d2fd9379dd`; those source files
+are unchanged at `1aec371ed71ff8e02167399082a58b762fbfc0e3`.
+
+These calls use CRT-initialized writers and synthetic bitmap objects,
+without WinMain or a game loop. They do not execute the native FILEACT
+parser, ID/NO lookup, paths or complete desktop export flow. Other BMP/PNG
+builds and dimensions, JPEG builds and inputs outside the listed cases,
+and native WebP outputs have not been compared in these receipts. See
+[the implementation and writer rules](formats/vm.md#file-actions).
+
 ## Local follow-up evidence after the source commit
 
 These local audits are not merged into the source counted above. They add no original-game output tier.
@@ -191,7 +228,7 @@ The default handling applies unless an operand override is listed below. A row m
 | `ELSE` | M2 | 9 | 14047 | READ | core vm.rs and vm/control.rs; expression precision limits are in vm.md | Not inspected (no scoped entry in this ledger) | ybn.md:32 |
 | `END` | M2 | 9 | 3772 | READ | vm.rs; RESTART=0 ends, other values are unsupported | Not inspected (no scoped entry in this ledger) | movie.md:178 |
 | `ERROR` | M3 | 9 | 9 | PART | vm.rs stores COM flags; COM_CG has a confirmed consumer; other diagnostic consumers remain open | Disassembly only: [release no-op and selected diagnostic flags/consumers](formats/vm.md#native-stubs) | graphics.md:90 |
-| `FILEACT` | M5 | 9 | 299 | PART | vm/file_action.rs, run/save.rs and run/shell.rs; 290/481/555 CREATE, COPY and DELETE inside the save store; Windows desktop EXEC opens web pages, Internet Explorer pages and folders inside the game or save folder; cache requests complete without effect; ID exports, other programs and EXEC targets, EXEC2, other paths and 247/500 storage keep the run.rs stub | Disassembly only: [nine handlers from 247 to 555; file-chain order, EXEC targets and Drapri path normalization](formats/vm.md#file-actions) | vm.md:792 |
+| `FILEACT` | M5 | 9 | 299 | PART | vm/file_action.rs, run/save.rs and run/shell.rs; 290/481/555 CREATE, COPY and DELETE inside the save store; ID/numbered untransformed CPU bitmaps export through host image_export.rs as BMP/PNG/JPG/always-lossless WebP; groups, textures and YMV sources remain unsupported; Windows desktop EXEC opens web pages, Internet Explorer pages and folders inside the game or save folder; cache requests complete without effect; other file/shell branches retain their earlier audit limits | Function comparison: [bounded BMP/PNG/JPEG writers only](#fileact-image-writer-scope); other branches [disassembly only](formats/vm.md#file-actions) | vm.md:923,1045 |
 | `FILEINFO` | M2 | 9 | 199 | READ | vm.rs; file existence/size queries; RELATION still receives 0 | Not inspected (no scoped entry in this ledger) | vm.md:596 |
 | `FLASH` | M4 | 8 | 8 | STOP | no handler | Not inspected (no scoped entry in this ledger) | none |
 | `FLASHEND` | M4 | 8 | 8 | STOP | no handler | Not inspected (no scoped entry in this ledger) | none |
@@ -396,21 +433,21 @@ Each row has a separate native-evidence entry. Missing entries are work to audit
 | `DIALOG` | `YESNOCANCEL` | READ | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
 | `END` | `RESTART` | PART | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | sound.md:25 |
 | `ERROR` | `COM_CG` | PART | 9 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [release no-op and selected diagnostic flags/consumers](formats/vm.md#native-stubs) | graphics.md:90 |
-| `FILEACT` | `BMP` | SKIP | 2 | neko-nin, drapri | Disassembly only: [Drapri export branch and writers; export not implemented](formats/vm.md#file-actions) | vm.md:792 |
-| `FILEACT` | `CGCASH` | PART | 43 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [selected registration/cache branches; caches not modeled](formats/vm.md#registered-resources-within-version-555) | vm.md:725 |
-| `FILEACT` | `COPY` | PART | 14 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [nine handlers from 247 to 555; file-chain order, EXEC targets and Drapri path normalization](formats/vm.md#file-actions) | vm.md:792 |
-| `FILEACT` | `CREATE` | PART | 18 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [nine handlers from 247 to 555; file-chain order, EXEC targets and Drapri path normalization](formats/vm.md#file-actions) | vm.md:792 |
-| `FILEACT` | `DELETE` | PART | 141 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [nine handlers from 247 to 555; file-chain order, EXEC targets and Drapri path normalization](formats/vm.md#file-actions) | vm.md:792 |
-| `FILEACT` | `EXEC` | PART | 34 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [nine handlers from 247 to 555; file-chain order, EXEC targets and Drapri path normalization](formats/vm.md#file-actions) | vm.md:792 |
-| `FILEACT` | `FILE` | PART | 281 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [nine handlers from 247 to 555; file-chain order, EXEC targets and Drapri path normalization](formats/vm.md#file-actions) | vm.md:792 |
-| `FILEACT` | `FILE2` | PART | 14 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [nine handlers from 247 to 555; file-chain order, EXEC targets and Drapri path normalization](formats/vm.md#file-actions) | vm.md:792 |
-| `FILEACT` | `FOLDER` | PART | 18 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [nine handlers from 247 to 555; file-chain order, EXEC targets and Drapri path normalization](formats/vm.md#file-actions) | vm.md:792 |
-| `FILEACT` | `ID` | SKIP | 19 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [Drapri export branch and writers; export not implemented](formats/vm.md#file-actions) | vm.md:792 |
-| `FILEACT` | `JPG` | SKIP | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [Drapri export branch and writers; export not implemented](formats/vm.md#file-actions) | vm.md:792 |
-| `FILEACT` | `NO` | SKIP | 1 | eroge | Disassembly only: [Drapri export branch and writers; export not implemented](formats/vm.md#file-actions) | vm.md:792 |
-| `FILEACT` | `PARAM` | PART | 24 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [nine handlers from 247 to 555; file-chain order, EXEC targets and Drapri path normalization](formats/vm.md#file-actions) | vm.md:792 |
-| `FILEACT` | `PNG` | SKIP | 9 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [Drapri export branch and writers; export not implemented](formats/vm.md#file-actions) | vm.md:792 |
-| `FILEACT` | `SOUNDCASH` | PART | 30 | euphoria, erewhon, maggot, fraternite, sacrifice | Disassembly only: [selected registration/cache branches; caches not modeled](formats/vm.md#registered-resources-within-version-555) | vm.md:725 |
+| `FILEACT` | `BMP` | PART | 2 | neko-nin, drapri | Function comparison: [three fixed-Drapri CPU bitmap sizes; decoded pixels match, header differs; other source types unsupported](#fileact-image-writer-scope) | vm.md:1045 |
+| `FILEACT` | `CGCASH` | PART | 43 | euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [selected registration/cache branches; caches not modeled](formats/vm.md#registered-resources-within-version-555) | vm.md:856 |
+| `FILEACT` | `COPY` | PART | 14 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [nine handlers from 247 to 555; file-chain order, EXEC targets and Drapri path normalization](formats/vm.md#file-actions) | vm.md:923 |
+| `FILEACT` | `CREATE` | PART | 18 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [nine handlers from 247 to 555; file-chain order, EXEC targets and Drapri path normalization](formats/vm.md#file-actions) | vm.md:923 |
+| `FILEACT` | `DELETE` | PART | 141 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [nine handlers from 247 to 555; file-chain order, EXEC targets and Drapri path normalization](formats/vm.md#file-actions) | vm.md:923 |
+| `FILEACT` | `EXEC` | PART | 34 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [nine handlers from 247 to 555; file-chain order, EXEC targets and Drapri path normalization](formats/vm.md#file-actions) | vm.md:923 |
+| `FILEACT` | `FILE` | PART | 281 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [nine handlers from 247 to 555; file-chain order, EXEC targets and Drapri path normalization](formats/vm.md#file-actions) | vm.md:923 |
+| `FILEACT` | `FILE2` | PART | 14 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [nine handlers from 247 to 555; file-chain order, EXEC targets and Drapri path normalization](formats/vm.md#file-actions) | vm.md:923 |
+| `FILEACT` | `FOLDER` | PART | 18 | erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [nine handlers from 247 to 555; file-chain order, EXEC targets and Drapri path normalization](formats/vm.md#file-actions) | vm.md:923 |
+| `FILEACT` | `ID` | PART | 19 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [CPU bitmap lookup/export branch; group, texture and YMV sources unsupported; writer comparisons do not execute selection](formats/vm.md#file-actions) | vm.md:1045 |
+| `FILEACT` | `JPG` | PART | 8 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [20 bounded writer inputs in five fixed builds; includes byte-identical Drapri 3x2 q90; other source types unsupported](#fileact-image-writer-scope) | vm.md:1045 |
+| `FILEACT` | `NO` | PART | 1 | eroge | Disassembly only: [290 numbered CPU bitmap lookup; writer comparisons do not execute selection; group, texture and YMV sources unsupported](formats/vm.md#file-actions) | vm.md:1045 |
+| `FILEACT` | `PARAM` | PART | 24 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Disassembly only: [nine handlers from 247 to 555; file-chain order, EXEC targets and Drapri path normalization](formats/vm.md#file-actions) | vm.md:923 |
+| `FILEACT` | `PNG` | PART | 9 | eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Function comparison: [Drapri writer/YSPNG ordinal 3, bounded 3x2 pixels and source-alpha effects; streams differ; other source types unsupported](#fileact-image-writer-scope) | vm.md:1045 |
+| `FILEACT` | `SOUNDCASH` | PART | 30 | euphoria, erewhon, maggot, fraternite, sacrifice | Disassembly only: [selected registration/cache branches; caches not modeled](formats/vm.md#registered-resources-within-version-555) | vm.md:856 |
 | `FILEINFO` | `CGFILE` | READ | 10 | neko-nin, drapri | Not inspected (no scoped entry in this ledger) | none |
 | `FILEINFO` | `EXIST` | READ | 190 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
 | `FILEINFO` | `FILE` | READ | 189 | four-leaf, eroge, euphoria, erewhon, maggot, fraternite, neko-nin, drapri, sacrifice | Not inspected (no scoped entry in this ledger) | none |
