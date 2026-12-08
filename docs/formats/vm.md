@@ -1209,7 +1209,7 @@ devices. The original-engine column describes static evidence where available.
 | Left button | One press from a recognised wait or a menu hit, then a signed release count | The slot counts consecutive pressed or released frames. |
 | Other keys, by slot and by virtual-key code | Never down, a release count from -1 | The same counters. Eroge draws the message shadow only while `@182` is negative (`yst00131.ybn:0x3cce`). |
 | `PRODUCT COM=21`, `COM=24` in drapri | Write slots 14 and 15 from the host's asset list | COM=21 lists loose names. COM=24 lists archive paths. |
-| `PRODUCT COM=29` in 555 | The host's resource-mode flag | The CLI reports 1 for a packaged configuration and 0 otherwise. Minimal hosts use 0; embedded EXE resources remain unsupported. |
+| `PRODUCT COM=29` in 555 | The host's resource-mode flag; minimal hosts use 0 | Drapri reads the byte at `0x87224c` to select loose names or archive paths. The CLI's supported scope is described above. |
 | `DIALOG ... LET` | 1 | Win32 results map to one-based button positions. The native default comes from `DEFBUTTON`. |
 | Mouse X/Y | Default script values | The engine polls and scales signed client coordinates before input events. |
 
