@@ -532,6 +532,7 @@ fn modern_close_modes_validate_the_low_dword_before_the_byte_setter() {
             (1, 128),
         ] {
             let mut play = play(555);
+            mode(&mut play, index as usize, 1);
             let command = VisualCommand {
                 name: b"WINDOW",
                 operands: vec![
@@ -539,17 +540,20 @@ fn modern_close_modes_validate_the_low_dword_before_the_byte_setter() {
                     VisualOperand::new(b"CLOSEMODE", VisualResult::Integer(value)),
                 ],
             };
-            assert!(
-                play.window(
+            let error = play
+                .window(
                     Site {
                         script: 0,
                         offset: 0,
                         line: 0,
-                        opcode: 0
+                        opcode: 0,
                     },
-                    &command
+                    &command,
                 )
-                .is_err(),
+                .unwrap_err();
+            assert_eq!(
+                error.to_string(),
+                "invalid WINDOW CLOSEMODE for this window",
                 "window {index} mode {value} must fail after operand validation"
             );
         }
