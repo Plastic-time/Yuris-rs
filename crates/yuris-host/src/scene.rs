@@ -781,12 +781,13 @@ impl Scene {
 
     /// Where each layer reachable from `group` would draw, and how. 555
     /// marks a changed layer's whole bitmap, at its own and its parents'
-    /// positions, whether or not it is visible or clipped (0x410550).
+    /// positions, whether or not it is visible or clipped (0x410550), and
+    /// clips the mark to the sets above it (0x41060c).
     pub(crate) fn marks(&self, group: &str) -> BTreeMap<(String, i64), Mark> {
         let members = self.members();
         let mut marks = BTreeMap::new();
         let mut chain = Vec::new();
-        mark_group(&members, group, (0, 0), &mut chain, &mut marks);
+        mark_group(&members, group, (0, 0), None, &mut chain, &mut marks);
         marks
     }
 
@@ -954,10 +955,15 @@ impl Mark {
     }
 }
 
+/// Marks the members of `group`. `sets` is the part of the canvas inside
+/// every parent set that has a size: 0x41060c clips a mark to each such
+/// set on the way up and drops one that falls entirely outside, so later
+/// parents never see it. A set without a size passes marks through.
 fn mark_group(
     members: &Members<'_>,
     group: &str,
     offset: (i64, i64),
+    sets: Option<Rect>,
     chain: &mut Vec<Look>,
     marks: &mut BTreeMap<(String, i64), Mark>,
 ) {
@@ -975,16 +981,26 @@ fn mark_group(
             .as_ref()
             .map(Texture::bitmap)
             .or(layer.bitmap.as_ref());
-        let rect = picture.map(|bitmap| {
-            let (width, height) = bitmap.size();
-            Rect::new(origin.0, origin.1, width, height)
-        });
+        let rect = picture
+            .map(|bitmap| {
+                let (width, height) = bitmap.size();
+                let rect = Rect::new(origin.0, origin.1, width, height);
+                sets.map_or(rect, |sets| rect.intersect(sets))
+            })
+            .filter(|rect| rect.left < rect.right && rect.top < rect.bottom);
         let mut looks = chain.clone();
         looks.push(look.clone());
         marks.insert(key.clone(), Mark { rect, looks });
         if key.0.ends_with('/') && members.contains_key(key.0.as_str()) {
+            let sets = match layer.clip {
+                (Some(width), Some(height)) if width != 0 && height != 0 => {
+                    let set = Rect::new(origin.0, origin.1, width, height);
+                    Some(sets.map_or(set, |sets| sets.intersect(set)))
+                }
+                _ => sets,
+            };
             chain.push(look);
-            mark_group(members, &key.0, origin, chain, marks);
+            mark_group(members, &key.0, origin, sets, chain, marks);
             chain.pop();
         }
     }

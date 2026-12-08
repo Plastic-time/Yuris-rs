@@ -167,7 +167,16 @@ mod tests {
 
     /// The second pixel's color after the first frame and after `change`.
     fn frames(change: impl FnOnce(&mut Scene)) -> [[u8; 3]; 2] {
+        frames_with(|_| {}, change)
+    }
+
+    /// As `frames`, with `setup` adding to the scene before the first frame.
+    fn frames_with(
+        setup: impl FnOnce(&mut Scene),
+        change: impl FnOnce(&mut Scene),
+    ) -> [[u8; 3]; 2] {
         let mut scene = scene();
+        setup(&mut scene);
         let mut presenter = Presenter::new(4);
         let mut frame = |scene: &mut Scene| {
             presenter.present(scene, "", (2, 1)).unwrap();
@@ -210,6 +219,31 @@ mod tests {
         let colors = frames(|scene| {
             set_opacity(scene, "dot", 100);
             set_opacity(scene, "far", 100);
+        });
+        assert_eq!(colors, [PAIRED, FROM_X1]);
+    }
+
+    // 0x410550 passes a mark up through each parent, and 0x41060c clips it
+    // to every parent set that has a size, dropping it when nothing is left.
+    // Here a hidden member reaches left out of a 1x1 set at x=1.
+    #[test]
+    fn a_mark_is_clipped_to_each_layer_set_above_it() {
+        let set = |width| {
+            move |scene: &mut Scene| {
+                let set = scene.get_mut("set/", 0, true).unwrap().unwrap();
+                set.position = (1, 0);
+                set.clip = (Some(1), Some(1));
+                let member = scene.get_mut("set/member", 0, true).unwrap().unwrap();
+                member.bitmap = Some(Bitmap::solid(width, 1, [0, 0, 0, 255]).unwrap());
+                member.position = (-1, 0);
+                member.visible = false;
+            }
+        };
+        let colors = frames_with(set(2), |scene| set_opacity(scene, "set/member", 100));
+        assert_eq!(colors, [PAIRED, FROM_X1]);
+        let colors = frames_with(set(1), |scene| {
+            set_opacity(scene, "set/member", 100);
+            set_opacity(scene, "dot", 100);
         });
         assert_eq!(colors, [PAIRED, FROM_X1]);
     }
