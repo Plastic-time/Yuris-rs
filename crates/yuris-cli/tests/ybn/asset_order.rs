@@ -13,10 +13,10 @@ fn packed_asset_lists_keep_archive_indices_used_by_saved_scene_numbers() {
         variables.extend(0i64.to_le_bytes());
         vm.variables = Some(variables);
         vm.packed = vec![
-            ("order/zeta.dat", vec![1]),
-            ("order/beta.dat", vec![2]),
-            ("order/ZETA.dat", vec![3]),
-            ("order/sub/x2.dat", vec![4]),
+            ("order\\zeta.dat", vec![1]),
+            ("order\\beta.dat", vec![2]),
+            ("order\\ZETA.dat", vec![3]),
+            ("order\\sub\\x2.dat", vec![4]),
         ];
         if mixed {
             vm.assets.push(("ysbin/order/alpha.dat".into(), vec![5]));
@@ -35,9 +35,9 @@ fn packed_asset_lists_keep_archive_indices_used_by_saved_scene_numbers() {
         let output = success(vm.execute_version(555, false).0);
         let expected = match (command, mixed) {
             (21, false) => "2\nzeta.dat\nbeta.dat\n",
-            (24, false) => "2\nysbin/order/zeta.dat\nysbin/order/beta.dat\n",
+            (24, false) => "2\nysbin\\order\\zeta.dat\nysbin\\order\\beta.dat\n",
             (21, true) => "3\nalpha.dat\nbeta.dat\nzeta.dat\n",
-            _ => "3\nysbin/order/alpha.dat\nysbin/order/beta.dat\nysbin/order/zeta.dat\n",
+            _ => "3\nysbin\\order\\alpha.dat\nysbin\\order\\beta.dat\nysbin\\order\\zeta.dat\n",
         };
         assert_eq!(output, expected, "COM={command}, mixed={mixed}");
     }
