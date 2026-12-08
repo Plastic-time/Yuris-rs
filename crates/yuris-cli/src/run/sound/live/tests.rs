@@ -505,17 +505,19 @@ fn reconnect_retains_pitch_and_ring_position_instead_of_attaching_output_again()
     advance(&mut engine, 20, &window);
     engine.request(set(b"a", None, &[(b"PITCH", 512)])).unwrap();
     advance(&mut engine, 200, &window);
-    // PITCH is consumed at 23 ms (the modern 3 ms queue wake). TIME was
-    // sampled at 183 ms: 23 + 160*1.5 = 263, while DATA stays instantaneous.
-    assert_eq!(query(&mut engine, b"a", b"TIME"), 263);
+    // PITCH is consumed at the next pass, at 40 ms. TIME was sampled at
+    // 200 ms: 40 + 160*1.5 = 280, while DATA stays instantaneous.
+    assert_eq!(query(&mut engine, b"a", b"TIME"), 280);
     failed.store(true, Ordering::Relaxed);
     advance(&mut engine, 220, &window);
     failed.store(false, Ordering::Relaxed);
     advance(&mut engine, 1220, &window);
-    assert_eq!(query(&mut engine, b"a", b"TIME"), 1793);
-    assert_eq!(query(&mut engine, b"a", b"DATALEFT"), 6455);
-    assert_eq!(engine.host.sound.cursor(b"a").unwrap().bytes, 3272);
-    assert_eq!(engine.host.sound.cursor(b"a").unwrap().fraction, 500);
+    // 40 + 1180*1.5 = 1810 ms: frame 1810 of the source and byte 7240, 3240 in
+    // the ring of 4000.
+    assert_eq!(query(&mut engine, b"a", b"TIME"), 1810);
+    assert_eq!(query(&mut engine, b"a", b"DATALEFT"), 6431);
+    assert_eq!(engine.host.sound.cursor(b"a").unwrap().bytes, 3240);
+    assert_eq!(engine.host.sound.cursor(b"a").unwrap().fraction, 0);
     assert_eq!(query(&mut engine, b"a", b"VOLUME"), 128);
     assert_eq!(query(&mut engine, b"a", b"PAN"), 384);
 }

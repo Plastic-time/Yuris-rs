@@ -394,14 +394,15 @@ fn an_idle_worker_starts_twenty_milliseconds_after_the_first_command() {
         assert!(!runtime.has_work());
         runtime.advance(1000, &mut Silent).unwrap();
         assert_eq!(runtime.next_worker, 1020);
-        // A queued command shortens the sleep.
+        // A queued command does not shorten the sleep.
         runtime.enqueue(b"x", Operation::Speed).unwrap();
         assert!(runtime.has_work());
-        let delay = if version <= 290 { 20 } else { 3 };
-        assert_eq!(runtime.next_worker, 1000 + delay, "{version}");
-        runtime.advance(1000 + delay, &mut Silent).unwrap();
+        assert_eq!(runtime.next_worker, 1020, "{version}");
+        runtime.advance(1019, &mut Silent).unwrap();
+        assert!(runtime.has_work());
+        runtime.advance(1020, &mut Silent).unwrap();
         assert!(!runtime.has_work());
-        assert_eq!(runtime.next_worker, 1020 + delay);
+        assert_eq!(runtime.next_worker, 1040);
     }
 }
 

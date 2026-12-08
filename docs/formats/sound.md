@@ -316,11 +316,14 @@ worker's cursor to the time of the query, too.
 ## Clocks, fades and loops
 
 **Observed.** Sound workers use `timeGetTime`, separate from caption-
-compensated script game time. The older worker sleeps 20 ms. The sampled
-481, 500 and 555 workers sleep 3 ms with pending queue entries and 20 ms while
-idle (555 `0x41c725` and `0x41c72f`). Every iteration consumes the queue,
-then runs all fades, all natural ends and all refills, whatever it consumed
-(247 `0x40d688..0x40d69f`, 290 `0x40d852..0x40d8d8`, 481
+compensated script game time. The older worker sleeps 20 ms (247 `0x40d715`,
+290 `0x40d7f1`). The sampled 481, 500 and 555 workers read the queue before
+they sleep: 3 ms with pending entries and 20 ms without (481
+`0x4225ed..0x422604`, 500 `0x4178b1..0x4178ca`, 555 `0x41c6ed..0x41c731`).
+Nothing wakes a sleeping worker. An operation that no command waits for is
+consumed at the next pass, at its usual time. Every iteration consumes the
+queue, then runs all fades, all natural ends and all refills, whatever it
+consumed (247 `0x40d688..0x40d69f`, 290 `0x40d852..0x40d8d8`, 481
 `0x422698..0x42289e`, 500 `0x41795c..0x4179e2`, euphoria 1.02
 `0x417a58..0x417ade`, 555 `0x41c7cd..0x41c7f6`). TIME moves only in the
 natural-end step, so a sound that a fade or a command ended keeps the time
@@ -337,13 +340,11 @@ Both wait for state zero only when it was not zero (FILE: 247 `0x4274bc`, 290
 `0x427a26`, 290 `0x436274`, 481 `0x450ecb`, 500 `0x43e626`, 555
 `0x44eb45`). The pass that consumes the clear sets state zero and then runs
 its fades for the objects that still play. A clear that nothing waits for
-stays queued for the next pass. The worker chooses its sleep from the queue
-before it sleeps and is not woken early (481 `0x4225ed..0x422604`, 500
-`0x4178b1..0x4178ca`, 555 `0x41c6ed..0x41c731`), so that pass comes at its
-usual time. SOUNDEND clears each child before its group, in list order. FILE
-then waits for its load in another pass (247 `0x42766d`, 290 `0x43531c`, 481
-`0x44ff69`, 500 `0x43da31`, 555 `0x44dd95`). A PLAY that a dispatcher retains
-at the head of the queue completes one pass later.
+stays queued for the next pass, like any other such operation. SOUNDEND
+clears each child before its group, in list order. FILE then waits for its
+load in another pass (247 `0x42766d`, 290 `0x43531c`, 481 `0x44ff69`, 500
+`0x43da31`, 555 `0x44dd95`). A PLAY that a dispatcher retains at the head of
+the queue completes one pass later.
 
 **Derived.** A command that waits for its operation also waits for the rest
 of that iteration. The script thread reads the acknowledgement or the state
@@ -995,9 +996,10 @@ the same time. The native worker sleeps between such passes, 20 ms in 247
 and 290, so a fade started by one waited command can advance before the
 next. The virtual clock does not move between them. The next timed pass
 comes 20 ms after the last waited one. A command that waits for nothing
-keeps the schedule, as in the original: SOUNDEND of an unknown ID returns
-at once (247 `0x427a00..0x427a08`, 555 `0x44ea30..0x44ea49`), and FILE on an
-object in state zero queues no clear (555 `0x44db7c`) and returns when its
+keeps the schedule, as in the original: its operations wait for the next
+timed pass. SOUNDEND of an unknown ID returns at once (247
+`0x427a00..0x427a08`, 555 `0x44ea30..0x44ea49`), and FILE on an object in
+state zero queues no clear (555 `0x44db7c`) and returns when its
 file is missing (555 `0x44dc4a`).
 Before FILE and SOUNDEND, the virtual worker consumes the queue without the
 rest of an iteration, so no queued operation refers to a freed object. This
@@ -1013,8 +1015,10 @@ takes positive virtual game-clock deltas and adds
 one millisecond per 1024 instructions without a yield while sound work is
 pending, and more after each 500 of those, so that a loop without WAIT sees
 the end of a long sound before the instruction budget ends. It does not advance `@1` or the rendering clock. The virtual
-worker consumes queued operations at fixed 3/20 ms update points and
-synchronous command barriers. Live operation uses host system time.
+worker consumes queued operations at its timed passes and at synchronous
+command barriers. A timed pass comes 20 ms after the last one, or 3 ms after
+one that left a retained PLAY in the queue from 481 onward. Live operation
+uses host system time.
 Native OS scheduling and the first DirectSound cursor value are not
 deterministic. These virtual update points are a replay policy. A wait of
 ten seconds or more runs each sound by itself and skips whole periods of its

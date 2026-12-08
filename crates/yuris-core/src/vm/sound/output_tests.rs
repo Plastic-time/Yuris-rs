@@ -449,9 +449,9 @@ fn a_waited_play_runs_the_fades_of_its_own_worker_pass() {
     );
     assert_eq!(runtime.query(b"g/x", b"VOLUME", &mut trace).unwrap(), 0);
     command(&mut runtime, &mut trace, b"g/", false, &[(b"VOLUME", 256)]);
-    runtime.advance(33, &mut trace).unwrap();
-    // Mute before Play, the waited fade, the refresh of current 0, and the
-    // fade that reaches its target 210 three milliseconds later.
+    runtime.advance(50, &mut trace).unwrap();
+    // Mute before Play, the waited fade, the refresh of current 0 at the next
+    // pass, and the fade that reaches its target 210 in the same pass.
     assert_eq!(
         volumes(&trace, b"g/x"),
         [-10000, -10000, -10000, -344].map(Call::Volume)

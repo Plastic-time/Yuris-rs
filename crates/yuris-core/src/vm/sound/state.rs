@@ -564,6 +564,10 @@ impl Runtime {
         Ok(())
     }
 
+    /// Queue an operation for the worker's next pass. The worker chose the
+    /// length of its sleep from the queue before it slept, and nothing wakes
+    /// it early (247 `0x40d715`, 290 `0x40d7f1`, 481 `0x4225ed..0x422604`,
+    /// 500 `0x4178b1..0x4178ca`, 555 `0x41c6ed..0x41c731`).
     fn enqueue(&mut self, id: &[u8], operation: Operation) -> Result<(), Fault> {
         let capacity = match self.version {
             247 => 256,
@@ -578,11 +582,6 @@ impl Runtime {
             id: names::bytes(id)?,
             operation,
         });
-        self.next_worker =
-            self.next_worker.min(
-                self.now
-                    .saturating_add(if self.version <= 290 { 20 } else { 3 }),
-            );
         Ok(())
     }
 
@@ -1323,10 +1322,9 @@ impl Runtime {
         // `0x44eab4..0x44eb43`). For one that plays, SOUNDEND waits for state
         // zero (247 `0x427a26`, 290 `0x436274`, 481 `0x450ecb`, 500
         // `0x43e626`, 555 `0x44eb45`), so the rest of that pass runs with the
-        // objects behind it. The clear of a silent object stays queued. The
-        // worker chose its sleep before it slept (481 `0x4225ed..0x422604`,
-        // 500 `0x4178b1..0x4178ca`, 555 `0x41c6ed..0x41c731`), so it consumes
-        // that clear at the pass it runs anyway. An unknown ID queues nothing
+        // objects behind it. The clear of a silent object stays queued, and
+        // like every operation that nothing waits for (`enqueue`), the worker
+        // consumes it at the pass it runs anyway. An unknown ID queues nothing
         // (247 `0x427a00`, 555 `0x44ea30`).
         for key in self.removal_order(id)? {
             if self.nodes[&key].state != 0 {

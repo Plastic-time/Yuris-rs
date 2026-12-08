@@ -3091,7 +3091,6 @@ fn a_moving_clock_ends_a_busy_wait() {
 #[test]
 fn queued_volume_precedes_fade_and_queued_end_precedes_position_on_the_worker() {
     for version in [247, 290, 481, 500, 555] {
-        let delay = if version <= 290 { 20 } else { 3 };
         let mut fixture = Fixture::new(version);
         fixture.file(b"voice", b"tone");
         fixture.sound(
@@ -3100,18 +3099,14 @@ fn queued_volume_precedes_fade_and_queued_end_precedes_position_on_the_worker() 
         );
         fixture.wait(40);
         fixture.sound(b"voice", &[(b"VOLUME", 73)]);
-        fixture.wait(delay);
+        fixture.wait(20);
         fixture.query(b"voice", b"VOLUME");
         fixture.sound(b"voice", &[(b"END", 10)]);
-        fixture.wait(delay);
+        fixture.wait(20);
         fixture.query(b"voice", b"PLAY");
         fixture.query(b"voice", b"TIME");
         let mut host = Recording::default();
         assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
-        assert_eq!(
-            host.lines,
-            lines(&[if version <= 290 { 51 } else { 37 }, 0, 0]),
-            "{version}"
-        );
+        assert_eq!(host.lines, lines(&[51, 0, 0]), "{version}");
     }
 }

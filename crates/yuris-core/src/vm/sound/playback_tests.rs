@@ -192,9 +192,8 @@ fn pitch_lasts_as_long_as_the_buffer_it_was_set_on() {
         fixture.query(b"b", b"TIME");
         let mut host = Recording::default();
         assert_eq!(fixture.run(&mut host).unwrap(), Stop::End);
-        // The worker takes the change after 20 ms, or 3 ms from 481 onward.
-        let time = if version <= 290 { 950 } else { 932 };
-        assert_eq!(host.lines, lines(&[1, 0, 900, 512, 1, time]), "{version}");
+        // The worker takes the change at its next pass, 20 ms later.
+        assert_eq!(host.lines, lines(&[1, 0, 900, 512, 1, 950]), "{version}");
     }
     // 247 has no PAUSE. A resumed buffer gets the stored pitch.
     for version in MODERN {
@@ -424,7 +423,7 @@ fn a_stopping_sound_does_not_count_its_last_update() {
                 Wait(100),
                 Query(b"v", &[b"PLAY", b"TIME"]),
             ],
-            &[0, if version <= 290 { 120 } else { 103 }],
+            &[0, 120],
         );
         // A missing replacement stops the sound between two updates.
         check(
@@ -532,6 +531,29 @@ fn freeing_silent_objects_keeps_the_worker_schedule() {
                 &[25, 25, 30, 30, 35, 35, 40, 40, 46, 46, 51],
             );
         }
+    }
+}
+
+#[test]
+fn an_operation_that_nothing_waits_for_keeps_the_worker_schedule() {
+    // The worker passes at 20 and 40 ms. VOLUME at 25 ms waits for the pass
+    // at 40 ms, and the pass after it comes at 60 ms. The levels and the time
+    // come from the original handlers and worker.
+    for version in [247, 290, 481, 500, 555] {
+        check(
+            version,
+            &[
+                File(b"v", b"tone44k"),
+                Sound(b"v", &[(b"PLAY", 1)]),
+                Wait(25),
+                Sound(b"v", &[(b"VOLUME", 100)]),
+                Wait(5),
+                Query(b"v", &[b"VOLUME"]),
+                Wait(20),
+                Query(b"v", &[b"VOLUME", b"TIME"]),
+            ],
+            &[256, 100, 40],
+        );
     }
 }
 
