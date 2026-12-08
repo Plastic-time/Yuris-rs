@@ -352,14 +352,13 @@ fn a_clock_origin_moves_every_time() {
         runtime.clock_origin(700_000);
         assert!(runtime.has_work());
         assert_eq!(runtime.next_worker, 700_020);
-        assert_eq!(runtime.last_update, 700_000);
         assert!(
             runtime
                 .nodes
                 .values()
                 .all(|node| node.position_tick == 700_000)
         );
-        // A synchronous command only updates after 20 ms.
+        // The pass of a waited command at the origin moves nothing.
         runtime.flush(&mut Silent).unwrap();
         assert_eq!(runtime.nodes[b"x".as_slice()].volume, 0);
         runtime.advance(700_019, &mut Silent).unwrap();
@@ -371,19 +370,20 @@ fn a_clock_origin_moves_every_time() {
     }
 }
 
+/// The pass that a waited command waits for runs the natural ends, which
+/// move TIME, however soon after the previous pass it comes. Every worker
+/// pass runs them after the queue (555 `0x41c7cd..0x41c7f6`).
 #[test]
-fn a_synchronous_command_updates_after_twenty_milliseconds() {
-    for (now, updated) in [(19, false), (20, true)] {
-        let mut runtime = Runtime::new(555, true).unwrap();
-        start(&mut runtime, b"x", wave(5000));
-        runtime.now = now;
-        runtime.flush(&mut Silent).unwrap();
-        assert_eq!(
-            runtime.nodes[b"x".as_slice()].time() == now,
-            updated,
-            "{now}"
-        );
-        assert_eq!(runtime.next_worker, now + 20);
+fn a_waited_command_runs_a_whole_pass() {
+    for version in [247, 290, 481, 500, 555] {
+        for now in [1, 19, 20] {
+            let mut runtime = Runtime::new(version, true).unwrap();
+            start(&mut runtime, b"x", wave(5000));
+            runtime.now = now;
+            runtime.flush(&mut Silent).unwrap();
+            assert_eq!(runtime.nodes[b"x".as_slice()].time(), now, "{version}");
+            assert_eq!(runtime.next_worker, now + 20);
+        }
     }
 }
 
@@ -402,6 +402,27 @@ fn an_idle_worker_starts_twenty_milliseconds_after_the_first_command() {
         runtime.advance(1000 + delay, &mut Silent).unwrap();
         assert!(!runtime.has_work());
         assert_eq!(runtime.next_worker, 1020 + delay);
+    }
+}
+
+/// SOUNDEND queues a clear for every object that it frees (247
+/// `0x427a12..0x427a24`, 555 `0x44eab4..0x44eb43`) and waits only for one
+/// that plays. The worker chooses its sleep before it sleeps (481
+/// `0x4225ed..0x422604`, 555 `0x41c6ed..0x41c731`), so the clear of a silent
+/// object waits for the next pass at its usual time. An unknown ID queues
+/// nothing.
+#[test]
+fn soundend_of_a_silent_object_keeps_the_sleep() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut runtime = Runtime::new(version, true).unwrap();
+        start(&mut runtime, b"x", wave(50_000));
+        runtime.insert(b"y").unwrap();
+        runtime.advance(1000, &mut Silent).unwrap();
+        assert_eq!(runtime.next_worker, 1020);
+        runtime.remove(b"absent", &mut Silent).unwrap();
+        assert_eq!(runtime.next_worker, 1020);
+        runtime.remove(b"y", &mut Silent).unwrap();
+        assert_eq!(runtime.next_worker, 1020, "{version}");
     }
 }
 
@@ -862,7 +883,6 @@ fn advance_both(long: &mut Runtime, short: &mut Runtime, until: i64) {
     }
     assert_eq!(long.now, short.now);
     assert_eq!(long.next_worker, short.next_worker);
-    assert_eq!(long.last_update, short.last_update);
     assert_eq!(long.active, short.active);
     for (id, node) in &short.nodes {
         assert!(long.nodes[id] == *node, "{:?}", String::from_utf8_lossy(id));
@@ -912,7 +932,7 @@ fn a_long_wait_ends_in_the_same_state_as_many_short_ones() {
 }
 
 #[test]
-fn a_long_wait_without_sounds_postpones_no_update() {
+fn a_long_wait_without_sounds_ends_like_short_ones() {
     for (version, frames) in [(247, 0), (555, 0), (290, 10_500), (555, 10_500)] {
         let mut long = Runtime::new(version, false).unwrap();
         let mut short = Runtime::new(version, false).unwrap();
@@ -929,9 +949,7 @@ fn a_long_wait_without_sounds_postpones_no_update() {
             }
         }
         advance_both(&mut long, &mut short, 25_228);
-        assert!(long.active.is_empty());
-        long.flush(&mut Silent).unwrap();
-        assert_eq!(long.last_update, 25_228, "{version} {frames}");
+        assert!(long.active.is_empty(), "{version} {frames}");
     }
 }
 
