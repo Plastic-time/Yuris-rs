@@ -1863,8 +1863,10 @@ mod tests {
     // (0x405e6a), so a set never hides the layers below it (0x404a51).
     #[test]
     fn a_555_layer_set_does_not_hide_the_layers_below_it() {
-        let mut scene = Scene::default();
-        scene.version = 555;
+        let mut scene = Scene {
+            version: 555,
+            ..Scene::default()
+        };
         scene.get_mut("back", 0, true).unwrap().unwrap().bitmap =
             Some(Bitmap::solid(8, 4, [200, 100, 50, 255]).unwrap());
         scene.get_mut("ui/", 0, true).unwrap().unwrap();
