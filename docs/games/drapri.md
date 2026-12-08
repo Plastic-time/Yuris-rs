@@ -2,6 +2,18 @@
 
 2020 Japanese download release. We verified archive listing, extraction and script disassembly on this build.
 
+## Runtime comparison
+
+With a fixed clock and the same recorded input, the first 400 selected dialogue
+pauses from startup match the original engine in script position and frame/time.
+Four sampled text fields, 17 sampled integer fields and a 256-by-256 integer
+matrix also match at every selected pause.
+
+Of the corresponding completed frames, 399 match exactly in RGB. Pause 212 has
+ten pixels that differ by at most one level per channel. The cause of this
+difference is unconfirmed. Complete layer state and device audio have not been
+compared at these pauses.
+
 ## YPF archives
 
 All 9 archives, with 16,416 entries in total, can be listed and extracted. The name, size and extracted SHA-256 of 299 entries match MeguLit.

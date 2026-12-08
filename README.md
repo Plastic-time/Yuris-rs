@@ -76,9 +76,9 @@ option at every choice. No game has been played to the end yet. Six title screen
 have been compared pixel by pixel with the original engine: five match exactly,
 and the sixth has three pixels that are off by one level. For 竜姫ぐーたらいふ,
 both engines ran from startup on the same fixed clock and the same input. At
-each of the first 240 selected dialogue pauses, the script position, timing,
+each of the first 400 selected dialogue pauses, the script position, timing,
 text and sampled variables match the original. Of their completed frames,
-239 match pixel for pixel. The remaining frame has ten pixels off by at most
+399 match pixel for pixel. The remaining frame has ten pixels off by at most
 one level per channel. Device audio at those pauses has not been compared. Some of
 these games are for adults only. The files and
 hashes of the tested builds are listed in [`docs/games/`](docs/games/).
