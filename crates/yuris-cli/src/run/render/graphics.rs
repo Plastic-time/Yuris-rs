@@ -1638,8 +1638,8 @@ mod tests {
         opcode: 0,
     };
 
-    // 0x46667d caps the drawing threads at one when yscfg.dat's word at
-    // 0x10 is 0. 0x4688f0-0x46892c then takes min(cap, max(1, processors)),
+    // 0x46667d caps the drawing threads at one when the 32-bit value at 0x10
+    // of yscfg.dat is 0. 0x4688f0-0x46892c then takes min(cap, max(1, processors)),
     // with the processor count read as a signed byte.
     #[test]
     fn drawing_workers_follow_the_settings_and_processor_count() {
@@ -1663,6 +1663,12 @@ mod tests {
             );
         }
         assert_eq!(draw_workers(Some(&settings[..0x12]), 8), 4);
+        // The test reads the whole word.
+        for byte in 0x10..0x14 {
+            settings[0x10..0x14].fill(0);
+            settings[byte] = 1;
+            assert_eq!(draw_workers(Some(&settings), 8), 4, "{byte:#x}");
+        }
         settings[0x10..0x14].fill(0);
         for processors in [1, 2, 8, 128] {
             assert_eq!(draw_workers(Some(&settings), processors), 1, "{processors}");

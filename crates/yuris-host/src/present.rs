@@ -248,6 +248,53 @@ mod tests {
         assert_eq!(colors, [PAIRED, FROM_X1]);
     }
 
+    // CGEND marks the layer before deleting it (0x43ad20), so its place is
+    // redrawn.
+    #[test]
+    fn a_deleted_layer_redraws_its_old_place() {
+        let colors = frames(|scene| scene.remove("dot", None));
+        assert_eq!(colors, [PAIRED, FROM_X1]);
+    }
+
+    // A change of a set marks its visible members (0x425e84 through
+    // 0x425f58), here one below the opaque layer.
+    #[test]
+    fn a_changed_layer_set_redraws_its_members_places() {
+        let set = |scene: &mut Scene| {
+            scene.get_mut("set/", 0, true).unwrap().unwrap().z = -1;
+            let member = scene.get_mut("set/member", 0, true).unwrap().unwrap();
+            member.bitmap = Some(Bitmap::solid(1, 1, [0, 0, 0, 255]).unwrap());
+            member.position = (1, 0);
+        };
+        let colors = frames_with(set, |scene| set_opacity(scene, "set/", 100));
+        assert_eq!(colors, [PAIRED, FROM_X1]);
+    }
+
+    // Reading a set as a mask leaves the workers' registers as the layers
+    // below left them.
+    #[test]
+    fn a_layer_set_read_as_a_mask_leaves_the_workers_alone() {
+        let workers = |masked| {
+            let mut scene = scene();
+            let set = scene.get_mut("mask/", 0, true).unwrap().unwrap();
+            set.visible = false;
+            let member = scene.get_mut("mask/member", 0, true).unwrap().unwrap();
+            let pixels = Pixels::from_fn(2, 1, |_, _| Pixel([12, 90, 166, 88]));
+            member.bitmap = Some(Bitmap::with_native_alpha(pixels, true));
+            let fade = scene.get_mut("fade", 0, true).unwrap().unwrap();
+            fade.bitmap = Some(Bitmap::solid(2, 1, [69, 184, 93, 255]).unwrap());
+            fade.transition.mask = Some(("mask/".to_owned(), 0));
+            fade.transition.progress = 128;
+            fade.visible = masked;
+            let mut presenter = Presenter::new(4);
+            presenter.present(&scene, "", (2, 1)).unwrap();
+            presenter.workers.iter().map(Cell::get).collect::<Vec<_>>()
+        };
+        let plain = workers(false);
+        assert_ne!(plain[3], 0);
+        assert_eq!(workers(true), plain);
+    }
+
     // A layer set never covers what lies below it (Scene::covers), so
     // moving a member inside a clipped set redraws the layers below.
     #[test]

@@ -1028,6 +1028,59 @@ mod tests {
         }
     }
 
+    // Three pixels from an aligned x=0 with 0x5a5a5a5a in MM3, run under
+    // Unicorn as above. The third pixel is past the last pair, and MM3
+    // keeps what the second one left.
+    #[test]
+    fn an_odd_row_leaves_mm3_from_its_last_pair() {
+        let dst = [[28, 46, 43, 255], [184, 86, 157, 255], [128, 108, 18, 255]];
+        let src = [[238, 163, 194, 216], [84, 90, 120, 118], [12, 90, 166, 88]];
+        for (entry, blend, mm3, drawn) in [
+            (
+                0x415850,
+                Blend::LinearBurn,
+                0x5a_0078,
+                [[11, 0, 0, 216], [13, 0, 22, 118], [0, 0, 0, 88]],
+            ),
+            (
+                0x4166fc,
+                Blend::LinearLight,
+                0xb4_00f0,
+                [[248, 116, 175, 255], [96, 10, 141, 235], [0, 32, 94, 175]],
+            ),
+            (
+                0x413b58,
+                Blend::Screen,
+                0x92_00cb,
+                [
+                    [240, 180, 205, 255],
+                    [207, 146, 203, 255],
+                    [134, 160, 173, 255],
+                ],
+            ),
+        ] {
+            let source = Pixels::from_fn(3, 1, |x, _| crate::Pixel(src[x as usize]));
+            let mut target = Pixels::from_fn(3, 1, |x, _| crate::Pixel(dst[x as usize]));
+            let workers = [Cell::new(0x5a5a_5a5a)];
+            let row = SoftwareBlend {
+                version: 555,
+                opacity: 256,
+                blend,
+                source_alpha: false,
+                target_alpha: true,
+            };
+            let clip = Rect::image(&target);
+            let registers = Registers {
+                workers: Some(&workers),
+                ..Registers::default()
+            };
+            blit_native_rows(&mut target, &source, (0, 0), clip, row, registers);
+            let pixels: Vec<_> = target.pixels().map(|pixel| pixel.0).collect();
+            assert_eq!(pixels, drawn, "{entry:#x}");
+            assert_eq!(workers[0].get(), mm3, "{entry:#x}");
+        }
+    }
+
     #[test]
     fn screen_has_a_packed_full_row_and_distinct_rgba_and_rgb_scalar_rows() {
         let src = [83, 85, 237, 64];
