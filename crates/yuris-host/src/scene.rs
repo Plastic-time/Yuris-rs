@@ -4,7 +4,7 @@ use std::io;
 use std::sync::Arc;
 
 use crate::bitmap::extent;
-use crate::composite::{blit_four_leaf, blit_native_solid, blit_pixels, paint_row};
+use crate::composite::{Registers, blit_four_leaf, blit_native_solid, blit_pixels, paint_row};
 use crate::texture::TextureInput;
 use crate::transition::{Transition, draw_texture, draw_transition};
 use crate::{
@@ -875,7 +875,11 @@ fn draw_layer(
             target_alpha: false,
         };
         if scene.version == 247 {
-            if !blit_four_leaf(out, bitmap, dib_mask, origin, bounds, row, legacy_products) {
+            let registers = Registers {
+                products: Some(legacy_products),
+                workers: None,
+            };
+            if !blit_four_leaf(out, bitmap, dib_mask, origin, bounds, row, registers) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "CG MID sizes differ",
@@ -884,9 +888,15 @@ fn draw_layer(
         } else {
             match bitmap {
                 Bitmap::Image { pixels, .. } => blit_native(out, pixels, origin, bounds, row),
-                Bitmap::Solid { size, color } => {
-                    blit_native_solid(out, *color, *size, origin, bounds, row)
-                }
+                Bitmap::Solid { size, color } => blit_native_solid(
+                    out,
+                    *color,
+                    *size,
+                    origin,
+                    bounds,
+                    row,
+                    Registers::default(),
+                ),
             }
         }
     } else {

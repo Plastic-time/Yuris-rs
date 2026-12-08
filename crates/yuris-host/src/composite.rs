@@ -1,8 +1,8 @@
 use crate::{Pixel, Pixels};
 
 mod software;
+pub(super) use software::{Registers, blit_four_leaf, blit_native_solid};
 pub use software::{SoftwareBlend, blit_native, merge_native};
-pub(super) use software::{blit_four_leaf, blit_native_solid};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Blend {

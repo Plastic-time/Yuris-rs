@@ -12,6 +12,16 @@ pub struct SoftwareBlend {
     pub target_alpha: bool,
 }
 
+/// Registers that the engine's rows carry from one layer to the next.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct Registers<'a> {
+    /// The low products of 247's packed Normal group.
+    pub(crate) products: Option<&'a Cell<[i32; 2]>>,
+    /// The low half of MM3 in each 555 drawing worker. The rows are split
+    /// between them.
+    pub(crate) workers: Option<&'a [Cell<u32>]>,
+}
+
 pub fn blit_native(
     target: &mut Pixels,
     source: &Pixels,
@@ -19,13 +29,24 @@ pub fn blit_native(
     clip: Rect,
     row: SoftwareBlend,
 ) {
+    blit_native_rows(target, source, position, clip, row, Registers::default());
+}
+
+pub(crate) fn blit_native_rows(
+    target: &mut Pixels,
+    source: &Pixels,
+    position: (i64, i64),
+    clip: Rect,
+    row: SoftwareBlend,
+    registers: Registers<'_>,
+) {
     draw_rows(
         target,
         (i64::from(source.width()), i64::from(source.height())),
         position,
         clip,
         row,
-        (None, None),
+        (None, registers),
         |x, y| source.get_pixel(x, y).0,
     );
 }
@@ -37,10 +58,17 @@ pub(crate) fn blit_native_solid(
     position: (i64, i64),
     clip: Rect,
     row: SoftwareBlend,
+    registers: Registers<'_>,
 ) {
-    draw_rows(target, size, position, clip, row, (None, None), |_, _| {
-        color
-    });
+    draw_rows(
+        target,
+        size,
+        position,
+        clip,
+        row,
+        (None, registers),
+        |_, _| color,
+    );
 }
 
 /// Draws a Four-leaf layer, optionally using another bitmap as inverse alpha.
@@ -52,7 +80,7 @@ pub(crate) fn blit_four_leaf(
     position: (i64, i64),
     clip: Rect,
     row: SoftwareBlend,
-    history: &Cell<[i32; 2]>,
+    registers: Registers<'_>,
 ) -> bool {
     let size = source.size();
     if mask.is_some_and(|mask| size != mask.size()) {
@@ -69,7 +97,7 @@ pub(crate) fn blit_four_leaf(
         position,
         clip,
         row,
-        (mask, Some(history)),
+        (mask, registers),
         |x, y| source.pixel((i64::from(x), i64::from(y))).unwrap(),
     );
     true
@@ -81,7 +109,7 @@ fn draw_rows(
     position: (i64, i64),
     clip: Rect,
     row: SoftwareBlend,
-    (legacy_mask, history): (Option<&Bitmap>, Option<&Cell<[i32; 2]>>),
+    (legacy_mask, registers): (Option<&Bitmap>, Registers<'_>),
     pixel: impl Fn(u32, u32) -> [u8; 4],
 ) {
     let (x, y) = position;
@@ -93,61 +121,73 @@ fn draw_rows(
     }
 
     let width = i64::from(target.width());
-    let mut normal_low = history.map_or([0; 2], Cell::get);
+    let Registers { products, workers } = registers;
+    let mut normal_low = products.map_or([0; 2], Cell::get);
     let mut legacy_current = [0; 2];
     // The 247 and 290 targets are DIBs, drawn from their first row in memory,
     // which is the lowest one.
     let bottom_up = matches!(row.version, 247 | 290);
-    for index in 0..bounds.bottom - bounds.top {
-        let (dy, memory_row) = if bottom_up {
-            let dy = bounds.bottom - 1 - index;
-            (dy, i64::from(target.height()) - 1 - dy)
-        } else {
-            (bounds.top + index, bounds.top + index)
-        };
-        let mut screen_low = [[0; 2]; 2];
-        let pair_start = bounds.left + ((width * memory_row + bounds.left) & 1);
-        let pair_end = bounds.right - (bounds.right - pair_start) % 2;
-        let screen_end = bounds.right - (bounds.right - bounds.left) % 2;
-        let row_bytes = 3 * (bounds.right - bounds.left);
-        let legacy_end = row_bytes - row_bytes % 4;
-        for dx in bounds.left..bounds.right {
-            let (src_x, src_y) = (dx - x, dy - y);
-            let src = pixel(src_x as u32, src_y as u32);
-            let dst = &mut target.get_pixel_mut(dx as u32, dy as u32).0;
-            if row.version == 247 {
-                let offset = 3 * (dx - bounds.left);
-                let inverse = if let Some(mask) = legacy_mask {
-                    let [r, g, b, _] = mask.pixel((src_x, src_y)).unwrap();
-                    [r, g, b]
-                } else {
-                    [255 - src[3]; 3]
-                };
-                paint_247(
-                    dst,
-                    (src, inverse),
-                    row,
-                    offset,
-                    legacy_end,
-                    &mut normal_low,
-                    &mut legacy_current,
-                );
+    let rows = bounds.bottom - bounds.top;
+    // 555 gives worker j the clipped rows H*j/N..H*(j+1)/N (0x406224), and
+    // each worker keeps its own MM3 between layers and frames.
+    let slices = workers.map_or(1, |workers| workers.len().max(1) as i64);
+    for slice in 0..slices {
+        let worker = workers.and_then(|workers| workers.get(slice as usize));
+        let mut mm3 = worker.map_or(0, Cell::get);
+        for index in rows * slice / slices..rows * (slice + 1) / slices {
+            let (dy, memory_row) = if bottom_up {
+                let dy = bounds.bottom - 1 - index;
+                (dy, i64::from(target.height()) - 1 - dy)
             } else {
-                let paired = (pair_start..pair_end).contains(&dx);
-                let screen_pair = if dx < screen_end {
-                    Some(&mut screen_low[((dx - bounds.left) & 1) as usize])
+                (bounds.top + index, bounds.top + index)
+            };
+            let mut screen_low = [0; 2];
+            let pair_start = bounds.left + ((width * memory_row + bounds.left) & 1);
+            let pair_end = bounds.right - (bounds.right - pair_start) % 2;
+            let screen_end = bounds.right - (bounds.right - bounds.left) % 2;
+            let row_bytes = 3 * (bounds.right - bounds.left);
+            let legacy_end = row_bytes - row_bytes % 4;
+            for dx in bounds.left..bounds.right {
+                let (src_x, src_y) = (dx - x, dy - y);
+                let src = pixel(src_x as u32, src_y as u32);
+                let dst = &mut target.get_pixel_mut(dx as u32, dy as u32).0;
+                if row.version == 247 {
+                    let offset = 3 * (dx - bounds.left);
+                    let inverse = if let Some(mask) = legacy_mask {
+                        let [r, g, b, _] = mask.pixel((src_x, src_y)).unwrap();
+                        [r, g, b]
+                    } else {
+                        [255 - src[3]; 3]
+                    };
+                    paint_247(
+                        dst,
+                        (src, inverse),
+                        row,
+                        offset,
+                        legacy_end,
+                        &mut normal_low,
+                        &mut legacy_current,
+                    );
                 } else {
-                    None
-                };
-                paint_bgra(dst, src, row, paired, &mut normal_low, screen_pair);
-            }
-            if !row.target_alpha {
-                dst[3] = 255;
+                    let paired = (pair_start..pair_end).contains(&dx);
+                    let screen_pair = if dx < screen_end {
+                        Some(&mut screen_low[((dx - bounds.left) & 1) as usize])
+                    } else {
+                        None
+                    };
+                    paint_bgra(dst, src, row, paired, &mut mm3, screen_pair);
+                }
+                if !row.target_alpha {
+                    dst[3] = 255;
+                }
             }
         }
+        if let Some(worker) = worker {
+            worker.set(mm3);
+        }
     }
-    if let Some(history) = history {
-        history.set(normal_low);
+    if let Some(products) = products {
+        products.set(normal_low);
     }
 }
 
@@ -155,23 +195,28 @@ fn step(delta: i32, weight: i32) -> i32 {
     (delta * weight) >> 8
 }
 
-/// The low bytes of the packed multiply can survive into a later pixel in
-/// the same row. The two low words hold blue and green in the original.
-fn packed_low(values: [i32; 4]) -> [i32; 2] {
-    [values[2], values[1]]
+/// MM3 keeps four words in blue, green, red, alpha order. The rows read
+/// only its low half, blue and green, and the packed marked Normal row takes
+/// its bytes as the low bytes of the next destination words.
+fn packed_low(blue: i32, green: i32) -> u32 {
+    u32::from(blue as u16) | u32::from(green as u16) << 16
 }
 
-fn low_channels([b, g]: [i32; 2]) -> [i32; 4] {
-    [g, 0, b, 0]
+/// The bytes of the low half of MM3 under each RGBA channel.
+fn low_channels(mm3: u32) -> [i32; 4] {
+    let [blue, blue_high, green, green_high] = mm3.to_le_bytes().map(i32::from);
+    [green, blue_high, blue, green_high]
 }
 
+/// Paints one pixel. `mm3` is the low half of the worker's MM3, which the
+/// 555 rows below read or leave behind in their packed loops.
 fn paint_bgra(
     target: &mut [u8; 4],
     source: [u8; 4],
     row: SoftwareBlend,
     paired: bool,
-    normal_low: &mut [i32; 2],
-    screen_low: Option<&mut [i32; 2]>,
+    mm3: &mut u32,
+    screen_low: Option<&mut u32>,
 ) {
     let dst = target.map(i32::from);
     let src = source.map(i32::from);
@@ -182,6 +227,8 @@ fn paint_bgra(
     } else {
         opacity
     };
+    // Rows that take pairs from the start of the row.
+    let row_pair = screen_low.is_some();
     match row.blend {
         Blend::Normal if !row.source_alpha => {
             *target = std::array::from_fn(|i| {
@@ -192,6 +239,17 @@ fn paint_bgra(
                     (d + step(s - d, opacity)) as u8
                 }
             });
+            // 0x401538 leaves each pair's second pixel in MM3: the signed
+            // change below 128 (0x4015fe), the result above it (0x4016f4).
+            // Half opacity averages without it, and full opacity copies.
+            if paired && opacity < 128 {
+                *mm3 = packed_low(
+                    step(src[2] - dst[2], opacity),
+                    step(src[1] - dst[1], opacity),
+                );
+            } else if paired && opacity > 128 && opacity < 256 {
+                *mm3 = packed_low(target[2].into(), target[1].into());
+            }
         }
         Blend::Normal if paired => {
             let effective = step(alpha, opacity);
@@ -204,8 +262,10 @@ fn paint_bgra(
                     target[i] = (((src[i] * sw) >> 16) + ((dst[i] * dw) >> 16)) as u8;
                 }
             } else {
+                // The full row reads the old MM3 bytes (0x402476) and leaves
+                // its products; the partial row 0x40201c leaves the result.
                 let low = if opacity == 256 {
-                    low_channels(*normal_low)
+                    low_channels(*mm3)
                 } else {
                     [0; 4]
                 };
@@ -213,9 +273,11 @@ fn paint_bgra(
                     product[i] = ((dst[i] * 256 + low[i]) * (256 - effective)) >> 16;
                     target[i] = (step(src[i], effective + 1) + product[i]).min(255) as u8;
                 }
-                if opacity == 256 {
-                    *normal_low = packed_low(product);
-                }
+                *mm3 = if opacity == 256 {
+                    packed_low(product[2], product[1])
+                } else {
+                    packed_low(target[2].into(), target[1].into())
+                };
             }
         }
         Blend::Normal => {
@@ -228,7 +290,7 @@ fn paint_bgra(
         Blend::Add if !row.source_alpha => {
             // Add and Screen both take pairs from the start of the row.
             // The last Add pixel scales the already saturated difference.
-            *target = if screen_low.is_some() {
+            *target = if row_pair {
                 std::array::from_fn(|i| (dst[i] + step(src[i], opacity)).min(255) as u8)
             } else {
                 std::array::from_fn(|i| {
@@ -251,7 +313,7 @@ fn paint_bgra(
         Blend::Multiply if !row.source_alpha && opacity == 256 => {
             *target = std::array::from_fn(|i| step(dst[i], src[i] + 1) as u8);
         }
-        Blend::Screen if !row.source_alpha && opacity == 256 && screen_low.is_some() => {
+        Blend::Screen if !row.source_alpha && opacity == 256 && row_pair => {
             let low = screen_low.expect("paired Screen row");
             let previous = low_channels(*low);
             let mut product = [0; 4];
@@ -260,7 +322,9 @@ fn paint_bgra(
                 product[i] = ((dst[i] * 256 + previous[i]) * source_weight) >> 16;
                 target[i] = (dst[i] + (src[i] - product[i]).max(0)).min(255) as u8;
             }
-            *low = packed_low(product);
+            *low = packed_low(product[2], product[1]);
+            // The 555 row leaves the result in MM3 (0x413b58).
+            *mm3 = packed_low(target[2].into(), target[1].into());
         }
         _ => {
             let channels = if row.source_alpha { 3 } else { 4 };
@@ -272,6 +336,15 @@ fn paint_bgra(
                     step(change, weight)
                 };
                 target[i] = (dst[i] + change) as u8;
+            }
+            // The full unmarked 555 rows leave the source (LinearBurn,
+            // 0x415850) or twice the source (LinearLight, 0x4166fc).
+            if !row.source_alpha && opacity == 256 && row_pair {
+                match row.blend {
+                    Blend::LinearBurn => *mm3 = packed_low(src[2], src[1]),
+                    Blend::LinearLight => *mm3 = packed_low(2 * src[2], 2 * src[1]),
+                    _ => {}
+                }
             }
         }
     }
@@ -399,7 +472,7 @@ pub fn merge_native(
                 position,
                 area,
                 row,
-                (None, None),
+                (None, Registers::default()),
                 |x, y| source.pixel((i64::from(x), i64::from(y))).unwrap(),
             );
         }
@@ -558,6 +631,7 @@ mod tests {
             (0, 0),
             Rect::new(1, 0, 3, 1),
             row,
+            Registers::default(),
         );
         let old = [200, 42, 77, 188];
         let scalar = [102, 59, 138, 149];
@@ -685,6 +759,209 @@ mod tests {
                 [expected],
                 "{blend:?}"
             );
+        }
+    }
+
+    // drapri.exe 0x406224 gives worker j rows H*j/4..H*(j+1)/4, and the
+    // packed marked Normal row (table 0x789a40 entry 0x412d34) reads the
+    // worker's MM3 (0x402476). Each row was run under Unicorn with that
+    // worker's MM3 preset.
+    #[test]
+    fn each_drawing_worker_reads_and_keeps_its_own_mm3() {
+        let dst = [[249, 145, 112, 255], [102, 252, 120, 255]];
+        let src = [[217, 231, 187, 140], [96, 246, 37, 209]];
+        let source = Pixels::from_fn(2, 4, |x, _| crate::Pixel(src[x as usize]));
+        let mut target = Pixels::from_fn(2, 4, |x, _| crate::Pixel(dst[x as usize]));
+        let workers = [0xd73e_cd63, 0xff87_6918, 0xf9ee_f8db, 0x41ad_fe67].map(Cell::new);
+        let row = SoftwareBlend {
+            version: 555,
+            opacity: 256,
+            blend: Blend::Normal,
+            source_alpha: true,
+            target_alpha: true,
+        };
+        let clip = Rect::image(&target);
+        let registers = Registers {
+            workers: Some(&workers),
+            ..Registers::default()
+        };
+        blit_native_rows(&mut target, &source, (0, 0), clip, row, registers);
+        let rows: Vec<_> = (0..4)
+            .map(|y| [target.get_pixel(0, y).0, target.get_pixel(1, y).0])
+            .collect();
+        let second = [96, 247, 52, 217];
+        assert_eq!(
+            rows,
+            [
+                [[231, 193, 152, 192], second],
+                [[232, 192, 152, 192], second],
+                [[232, 193, 153, 192], second],
+                [[232, 193, 152, 192], second],
+            ]
+        );
+        assert_eq!(workers.map(|worker| worker.get()), [0x2e_0016; 4]);
+    }
+
+    // Four pixels drawn at x=1 of an aligned six-pixel row, with 0x5a5a5a5a
+    // in MM3 before the row. Pixels and the MM3 left behind are drapri.exe's
+    // rows from the tables at 0x789a40 (marked) and 0x7899a0 (unmarked),
+    // run under Unicorn; the entry is given with each case.
+    #[test]
+    fn each_555_row_leaves_its_own_value_in_mm3() {
+        let dst = [
+            [28, 46, 43, 255],
+            [184, 86, 157, 255],
+            [128, 108, 18, 255],
+            [81, 220, 201, 255],
+            [190, 227, 137, 255],
+            [18, 14, 186, 255],
+        ];
+        let src = [
+            [238, 163, 194, 216],
+            [84, 90, 120, 118],
+            [12, 90, 166, 88],
+            [69, 184, 93, 228],
+        ];
+        let sentinel = 0x5a5a_5a5a;
+        for (entry, blend, marked, opacity, mm3, drawn) in [
+            (
+                0x412d34,
+                Blend::Normal,
+                true,
+                256,
+                0x90_0083,
+                [
+                    [229, 151, 188, 255],
+                    [108, 99, 64, 191],
+                    [57, 175, 188, 197],
+                    [81, 188, 97, 255],
+                ],
+            ),
+            (
+                0x412d4c,
+                Blend::Normal,
+                true,
+                173,
+                0xbe_00c0,
+                [
+                    [214, 129, 178, 255],
+                    [114, 102, 49, 212],
+                    [64, 190, 192, 216],
+                    [116, 200, 110, 255],
+                ],
+            ),
+            (
+                0x412d18,
+                Blend::Normal,
+                false,
+                77,
+                0xffd8_fff5,
+                [
+                    [200, 109, 168, 243],
+                    [114, 102, 48, 213],
+                    [60, 180, 190, 204],
+                    [153, 214, 123, 246],
+                ],
+            ),
+            (
+                0x412d18,
+                Blend::Normal,
+                false,
+                128,
+                sentinel,
+                [
+                    [211, 124, 175, 235],
+                    [106, 99, 69, 187],
+                    [47, 155, 184, 172],
+                    [129, 205, 115, 241],
+                ],
+            ),
+            (
+                0x412d18,
+                Blend::Normal,
+                false,
+                201,
+                0x75_00ad,
+                [
+                    [226, 146, 186, 224],
+                    [93, 93, 98, 147],
+                    [26, 117, 173, 123],
+                    [94, 193, 102, 233],
+                ],
+            ),
+            (0x412d00, Blend::Normal, false, 256, sentinel, src),
+            (
+                0x413b58,
+                Blend::Screen,
+                false,
+                256,
+                0xf7_00b4,
+                [
+                    [251, 194, 232, 255],
+                    [170, 160, 130, 255],
+                    [89, 232, 236, 255],
+                    [208, 247, 180, 255],
+                ],
+            ),
+            (
+                0x415850,
+                Blend::LinearBurn,
+                false,
+                256,
+                0xb8_005d,
+                [
+                    [167, 0, 96, 216],
+                    [0, 0, 0, 118],
+                    [0, 55, 112, 88],
+                    [4, 156, 0, 228],
+                ],
+            ),
+            (
+                0x4166fc,
+                Blend::LinearLight,
+                false,
+                256,
+                0x170_00ba,
+                [
+                    [255, 156, 255, 255],
+                    [40, 32, 2, 235],
+                    [0, 144, 255, 175],
+                    [72, 255, 67, 255],
+                ],
+            ),
+            (
+                0x413b8c,
+                Blend::Screen,
+                true,
+                256,
+                sentinel,
+                [
+                    [240, 178, 220, 255],
+                    [147, 132, 70, 255],
+                    [84, 224, 213, 255],
+                    [206, 245, 176, 255],
+                ],
+            ),
+        ] {
+            let source = Pixels::from_fn(4, 1, |x, _| crate::Pixel(src[x as usize]));
+            let mut target = Pixels::from_fn(6, 1, |x, _| crate::Pixel(dst[x as usize]));
+            let workers = [Cell::new(sentinel)];
+            let row = SoftwareBlend {
+                version: 555,
+                opacity,
+                blend,
+                source_alpha: marked,
+                target_alpha: true,
+            };
+            let clip = Rect::image(&target);
+            let registers = Registers {
+                workers: Some(&workers),
+                ..Registers::default()
+            };
+            blit_native_rows(&mut target, &source, (1, 0), clip, row, registers);
+            let pixels: Vec<_> = (1..5).map(|x| target.get_pixel(x, 0).0).collect();
+            assert_eq!(pixels, drawn, "{entry:#x}");
+            assert_eq!(workers[0].get(), mm3, "{entry:#x}");
         }
     }
 
@@ -850,7 +1127,7 @@ mod tests {
             (-1, 0),
             Rect::new(0, 0, 1, 1),
             row,
-            &Cell::default(),
+            Registers::default(),
         ));
         assert_eq!(target.get_pixel(0, 0).0, [99, 78, 136, 181]);
         assert_eq!(target.get_pixel(1, 0).0, old);
@@ -863,7 +1140,7 @@ mod tests {
             (0, 0),
             Rect::new(0, 0, 2, 1),
             row,
-            &Cell::default(),
+            Registers::default(),
         ));
         assert_eq!(target.get_pixel(0, 0).0, [99, 78, 136, 181]);
         assert_eq!(target.get_pixel(1, 0).0, old);
