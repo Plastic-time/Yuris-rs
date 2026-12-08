@@ -1826,6 +1826,44 @@ mod tests {
     }
 
     #[test]
+    fn a_555_secondary_window_draws_on_its_own_beside_the_kept_main_window() {
+        yuris_desktop::testing::on_hidden_desktop(move || {
+            let mut play = play_on_hidden_desktop(555, "YU-RIS kept window");
+            let paint = |play: &mut Play, name: &str, color: [u8; 4]| {
+                let layer = play.graphics.scene.get_mut(name, 0, true).unwrap().unwrap();
+                layer.bitmap = Some(yuris_host::Bitmap::solid(8, 8, color).unwrap());
+                play.dirty = true;
+            };
+            let shown = |play: &mut Play| {
+                play.next_frame().unwrap().unwrap();
+                [0, 1].map(|index| {
+                    let native = &play.views[index].as_ref().unwrap().native;
+                    let (size, rgba) = yuris_desktop::testing::presented_frame(native).unwrap();
+                    (size, [rgba[0], rgba[1], rgba[2]])
+                })
+            };
+            paint(&mut play, "back", [10, 20, 30, 255]);
+            paint(&mut play, ":/w1/back", [40, 50, 60, 255]);
+            assert_eq!(
+                shown(&mut play),
+                [((320, 200), [10, 20, 30]), ((200, 100), [40, 50, 60])]
+            );
+            // A change in the secondary window leaves the kept main bitmap
+            // alone, and a change in the main window redraws only there.
+            paint(&mut play, ":/w1/back", [70, 80, 90, 255]);
+            assert_eq!(
+                shown(&mut play),
+                [((320, 200), [10, 20, 30]), ((200, 100), [70, 80, 90])]
+            );
+            paint(&mut play, "back", [100, 110, 120, 255]);
+            assert_eq!(
+                shown(&mut play),
+                [((320, 200), [100, 110, 120]), ((200, 100), [70, 80, 90])]
+            );
+        });
+    }
+
+    #[test]
     fn only_a_system_close_that_closes_the_game_ends_the_wait_for_a_movie() {
         yuris_desktop::testing::on_hidden_desktop(move || {
             for (mode, ends) in [(0, false), (2, true)] {
