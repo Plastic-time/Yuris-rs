@@ -370,13 +370,19 @@ An object's own pause stops its position and refills but not a buffer that
 PLAY started afterwards. PLAY does not clear the stored pause time, so a
 later resume moves the fade's start by the time since that pause. A resume
 whose buffer already exists fails: 555 ignores the failure after it has
-cleared the position (`0x41cb4d..0x41cbb9`), and the older workers report it.
+cleared the position (`0x41cb4d..0x41cbb9`). The older resumes return -10500
+in 290 and 500 and -1060 in 481 (290 `0x40e6d3..0x40e6dc`, 481
+`0x423116..0x42311f`, 500 `0x418529..0x418536`). The worker then shows the
+code in a message box, requests termination and exits (500
+`0x417965..0x4179cd`). A script reaches this with FILE, PAUSE=1, PLAY=1 and
+PAUSE=0, because PLAY on a paused object keeps the buffer that FILE created.
 A resume clears the position and the decoded bytes that are left over before
 it loads the source (555 `0x41cb4d..0x41cba4`). A failure keeps this, and a
 buffer failure has set END to TOTALTIME as well.
 A failed resume ends the whole recursive visit (555 `0x41c8e8`), so the rest
 of a group stays paused.
-**Host policy.** The VM rebuilds that buffer in the older versions.
+**Host policy.** The VM rebuilds that buffer in the older versions, keeps
+its worker running and plays the sound from its saved time.
 
 **Observed.** The worker visits a group's objects recursively, in creation
 order, or in reverse order in 247 and 290. Natural end and refill return from the

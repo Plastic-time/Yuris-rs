@@ -585,3 +585,34 @@ fn a_failed_resume_leaves_the_rest_of_the_group_paused_in_555() {
         assert_eq!(host.lines, lines(&[140, 1, 100, z]), "{late}");
     }
 }
+
+#[test]
+fn a_resume_before_the_first_play_keeps_the_worker_running() {
+    // PAUSE=1 before PLAY=1 keeps the buffer that FILE created. The resume
+    // in 290, 481 and 500 then finds that buffer and returns a fatal code,
+    // which ends the native worker thread (290 `0x40e6d3..0x40e6dc`, 481
+    // `0x423116..0x42311f`, 500 `0x418529..0x418536`). Headless playback
+    // keeps the worker and starts the sound from its time. The 555 values
+    // come from the original, which resumes it.
+    for version in MODERN {
+        check(
+            version,
+            &[
+                File(b"v", FILE),
+                Sound(b"v", &[(b"PAUSE", 1)]),
+                Sound(b"v", &[(b"PLAY", 1)]),
+                Wait(100),
+                Query(b"v", &[b"PAUSE", b"PLAY", b"TIME"]),
+                Sound(b"v", &[(b"PAUSE", 0)]),
+                Query(b"v", &[b"PAUSE", b"PLAY", b"TIME"]),
+                Wait(100),
+                Query(b"v", &[b"PAUSE", b"PLAY", b"TIME"]),
+            ],
+            if version == 555 {
+                &[1, 1, 0, 0, 1, 100, 0, 1, 200]
+            } else {
+                &[1, 1, 0, 0, 1, 0, 0, 1, 100]
+            },
+        );
+    }
+}
