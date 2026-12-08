@@ -194,4 +194,25 @@ mod tests {
         });
         assert_eq!(colors, [PAIRED, FROM_X1]);
     }
+
+    // A layer set never covers what lies below it (Scene::covers), so
+    // moving a member inside a clipped set redraws the layers below.
+    #[test]
+    fn a_change_inside_a_layer_set_redraws_the_layers_below_it() {
+        let mut scene = Scene::default();
+        scene.version = 555;
+        scene.get_mut("back", 0, true).unwrap().unwrap().bitmap =
+            Some(Bitmap::solid(8, 4, [200, 100, 50, 255]).unwrap());
+        scene.get_mut("ui/", 0, true).unwrap().unwrap().clip = (Some(4), Some(4));
+        scene.get_mut("ui/a", 0, true).unwrap().unwrap().bitmap =
+            Some(Bitmap::solid(2, 2, [10, 20, 30, 255]).unwrap());
+        let mut presenter = Presenter::new(4);
+        presenter.present(&scene, "", (8, 4)).unwrap();
+        scene.presented();
+        scene.get_mut("ui/a", 0, false).unwrap().unwrap().position = (2, 2);
+        presenter.present(&scene, "", (8, 4)).unwrap();
+        let kept = presenter.canvas.as_ref().unwrap();
+        assert_eq!(kept.get_pixel(0, 0).0[..3], [200, 100, 50]);
+        assert_eq!(kept.get_pixel(2, 2).0[..3], [10, 20, 30]);
+    }
 }

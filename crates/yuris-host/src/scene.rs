@@ -1189,6 +1189,9 @@ impl GroupDraw<'_> {
     }
 
     /// Whether nothing below a layer of 247 or 555 can be seen in `clip`.
+    /// 555 draws a layer set's members straight into the window and marks
+    /// the set at +0xa8 when it does (0x404a51). The search needs that mark
+    /// clear (0x405e6a), so a 555 set never hides the layers below it.
     fn covers(&self, id: &str, layer: &Layer, offset: (i64, i64), clip: Rect) -> bool {
         let clip_or = |size: (i64, i64)| {
             (
@@ -1197,6 +1200,9 @@ impl GroupDraw<'_> {
             )
         };
         let (size, alpha) = if id.ends_with('/') && self.groups.contains_key(id) {
+            if self.scene.version == 555 {
+                return false;
+            }
             (clip_or(self.canvas), false)
         } else if let Some(bitmap) = &layer.bitmap {
             let (size, clip) = (bitmap.size(), clip_or(bitmap.size()));
@@ -1850,6 +1856,23 @@ mod tests {
         leaf.blend = Blend::Multiply;
         let pixels = scene.frame("", (1, 1), [11, 22, 33, 255]).unwrap();
         assert_eq!(pixels.get_pixel(0, 0).0, [64, 80, 96, 255]);
+    }
+
+    // 555 draws a layer set's members straight into the window. Drawing a
+    // set marks it at +0xa8, and the covering search needs that mark clear
+    // (0x405e6a), so a set never hides the layers below it (0x404a51).
+    #[test]
+    fn a_555_layer_set_does_not_hide_the_layers_below_it() {
+        let mut scene = Scene::default();
+        scene.version = 555;
+        scene.get_mut("back", 0, true).unwrap().unwrap().bitmap =
+            Some(Bitmap::solid(8, 4, [200, 100, 50, 255]).unwrap());
+        scene.get_mut("ui/", 0, true).unwrap().unwrap();
+        scene.get_mut("ui/a", 0, true).unwrap().unwrap().bitmap =
+            Some(Bitmap::solid(2, 2, [10, 20, 30, 255]).unwrap());
+        let pixels = scene.frame("", (8, 4), [0, 0, 0, 255]).unwrap();
+        assert_eq!(pixels.get_pixel(0, 0).0[..3], [10, 20, 30]);
+        assert_eq!(pixels.get_pixel(5, 2).0[..3], [200, 100, 50]);
     }
 
     #[test]
