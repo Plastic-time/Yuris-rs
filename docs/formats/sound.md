@@ -1005,8 +1005,9 @@ Before FILE and SOUNDEND, the virtual worker consumes the queue without the
 rest of an iteration, so no queued operation refers to a freed object. This
 does not move the next timed pass. It is a host policy. It differs from the
 original only for FILE on an unloaded object whose file is missing, which
-queues nothing and leaves earlier operations for the next pass, and for
-SOUNDEND of unloaded objects, which frees them with operations still queued.
+queues nothing and leaves earlier operations for the next pass, for
+SOUNDEND of an unknown ID, which returns at once with them still queued, and
+for SOUNDEND of unloaded objects, which frees them with operations still queued.
 The VM does not queue the clear that SOUNDEND leaves for such an object.
 The original consumes it at the next pass, which keeps its usual time, so
 the schedule is the same.
