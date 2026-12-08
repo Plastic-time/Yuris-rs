@@ -593,16 +593,51 @@ its left edge. The host redraws everything. A changed group is painted before
 its visibility, A, T and position are tested (`0x4044b9–0x4045ea`), so a
 group nobody sees can leave its products too. The host skips such groups.
 
-**Open (290/481/555).** The first packed marked Normal pixel also reads
-old MM3 (481 and 555 `0x402476`). The row recurrence is modeled, but jobs
-cross native event/wait calls. For example, Drapri calls WaitForSingleObject
-at `0x41f579` and SetEvent at `0x41f63f`. Register contents across those
-calls and worker assignment have not been established. The host retains
-its zero initial value for these cross-job paths. The checked 500 Normal
-row does not consume prior MM3. The same holds for the MM1 pair of TID rows.
-290 splits a layer's rows between its threads (`0x41a84b–0x41a92c`), by
-default two at most and no more than the CPU count (`0x447889–0x4478c0`).
-The host draws one task.
+**Observed and derived (555 window).** Drapri keeps the window bitmap
+between frames. A command that changes a layer marks the layer's whole
+bitmap rectangle at its own and its parents' positions, visible or not and
+ignoring its clip (`0x410550`). Each mark is clipped to the bitmap it
+lands in, and one entirely outside is dropped, before the marks merge
+into one rectangle (`0x41063c–0x410712`). A value changed and changed
+back within a frame is still marked. The next frame redraws only that
+rectangle from the topmost layer that hides it, or clears it first
+(`0x404a51`, `0x4034b8`). Each row starts at the rectangle's left edge,
+which decides the packed pairs, so the same layer can round differently
+from one frame to the next.
+The request for a full redraw at `0x40489e` applies only to Direct3D
+presentation.
+
+**Observed and derived (555 workers).** A layer's clipped rows are split
+`floor(H*j/N)..floor(H*(j+1)/N)` between N drawing workers (`0x406224`).
+N is min(4, CPUs), or 1 when `yscfg.dat` holds zero at offset 0x10
+(`0x46667d`, `0x46891f`). Each worker keeps its own MM3 across layers and
+frames. The first packed marked Normal pixel of a slice reads it
+(`0x402476`). Rows that write it leave the low words of blue and green:
+
+| Row | Leaves |
+| --- | --- |
+| Marked Normal, A=256 | the products (`0x402388`) |
+| Marked Normal, A<256 | the second result of the last pair (`0x40201c`) |
+| Unmarked Normal, A<128 | the signed change of the second pixel of a pair (`0x4015fe`) |
+| Unmarked Normal, 128<A<256 | the second result of a pair (`0x4016f4`) |
+| Unmarked Screen, A=256 | the result (`0x413b58`) |
+| Unmarked Linear Burn, A=256 | the source (`0x415850`) |
+| Unmarked Linear Light, A=256 | twice the source (`0x4166fc`) |
+
+Unmarked Normal at A=128 and A=256 and the other checked rows leave MM3
+alone. The host keeps a window bitmap for 555, marks a layer whose drawn
+state differs at the end of a frame or between two visits within it, and
+gives each of its workers an MM3.
+
+**Open (290/481/555).** The host assumes at least four CPUs. The masked
+rows (`0x40331c`), jobs 21, 29 and 41 and the decoder jobs 1001–1003 also
+run on the workers. Their MM3 effects are not modeled. Groups painted
+into their own bitmap and the Direct3D path still redraw everything.
+481 and 290 draw from a cleared frame with a zero initial value. The
+checked 500 Normal row does not consume prior MM3. The same holds for the
+MM1 pair of TID rows. 290 splits a layer's rows between its threads
+(`0x41a84b–0x41a92c`), by default two at most and no more than the CPU
+count (`0x447889–0x4478c0`). The host draws 290 in one task.
 
 **Observed and derived (Neko-nin Steam title).** Three preserved capture
 differences occur at the first packed pixel of a possible drawing slice:
@@ -614,7 +649,8 @@ first packed iteration reads MM3 at `0x402476`. Multiple thread counts
 put boundaries on those rows: in the positive signed-byte mathematical
 domain, 4, 8, 12, 15, 16 and 18–127 fit all three. This does not establish
 the supported pool capacity, selected count or register contents. Those
-runtime values were not collected. The three pixels remain unchanged.
+runtime values were not collected. The host now uses four slices for 555;
+these three pixels have not been checked again.
 
 **Observed and derived (bitmap merge).** 481 and 555 `MERGE/MERGE2`
 choose separate RGBA kernels. MERGE2 multiplies the stored destination
