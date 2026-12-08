@@ -92,6 +92,18 @@ impl Graphics {
         }
     }
 
+    /// The frame that `present` has just ended. A kept window bitmap is lent
+    /// as it is.
+    pub fn shown(&self) -> io::Result<Cow<'_, Pixels>> {
+        match self
+            .presenter()
+            .and_then(|presenter| presenter.shown(self.size))
+        {
+            Some(canvas) => Ok(Cow::Borrowed(canvas)),
+            None => self.draw().map(Cow::Owned),
+        }
+    }
+
     /// Ends a frame: a kept window bitmap takes the changes made since the
     /// last one.
     pub fn present(&mut self) -> io::Result<()> {

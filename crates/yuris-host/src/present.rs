@@ -14,7 +14,6 @@ use std::io;
 use crate::scene::Mark;
 use crate::{Pixels, Rect, Scene, surface};
 
-#[derive(Clone)]
 pub struct Presenter {
     canvas: Option<Pixels>,
     marks: BTreeMap<(String, i64), Mark>,
@@ -36,32 +35,52 @@ impl Presenter {
     /// canvas size redraw everything.
     pub fn present(&mut self, scene: &Scene, group: &str, size: (i64, i64)) -> io::Result<()> {
         let marks = scene.marks(group);
-        let full = Rect::new(0, 0, size.0, size.1);
-        let kept = self
-            .canvas
-            .as_ref()
-            .is_some_and(|canvas| (i64::from(canvas.width()), i64::from(canvas.height())) == size);
-        if !kept {
+        let dirty = self.dirty(scene, &marks, size);
+        if self.shown(size).is_none() {
             self.canvas = Some(surface(size.0, size.1, [0, 0, 0, 255])?);
         }
-        let canvas = self.canvas.as_mut().expect("kept canvas");
-        let dirty = if kept {
-            changed(&self.marks, &marks, scene.retouched(), full)
-        } else {
-            Some(full)
-        };
-        if let Some(rect) = dirty.filter(|rect| rect.left < rect.right && rect.top < rect.bottom) {
+        if let Some(rect) = dirty {
+            let canvas = self.canvas.as_mut().expect("kept canvas");
             scene.redraw(group, canvas, rect, &self.workers)?;
         }
         self.marks = marks;
         Ok(())
     }
 
+    /// The canvas that the last frame presented, if it has this size.
+    pub fn shown(&self, size: (i64, i64)) -> Option<&Pixels> {
+        self.canvas
+            .as_ref()
+            .filter(|canvas| (i64::from(canvas.width()), i64::from(canvas.height())) == size)
+    }
+
     /// The canvas the next frame would present, leaving this one as it is.
     pub fn frame(&self, scene: &Scene, group: &str, size: (i64, i64)) -> io::Result<Pixels> {
-        let mut next = self.clone();
-        next.present(scene, group, size)?;
-        Ok(next.canvas.expect("presented canvas"))
+        let marks = scene.marks(group);
+        let dirty = self.dirty(scene, &marks, size);
+        let mut canvas = match self.shown(size) {
+            Some(canvas) => canvas.clone(),
+            None => surface(size.0, size.1, [0, 0, 0, 255])?,
+        };
+        if let Some(rect) = dirty {
+            scene.redraw(group, &mut canvas, rect, &self.workers.clone())?;
+        }
+        Ok(canvas)
+    }
+
+    fn dirty(
+        &self,
+        scene: &Scene,
+        marks: &BTreeMap<(String, i64), Mark>,
+        size: (i64, i64),
+    ) -> Option<Rect> {
+        let full = Rect::new(0, 0, size.0, size.1);
+        if self.shown(size).is_some() {
+            changed(&self.marks, marks, scene.retouched(), full)
+        } else {
+            Some(full)
+        }
+        .filter(|rect| rect.left < rect.right && rect.top < rect.bottom)
     }
 }
 

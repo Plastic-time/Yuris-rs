@@ -141,42 +141,41 @@ fn draw_rows(
             } else {
                 (bounds.top + index, bounds.top + index)
             };
-            let mut screen_low = [0; 2];
-            let pair_start = bounds.left + ((width * memory_row + bounds.left) & 1);
-            let pair_end = bounds.right - (bounds.right - pair_start) % 2;
-            let screen_end = bounds.right - (bounds.right - bounds.left) % 2;
+            if row.version != 247 {
+                let start = (4 * (width * dy + bounds.left)) as usize;
+                let end = (4 * (width * dy + bounds.right)) as usize;
+                let pair_start = bounds.left + ((width * memory_row + bounds.left) & 1);
+                let spans = BgraRow {
+                    left: bounds.left,
+                    pairs: pair_start..bounds.right - (bounds.right - pair_start) % 2,
+                    screen_end: bounds.right - (bounds.right - bounds.left) % 2,
+                };
+                let source = |dx: i64| pixel((dx - x) as u32, (dy - y) as u32);
+                bgra_row(&mut (**target)[start..end], source, row, spans, &mut mm3);
+                continue;
+            }
             let row_bytes = 3 * (bounds.right - bounds.left);
             let legacy_end = row_bytes - row_bytes % 4;
             for dx in bounds.left..bounds.right {
                 let (src_x, src_y) = (dx - x, dy - y);
                 let src = pixel(src_x as u32, src_y as u32);
                 let dst = &mut target.get_pixel_mut(dx as u32, dy as u32).0;
-                if row.version == 247 {
-                    let offset = 3 * (dx - bounds.left);
-                    let inverse = if let Some(mask) = legacy_mask {
-                        let [r, g, b, _] = mask.pixel((src_x, src_y)).unwrap();
-                        [r, g, b]
-                    } else {
-                        [255 - src[3]; 3]
-                    };
-                    paint_247(
-                        dst,
-                        (src, inverse),
-                        row,
-                        offset,
-                        legacy_end,
-                        &mut normal_low,
-                        &mut legacy_current,
-                    );
+                let offset = 3 * (dx - bounds.left);
+                let inverse = if let Some(mask) = legacy_mask {
+                    let [r, g, b, _] = mask.pixel((src_x, src_y)).unwrap();
+                    [r, g, b]
                 } else {
-                    let paired = (pair_start..pair_end).contains(&dx);
-                    let screen_pair = if dx < screen_end {
-                        Some(&mut screen_low[((dx - bounds.left) & 1) as usize])
-                    } else {
-                        None
-                    };
-                    paint_bgra(dst, src, row, paired, &mut mm3, screen_pair);
-                }
+                    [255 - src[3]; 3]
+                };
+                paint_247(
+                    dst,
+                    (src, inverse),
+                    row,
+                    offset,
+                    legacy_end,
+                    &mut normal_low,
+                    &mut legacy_current,
+                );
                 if !row.target_alpha {
                     dst[3] = 255;
                 }
@@ -188,6 +187,69 @@ fn draw_rows(
     }
     if let Some(products) = products {
         products.set(normal_low);
+    }
+}
+
+/// Where the packed loops of one BGRA row run.
+struct BgraRow {
+    left: i64,
+    /// Pixels that pair from an even address.
+    pairs: std::ops::Range<i64>,
+    /// Add and Screen pair from the row's first pixel up to here.
+    screen_end: i64,
+}
+
+/// Draws one BGRA row starting at `spans.left`. The common rows get their
+/// own copy of the loop, with the row's fields fixed.
+fn bgra_row(
+    pixels: &mut [u8],
+    source: impl Fn(i64) -> [u8; 4],
+    row: SoftwareBlend,
+    spans: BgraRow,
+    mm3: &mut u32,
+) {
+    let fixed = |source_alpha, opacity| SoftwareBlend {
+        blend: Blend::Normal,
+        source_alpha,
+        opacity,
+        ..row
+    };
+    match (row.blend, row.source_alpha, row.opacity >= 256) {
+        (Blend::Normal, false, true) => paint_row(pixels, source, fixed(false, 256), spans, mm3),
+        (Blend::Normal, true, true) => paint_row(pixels, source, fixed(true, 256), spans, mm3),
+        (Blend::Normal, true, false) => {
+            paint_row(pixels, source, fixed(true, row.opacity), spans, mm3);
+        }
+        _ => paint_row(pixels, source, row, spans, mm3),
+    }
+}
+
+#[inline(always)]
+fn paint_row(
+    pixels: &mut [u8],
+    source: impl Fn(i64) -> [u8; 4],
+    row: SoftwareBlend,
+    spans: BgraRow,
+    mm3: &mut u32,
+) {
+    let mut screen_low = [0; 2];
+    for (dst, dx) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(spans.left..) {
+        let screen_pair = if dx < spans.screen_end {
+            Some(&mut screen_low[((dx - spans.left) & 1) as usize])
+        } else {
+            None
+        };
+        paint_bgra(
+            dst,
+            source(dx),
+            row,
+            spans.pairs.contains(&dx),
+            mm3,
+            screen_pair,
+        );
+        if !row.target_alpha {
+            dst[3] = 255;
+        }
     }
 }
 
@@ -210,6 +272,7 @@ fn low_channels(mm3: u32) -> [i32; 4] {
 
 /// Paints one pixel. `mm3` is the low half of the worker's MM3, which the
 /// 555 rows below read or leave behind in their packed loops.
+#[inline(always)]
 fn paint_bgra(
     target: &mut [u8; 4],
     source: [u8; 4],

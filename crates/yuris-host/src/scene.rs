@@ -1,7 +1,7 @@
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::bitmap::extent;
 use crate::composite::{
@@ -461,7 +461,7 @@ impl Scene {
         {
             // 555 marks a layer each time a command changes it (0x410550),
             // so a change undone before the frame ends still redraws it.
-            let look = Look::of(layer, &mut Vec::new());
+            let look = Look::of(layer);
             match self.touched.get_mut(key) {
                 Some(seen) if *seen != look => {
                     *seen = look;
@@ -812,15 +812,10 @@ impl Scene {
         workers: &[Cell<u32>],
     ) -> io::Result<()> {
         let clip = clip.intersect(Rect::image(canvas));
-        for y in clip.top..clip.bottom {
-            for x in clip.left..clip.right {
-                *canvas.get_pixel_mut(x as u32, y as u32) = Pixel([0, 0, 0, 255]);
-            }
-        }
         let size = (i64::from(canvas.width()), i64::from(canvas.height()));
         let members = self.members();
         let groups = groups(&members);
-        GroupDraw {
+        let draw = GroupDraw {
             scene: self,
             groups: &groups,
             canvas: size,
@@ -828,8 +823,25 @@ impl Scene {
             rendering_mask: Cell::default(),
             legacy_products: Cell::default(),
             workers: Some(workers),
+        };
+        // A layer that hides the area copies every pixel of it.
+        let covered = groups.get(group).is_some_and(|members| {
+            members
+                .iter()
+                .any(|&(id, member)| draw.covers(id, member, (0, 0), clip))
+        });
+        if !covered && clip.left < clip.right {
+            let stride = 4 * size.0 as usize;
+            for y in clip.top..clip.bottom {
+                let row = y as usize * stride;
+                let left = row + 4 * clip.left as usize;
+                let right = row + 4 * clip.right as usize;
+                for pixel in (**canvas)[left..right].as_chunks_mut::<4>().0 {
+                    *pixel = [0, 0, 0, 255];
+                }
+            }
         }
-        .draw(group, canvas, (0, 0), clip, 128 * 1024 * 1024, true)
+        draw.draw(group, canvas, (0, 0), clip, 128 * 1024 * 1024, true)
     }
 }
 
@@ -850,22 +862,34 @@ fn groups<'a>(members: &Members<'a>) -> Groups<'a> {
         .collect()
 }
 
-/// A bitmap by identity. A kept clone holds the pixels, so an edit in place
-/// copies them and the address changes.
-#[derive(Clone, PartialEq)]
+/// A bitmap by identity. The weak reference keeps its address from being
+/// reused, and an edit in place then moves the pixels to a new address
+/// without copying them (`Arc::make_mut`).
+#[derive(Clone)]
 enum Picture {
     Solid((i64, i64), [u8; 4]),
-    Image(usize, Option<bool>),
+    Image(Weak<Pixels>, Option<bool>),
 }
 
 impl Picture {
-    fn of(bitmap: &Bitmap, held: &mut Vec<Arc<Pixels>>) -> Self {
+    fn of(bitmap: &Bitmap) -> Self {
         match bitmap {
             Bitmap::Solid { size, color } => Self::Solid(*size, *color),
-            Bitmap::Image { pixels, alpha } => {
-                held.push(pixels.clone());
-                Self::Image(Arc::as_ptr(pixels) as usize, *alpha)
+            Bitmap::Image { pixels, alpha } => Self::Image(Arc::downgrade(pixels), *alpha),
+        }
+    }
+}
+
+impl PartialEq for Picture {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Solid(size, color), Self::Solid(other_size, other_color)) => {
+                size == other_size && color == other_color
             }
+            (Self::Image(pixels, alpha), Self::Image(other_pixels, other_alpha)) => {
+                Weak::ptr_eq(pixels, other_pixels) && alpha == other_alpha
+            }
+            _ => false,
         }
     }
 }
@@ -888,7 +912,7 @@ struct Look {
 }
 
 impl Look {
-    fn of(layer: &Layer, held: &mut Vec<Arc<Pixels>>) -> Self {
+    fn of(layer: &Layer) -> Self {
         Self {
             position: layer.position,
             clip: layer.clip,
@@ -899,14 +923,11 @@ impl Look {
                 layer.dib_mask.enabled,
                 layer.dib_mask.offset,
             ),
-            bitmap: layer
-                .bitmap
-                .as_ref()
-                .map(|bitmap| Picture::of(bitmap, held)),
+            bitmap: layer.bitmap.as_ref().map(Picture::of),
             texture: layer
                 .texture
                 .as_ref()
-                .map(|texture| Picture::of(texture.bitmap(), held)),
+                .map(|texture| Picture::of(texture.bitmap())),
             transform: layer.transform,
             texture_state: (
                 layer.texture_saturation,
@@ -922,11 +943,9 @@ impl Look {
 }
 
 /// A layer's canvas rectangle and the state of it and its parents.
-#[derive(Clone)]
 pub(crate) struct Mark {
     pub(crate) rect: Option<Rect>,
     looks: Vec<Look>,
-    _held: Vec<Arc<Pixels>>,
 }
 
 impl Mark {
@@ -939,7 +958,7 @@ fn mark_group(
     members: &Members<'_>,
     group: &str,
     offset: (i64, i64),
-    chain: &mut Vec<(Look, Vec<Arc<Pixels>>)>,
+    chain: &mut Vec<Look>,
     marks: &mut BTreeMap<(String, i64), Mark>,
 ) {
     let Some(layers) = members.get(group) else {
@@ -950,8 +969,7 @@ fn mark_group(
             offset.0.saturating_add(layer.position.0),
             offset.1.saturating_add(layer.position.1),
         );
-        let mut held = Vec::new();
-        let look = Look::of(layer, &mut held);
+        let look = Look::of(layer);
         let picture = layer
             .texture
             .as_ref()
@@ -961,20 +979,11 @@ fn mark_group(
             let (width, height) = bitmap.size();
             Rect::new(origin.0, origin.1, width, height)
         });
-        let mut looks: Vec<Look> = chain.iter().map(|(look, _)| look.clone()).collect();
+        let mut looks = chain.clone();
         looks.push(look.clone());
-        let mut kept: Vec<Arc<Pixels>> = chain.iter().flat_map(|(_, held)| held.clone()).collect();
-        kept.extend(held.iter().cloned());
-        marks.insert(
-            key.clone(),
-            Mark {
-                rect,
-                looks,
-                _held: kept,
-            },
-        );
+        marks.insert(key.clone(), Mark { rect, looks });
         if key.0.ends_with('/') && members.contains_key(key.0.as_str()) {
-            chain.push((look, held));
+            chain.push(look);
             mark_group(members, &key.0, origin, chain, marks);
             chain.pop();
         }

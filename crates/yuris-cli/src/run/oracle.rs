@@ -192,6 +192,8 @@ fn parse_capture_rounds(
 }
 
 impl Session {
+    /// Saves the frame that the caller has just presented, if this round is
+    /// one to capture.
     pub(super) fn capture_round(&mut self, graphics: Option<&Graphics>) -> io::Result<()> {
         if !self.capture_rounds.contains(&self.frame) {
             return Ok(());
@@ -203,7 +205,7 @@ impl Session {
             .and_then(|count| count.checked_mul(4))
             .filter(|&bytes| width > 0 && height > 0 && bytes <= 64 * 1024 * 1024)
             .ok_or_else(|| io::Error::other("oracle round canvas exceeds 64 MiB"))?;
-        let image = graphics.draw()?;
+        let image = graphics.shown()?;
         let rounds = self.out.join("rounds");
         fs::create_dir_all(&rounds)?;
         let out = rounds.join(format!("round-{:06}", self.frame));
