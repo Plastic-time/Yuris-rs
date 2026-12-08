@@ -77,9 +77,9 @@ have been compared pixel by pixel with the original engine: five match exactly,
 and the sixth has three pixels that are off by one level. For 竜姫ぐーたらいふ,
 both engines ran from startup on the same fixed clock and the same input. At
 each of the first 200 dialogue pauses, the script position, timing, text and
-all script variables match the original. The finished frames at the first 142
-of those pauses match pixel for pixel too. Sound at those pauses and the frames
-after pause 142 aren't compared yet. Some of these games are for adults only. The files and
+all script variables match the original. The finished frames at those pauses
+match pixel for pixel too. Sound at those pauses isn't compared yet. Some of
+these games are for adults only. The files and
 hashes of the tested builds are listed in [`docs/games/`](docs/games/).
 
 Builds of YU-RIS can share a YSTB number and still differ. A game whose command
