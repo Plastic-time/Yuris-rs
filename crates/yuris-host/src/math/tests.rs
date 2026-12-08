@@ -202,6 +202,10 @@ fn native_math_restores_the_callers_x87_environment() {
         out("st(4)") _, out("st(5)") _, out("st(6)") _, out("st(7)") _, options(nostack));
     }
     let before = read();
+    // The control, status and tag words, the opcode and the low 32 bits
+    // of the instruction and data pointers. Windows can clear the rest of
+    // the pointers when it switches threads, so it is left out.
+    let kept = |context: &Context| [&context.0[..12], &context.0[16..20]].concat();
     let mut comparisons = Vec::new();
     for op in [
         Operation::Atan2,
@@ -214,7 +218,7 @@ fn native_math_restores_the_callers_x87_environment() {
             let result = NativeMath.evaluate(op, precision, Operand::Float(1.5), 2.);
             std::hint::black_box(result);
             let after = read();
-            comparisons.push((op, precision, before.0[..24] == after.0[..24]));
+            comparisons.push((op, precision, kept(&before) == kept(&after)));
         }
     }
     // SAFETY: restore the initialized aligned context captured on this thread.
