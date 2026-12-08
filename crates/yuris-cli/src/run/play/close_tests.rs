@@ -503,3 +503,92 @@ fn older_close_confirmation_keeps_its_existing_parameters_and_policy() {
         }
     });
 }
+
+#[test]
+fn modern_close_modes_validate_the_low_dword_before_the_byte_setter() {
+    testing::on_hidden_desktop(|| {
+        for index in [0, 1] {
+            for (value, expected) in [
+                (0x1_0000_0000, 0),
+                (0x1_0000_0001, 1),
+                (-0xffff_ffff, 1),
+                (0x1_0000_0002, 2),
+            ] {
+                let mut play = play(555);
+                mode(&mut play, index, value);
+                assert_eq!(play.views[index].as_ref().unwrap().close_mode, expected);
+            }
+        }
+        for (index, value) in [
+            (0, 3),
+            (0, 0x1_0000_0003),
+            (0, 127),
+            (0, 128),
+            (0, -1),
+            (0, 257),
+            (1, 257),
+            (1, 259),
+            (1, -1),
+            (1, 128),
+        ] {
+            let mut play = play(555);
+            let command = VisualCommand {
+                name: b"WINDOW",
+                operands: vec![
+                    VisualOperand::new(b"NO", VisualResult::Integer(index)),
+                    VisualOperand::new(b"CLOSEMODE", VisualResult::Integer(value)),
+                ],
+            };
+            assert!(
+                play.window(
+                    Site {
+                        script: 0,
+                        offset: 0,
+                        line: 0,
+                        opcode: 0
+                    },
+                    &command
+                )
+                .is_err(),
+                "window {index} mode {value} must fail after operand validation"
+            );
+        }
+    });
+}
+
+#[test]
+fn wrapped_confirmation_keeps_the_application_title_and_default_message() {
+    testing::on_hidden_desktop(|| {
+        for index in [0, 1] {
+            let mut play = play(555);
+            mode(&mut play, index, 0x1_0000_0001);
+            testing::answer_next_dialog(7);
+            testing::post_system_command(&play.views[index].as_ref().unwrap().native, 0xf060);
+            assert!(play.next_frame().unwrap().is_some());
+            let call = testing::take_dialog_call().unwrap();
+            assert_eq!(call.caption, "Close message test");
+            assert_eq!(call.text, "終了します。よろしいですか？");
+            assert_eq!(call.flags, 0x44);
+        }
+    });
+}
+
+#[test]
+fn confirmation_does_not_itself_compensate_the_running_game_clock() {
+    testing::on_hidden_desktop(|| {
+        for background in [false, true] {
+            let mut play = play(555);
+            mode(&mut play, 0, 1);
+            testing::set_active(&play.views[0].as_ref().unwrap().native, true);
+            play.run_in_background = background;
+            play.start = Instant::now() - Duration::from_secs(5);
+            let paused = play.paused;
+            testing::answer_next_dialog(7);
+            testing::post_system_command(&play.views[0].as_ref().unwrap().native, 0xf060);
+            let time = play.poll().unwrap().unwrap();
+            assert_eq!(play.paused, paused);
+            assert_eq!(time.game_ms, time.elapsed_ms);
+            assert_eq!(testing::take_dialog_call().unwrap().flags, 0x44);
+        }
+    });
+}

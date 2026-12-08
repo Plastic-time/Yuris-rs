@@ -319,10 +319,35 @@ error. This follows the native C-string boundary used by
 [`WM_SETTEXT`](https://learn.microsoft.com/en-us/windows/win32/winmsg/wm-settext)
 and [`MessageBoxA`](https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-messageboxa).
 
-The dialog remains deferred. Further runtime title/message overrides, native
-modal timing, sound/input pause effects, close-mode changes
-during the dialog, close-mode operand truncation, complete native shutdown,
-display recovery and other versions' native close behavior remain unverified.
+**Derived, pinned Drapri 555:** The inspected references write the application
+caption during config loading (`0x463938`). Window creation copies it, and the
+close confirmation reads it. `WINDOW CAPTION` changes the window's copy.
+`DIALOG CAPTION/STR` supplies each script dialog's title and message. The close
+prompt itself is a fixed literal at `0x87d974`. No additional runtime producer
+for the application caption or close prompt is established by these references.
+
+**Derived, pinned Drapri 555:** Before the `WINDOW` setter, the operand parser
+(`0x4255e5`) checks `CLOSEMODE` against 0..3 using only its low DWORD. The setter
+then sign-extends its low byte at `0x4566bb` and writes window `+0x1a`. The main
+window additionally requires 0..2 (`0x456cef`). Thus `0x100000001` selects
+confirmation mode 1, but 257 fails before the setter. Desktop play applies
+the low-DWORD conversion for 555 and keeps older versions' existing validation.
+
+**Derived, pinned Drapri 555:** The close handler sets `0x87229c` around its
+message box. The main round (`0x404164`) checks it before input and task work.
+The confirmation call itself does not change the inactivity flag or the four
+clock bases. `WM_ACTIVATE` updates the window's active byte and requests a
+repaint (`0x45d2b4`); the input update polls the inactivity compensator later.
+A confirmation entered without a pending clock pause therefore does not itself
+remove its duration from running `TIMECOUNT` clocks. The host likewise adds no
+unconditional confirmation pause. Existing inactivity and enabled caption-move
+compensation remain separate.
+
+The dialog remains deferred. Actual modal activation and input timing,
+interactions with a pending clock pause, sound effects, close-mode changes
+during the dialog, complete native shutdown, display recovery and other
+versions' native close behavior remain unverified. Tests intercept the dialog
+API boundary; they do not establish real modal-loop timing.
 
 Four-leaf 247, Eroge 290 and Drapri 555 copy `NAME` and the namespace with an
 unchecked `strcpy`, into heap buffers of 261 and 256 bytes. A longer value

@@ -1188,6 +1188,11 @@ impl Play {
             view.z = order;
         }
         if let Some(mode) = int(command, b"CLOSEMODE") {
+            let mode = if self.graphics.version == 555 {
+                i64::from(mode as u32)
+            } else {
+                mode
+            };
             if !(0..=3).contains(&mode) || (mode == 3 && index == 0) {
                 return Err(io::Error::other("invalid WINDOW CLOSEMODE for this window"));
             }
