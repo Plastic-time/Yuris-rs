@@ -135,6 +135,14 @@ fn parse_choices(value: &str) -> Result<VecDeque<NonZeroUsize>> {
         .map_err(|_| "--choices requires comma-separated positive integers".into())
 }
 
+/// The processor count the engine sizes its drawing threads by.
+fn processors() -> u32 {
+    #[cfg(windows)]
+    return yuris_desktop::processor_count();
+    #[cfg(not(windows))]
+    std::thread::available_parallelism().map_or(1, |count| count.get() as u32)
+}
+
 fn execute(
     game: &Path,
     limits: Limits,
@@ -793,7 +801,7 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
 
     fn script_version(&mut self, version: u32) {
         self.sound.script_version(version);
-        let workers = render::draw_workers(self.movie.settings.as_deref());
+        let workers = render::draw_workers(self.movie.settings.as_deref(), processors());
         match &mut self.display {
             Some(Display::Capture(capture)) => {
                 capture.script_version(version);

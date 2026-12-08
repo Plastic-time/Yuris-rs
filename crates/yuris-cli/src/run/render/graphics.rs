@@ -42,14 +42,17 @@ pub(in crate::run) struct Graphics {
     draw_workers: usize,
 }
 
-/// 555 draws on min(4, CPUs) threads, or on one when the settings file
-/// turns them off (yscfg.dat +0x10 is 0 at 0x46667d; 0x46891f). The count
-/// of four assumes at least four CPUs.
-pub(in crate::run) fn draw_workers(settings: Option<&[u8]>) -> usize {
-    match settings.and_then(|settings| settings.get(0x10..0x14)) {
+/// 555 draws on min(cap, max(1, processors)) threads (0x4688f0-0x46892c).
+/// The cap is 4, or 1 when yscfg.dat holds zero at offset 0x10 (0x46667d).
+/// The engine keeps only the low byte of GetSystemInfo's processor count
+/// and compares it as a signed byte, so a low byte of 0 or 128..=255 gives one.
+pub(in crate::run) fn draw_workers(settings: Option<&[u8]>, processors: u32) -> usize {
+    let cap = match settings.and_then(|settings| settings.get(0x10..0x14)) {
         Some([0, 0, 0, 0]) => 1,
         _ => 4,
-    }
+    };
+    let processors = i32::from(processors as u8 as i8);
+    cap.min(processors.max(1)) as usize
 }
 
 impl Graphics {
@@ -72,7 +75,8 @@ impl Graphics {
             texture_backend: false,
             error_flags: HashMap::new(),
             presenter: None,
-            draw_workers: draw_workers(None),
+            // Until the host reports its settings and processors.
+            draw_workers: draw_workers(None, 4),
         })
     }
 
@@ -1622,16 +1626,35 @@ mod tests {
         opcode: 0,
     };
 
-    // 0x46667d sets one drawing thread when yscfg.dat's word at 0x10 is 0;
-    // otherwise 0x46891f starts min(4, CPUs).
+    // 0x46667d caps the drawing threads at one when yscfg.dat's word at
+    // 0x10 is 0. 0x4688f0-0x46892c then takes min(cap, max(1, processors)),
+    // with the processor count read as a signed byte.
     #[test]
-    fn the_settings_file_selects_one_or_four_drawing_workers() {
+    fn drawing_workers_follow_the_settings_and_processor_count() {
         let mut settings = vec![0xff; 0x20];
-        assert_eq!(draw_workers(None), 4);
-        assert_eq!(draw_workers(Some(&settings)), 4);
+        for (processors, workers) in [
+            (1, 1),
+            (2, 2),
+            (3, 3),
+            (4, 4),
+            (16, 4),
+            (127, 4),
+            (128, 1),
+            (256, 1),
+            (260, 4),
+        ] {
+            assert_eq!(draw_workers(None, processors), workers, "{processors}");
+            assert_eq!(
+                draw_workers(Some(&settings), processors),
+                workers,
+                "{processors}"
+            );
+        }
+        assert_eq!(draw_workers(Some(&settings[..0x12]), 8), 4);
         settings[0x10..0x14].fill(0);
-        assert_eq!(draw_workers(Some(&settings)), 1);
-        assert_eq!(draw_workers(Some(&settings[..0x12])), 4);
+        for processors in [1, 2, 8, 128] {
+            assert_eq!(draw_workers(Some(&settings), processors), 1, "{processors}");
+        }
     }
 
     #[test]

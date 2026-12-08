@@ -609,8 +609,13 @@ presentation.
 
 **Observed and derived (555 workers).** A layer's clipped rows are split
 `floor(H*j/N)..floor(H*(j+1)/N)` between N drawing workers (`0x406224`).
-N is min(4, CPUs), or 1 when `yscfg.dat` holds zero at offset 0x10
-(`0x46667d`, `0x46891f`). Each worker keeps its own MM3 across layers and
+N is min(cap, max(1, processors)) (`0x4688f0–0x46892c`). The cap is 4,
+or 1 when `yscfg.dat` holds zero at offset 0x10 (`0x46667d`). The
+processor count is the low byte of GetSystemInfo's count compared as a
+signed byte, so a count whose low byte is 0 or at least 128 gives one
+worker. Neko-nin
+(`0x469fdc`, `0x466e29`) and Sacrifice (`0x469b40`, `0x466a3d`) use the
+same rule and defaults. Each worker keeps its own MM3 across layers and
 frames. The first packed marked Normal pixel of a slice reads it
 (`0x402476`). Rows that write it leave the low words of blue and green:
 
@@ -629,9 +634,8 @@ alone. The host keeps a window bitmap for 555, marks a layer whose drawn
 state differs at the end of a frame or between two visits within it, and
 gives each of its workers an MM3.
 
-**Open (290/481/555).** The host assumes at least four CPUs. The masked
-rows (`0x40331c`), jobs 21, 29 and 41 and the decoder jobs 1001–1003 also
-run on the workers. Their MM3 effects are not modeled. Groups painted
+**Open (290/481/555).** The masked rows (`0x40331c`), jobs 21, 29 and 41
+and the decoder jobs 1001–1003 also run on the workers. Their MM3 effects are not modeled. Groups painted
 into their own bitmap and the Direct3D path still redraw everything.
 481 and 290 draw from a cleared frame with a zero initial value. The
 checked 500 Normal row does not consume prior MM3. The same holds for the
