@@ -900,9 +900,8 @@ Full fetch/scheduler and cross-stack restoration equivalence remains open.
 to `0x45a2e4` to normalize a path and enumerate entries. The `COM=23` helper
 at `0x45be34` counts bytes up to NUL and writes each length, including a
 trailing zero. The VM uses managed variable handles for these calls.
-`COM=22` at `0x45ab18` is a separate native tokenizer. The VM supplies the
-leading label and macro classification used by the compiled index builder.
-The remaining native token categories are inferred. In `drapri.exe`,
+`COM=22` at `0x45ab18` is a separate native tokenizer. The VM follows the
+Drapri copy described [below](#scenario-tokenizer). In `drapri.exe`,
 `COM=21` lists directory entries through `0x45a61d`. `COM=24` scans the
 archive index through `0x45bc00`. Its inner loop at `0x45bd36` walks the
 stored YPF records in index order. Both populate the name array `$14` and
@@ -933,11 +932,44 @@ the script's saved scene-file numbers. Loose and mixed folder lists retain
 their previous ordering. Native resource-mode selection and mixed-install
 enumeration equivalence remain unverified.
 
-**Observed (555 Drapri).** The tokenizer treats `#=` as one marker of type
-`0x39`, with the marker text `#`. The branch at `0x45b260` writes the same
-marker as `#` and advances the source cursor by two at `0x45b2e1`.
-The VM's partial label scanner consumes both bytes before reading the label.
-This does not implement the remaining native tokenizer categories.
+### Scenario tokenizer
+
+**Observed (555 Drapri).** `PRODUCT COM=22` at `0x45a874` splits one line of
+scenario source into tokens. `PSTR` holds the line, `PINT` the token text
+array and `PINT2` the kind array. `LET` receives the count. An optional
+`PINT3` keeps the block-comment state between lines. The VM follows the same
+state machine:
+
+- A word starts with a digit, `-`, an ASCII letter, `_`, `.` or a Shift-JIS
+  lead byte. It continues through letters, digits, `_`, `.`, `/` and
+  double-byte characters. Its kind is 32.
+- A quoted string ends at the next `"` or CR and keeps both ends. Its kind
+  is 31.
+- Spaces, tabs and `;` produce no token.
+- `\`, `(`, `)`, `,`, `@`, `$` and `#` have kinds 51 to 57. `#=` is one `#`
+  marker: the branch at `0x45b260` writes `#` and advances the cursor by two
+  at `0x45b2e1`.
+- `++` is 11 and `+=` is 12. The `-=`, `*=` and `/=` branches test `+` again,
+  so those characters fall through.
+- Every other byte, CR included, is a one-byte token of kind 16.
+- `//` ends the scan with a kind-0 CR token. It leaves the stored comment
+  state unchanged.
+- `/*` opens a comment that can span lines. Inside it, each CR is a kind-0
+  token. `*/` writes the comment text at the next index without a kind and
+  without counting it.
+- A word or quoted string still open at the end of the line is dropped.
+- Writes past the end of either array are skipped. A text cell that is not a
+  string is an error.
+
+The scenario parser in `yst00053` counts text lines from these kinds.
+Startup loads a file's saved read flags (DNO 1001) only when its count is
+above zero. The VM's counts equal the original's stored counts for all 35
+scenario files. A VM startup on a save folder written by the original
+rewrites `kidoku.sd` with the same six records as the original.
+
+**Host policy.** The original copies each token through a 4,096-byte stack
+buffer without a length check. The VM writes tokens of any length. The
+longest line in Drapri's scenario files is 181 bytes.
 
 ## File actions
 
