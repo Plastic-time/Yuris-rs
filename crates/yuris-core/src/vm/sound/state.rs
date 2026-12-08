@@ -1316,6 +1316,9 @@ impl Runtime {
     }
 
     pub(super) fn remove(&mut self, id: &[u8], host: &mut impl Host) -> Result<(), Fault> {
+        if !self.nodes.contains_key(id) {
+            return Ok(());
+        }
         // Host policy: the operations queued before SOUNDEND run first, so
         // none of them refers to a freed object.
         self.consume(host)?;

@@ -997,17 +997,19 @@ and 290, so a fade started by one waited command can advance before the
 next. The virtual clock does not move between them. The next timed pass
 comes 20 ms after the last waited one. A command that waits for nothing
 keeps the schedule, as in the original: its operations wait for the next
-timed pass. SOUNDEND of an unknown ID returns at once (247
-`0x427a00..0x427a08`, 555 `0x44ea30..0x44ea49`), and FILE on an object in
-state zero queues no clear (555 `0x44db7c`) and returns when its
+timed pass. SOUNDEND of an unknown ID returns at once and leaves the queue
+untouched (247 `0x427a00..0x427a08`, 290 `0x4360f6..0x436117`, 481
+`0x450dd1..0x450deb`, 500 `0x43e545..0x43e55f`, 555
+`0x44ea30..0x44ea49`). The VM checks for the ID before consuming the queue.
+FILE on an object in state zero queues no clear (555 `0x44db7c`) and returns when its
 file is missing (555 `0x44dc4a`).
-Before FILE and SOUNDEND, the virtual worker consumes the queue without the
-rest of an iteration, so no queued operation refers to a freed object. This
-does not move the next timed pass. It is a host policy. It differs from the
+Before FILE, and before SOUNDEND removes an existing object, the virtual
+worker consumes the queue without the rest of an iteration, so no queued
+operation refers to a freed object. This does not move the next timed pass.
+It is a host policy. It differs from the
 original only for FILE on an unloaded object whose file is missing, which
-queues nothing and leaves earlier operations for the next pass, for
-SOUNDEND of an unknown ID, which returns at once with them still queued, and
-for SOUNDEND of unloaded objects, which frees them with operations still queued.
+queues nothing and leaves earlier operations for the next pass, and for
+SOUNDEND of unloaded objects, which frees them with operations still queued.
 The VM does not queue the clear that SOUNDEND leaves for such an object.
 The original consumes it at the next pass, which keeps its usual time, so
 the schedule is the same.

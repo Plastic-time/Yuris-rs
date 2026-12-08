@@ -428,6 +428,42 @@ fn soundend_of_a_silent_object_keeps_the_sleep() {
 }
 
 #[test]
+fn soundend_of_an_unknown_id_leaves_pending_operations_for_the_worker() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut runtime = Runtime::new(version, true).unwrap();
+        start(&mut runtime, b"x", wave(50_000));
+        runtime.insert(b"y").unwrap();
+        runtime.advance(1000, &mut Silent).unwrap();
+        let before = runtime.nodes[b"x".as_slice()].clone();
+        runtime.enqueue(b"x", Operation::Volume(73)).unwrap();
+        runtime.enqueue(b"x", Operation::Pan(-37)).unwrap();
+
+        runtime.remove(b"absent", &mut Silent).unwrap();
+        assert_eq!(
+            runtime.queue.len(),
+            2,
+            "{version}: missing ID consumed the queue"
+        );
+        assert!(runtime.nodes[b"x".as_slice()] == before, "{version}");
+        assert_eq!(runtime.next_worker, 1020, "{version}");
+
+        runtime.advance(1019, &mut Silent).unwrap();
+        assert_eq!(runtime.queue.len(), 2, "{version}");
+        runtime.advance(1020, &mut Silent).unwrap();
+        assert!(runtime.queue.is_empty(), "{version}");
+        let node = &runtime.nodes[b"x".as_slice()];
+        assert_eq!((node.volume, node.pan), (73, -37), "{version}");
+
+        // An existing ID still uses the host's pre-removal barrier.
+        runtime.enqueue(b"x", Operation::Volume(91)).unwrap();
+        runtime.remove(b"y", &mut Silent).unwrap();
+        assert!(runtime.queue.is_empty(), "{version}");
+        assert_eq!(runtime.nodes[b"x".as_slice()].volume, 91, "{version}");
+        assert!(!runtime.exists(b"y"), "{version}");
+    }
+}
+
+#[test]
 fn the_cursor_moves_by_the_request_for_the_buffers_pitch() {
     let moved = |rate, pitch| {
         let mut node = wave(500);
