@@ -459,6 +459,47 @@ fn frequent_synchronous_commands_do_not_hold_up_the_worker() {
 }
 
 #[test]
+fn commands_that_wait_for_nothing_do_not_hold_up_the_worker() {
+    // SOUNDEND of an unknown ID returns without queueing anything (247
+    // `0x427a00..0x427a08`, 555 `0x44ea30..0x44ea49`). FILE queues no clear
+    // for an object in state zero (555 `0x44db7c`) and returns when the
+    // lookup fails (555 `0x44dc4a`). Neither waits, so the worker keeps its
+    // schedule. The values come from the original handlers and worker.
+    for version in [247, 290, 481, 500, 555] {
+        for end in [true, false] {
+            let mut steps = vec![
+                File(b"v", b"tone44k"),
+                Sound(b"v", &[(b"VOLUME", 0)]),
+                Sound(b"v", &[(b"VOLUME", 256), (b"PLAY", 1), (b"FADE", 1000)]),
+            ];
+            for _ in 0..30 {
+                steps.push(Wait(10));
+                steps.push(if end {
+                    End(b"absent")
+                } else {
+                    File(b"other", b"absent")
+                });
+            }
+            steps.push(Query(b"v", &[b"VOLUME", b"TIME"]));
+            check(version, &steps, &[76, 300]);
+        }
+        let mut steps = vec![
+            File(b"v", b"tone44k"),
+            Sound(b"v", &[(b"LOOP", 1), (b"PLAY", 1)]),
+        ];
+        for step in 0..150 {
+            steps.push(Wait(10));
+            steps.push(End(b"absent"));
+            if step == 89 {
+                steps.push(Query(b"v", &[b"PLAY", b"TIME"]));
+            }
+        }
+        steps.push(Query(b"v", &[b"PLAY", b"TIME"]));
+        check(version, &steps, &[1, 900, 0, 0]);
+    }
+}
+
+#[test]
 fn a_resume_at_or_beyond_end_starts_again_only_from_481() {
     for version in MODERN {
         // At 1.5 times the speed, 670 ms reaches 1004 ms of 1000.

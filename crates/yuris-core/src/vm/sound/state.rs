@@ -781,6 +781,14 @@ impl Runtime {
         Ok(())
     }
 
+    /// The rest of the pass that FILE or SOUNDEND waits for, after the
+    /// operation it queued. The worker then sleeps before its next pass.
+    fn waited_pass(&mut self, host: &mut impl Host) -> Result<(), Fault> {
+        self.update(host)?;
+        self.next_worker = self.now.saturating_add(20);
+        Ok(())
+    }
+
     pub(super) fn has_work(&self) -> bool {
         !self.active.is_empty() || !self.queue.is_empty()
     }
@@ -1140,11 +1148,11 @@ impl Runtime {
         if let Some(file) = &input.file {
             // Host policy: the operations queued before FILE run first.
             self.consume(host)?;
-            self.next_worker = self.now.saturating_add(20);
             // FILE queues a clear and waits for state zero (247 `0x4274bc`,
             // 290 `0x435202`, 481 `0x44fe32`, 500 `0x43d915`, 555
             // `0x44dc18`), which the pass that consumes the clear sets
-            // before its fades.
+            // before its fades. In state zero it queues nothing (555
+            // `0x44db7c`).
             let clear = self.nodes.get(id).is_some_and(|node| node.state != 0);
             if clear {
                 self.output_clear(id, host)?;
@@ -1153,7 +1161,7 @@ impl Runtime {
                 node.delete_file();
             }
             if clear {
-                self.update(host)?;
+                self.waited_pass(host)?;
             }
             let asset = host.sound_asset(file.get()).map_err(Fault::Host)?;
             if matches!(asset, SoundAsset::Missing) {
@@ -1229,9 +1237,10 @@ impl Runtime {
                 SoundAsset::Missing => unreachable!(),
             }
             // FILE then queues the load and waits for it (247 `0x42766d`,
-            // 290 `0x43531c`, 555 `0x44dd95`). The rest of that pass runs
-            // before the other fields are queued.
-            self.update(host)?;
+            // 290 `0x43531c`, 481 `0x44ff69`, 500 `0x43da31`, 555
+            // `0x44dd95`). The rest of that pass runs before the other fields
+            // are queued.
+            self.waited_pass(host)?;
         }
         self.arguments(id, input, host)
     }
@@ -1311,18 +1320,18 @@ impl Runtime {
         // Host policy: the operations queued before SOUNDEND run first, so
         // none of them refers to a freed object.
         self.consume(host)?;
-        self.next_worker = self.now.saturating_add(20);
         // Children go before their group, in list order. Each one that plays
         // queues a clear and waits for state zero (247 `0x427a26`, 290
         // `0x436274`, 481 `0x450ecb`, 500 `0x43e626`, 555 `0x44eb45`), so the
-        // rest of that pass runs with the objects behind it.
+        // rest of that pass runs with the objects behind it. An unknown ID
+        // waits for nothing (247 `0x427a00`, 555 `0x44ea30`).
         for key in self.removal_order(id)? {
             if self.nodes[&key].state != 0 {
                 self.output_clear(&key, host)?;
                 if let Some(node) = self.nodes.get_mut(&key) {
                     node.delete_file();
                 }
-                self.update(host)?;
+                self.waited_pass(host)?;
             }
             if host.sound_output_enabled() {
                 host.sound_output_dispose(&key).map_err(Fault::Host)?;

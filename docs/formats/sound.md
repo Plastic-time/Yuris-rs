@@ -975,13 +975,19 @@ virtual audio clock. Each wait of a synchronous command runs a complete
 iteration at the current virtual time. A retained PLAY gets a second one at
 the same time. The native worker sleeps between such passes, 20 ms in 247
 and 290, so a fade started by one waited command can advance before the
-next. The virtual clock does not move between them.
+next. The virtual clock does not move between them. The next timed pass
+comes 20 ms after the last waited one. A command that waits for nothing
+keeps the schedule, as in the original: SOUNDEND of an unknown ID returns
+at once (247 `0x427a00..0x427a08`, 555 `0x44ea30..0x44ea49`), and FILE on an
+object in state zero queues no clear (555 `0x44db7c`) and returns when its
+file is missing (555 `0x44dc4a`).
 Before FILE and SOUNDEND, the virtual worker consumes the queue without the
 rest of an iteration, so no queued operation refers to a freed object. This
-is a host policy. It differs from the original only for FILE on an unloaded
-object whose file is missing, which queues nothing and leaves earlier
-operations for the next pass, and for SOUNDEND of unloaded objects, which
-frees them with operations still queued. The clock
+does not move the next timed pass. It is a host policy. It differs from the
+original only for FILE on an unloaded object whose file is missing, which
+queues nothing and leaves earlier operations for the next pass, and for
+SOUNDEND of unloaded objects, which frees them with operations still queued.
+The clock
 takes positive virtual game-clock deltas and adds
 one millisecond per 1024 instructions without a yield while sound work is
 pending, and more after each 500 of those, so that a loop without WAIT sees
