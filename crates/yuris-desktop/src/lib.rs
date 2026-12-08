@@ -39,7 +39,7 @@ pub use windows::testing;
 #[cfg(windows)]
 pub use windows::{
     DragMask, Gamepads, MenuBank, MenuItem, MovieWindow, Window, keyboard, messages,
-    messages_but_input, system_time,
+    messages_but_input, processor_count, system_time,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

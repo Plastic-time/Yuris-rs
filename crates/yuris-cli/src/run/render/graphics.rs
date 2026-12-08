@@ -5,8 +5,8 @@ use std::io;
 use encoding_rs::SHIFT_JIS;
 use yuris_core::vm::{SavedImage, Site, VisualCommand, cgact_field, cgact_operations};
 use yuris_host::{
-    Bitmap, BitmapFade, Blend, Blur5, Layer, PixelEffect, Pixels, Rect, ResizeAxes, ResizeFilter,
-    ResizePass, Scene, Stacking, Texture, dimensions, merge_native,
+    Bitmap, BitmapFade, Blend, Blur5, Layer, PixelEffect, Pixels, Presenter, Rect, ResizeAxes,
+    ResizeFilter, ResizePass, Scene, Stacking, Texture, dimensions, merge_native,
 };
 
 use super::Assets;
@@ -37,6 +37,22 @@ pub(in crate::run) struct Graphics {
     capture: Option<(String, i64)>,
     texture_backend: bool,
     error_flags: HashMap<Vec<u8>, u8>,
+    /// 555 keeps the window bitmap and redraws only what changed.
+    presenter: Option<Presenter>,
+    draw_workers: usize,
+}
+
+/// 555 draws on min(cap, max(1, processors)) threads (0x4688f0-0x46892c).
+/// The cap is 4, or 1 when yscfg.dat holds zero at offset 0x10 (0x46667d).
+/// The engine keeps only the low byte of GetSystemInfo's processor count
+/// and compares it as a signed byte, so a low byte of 0 or 128..=255 gives one.
+pub(in crate::run) fn draw_workers(settings: Option<&[u8]>, processors: u32) -> usize {
+    let cap = match settings.and_then(|settings| settings.get(0x10..0x14)) {
+        Some([0, 0, 0, 0]) => 1,
+        _ => 4,
+    };
+    let processors = i32::from(processors as u8 as i8);
+    cap.min(processors.max(1)) as usize
 }
 
 impl Graphics {
@@ -58,6 +74,9 @@ impl Graphics {
             capture: None,
             texture_backend: false,
             error_flags: HashMap::new(),
+            presenter: None,
+            // Until the host reports its settings and processors.
+            draw_workers: draw_workers(None, 4),
         })
     }
 
@@ -65,8 +84,58 @@ impl Graphics {
         self.texture_backend && self.version >= 481
     }
 
+    /// The frame the window shows next.
     pub fn draw(&self) -> io::Result<Pixels> {
-        self.scene.frame(&self.root, self.size, [0, 0, 0, 255])
+        match self.presenter() {
+            Some(presenter) => presenter.frame(&self.scene, &self.root, self.size),
+            None => self.scene.frame(&self.root, self.size, [0, 0, 0, 255]),
+        }
+    }
+
+    /// The frame that `present` has just ended. A kept window bitmap is lent
+    /// as it is.
+    pub fn shown(&self) -> io::Result<Cow<'_, Pixels>> {
+        match self
+            .presenter()
+            .and_then(|presenter| presenter.shown(self.size))
+        {
+            Some(canvas) => Ok(Cow::Borrowed(canvas)),
+            None => self.draw().map(Cow::Owned),
+        }
+    }
+
+    /// Ends a frame: a kept window bitmap takes the changes made since the
+    /// last one. An error names `frame` and stops the run.
+    pub fn present(&mut self, frame: impl std::fmt::Display) -> io::Result<()> {
+        if !self.uses_texture_backend()
+            && let Some(presenter) = &mut self.presenter
+        {
+            presenter
+                .present(&self.scene, &self.root, self.size)
+                .map_err(|error| {
+                    io::Error::new(error.kind(), format!("cannot draw {frame}: {error}"))
+                })?;
+        }
+        self.scene.presented();
+        Ok(())
+    }
+
+    fn presenter(&self) -> Option<&Presenter> {
+        self.presenter
+            .as_ref()
+            .filter(|_| !self.uses_texture_backend())
+    }
+
+    pub fn set_draw_workers(&mut self, workers: usize) {
+        if self.draw_workers != workers {
+            self.draw_workers = workers;
+            self.presenter = (self.version == 555).then(|| Presenter::new(workers));
+        }
+    }
+
+    /// How many drawing workers split 555's rows.
+    pub fn workers(&self) -> usize {
+        self.draw_workers
     }
 
     pub fn hit_main(
@@ -120,6 +189,11 @@ impl Graphics {
             self.text_window.script_version(version, state);
         }
         self.scene.version = version;
+        if version != 555 {
+            self.presenter = None;
+        } else if self.presenter.is_none() {
+            self.presenter = Some(Presenter::new(self.draw_workers));
+        }
         self.scene.byte_masks = version == 247;
         self.scene.stacking = if matches!(version, 247 | 290) {
             Stacking::NewestBelow
@@ -1572,6 +1646,64 @@ mod tests {
         line: 0,
         opcode: 0,
     };
+
+    // 0x46667d caps the drawing threads at one when the 32-bit value at 0x10
+    // of yscfg.dat is 0. 0x4688f0-0x46892c then takes min(cap, max(1, processors)),
+    // with the processor count read as a signed byte.
+    #[test]
+    fn drawing_workers_follow_the_settings_and_processor_count() {
+        let mut settings = vec![0xff; 0x20];
+        for (processors, workers) in [
+            (1, 1),
+            (2, 2),
+            (3, 3),
+            (4, 4),
+            (16, 4),
+            (127, 4),
+            (128, 1),
+            (256, 1),
+            (260, 4),
+        ] {
+            assert_eq!(draw_workers(None, processors), workers, "{processors}");
+            assert_eq!(
+                draw_workers(Some(&settings), processors),
+                workers,
+                "{processors}"
+            );
+        }
+        assert_eq!(draw_workers(Some(&settings[..0x12]), 8), 4);
+        // The test reads the whole word.
+        for byte in 0x10..0x14 {
+            settings[0x10..0x14].fill(0);
+            settings[byte] = 1;
+            assert_eq!(draw_workers(Some(&settings), 8), 4, "{byte:#x}");
+        }
+        settings[0x10..0x14].fill(0);
+        for processors in [1, 2, 8, 128] {
+            assert_eq!(draw_workers(Some(&settings), processors), 1, "{processors}");
+        }
+    }
+
+    #[test]
+    fn a_frame_that_cannot_be_drawn_is_named_in_the_error() {
+        let mut bench = Bench::new(555);
+        let scene = &mut bench.graphics.scene;
+        let set = scene.get_mut("mask/", 0, true).unwrap().unwrap();
+        set.visible = false;
+        // Drawing the set as a mask would exceed the scratch pixel limit.
+        set.clip = (Some(7000), Some(7000));
+        let member = scene.get_mut("mask/dot", 0, true).unwrap().unwrap();
+        member.bitmap = Some(Bitmap::solid(1, 1, [0, 0, 255, 255]).unwrap());
+        let fade = scene.get_mut("fade", 0, true).unwrap().unwrap();
+        fade.bitmap = Some(Bitmap::solid(1, 1, [9, 9, 9, 255]).unwrap());
+        fade.transition.mask = Some(("mask/".into(), 0));
+        fade.transition.progress = 128;
+        let error = bench.graphics.present("frame 7").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "cannot draw frame 7: layer-set mask exceeds the scratch pixel limit"
+        );
+    }
 
     #[test]
     fn layer_numbers_distinguish_missing_zero_and_literal_names() {

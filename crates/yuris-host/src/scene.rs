@@ -1,15 +1,17 @@
 use std::cell::Cell;
-use std::collections::{BTreeMap, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::bitmap::extent;
-use crate::composite::{blit_four_leaf, blit_native_solid, blit_pixels, paint_row};
+use crate::composite::{
+    Registers, blit_four_leaf, blit_native_rows, blit_native_solid, blit_pixels, paint_row,
+};
 use crate::texture::TextureInput;
 use crate::transition::{Transition, draw_texture, draw_transition};
 use crate::{
     Blend, Pixel, Pixels, Rect, SoftwareBlend, Texture, TextureDevice, TextureDraw,
-    TextureTransform, blit, blit_native, crop, resize, surface,
+    TextureTransform, blit, crop, resize, surface,
 };
 
 #[derive(Clone)]
@@ -385,6 +387,10 @@ pub struct Scene {
     pub version: u32,
     /// 247 evaluates masked layers per byte of its 24-bit rows.
     pub byte_masks: bool,
+    /// How each layer looked when the scripts last reached it in this frame.
+    touched: BTreeMap<(String, i64), Look>,
+    /// Layers that changed between two of those visits.
+    retouched: BTreeSet<(String, i64)>,
 }
 
 impl Scene {
@@ -448,6 +454,23 @@ impl Scene {
             );
             if self.version == 247 {
                 self.place_four_leaf_sibling(key, 0, false);
+            }
+        }
+        if self.version == 555
+            && let Some(layer) = self.layers.get(key)
+        {
+            // 555 marks a layer each time a command changes it (0x410550),
+            // so a change undone before the frame ends still redraws it.
+            let look = Look::of(layer);
+            match self.touched.get_mut(key) {
+                Some(seen) if *seen != look => {
+                    *seen = look;
+                    self.retouched.insert(key.clone());
+                }
+                Some(_) => {}
+                None => {
+                    self.touched.insert(key.clone(), look);
+                }
             }
         }
         Ok(self.layers.get_mut(key))
@@ -705,13 +728,38 @@ impl Scene {
     ) -> io::Result<Pixels> {
         let mut out = surface(size.0, size.1, clear)?;
         let clip = Rect::image(&out);
-        let mut groups: BTreeMap<&str, Vec<(&str, &Layer)>> = BTreeMap::new();
-        for ((id, _), layer) in &self.layers {
-            let parent = layer_parent(id);
-            if id.starts_with(":/") && parent == ":/" {
+        let members = self.members();
+        let groups = groups(&members);
+        GroupDraw {
+            scene: self,
+            groups: &groups,
+            canvas,
+            only_textures,
+            rendering_mask: Cell::default(),
+            legacy_products: Cell::default(),
+            workers: None,
+        }
+        .draw(
+            group,
+            &mut out,
+            (0, 0),
+            clip,
+            128 * 1024 * 1024,
+            clear[3] == 255,
+        )?;
+        Ok(out)
+    }
+
+    /// Each group's layers in drawing order. Top-level windows other than
+    /// the main one are drawn on their own.
+    fn members(&self) -> Members<'_> {
+        let mut groups: Members<'_> = BTreeMap::new();
+        for (key, layer) in &self.layers {
+            let parent = layer_parent(&key.0);
+            if key.0.starts_with(":/") && parent == ":/" {
                 continue;
             }
-            groups.entry(parent).or_default().push((id.as_str(), layer));
+            groups.entry(parent).or_default().push((key, layer));
         }
         for members in groups.values_mut() {
             match self.stacking {
@@ -728,23 +776,233 @@ impl Scene {
                 }
             }
         }
-        GroupDraw {
+        groups
+    }
+
+    /// Where each layer reachable from `group` would draw, and how. 555
+    /// marks a changed layer's whole bitmap, at its own and its parents'
+    /// positions, whether or not it is visible or clipped (0x410550), and
+    /// clips the mark to the sets above it (0x41060c).
+    pub(crate) fn marks(&self, group: &str) -> BTreeMap<(String, i64), Mark> {
+        let members = self.members();
+        let mut marks = BTreeMap::new();
+        let mut chain = Vec::new();
+        mark_group(&members, group, (0, 0), None, &mut chain, &mut marks);
+        marks
+    }
+
+    /// Layers that changed within the frame, even if they changed back.
+    pub(crate) fn retouched(&self) -> &BTreeSet<(String, i64)> {
+        &self.retouched
+    }
+
+    /// Starts the next frame's record of changes.
+    pub fn presented(&mut self) {
+        self.touched.clear();
+        self.retouched.clear();
+    }
+
+    /// Redraws `clip` of a kept canvas from the topmost layer that hides
+    /// everything below it. Without one the area is cleared first
+    /// (0x404a51, 0x4034b8). The workers keep their registers.
+    pub(crate) fn redraw(
+        &self,
+        group: &str,
+        canvas: &mut Pixels,
+        clip: Rect,
+        workers: &[Cell<u32>],
+    ) -> io::Result<()> {
+        let clip = clip.intersect(Rect::image(canvas));
+        let size = (i64::from(canvas.width()), i64::from(canvas.height()));
+        let members = self.members();
+        let groups = groups(&members);
+        let draw = GroupDraw {
             scene: self,
             groups: &groups,
-            canvas,
-            only_textures,
+            canvas: size,
+            only_textures: false,
             rendering_mask: Cell::default(),
             legacy_products: Cell::default(),
+            workers: Some(workers),
+        };
+        // A layer that hides the area copies every pixel of it.
+        let covered = groups.get(group).is_some_and(|members| {
+            members
+                .iter()
+                .any(|&(id, member)| draw.covers(id, member, (0, 0), clip))
+        });
+        if !covered && clip.left < clip.right {
+            let stride = 4 * size.0 as usize;
+            for y in clip.top..clip.bottom {
+                let row = y as usize * stride;
+                let left = row + 4 * clip.left as usize;
+                let right = row + 4 * clip.right as usize;
+                for pixel in (**canvas)[left..right].as_chunks_mut::<4>().0 {
+                    *pixel = [0, 0, 0, 255];
+                }
+            }
         }
-        .draw(
-            group,
-            &mut out,
-            (0, 0),
-            clip,
-            128 * 1024 * 1024,
-            clear[3] == 255,
-        )?;
-        Ok(out)
+        draw.draw(group, canvas, (0, 0), clip, 128 * 1024 * 1024, true)
+    }
+}
+
+type Members<'a> = BTreeMap<&'a str, Vec<(&'a (String, i64), &'a Layer)>>;
+
+fn groups<'a>(members: &Members<'a>) -> Groups<'a> {
+    members
+        .iter()
+        .map(|(group, layers)| {
+            (
+                *group,
+                layers
+                    .iter()
+                    .map(|(key, layer)| (key.0.as_str(), *layer))
+                    .collect(),
+            )
+        })
+        .collect()
+}
+
+/// A bitmap by identity. The weak reference keeps its address from being
+/// reused, and an edit in place then moves the pixels to a new address
+/// without copying them (`Arc::make_mut`).
+#[derive(Clone)]
+enum Picture {
+    Solid((i64, i64), [u8; 4]),
+    Image(Weak<Pixels>, Option<bool>),
+}
+
+impl Picture {
+    fn of(bitmap: &Bitmap) -> Self {
+        match bitmap {
+            Bitmap::Solid { size, color } => Self::Solid(*size, *color),
+            Bitmap::Image { pixels, alpha } => Self::Image(Arc::downgrade(pixels), *alpha),
+        }
+    }
+}
+
+impl PartialEq for Picture {
+    fn eq(&self, other: &Self) -> bool {
+        match (self, other) {
+            (Self::Solid(size, color), Self::Solid(other_size, other_color)) => {
+                size == other_size && color == other_color
+            }
+            (Self::Image(pixels, alpha), Self::Image(other_pixels, other_alpha)) => {
+                Weak::ptr_eq(pixels, other_pixels) && alpha == other_alpha
+            }
+            _ => false,
+        }
+    }
+}
+
+/// The state of one layer that its drawing reads.
+#[derive(Clone, PartialEq)]
+struct Look {
+    position: (i64, i64),
+    clip: (Option<i64>, Option<i64>),
+    opacity: u16,
+    transition: Transition,
+    dib_mask: (Option<(String, i64)>, bool, (i32, i32)),
+    bitmap: Option<Picture>,
+    texture: Option<Picture>,
+    transform: TextureTransform,
+    texture_state: (u16, u32, i8, Option<i8>),
+    visible: bool,
+    stacking: (i64, u64, Option<i64>),
+    blend: Blend,
+}
+
+impl Look {
+    fn of(layer: &Layer) -> Self {
+        Self {
+            position: layer.position,
+            clip: layer.clip,
+            opacity: layer.opacity,
+            transition: layer.transition.clone(),
+            dib_mask: (
+                layer.dib_mask.id.clone(),
+                layer.dib_mask.enabled,
+                layer.dib_mask.offset,
+            ),
+            bitmap: layer.bitmap.as_ref().map(Picture::of),
+            texture: layer
+                .texture
+                .as_ref()
+                .map(|texture| Picture::of(texture.bitmap())),
+            transform: layer.transform,
+            texture_state: (
+                layer.texture_saturation,
+                layer.texture_modulation,
+                layer.texture_quality,
+                layer.texture_mode,
+            ),
+            visible: layer.visible,
+            stacking: (layer.z, layer.order, layer.inserted_z),
+            blend: layer.blend,
+        }
+    }
+}
+
+/// A layer's canvas rectangle and the state of it and its parents.
+pub(crate) struct Mark {
+    pub(crate) rect: Option<Rect>,
+    looks: Vec<Look>,
+}
+
+impl Mark {
+    pub(crate) fn same(&self, other: &Self) -> bool {
+        self.rect == other.rect && self.looks == other.looks
+    }
+}
+
+/// Marks the members of `group`. `sets` is the part of the canvas inside
+/// every parent set that has a size: 0x41060c clips a mark to each such
+/// set on the way up and drops one that falls entirely outside, so later
+/// parents never see it. A set without a size passes marks through.
+fn mark_group(
+    members: &Members<'_>,
+    group: &str,
+    offset: (i64, i64),
+    sets: Option<Rect>,
+    chain: &mut Vec<Look>,
+    marks: &mut BTreeMap<(String, i64), Mark>,
+) {
+    let Some(layers) = members.get(group) else {
+        return;
+    };
+    for &(key, layer) in layers {
+        let origin = (
+            offset.0.saturating_add(layer.position.0),
+            offset.1.saturating_add(layer.position.1),
+        );
+        let look = Look::of(layer);
+        let picture = layer
+            .texture
+            .as_ref()
+            .map(Texture::bitmap)
+            .or(layer.bitmap.as_ref());
+        let rect = picture
+            .map(|bitmap| {
+                let (width, height) = bitmap.size();
+                let rect = Rect::new(origin.0, origin.1, width, height);
+                sets.map_or(rect, |sets| rect.intersect(sets))
+            })
+            .filter(|rect| rect.left < rect.right && rect.top < rect.bottom);
+        let mut looks = chain.clone();
+        looks.push(look.clone());
+        marks.insert(key.clone(), Mark { rect, looks });
+        if key.0.ends_with('/') && members.contains_key(key.0.as_str()) {
+            let sets = match layer.clip {
+                (Some(width), Some(height)) if width != 0 && height != 0 => {
+                    let set = Rect::new(origin.0, origin.1, width, height);
+                    Some(sets.map_or(set, |sets| sets.intersect(set)))
+                }
+                _ => sets,
+            };
+            chain.push(look);
+            mark_group(members, &key.0, origin, sets, chain, marks);
+            chain.pop();
+        }
     }
 }
 
@@ -781,12 +1039,7 @@ fn draw_layer(
     out: &mut Pixels,
     origin: (i64, i64),
     bounds: Rect,
-    (readback, native_rows, group_mask, legacy_products): (
-        bool,
-        bool,
-        Option<&Bitmap>,
-        &Cell<[i32; 2]>,
-    ),
+    (readback, native_rows, group_mask, registers): (bool, bool, Option<&Bitmap>, Registers<'_>),
 ) -> io::Result<()> {
     let transition = &layer.transition;
     let dib_mask = (scene.version == 247 && layer.dib_mask.enabled)
@@ -875,7 +1128,7 @@ fn draw_layer(
             target_alpha: false,
         };
         if scene.version == 247 {
-            if !blit_four_leaf(out, bitmap, dib_mask, origin, bounds, row, legacy_products) {
+            if !blit_four_leaf(out, bitmap, dib_mask, origin, bounds, row, registers) {
                 return Err(io::Error::new(
                     io::ErrorKind::InvalidData,
                     "CG MID sizes differ",
@@ -883,9 +1136,11 @@ fn draw_layer(
             }
         } else {
             match bitmap {
-                Bitmap::Image { pixels, .. } => blit_native(out, pixels, origin, bounds, row),
+                Bitmap::Image { pixels, .. } => {
+                    blit_native_rows(out, pixels, origin, bounds, row, registers);
+                }
                 Bitmap::Solid { size, color } => {
-                    blit_native_solid(out, *color, *size, origin, bounds, row)
+                    blit_native_solid(out, *color, *size, origin, bounds, row, registers);
                 }
             }
         }
@@ -904,6 +1159,8 @@ struct GroupDraw<'a> {
     only_textures: bool,
     rendering_mask: Cell<bool>,
     legacy_products: Cell<[i32; 2]>,
+    /// The 555 drawing workers' registers, kept with a retained canvas.
+    workers: Option<&'a [Cell<u32>]>,
 }
 
 impl GroupDraw<'_> {
@@ -937,6 +1194,7 @@ impl GroupDraw<'_> {
         // another mask lookup while the group is being painted, and leaves
         // the registers of the layer loop alone.
         let products = self.legacy_products.get();
+        let workers: Vec<u32> = self.workers.into_iter().flatten().map(Cell::get).collect();
         self.rendering_mask.set(true);
         let result = self.draw(
             &key.0,
@@ -948,11 +1206,17 @@ impl GroupDraw<'_> {
         );
         self.rendering_mask.set(false);
         self.legacy_products.set(products);
+        for (worker, value) in self.workers.into_iter().flatten().zip(workers) {
+            worker.set(value);
+        }
         result?;
         Ok(Some(Bitmap::with_native_alpha(pixels, false)))
     }
 
-    /// Whether nothing below a layer of 247 can be seen in `clip`.
+    /// Whether nothing below a layer of 247 or 555 can be seen in `clip`.
+    /// 555 draws a layer set's members straight into the window and marks
+    /// the set at +0xa8 when it does (0x404a51). The search needs that mark
+    /// clear (0x405e6a), so a 555 set never hides the layers below it.
     fn covers(&self, id: &str, layer: &Layer, offset: (i64, i64), clip: Rect) -> bool {
         let clip_or = |size: (i64, i64)| {
             (
@@ -961,6 +1225,9 @@ impl GroupDraw<'_> {
             )
         };
         let (size, alpha) = if id.ends_with('/') && self.groups.contains_key(id) {
+            if self.scene.version == 555 {
+                return false;
+            }
             (clip_or(self.canvas), false)
         } else if let Some(bitmap) = &layer.bitmap {
             let (size, clip) = (bitmap.size(), clip_or(bitmap.size()));
@@ -971,7 +1238,7 @@ impl GroupDraw<'_> {
         };
         let x = offset.0.saturating_add(layer.position.0);
         let y = offset.1.saturating_add(layer.position.1);
-        self.scene.version == 247
+        matches!(self.scene.version, 247 | 555)
             && !self.only_textures
             && layer.visible
             && layer.texture.is_none()
@@ -996,8 +1263,8 @@ impl GroupDraw<'_> {
         native_rows: bool,
     ) -> io::Result<()> {
         if let Some(members) = self.groups.get(group) {
-            // 247 starts at the topmost layer that hides everything below it
-            // (0x4042bf-0x404400).
+            // 247 and 555 start at the topmost layer that hides everything
+            // below it (247 0x4042bf-0x404400, 555 0x404a51).
             let start = members
                 .iter()
                 .rposition(|&(id, member)| native_rows && self.covers(id, member, offset, clip))
@@ -1027,7 +1294,10 @@ impl GroupDraw<'_> {
                     self.only_textures,
                     native_rows,
                     group_mask.as_ref(),
-                    &self.legacy_products,
+                    Registers {
+                        products: Some(&self.legacy_products),
+                        workers: self.workers,
+                    },
                 );
                 let scratch_bytes = scratch_bytes
                     - group_mask.as_ref().map_or(0, |mask| {
@@ -1611,6 +1881,25 @@ mod tests {
         leaf.blend = Blend::Multiply;
         let pixels = scene.frame("", (1, 1), [11, 22, 33, 255]).unwrap();
         assert_eq!(pixels.get_pixel(0, 0).0, [64, 80, 96, 255]);
+    }
+
+    // 555 draws a layer set's members straight into the window. Drawing a
+    // set marks it at +0xa8, and the covering search needs that mark clear
+    // (0x405e6a), so a set never hides the layers below it (0x404a51).
+    #[test]
+    fn a_555_layer_set_does_not_hide_the_layers_below_it() {
+        let mut scene = Scene {
+            version: 555,
+            ..Scene::default()
+        };
+        scene.get_mut("back", 0, true).unwrap().unwrap().bitmap =
+            Some(Bitmap::solid(8, 4, [200, 100, 50, 255]).unwrap());
+        scene.get_mut("ui/", 0, true).unwrap().unwrap();
+        scene.get_mut("ui/a", 0, true).unwrap().unwrap().bitmap =
+            Some(Bitmap::solid(2, 2, [10, 20, 30, 255]).unwrap());
+        let pixels = scene.frame("", (8, 4), [0, 0, 0, 255]).unwrap();
+        assert_eq!(pixels.get_pixel(0, 0).0[..3], [10, 20, 30]);
+        assert_eq!(pixels.get_pixel(5, 2).0[..3], [200, 100, 50]);
     }
 
     #[test]

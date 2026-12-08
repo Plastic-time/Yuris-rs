@@ -91,6 +91,8 @@ pub struct Fonts {
     #[cfg(windows)]
     glyph_cache: GlyphCache,
     mapped: BTreeMap<(String, i64, bool, FontCharset), String>,
+    /// The catalog position of each face looked up by `record_of`.
+    records: BTreeMap<String, Option<usize>>,
 }
 
 impl Fonts {
@@ -112,12 +114,14 @@ impl Fonts {
             #[cfg(windows)]
             glyph_cache: GlyphCache::default(),
             mapped: BTreeMap::new(),
+            records: BTreeMap::new(),
         }
     }
 
     /// Uses these records instead of the ones the system enumerates.
     pub fn with_catalog(mut self, entries: Vec<FontEntry>) -> Self {
         self.catalog = Some(entries);
+        self.records.clear();
         self
     }
 
@@ -134,6 +138,36 @@ impl Fonts {
 
     pub fn require(&mut self, name: &str) -> io::Result<()> {
         self.font(name).map(|_| ())
+    }
+
+    /// The first enumerated record of the installed face that `face` names.
+    ///
+    /// Windows enumerates a face under its name for the system language, so
+    /// a Japanese face name may be listed as `MS Gothic`. A record matches
+    /// when its name selects the same font file and collection index.
+    pub fn record_of(&mut self, face: &str) -> io::Result<Option<&FontEntry>> {
+        let key = face_key(face);
+        if !self.records.contains_key(&key) {
+            self.catalog()?;
+            if self.index.is_none() {
+                self.index = Some(index_faces(&self.directories)?);
+            }
+            let index = self.index.as_ref();
+            let target = index.and_then(|index| index.get(&key));
+            let found = target.and_then(|target| {
+                self.catalog.as_deref()?.iter().position(|entry| {
+                    entry.display_name().is_ok_and(|name| {
+                        index.and_then(|index| index.get(&face_key(&name))) == Some(target)
+                    })
+                })
+            });
+            if self.records.len() == 64 {
+                self.records.clear();
+            }
+            self.records.insert(key.clone(), found);
+        }
+        let position = self.records.get(&key).copied().flatten();
+        Ok(position.and_then(|position| self.catalog.as_deref()?.get(position)))
     }
 
     pub fn resolve(
@@ -573,6 +607,40 @@ mod tests {
         let mut fresh = Fonts::in_directories(vec![folder.0.clone()]);
         fresh.require("MS Gothic").unwrap();
         fresh.require("ＭＳ ゴシック").unwrap();
+    }
+
+    #[test]
+    fn finds_the_record_of_a_face_by_its_installed_file() {
+        let Some(windows) = std::env::var_os("WINDIR") else {
+            return;
+        };
+        let installed = PathBuf::from(windows).join("Fonts").join("msgothic.ttc");
+        if !installed.is_file() {
+            return;
+        }
+        let folder =
+            Folder(std::env::temp_dir().join(format!("yuris-records-{}", std::process::id())));
+        fs::create_dir_all(&folder.0).unwrap();
+        fs::copy(&installed, folder.0.join("msgothic.ttc")).unwrap();
+        let mut fonts = Fonts::in_directories(vec![folder.0.clone()]).with_catalog(vec![
+            FontEntry::ansi(b"System", b"Western", 2),
+            FontEntry::ansi(b"MS UI Gothic", b"Western", 2),
+            FontEntry::ansi(b"MS Gothic", b"Western", 1),
+        ]);
+        let name = |entry: Option<&FontEntry>| entry.map(|entry| entry.name.clone());
+        // An English record stands for the Japanese name of the same face.
+        assert_eq!(
+            name(fonts.record_of("ＭＳ ゴシック").unwrap()),
+            Some(b"MS Gothic".to_vec())
+        );
+        // Other faces of the same collection keep their own records.
+        assert_eq!(
+            name(fonts.record_of("MS UI Gothic").unwrap()),
+            Some(b"MS UI Gothic".to_vec())
+        );
+        assert_eq!(fonts.record_of("ＭＳ Ｐゴシック").unwrap(), None);
+        // A record whose face is not an installed file matches nothing.
+        assert_eq!(fonts.record_of("System").unwrap(), None);
     }
 
     #[cfg(windows)]

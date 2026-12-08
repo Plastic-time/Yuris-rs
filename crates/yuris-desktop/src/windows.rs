@@ -15,6 +15,7 @@ use windows_sys::Win32::Media::Multimedia::joyGetNumDevs;
 use windows_sys::Win32::Media::Multimedia::{JOYINFOEX, joyGetPosEx};
 use windows_sys::Win32::Media::timeGetTime;
 use windows_sys::Win32::System::LibraryLoader::GetModuleHandleW;
+use windows_sys::Win32::System::SystemInformation::{GetSystemInfo, SYSTEM_INFO};
 use windows_sys::Win32::UI::HiDpi::{
     DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2, SetThreadDpiAwarenessContext,
 };
@@ -1424,6 +1425,13 @@ impl Gamepads {
 
 pub fn system_time() -> i64 {
     unsafe { i64::from(timeGetTime()) }
+}
+
+/// The processor count from GetSystemInfo, which sizes the drawing threads.
+pub fn processor_count() -> u32 {
+    let mut info: SYSTEM_INFO = unsafe { std::mem::zeroed() };
+    unsafe { GetSystemInfo(&mut info) };
+    info.dwNumberOfProcessors
 }
 
 fn wide(text: &str) -> Vec<u16> {

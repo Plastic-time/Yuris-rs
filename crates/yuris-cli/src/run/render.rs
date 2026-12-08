@@ -14,6 +14,7 @@ pub(super) mod graphics;
 pub(super) mod partial;
 mod text_window;
 use graphics::Graphics;
+pub(super) use graphics::draw_workers;
 use partial::Partial;
 
 enum Target {
@@ -221,16 +222,18 @@ impl Capture {
         matches!(self.options.target, Target::Title)
     }
 
-    pub(super) fn headless_frame(&mut self, clock_ms: i64) -> bool {
+    pub(super) fn headless_frame(&mut self, clock_ms: i64) -> io::Result<bool> {
+        self.graphics
+            .present(format_args!("the frame at {clock_ms} virtual ms"))?;
         if self.title_checking {
             self.completed_title_frame(clock_ms);
         }
         let Target::Frame(goal) = self.options.target else {
-            return false;
+            return Ok(false);
         };
         self.frames += 1;
         if self.frames != goal.get() {
-            return false;
+            return Ok(false);
         }
         let masked = self
             .graphics
@@ -247,7 +250,7 @@ impl Capture {
             "frame {} at {clock_ms} virtual ms, {masked} active mask transitions",
             self.frames
         );
-        true
+        Ok(true)
     }
 
     pub(super) fn counts_frames(&self) -> bool {
@@ -304,6 +307,9 @@ impl Capture {
         let frame = self.graphics.draw()?;
         let draw = start.elapsed();
         save_png(&self.options.out, &frame)?;
+        if self.graphics.version == 555 {
+            eprintln!("555 drawing workers: {}", self.graphics.workers());
+        }
         for (requested, installed, source) in self.graphics.fonts.resolved_faces {
             eprintln!("font resolved {requested:?} -> {installed:?} ({source})");
         }
@@ -359,16 +365,16 @@ mod tests {
         let mut capture = title_capture();
         set_opacity(&mut capture, 256);
         assert!(!capture.title_input_ready(0).unwrap());
-        assert!(!capture.headless_frame(0));
+        assert!(!capture.headless_frame(0).unwrap());
         // The higher-Z input task runs before this timestamp's animator.
         assert!(!capture.title_input_ready(250).unwrap());
         set_opacity(&mut capture, 250);
-        assert!(!capture.headless_frame(250));
+        assert!(!capture.headless_frame(250).unwrap());
         assert!(!capture.title_input_ready(500).unwrap());
         set_opacity(&mut capture, 0);
-        assert!(!capture.headless_frame(500));
+        assert!(!capture.headless_frame(500).unwrap());
         assert!(!capture.title_input_ready(750).unwrap());
-        assert!(!capture.headless_frame(750));
+        assert!(!capture.headless_frame(750).unwrap());
         assert!(capture.title_input_ready(1000).unwrap());
     }
 
@@ -377,13 +383,13 @@ mod tests {
         let mut capture = title_capture();
         set_opacity(&mut capture, 256);
         assert!(!capture.title_input_ready(0).unwrap());
-        assert!(!capture.headless_frame(0));
+        assert!(!capture.headless_frame(0).unwrap());
         set_opacity(&mut capture, 250);
-        assert!(!capture.headless_frame(250));
+        assert!(!capture.headless_frame(250).unwrap());
         assert!(!capture.title_input_ready(250).unwrap());
         // Another task at the same clock: no frame has passed yet.
         assert!(!capture.title_input_ready(250).unwrap());
-        assert!(!capture.headless_frame(500));
+        assert!(!capture.headless_frame(500).unwrap());
         assert!(capture.title_input_ready(500).unwrap());
     }
 
@@ -404,7 +410,7 @@ mod tests {
         let mut capture = title_capture();
         set_opacity(&mut capture, 256);
         assert!(!capture.title_input_ready(0).unwrap());
-        assert!(!capture.headless_frame(0));
+        assert!(!capture.headless_frame(0).unwrap());
         let layer = capture
             .graphics
             .scene
@@ -413,9 +419,9 @@ mod tests {
             .unwrap();
         layer.transition.mask = Some(("mask".to_owned(), 0));
         layer.transition.progress = 128;
-        assert!(!capture.headless_frame(250));
+        assert!(!capture.headless_frame(250).unwrap());
         assert!(!capture.title_input_ready(250).unwrap());
-        assert!(!capture.headless_frame(500));
+        assert!(!capture.headless_frame(500).unwrap());
         assert!(capture.title_input_ready(500).unwrap());
     }
 
@@ -426,7 +432,7 @@ mod tests {
             let mut capture = capture_to(out.clone(), BTreeMap::new());
             capture.options.target = Target::Frame(NonZeroUsize::new(goal).unwrap());
             for clock in 0..rounds {
-                assert!(!capture.headless_frame(clock));
+                assert!(!capture.headless_frame(clock).unwrap());
             }
             let reached = capture.finish(stop).is_ok();
             let _ = std::fs::remove_file(out);
@@ -446,11 +452,11 @@ mod tests {
         assert!(!capture.title_input_ready(0).unwrap());
         for frame in 0..TITLE_SETTLE_FRAMES {
             set_opacity(&mut capture, (frame % 2) as u16);
-            assert!(!capture.headless_frame(frame as i64));
+            assert!(!capture.headless_frame(frame as i64).unwrap());
             assert!(!capture.title_input_ready(frame as i64).unwrap());
         }
         set_opacity(&mut capture, 7);
-        assert!(!capture.headless_frame(TITLE_SETTLE_FRAMES as i64));
+        assert!(!capture.headless_frame(TITLE_SETTLE_FRAMES as i64).unwrap());
         let error = capture.title_input_ready(-1).unwrap_err();
         assert!(error.to_string().contains("kept changing"), "{error}");
     }

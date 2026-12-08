@@ -1,8 +1,8 @@
 use crate::{Pixel, Pixels};
 
 mod software;
+pub(super) use software::{Registers, blit_four_leaf, blit_native_rows, blit_native_solid};
 pub use software::{SoftwareBlend, blit_native, merge_native};
-pub(super) use software::{blit_four_leaf, blit_native_solid};
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
 pub enum Blend {
@@ -104,7 +104,7 @@ fn soft_light(src: u32, dst: u32) -> u32 {
     (dst as i32 + (((src as i32 - 128) * weight) >> shift)).clamp(0, 255) as u32
 }
 
-#[derive(Clone, Copy, Debug)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub struct Rect {
     pub left: i64,
     pub top: i64,

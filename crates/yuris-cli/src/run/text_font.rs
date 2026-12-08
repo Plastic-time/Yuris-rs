@@ -378,35 +378,46 @@ impl FontState {
         let unmatched =
             bank.request.is_none() && bank.index.is_none() && default_record(catalog).is_none();
         let entry = if unmatched {
-            catalog.iter().find(|entry| {
-                entry
-                    .display_name()
-                    .is_ok_and(|name| matches!(name.as_str(), "ＭＳ ゴシック" | "MS Gothic"))
-            })
+            self.fonts.record_of("ＭＳ ゴシック")?.cloned()
         } else {
-            selected_entry(catalog, bank)
+            selected_entry(catalog, bank).cloned()
         };
-        let pitch = entry.map_or(0, |entry| entry.pitch);
-        let requested = match (&bank.request, entry) {
+        let requested = match (&bank.request, &entry) {
             (Some(raw), _) => decode_text(raw)?.into_owned(),
             (None, Some(entry)) => entry.display_name()?,
             _ => "MS Gothic".to_owned(),
         };
-        let (face, pitch, source) = if let Some(override_face) = self.substitutes.get(&requested) {
-            let override_pitch = matching_pitch(catalog, override_face, pitch);
-            self.fonts.require(override_face)?;
-            (override_face.clone(), override_pitch, "override")
-        } else if bank.request.is_none() && entry.is_some() {
-            (requested.clone(), pitch, "installed")
-        } else {
-            let (face, mapped) = self.fonts.resolve(
-                &requested,
-                version.raster_height(i64::from(bank.size.0), bank.antialiased()),
-                bank.bold as u8 != 0,
-                version.charset(),
-            )?;
-            let real_pitch = matching_pitch(self.fonts.catalog()?, &face, pitch);
-            (face, real_pitch, if mapped { "GDI" } else { "installed" })
+        let selected = entry.as_ref().filter(|_| bank.request.is_none());
+        let (face, record_pitch, source) =
+            if let Some(override_face) = self.substitutes.get(&requested) {
+                self.fonts.require(override_face)?;
+                (override_face.clone(), None, "override")
+            } else if let Some(entry) = selected {
+                (requested.clone(), Some(entry.pitch), "installed")
+            } else {
+                let (face, mapped) = self.fonts.resolve(
+                    &requested,
+                    version.raster_height(i64::from(bank.size.0), bank.antialiased()),
+                    bank.bold as u8 != 0,
+                    version.charset(),
+                )?;
+                (face, None, if mapped { "GDI" } else { "installed" })
+            };
+        // The width mode is the pitch of the record that the native name
+        // search selects. A Japanese system lists an installed face under its
+        // Japanese name, so a face drawn by name takes the pitch of its own
+        // record. A face that is not installed matches no native record and
+        // keeps the prior selection. The host instead takes the record of the
+        // face that GDI maps it to, and the selected record's pitch only when
+        // that face has none.
+        let pitch = match record_pitch {
+            Some(pitch) => pitch,
+            None => {
+                let kept = entry.as_ref().map_or(0, |entry| entry.pitch);
+                self.fonts
+                    .record_of(&face)?
+                    .map_or(kept, |entry| entry.pitch)
+            }
         };
         self.resolved_faces
             .insert((requested, face.clone(), source));
@@ -598,17 +609,6 @@ fn default_record(catalog: &[FontEntry]) -> Option<usize> {
         .rev()
         .find_map(find)
     })
-}
-
-fn matching_pitch(catalog: &[FontEntry], face: &str, default: i8) -> i8 {
-    catalog
-        .iter()
-        .find(|entry| {
-            entry
-                .display_name()
-                .is_ok_and(|name| name.eq_ignore_ascii_case(face))
-        })
-        .map_or(default, |entry| entry.pitch)
 }
 
 fn assign(previous: i32, value: i64, assignment: u8, maximum: i64) -> i32 {
@@ -887,12 +887,31 @@ mod tests {
         }
     }
 
+    /// The installed fonts with these records, or `None` without MS Gothic.
+    #[cfg(windows)]
+    fn with_ms_gothic(catalog: Vec<FontEntry>) -> Option<Fonts> {
+        let mut fonts = Fonts::windows().with_catalog(catalog);
+        match fonts.require("MS Gothic") {
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                eprintln!("skipped: MS Gothic is not installed");
+                None
+            }
+            result => {
+                result.unwrap();
+                Some(fonts)
+            }
+        }
+    }
+
     #[cfg(windows)]
     #[test]
     fn default_font_is_ms_gothic_when_the_records_use_another_code_page() {
         let system = vec![record(b"System", 1), record(b"MS Gothic", 0)];
         let mut fonts = FontState::new(BTreeMap::new());
-        fonts.fonts = Fonts::windows().with_catalog(system);
+        let Some(installed) = with_ms_gothic(system) else {
+            return;
+        };
+        fonts.fonts = installed;
         for version in [247, 290, 481, 500, 555] {
             fonts.script_version(version);
             let raster = fonts.raster_version(false);
@@ -913,6 +932,54 @@ mod tests {
                 "{version}"
             );
         }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn a_japanese_face_name_takes_the_pitch_of_its_installed_record() {
+        // CP932 for ＭＳ ゴシック, which this catalog lists as MS Gothic.
+        let gothic = b"\x82\x6c\x82\x72 \x83\x53\x83\x56\x83\x62\x83\x4e";
+        let font = |fields: &[(&'static [u8], i64)]| {
+            let mut font = command(b"FONT", fields);
+            let name = VisualResult::Text(gothic.to_vec());
+            font.operands.push(VisualOperand::new(b"NAME", name));
+            font
+        };
+        let mut fonts = FontState::new(BTreeMap::new());
+        let catalog = vec![record(b"System", 1), record(b"MS Gothic", 0)];
+        let Some(installed) = with_ms_gothic(catalog) else {
+            return;
+        };
+        fonts.fonts = installed;
+        for version in [247, 290, 481, 500, 555] {
+            fonts.script_version(version);
+            fonts.command(&font(&[])).unwrap();
+            let raster = fonts.raster_version(false);
+            assert_eq!(
+                fonts.face(raster, 0).unwrap(),
+                ("ＭＳ ゴシック".to_owned(), 0),
+                "{version}"
+            );
+        }
+        // A fixed-pitch record advances a double-byte character by the full
+        // width, so the second character starts at X + SX.
+        fonts.command(&font(&[(b"SX", 38), (b"SY", 38)])).unwrap();
+        let mut draw = |pieces: &[(&[u8], i64)]| {
+            let mut bitmap = Bitmap::solid(120, 60, [0, 0, 0, 255]).unwrap();
+            for &(text, x) in pieces {
+                let mut text_command = command(b"CGACT", &[(b"X", x), (b"Y", 4)]);
+                let text = VisualResult::Text(text.to_vec());
+                text_command
+                    .operands
+                    .push(VisualOperand::new(b"SETSTR", text));
+                fonts.draw(&mut bitmap, &text_command, false).unwrap();
+            }
+            bitmap.pixels_mut().unwrap().clone()
+        };
+        // さん, then さ and ん drawn apart.
+        let together = draw(&[(b"\x82\xb3\x82\xf1", 5)]);
+        let apart = draw(&[(b"\x82\xb3", 5), (b"\x82\xf1", 5 + 38)]);
+        assert!(together == apart, "the second character moved");
     }
 
     #[test]

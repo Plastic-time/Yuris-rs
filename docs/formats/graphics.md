@@ -157,6 +157,10 @@ REA records for Eroge `ev_0f58eb9988a17cbfac181e7638195811d807515cb15e090abab51a
 
 **Observed.** FONT operators start from the base style, also when BNO selects another bank. `+=` is limited from above only, `-=` from below only, `*=` and `/=` from both sides. A division by zero or an unknown operator stores the base value (Erewhon `0x443e84–0x44466f`). FONTINFO X and Y measure the first character. A fixed-pitch face gives SX or half of it, and SY (SX in 290 and 500). A proportional face gives a quarter of the ink extent plus four, limited to that size. The height runs to the last ink row in 247 and 290, whose rasters are bottom-up. In 481, 500 and 555 it runs from the first ink row to the raster's end (Erewhon `0x444ccf–0x444d33`, euphoria 1.02 `0x436772–0x4367d5`). An empty string measures as one byte. **Inferred:** its glyph has no ink.
 
+**Observed.** `CGACT TEXT` adds the same measured width to the pen after each character. The width mode is the pitch of the selected catalog record, which the enumeration callback stores from `lfPitchAndFamily & 3`. Fixed pitch gives the fixed width, variable and default pitch give the ink width, and the remaining value gives at most four pixels. `FONT NAME` selects a record by exact comparison of its ANSI name. Callback and measurement in each build: Four-leaf `0x4020c4` and `0x422280`, Eroge `0x4035b4` and `0x405d69`, euphoria `0x403568` and `0x4365ad`, Erewhon `0x4038fc` and `0x444a54`, Maggot Baits `0x4038fc` and `0x4445b4`, Neko-nin `0x4038fc` and `0x4420cc`, Sacrifice Villains `0x4038fc` and `0x442290`, Drapri `0x4038fc` and `0x441fd8`. Drapri adds the returned width to the pen at `0x427e01`.
+
+**Derived.** Windows lists a face under its name for the system language. On a system with another code page a CP932 `FONT NAME` such as `ＭＳ ゴシック` matches no record, while a Japanese system lists that face under the same name. The host draws the requested face with the pitch of that face's own record. Only the width mode changes: the selected record stays, and FONTINFO NAME and LANG still report it. A record belongs to the face when both names select the same installed font file and collection index. The default face and `--font-substitute` faces take their pitch the same way. Drapri's recorded frames confirm the fixed advance: a name drawn in MS Gothic moves each double-byte character by the full SX.
+
 **Derived.** In 481 and 555, BLUR5 filters alpha horizontally and vertically and truncates after each pass. The observed 481 and Sacrifice paths use clipped box windows. Neko-nin and Drapri have weighted workers. Their clipped windows restart at the beginning of the weight table. X, Y, X2 and Y2 are 32-bit values that the engine moves into the source one by one before it forms the rectangle (Erewhon `0x42c2f1–0x42c56c`). The host recognizes the worker in the executable's code without loading the executable. The 555 recognition includes the glyph call following the first outline stamp, which distinguishes the game worker from the 481 installer bundled with Neko-nin.
 
 **Observed (per executable).** Drapri and both Neko-nin builds use the
@@ -593,16 +597,78 @@ its left edge. The host redraws everything. A changed group is painted before
 its visibility, A, T and position are tested (`0x4044b9–0x4045ea`), so a
 group nobody sees can leave its products too. The host skips such groups.
 
-**Open (290/481/555).** The first packed marked Normal pixel also reads
-old MM3 (481 and 555 `0x402476`). The row recurrence is modeled, but jobs
-cross native event/wait calls. For example, Drapri calls WaitForSingleObject
-at `0x41f579` and SetEvent at `0x41f63f`. Register contents across those
-calls and worker assignment have not been established. The host retains
-its zero initial value for these cross-job paths. The checked 500 Normal
-row does not consume prior MM3. The same holds for the MM1 pair of TID rows.
-290 splits a layer's rows between its threads (`0x41a84b–0x41a92c`), by
-default two at most and no more than the CPU count (`0x447889–0x4478c0`).
-The host draws one task.
+**Observed and derived (555 window).** Drapri keeps the window bitmap
+between frames. A command marks a layer only when it changes it. The
+setter compares each value before it stores it, for example the opacity
+at `0x423d64–0x423d8d`. The mark covers the layer's whole bitmap
+rectangle at its own and its parents' positions, visible or not and
+ignoring its clip (`0x410550`). Each layer set on the way clips the mark
+to its own size and drops one entirely outside (`0x41060c`,
+`0x41063c–0x410712`). A set without a size passes the mark on unchanged.
+A changed set marks its visible direct members that have an opacity
+(`0x425e84`, `0x425f58`). The marks merge into one rectangle. A value
+changed and changed back within a frame is still marked. The next frame redraws only that
+rectangle from the topmost layer that hides it, or clears it first
+(`0x404a51`, `0x4034b8`). Each row starts at the rectangle's left edge,
+which decides the packed pairs, so the same layer can round differently
+from one frame to the next.
+The request for a full redraw at `0x40489e` applies only to Direct3D
+presentation.
+
+**Observed and derived (555 workers).** A layer's clipped rows are split
+`floor(H*j/N)..floor(H*(j+1)/N)` between N drawing workers (`0x406224`).
+N is min(cap, max(1, processors)) (`0x4688f0–0x46892c`). The cap is 4,
+or 1 when `yscfg.dat` holds zero at offset 0x10 (`0x46667d`). The
+processor count is the low byte of GetSystemInfo's count compared as a
+signed byte, so a count whose low byte is 0 or at least 128 gives one
+worker. The settings test compares the whole 32-bit value. The host uses
+the same rule with the machine's processor count. `render` and `oracle`
+take `YURIS_PROCESSORS` instead when it is set. Neko-nin
+(`0x469fdc`, `0x466e29`) and Sacrifice (`0x469b40`, `0x466a3d`) use the
+same rule and defaults. Each worker keeps its own MM3 across layers and
+frames. The first packed marked Normal pixel of a slice reads it
+(`0x402476`). Rows that write it leave the low words of blue and green:
+
+| Row | Leaves |
+| --- | --- |
+| Marked Normal, A=256 | the products (`0x402388`) |
+| Marked Normal, A<256 | the second result of the last pair (`0x40201c`) |
+| Unmarked Normal, A<128 | the signed change of the second pixel of a pair (`0x4015fe`) |
+| Unmarked Normal, 128<A<256 | the second result of a pair (`0x4016f4`) |
+| Unmarked Screen, A=256 | the result (`0x413b58`) |
+| Unmarked Linear Burn, A=256 | the source (`0x415850`) |
+| Unmarked Linear Light, A=256 | twice the source (`0x4166fc`) |
+
+Unmarked Normal at A=128 and A=256 and the other checked rows leave MM3
+alone. The host keeps a window bitmap for 555, marks a layer whose drawn
+state differs at the end of a frame or between two visits within it, and
+gives each of its workers an MM3. Only the main window keeps the bitmap,
+and only while it shows the whole scene at the window's size. Other
+windows draw whole frames without the workers' registers. The host's
+marks differ from the original's in these ways:
+
+- A changed layer set marks all its members, including hidden ones and
+  the members of nested sets. The original marks only visible direct
+  members with an opacity, and a nested set keeps its own rectangle.
+- Deleting a set marks the places of its members too. The original marks
+  only the set's own bitmap (`0x43ad20`).
+- A layer without a bitmap marks nothing. The original's rectangle for a
+  zero-size bitmap is not modeled.
+
+A redraw draws the members of a set into the set's buffer and then into
+the window, where the original draws them straight into the window. The
+order of the first frame and of visibility changes is not modeled. Save
+thumbnails and copies of the main window are drawn again from the scene,
+not taken from the kept bitmap, so they can differ by a few levels.
+
+**Open (290/481/555).** The masked rows (`0x40331c`), jobs 21, 29 and 41
+and the decoder jobs 1001–1003 also run on the workers. Their MM3 effects are not modeled. The texture
+backend draws whole frames.
+481 and 290 draw from a cleared frame with a zero initial value. The
+checked 500 Normal row does not consume prior MM3. The same holds for the
+MM1 pair of TID rows. 290 splits a layer's rows between its threads
+(`0x41a84b–0x41a92c`), by default two at most and no more than the CPU
+count (`0x447889–0x4478c0`). The host draws 290 in one task.
 
 **Observed and derived (Neko-nin Steam title).** Three preserved capture
 differences occur at the first packed pixel of a possible drawing slice:
@@ -614,7 +680,9 @@ first packed iteration reads MM3 at `0x402476`. Multiple thread counts
 put boundaries on those rows: in the positive signed-byte mathematical
 domain, 4, 8, 12, 15, 16 and 18–127 fit all three. This does not establish
 the supported pool capacity, selected count or register contents. Those
-runtime values were not collected. The three pixels remain unchanged.
+runtime values were not collected. The host's slices follow the
+processor count as described above. These three pixels have not been
+checked again.
 
 **Observed and derived (bitmap merge).** 481 and 555 `MERGE/MERGE2`
 choose separate RGBA kernels. MERGE2 multiplies the stored destination

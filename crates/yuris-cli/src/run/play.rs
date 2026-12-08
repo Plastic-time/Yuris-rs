@@ -1,3 +1,4 @@
+use std::borrow::Cow;
 use std::cell::{Cell, RefCell};
 use std::collections::BTreeMap;
 use std::ffi::OsString;
@@ -738,6 +739,20 @@ impl Play {
         let redraw = self.dirty && !self.clock.skips_frame();
         let mut frames = Vec::new();
         if redraw {
+            let canvas = self.graphics.size;
+            let logical_size = |view: &View| {
+                let logical = view.logical(canvas);
+                (i64::from(logical.0), i64::from(logical.1))
+            };
+            // The main window at its own size shows the kept window bitmap.
+            let kept = self.views[0].as_ref().is_some_and(|view| {
+                view.native.visible()
+                    && view.root.is_empty()
+                    && logical_size(view) == self.graphics.size
+            });
+            if kept {
+                self.graphics.present("the main window")?;
+            }
             for (index, view) in self
                 .views
                 .iter()
@@ -746,11 +761,15 @@ impl Play {
                 .filter(|(_, view)| view.native.visible())
             {
                 let logical = view.logical(self.graphics.size);
-                let frame = self.graphics.scene.frame(
-                    &view.root,
-                    (i64::from(logical.0), i64::from(logical.1)),
-                    [0, 0, 0, 255],
-                )?;
+                let frame = if index == 0 && kept {
+                    self.graphics.shown()?
+                } else {
+                    Cow::Owned(self.graphics.scene.frame(
+                        &view.root,
+                        logical_size(view),
+                        [0, 0, 0, 255],
+                    )?)
+                };
                 frames.push((index, logical, frame));
             }
         }
@@ -1823,6 +1842,44 @@ mod tests {
                 let round = play.next_frame().unwrap().unwrap();
                 assert_eq!(round.maximize_requested, None);
             }
+        });
+    }
+
+    #[test]
+    fn a_555_secondary_window_draws_on_its_own_beside_the_kept_main_window() {
+        yuris_desktop::testing::on_hidden_desktop(move || {
+            let mut play = play_on_hidden_desktop(555, "YU-RIS kept window");
+            let paint = |play: &mut Play, name: &str, color: [u8; 4]| {
+                let layer = play.graphics.scene.get_mut(name, 0, true).unwrap().unwrap();
+                layer.bitmap = Some(yuris_host::Bitmap::solid(8, 8, color).unwrap());
+                play.dirty = true;
+            };
+            let shown = |play: &mut Play| {
+                play.next_frame().unwrap().unwrap();
+                [0, 1].map(|index| {
+                    let native = &play.views[index].as_ref().unwrap().native;
+                    let (size, rgba) = yuris_desktop::testing::presented_frame(native).unwrap();
+                    (size, [rgba[0], rgba[1], rgba[2]])
+                })
+            };
+            paint(&mut play, "back", [10, 20, 30, 255]);
+            paint(&mut play, ":/w1/back", [40, 50, 60, 255]);
+            assert_eq!(
+                shown(&mut play),
+                [((320, 200), [10, 20, 30]), ((200, 100), [40, 50, 60])]
+            );
+            // A change in the secondary window leaves the kept main bitmap
+            // alone, and a change in the main window redraws only there.
+            paint(&mut play, ":/w1/back", [70, 80, 90, 255]);
+            assert_eq!(
+                shown(&mut play),
+                [((320, 200), [10, 20, 30]), ((200, 100), [70, 80, 90])]
+            );
+            paint(&mut play, "back", [100, 110, 120, 255]);
+            assert_eq!(
+                shown(&mut play),
+                [((320, 200), [100, 110, 120]), ((200, 100), [70, 80, 90])]
+            );
         });
     }
 

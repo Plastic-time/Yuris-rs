@@ -135,6 +135,27 @@ fn parse_choices(value: &str) -> Result<VecDeque<NonZeroUsize>> {
         .map_err(|_| "--choices requires comma-separated positive integers".into())
 }
 
+/// The processor count the engine sizes its drawing threads by.
+fn processors() -> u32 {
+    #[cfg(windows)]
+    return yuris_desktop::processor_count();
+    #[cfg(not(windows))]
+    std::thread::available_parallelism().map_or(1, |count| count.get() as u32)
+}
+
+/// Offline captures take the processor count from YURIS_PROCESSORS when it
+/// is set, so that their frames can match the machine that recorded the
+/// original and do not change from one machine to the next.
+fn capture_processors() -> Result<u32> {
+    match std::env::var_os("YURIS_PROCESSORS") {
+        None => Ok(processors()),
+        Some(value) => value
+            .to_str()
+            .and_then(|value| value.parse().ok())
+            .ok_or_else(|| "YURIS_PROCESSORS must be a decimal processor count".into()),
+    }
+}
+
 fn execute(
     game: &Path,
     limits: Limits,
@@ -212,8 +233,13 @@ fn execute(
     )?;
     #[cfg(windows)]
     let saves = select_save_engine(assets.root(), saves, &output)?;
+    let processors = match &output {
+        Output::Capture(_) | Output::Oracle(_) => capture_processors()?,
+        _ => processors(),
+    };
     let mut oracle = None;
     let mut host = TextHost {
+        processors,
         scan: matches!(output, Output::Scan).then(Scan::default),
         stdout: BufWriter::new(io::stdout().lock()),
         stderr: io::stderr().lock(),
@@ -395,6 +421,8 @@ struct TextHost<O, E> {
     ymv: ymv::Global,
     movie: movie::MovieHost,
     dimensions: (i64, i64),
+    /// The processor count that sizes 555's drawing workers.
+    processors: u32,
     display: Option<Display>,
     steps: usize,
     words: usize,
@@ -786,17 +814,29 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
 
     fn headless_frame(&mut self, clock_ms: i64) -> io::Result<bool> {
         match &mut self.display {
-            Some(Display::Capture(capture)) => Ok(capture.headless_frame(clock_ms)),
+            Some(Display::Capture(capture)) => capture.headless_frame(clock_ms),
             _ => Ok(false),
         }
     }
 
     fn script_version(&mut self, version: u32) {
         self.sound.script_version(version);
+        let workers = render::draw_workers(self.movie.settings.as_deref(), self.processors);
+        if version == 555
+            && let Some(session) = &mut self.oracle
+        {
+            session.draw_workers = Some(workers);
+        }
         match &mut self.display {
-            Some(Display::Capture(capture)) => capture.script_version(version),
+            Some(Display::Capture(capture)) => {
+                capture.script_version(version);
+                capture.graphics.set_draw_workers(workers);
+            }
             #[cfg(windows)]
-            Some(Display::Desktop(play)) => play.script_version(version),
+            Some(Display::Desktop(play)) => {
+                play.script_version(version);
+                play.graphics.set_draw_workers(workers);
+            }
             None => self.fonts.script_version(version),
         }
     }
@@ -909,8 +949,13 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
 
     fn next_frame(&mut self) -> io::Result<Option<InputFrame>> {
         if let Some(session) = &mut self.oracle {
-            let graphics = match &self.display {
-                Some(Display::Capture(capture)) => Some(&capture.graphics),
+            let graphics = match &mut self.display {
+                Some(Display::Capture(capture)) => {
+                    capture
+                        .graphics
+                        .present(format_args!("oracle round {}", session.round()))?;
+                    Some(&capture.graphics)
+                }
                 _ => None,
             };
             session.capture_round(graphics)?;
