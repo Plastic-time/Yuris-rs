@@ -420,6 +420,16 @@ impl Assets {
         decode_asset(&self.read(raw, MAX_FILE_BYTES)?, version)
     }
 
+    pub(super) fn resource_mode(&mut self) -> io::Result<bool> {
+        self.index()?;
+        Ok(self.packs.iter().any(|archive| {
+            archive
+                .entries()
+                .iter()
+                .any(|entry| entry.raw_name().eq_ignore_ascii_case(b"ysbin\\yscfg.ybn"))
+        }))
+    }
+
     pub(super) fn list(&mut self, raw: &[u8]) -> io::Result<Vec<Vec<u8>>> {
         let path = name(raw).ok_or_else(|| invalid("invalid game asset directory"))?;
         let mut files = BTreeMap::new();

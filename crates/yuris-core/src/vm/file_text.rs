@@ -176,6 +176,10 @@ pub(super) fn product<'a>(
             var.write(&cell(lengths, b'@', sizes.len()), Value::Integer(0))?;
             input.let_value(program, state, Value::Integer(sizes.len() as i64))?;
         }
+        29 if input.script.header.version == 555 && input.argument(b"LET").is_some() => {
+            let mode = host.resource_mode().map_err(Fault::Host)?;
+            input.let_value(program, state, Value::Integer(i64::from(mode)))?;
+        }
         _ => return Ok(false),
     }
     Ok(true)
@@ -249,7 +253,7 @@ mod tests {
         };
         use std::{collections::HashMap, io};
 
-        struct Directory<'a>(&'a [u8]);
+        struct Directory<'a>(&'a [u8], bool);
         impl Host for Directory<'_> {
             fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
                 Ok(())
@@ -258,13 +262,16 @@ mod tests {
                 assert_eq!(folder, self.0);
                 Ok(vec![b"first.txt".to_vec(), b"second.txt".to_vec()])
             }
+            fn resource_mode(&mut self) -> io::Result<bool> {
+                Ok(self.1)
+            }
         }
 
         let commands = Commands {
             reserved: 0,
             commands: vec![Command {
                 name: b"PRODUCT",
-                arguments: [b"COM".as_slice(), b"PSTR"]
+                arguments: [b"COM".as_slice(), b"PSTR", b"LET"]
                     .into_iter()
                     .map(|name| CommandArgument {
                         name,
@@ -302,18 +309,23 @@ mod tests {
             (b"catalog/\x83\\/", b"catalog\\\x83\\\\"),
             (b"catalog\\sub\\", b"catalog\\sub\\"),
         ] {
-            for command in [21i64, 24] {
+            for (command, mode) in [(21i64, false), (24, true), (29, false), (29, true)] {
                 let fields = [
                     (
+                        0u16,
                         1u8,
                         [b"L\x08\0".as_slice(), &command.to_le_bytes()].concat(),
                     ),
-                    (3, b"H\x03\0$\xe8\x03".to_vec()),
+                    if command == 29 {
+                        (2, 1, b"H\x03\0@\x0f\0".to_vec())
+                    } else {
+                        (1, 3, b"H\x03\0$\xe8\x03".to_vec())
+                    },
                 ];
                 let mut arguments = Vec::new();
                 let mut resources = Vec::new();
-                for (id, (kind, field)) in fields.into_iter().enumerate() {
-                    arguments.extend((id as u16).to_le_bytes());
+                for (id, kind, field) in fields {
+                    arguments.extend(id.to_le_bytes());
                     arguments.extend([kind, 0]);
                     arguments.extend((field.len() as u32).to_le_bytes());
                     arguments.extend((resources.len() as u32).to_le_bytes());
@@ -359,8 +371,26 @@ mod tests {
                     args: script.arguments(instruction),
                 };
                 assert!(
-                    super::product(&program, &mut state, &input, &mut Directory(folder)).unwrap()
+                    super::product(&program, &mut state, &input, &mut Directory(folder, mode))
+                        .unwrap()
                 );
+                if command == 29 {
+                    assert_eq!(
+                        program
+                            .read(
+                                &state,
+                                1,
+                                &super::Place {
+                                    slot: 15,
+                                    prefix: b'@',
+                                    selection: super::Selection::Scalar,
+                                }
+                            )
+                            .unwrap(),
+                        Value::Integer(i64::from(mode))
+                    );
+                    continue;
+                }
                 for (index, leaf) in [b"first.txt".as_slice(), b"second.txt"]
                     .into_iter()
                     .enumerate()

@@ -913,6 +913,13 @@ Packed path results use backslashes. Drapri normalizes the directory at
 Shift-JIS character boundaries. These names also identify a scenario's
 saved read flags; a forward slash would make that lookup miss.
 
+The 555 `COM=29` query uses a host resource-mode flag. The CLI sets it when
+an indexed archive contains `ysbin\yscfg.ybn`, ignoring ASCII case, as
+Drapri does at `0x4640d1`. This selects archive path enumeration instead of
+loose names. Minimal hosts report loose mode. Embedded EXE resources are
+not registered by the CLI; their separate mode writer at `0x411081` is not
+implemented.
+
 For folders with only packed assets, the host preserves that index order
 and keeps the first occurrence of a duplicate name. These indices become
 the script's saved scene-file numbers. Loose and mixed folder lists retain

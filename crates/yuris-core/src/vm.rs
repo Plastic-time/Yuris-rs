@@ -466,6 +466,11 @@ pub trait Host {
         Ok(Vec::new())
     }
 
+    /// Native archive or embedded-resource mode. Minimal hosts use loose mode.
+    fn resource_mode(&mut self) -> io::Result<bool> {
+        Ok(false)
+    }
+
     /// A FILEACT file operation in native order. The host owns the writable
     /// namespace and the shell. False leaves it undone and sends the command
     /// to `effect`. Native API failures, such as a missing source, still

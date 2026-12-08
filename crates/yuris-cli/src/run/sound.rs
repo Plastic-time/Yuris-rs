@@ -1100,6 +1100,26 @@ mod tests {
     }
 
     #[test]
+    fn resource_mode_tracks_the_packaged_native_configuration() {
+        for (name, packed, expected) in [
+            (b"ysbin\\yscfg.ybn".as_slice(), true, true),
+            (b"YSBIN\\YSCFG.YBN", true, true),
+            (b"ysbin/yscfg.ybn", true, false),
+            (b"yscfg.ybn", true, false),
+            (b"ysbin/yscfg.ybn", false, false),
+        ] {
+            let dir = Scratch::new();
+            if packed {
+                dir.pack("system.ypf", &[(name, b"fixture")]);
+            } else {
+                dir.loose(std::str::from_utf8(name).unwrap(), b"fixture");
+            }
+            let mut assets = Assets::new(&dir.0).unwrap();
+            assert_eq!(assets.resource_mode().unwrap(), expected);
+        }
+    }
+
+    #[test]
     fn sound_source_order_uses_config_and_fixed_update_archive_precedence() {
         let base = wave(1, 16, 1000, &1i16.to_le_bytes());
         let one = wave(1, 16, 2000, &2i16.to_le_bytes());

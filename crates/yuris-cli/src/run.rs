@@ -1115,6 +1115,10 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
         self.assets.list(folder)
     }
 
+    fn resource_mode(&mut self) -> io::Result<bool> {
+        self.assets.resource_mode()
+    }
+
     fn file_action(&mut self, action: yuris_core::vm::FileAction<'_>) -> io::Result<bool> {
         if let yuris_core::vm::FileAction::ExportImage {
             id,
