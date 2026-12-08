@@ -1,0 +1,197 @@
+//! The window bitmap that 555 keeps between frames.
+//!
+//! A command that changes a layer marks the layer's whole bitmap rectangle
+//! (0x410550 into 0x41060c), and the marks of one frame merge into one
+//! rectangle. The next frame redraws only that rectangle (0x404a51) and
+//! presents the whole kept bitmap. Rows that start inside a layer therefore
+//! round the way the rectangle's edges select, and each drawing worker
+//! carries its registers from one frame to the next.
+
+use std::cell::Cell;
+use std::collections::{BTreeMap, BTreeSet};
+use std::io;
+
+use crate::scene::Mark;
+use crate::{Pixels, Rect, Scene, surface};
+
+#[derive(Clone)]
+pub struct Presenter {
+    canvas: Option<Pixels>,
+    marks: BTreeMap<(String, i64), Mark>,
+    workers: Vec<Cell<u32>>,
+}
+
+impl Presenter {
+    /// `workers` is the number of drawing threads that split each layer's
+    /// rows.
+    pub fn new(workers: usize) -> Self {
+        Self {
+            canvas: None,
+            marks: BTreeMap::new(),
+            workers: vec![Cell::new(0); workers.max(1)],
+        }
+    }
+
+    /// Redraws what changed since the last frame. The first frame and a new
+    /// canvas size redraw everything.
+    pub fn present(&mut self, scene: &Scene, group: &str, size: (i64, i64)) -> io::Result<()> {
+        let marks = scene.marks(group);
+        let full = Rect::new(0, 0, size.0, size.1);
+        let kept = self
+            .canvas
+            .as_ref()
+            .is_some_and(|canvas| (i64::from(canvas.width()), i64::from(canvas.height())) == size);
+        if !kept {
+            self.canvas = Some(surface(size.0, size.1, [0, 0, 0, 255])?);
+        }
+        let canvas = self.canvas.as_mut().expect("kept canvas");
+        let dirty = if kept {
+            changed(&self.marks, &marks, scene.retouched(), full)
+        } else {
+            Some(full)
+        };
+        if let Some(rect) = dirty.filter(|rect| rect.left < rect.right && rect.top < rect.bottom) {
+            scene.redraw(group, canvas, rect, &self.workers)?;
+        }
+        self.marks = marks;
+        Ok(())
+    }
+
+    /// The canvas the next frame would present, leaving this one as it is.
+    pub fn frame(&self, scene: &Scene, group: &str, size: (i64, i64)) -> io::Result<Pixels> {
+        let mut next = self.clone();
+        next.present(scene, group, size)?;
+        Ok(next.canvas.expect("presented canvas"))
+    }
+}
+
+/// The rectangle around the old and new places of every layer that changed,
+/// appeared or went away, or changed and changed back. Each place is first
+/// clipped to the canvas, and one entirely outside it adds nothing
+/// (0x41063c-0x410712).
+fn changed(
+    old: &BTreeMap<(String, i64), Mark>,
+    new: &BTreeMap<(String, i64), Mark>,
+    retouched: &BTreeSet<(String, i64)>,
+    canvas: Rect,
+) -> Option<Rect> {
+    let mut dirty: Option<Rect> = None;
+    let mut add = |rect: Option<Rect>| {
+        if let Some(rect) = rect
+            .map(|rect| rect.intersect(canvas))
+            .filter(|rect| rect.left < rect.right && rect.top < rect.bottom)
+        {
+            dirty = Some(dirty.map_or(rect, |dirty| Rect {
+                left: dirty.left.min(rect.left),
+                top: dirty.top.min(rect.top),
+                right: dirty.right.max(rect.right),
+                bottom: dirty.bottom.max(rect.bottom),
+            }));
+        }
+    };
+    for (key, mark) in new {
+        match old.get(key) {
+            Some(previous) if previous.same(mark) => {}
+            Some(previous) => {
+                add(previous.rect);
+                add(mark.rect);
+            }
+            None => add(mark.rect),
+        }
+    }
+    for (key, previous) in old {
+        if !new.contains_key(key) {
+            add(previous.rect);
+        }
+    }
+    for key in retouched {
+        add(old.get(key).and_then(|mark| mark.rect));
+        add(new.get(key).and_then(|mark| mark.rect));
+    }
+    dirty
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{Bitmap, Pixel};
+
+    // A marked layer over an opaque one, a hidden 1x1 layer at x=1 and a
+    // hidden one left of the window. The colors are drapri.exe's marked
+    // Normal row (table 0x789a40 entry 0x412d34) run under Unicorn: from
+    // x=0 the second pixel is half of a packed pair, while a row that
+    // starts at x=1 draws it with the single-shift prefix.
+    const PAIRED: [u8; 3] = [108, 99, 64];
+    const FROM_X1: [u8; 3] = [107, 99, 65];
+
+    fn scene() -> Scene {
+        let mut scene = Scene::default();
+        scene.version = 555;
+        let image = |pixels: [[u8; 4]; 2], marked| {
+            let pixels = Pixels::from_fn(2, 1, |x, _| Pixel(pixels[x as usize]));
+            Some(Bitmap::with_native_alpha(pixels, marked))
+        };
+        let back = scene.get_mut("back", 0, true).unwrap().unwrap();
+        back.bitmap = image([[184, 86, 157, 255], [128, 108, 18, 255]], false);
+        let veil = scene.get_mut("veil", 0, true).unwrap().unwrap();
+        veil.bitmap = image([[238, 163, 194, 216], [84, 90, 120, 118]], true);
+        let dot = scene.get_mut("dot", 0, true).unwrap().unwrap();
+        dot.bitmap = Some(Bitmap::solid(1, 1, [0, 0, 0, 255]).unwrap());
+        dot.position = (1, 0);
+        dot.visible = false;
+        let far = scene.get_mut("far", 0, true).unwrap().unwrap();
+        far.bitmap = Some(Bitmap::solid(2, 1, [0, 0, 0, 255]).unwrap());
+        far.position = (-5, 0);
+        far.visible = false;
+        scene
+    }
+
+    /// The second pixel's color after the first frame and after `change`.
+    fn frames(change: impl FnOnce(&mut Scene)) -> [[u8; 3]; 2] {
+        let mut scene = scene();
+        let mut presenter = Presenter::new(4);
+        let mut frame = |scene: &mut Scene| {
+            presenter.present(scene, "", (2, 1)).unwrap();
+            scene.presented();
+            let [r, g, b, _] = presenter.canvas.as_ref().unwrap().get_pixel(1, 0).0;
+            [r, g, b]
+        };
+        let first = frame(&mut scene);
+        change(&mut scene);
+        [first, frame(&mut scene)]
+    }
+
+    fn set_opacity(scene: &mut Scene, name: &str, opacity: u16) {
+        scene.get_mut(name, 0, false).unwrap().unwrap().opacity = opacity;
+    }
+
+    #[test]
+    fn a_partial_redraw_starts_its_rows_at_the_changed_rectangle() {
+        assert_eq!(
+            frames(|scene| set_opacity(scene, "dot", 100)),
+            [PAIRED, FROM_X1]
+        );
+    }
+
+    // 0x410550 marks every change, so one undone in the same frame still
+    // redraws the layer's place.
+    #[test]
+    fn a_change_undone_within_the_frame_still_redraws() {
+        let colors = frames(|scene| {
+            set_opacity(scene, "dot", 100);
+            set_opacity(scene, "dot", 256);
+        });
+        assert_eq!(colors, [PAIRED, FROM_X1]);
+    }
+
+    // 0x41063c-0x410712 drops a mark entirely outside the bitmap and clips
+    // the rest before merging them.
+    #[test]
+    fn a_change_outside_the_window_does_not_widen_the_redraw() {
+        let colors = frames(|scene| {
+            set_opacity(scene, "dot", 100);
+            set_opacity(scene, "far", 100);
+        });
+        assert_eq!(colors, [PAIRED, FROM_X1]);
+    }
+}
