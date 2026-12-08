@@ -1506,6 +1506,88 @@ fn play_interrupts_an_unfinished_fade_out_with_versioned_retry_calls() {
     }
 }
 
+/// The pass that keeps a PLAY at the head of the queue runs its fades,
+/// natural ends and refills before the next pass retries it. The calls come
+/// from the original handlers and worker.
+#[test]
+fn a_retained_play_waits_for_the_rest_of_its_pass() {
+    use Call::*;
+    for version in [247, 290, 481, 500, 555] {
+        let mut runtime = Runtime::new(version, false).unwrap();
+        let mut trace = Trace::default();
+        command(&mut runtime, &mut trace, b"voice", true, &[(b"PLAY", 1)]);
+        command(&mut runtime, &mut trace, b"other", true, &[(b"VOLUME", 0)]);
+        command(
+            &mut runtime,
+            &mut trace,
+            b"other",
+            false,
+            &[(b"VOLUME", 256), (b"PLAY", 1), (b"FADE", 1000)],
+        );
+        runtime.advance(20, &mut trace).unwrap();
+        command(
+            &mut runtime,
+            &mut trace,
+            b"voice",
+            false,
+            &[(b"PLAY", 0), (b"FADE", 100)],
+        );
+        runtime.advance(60, &mut trace).unwrap();
+        trace.calls.clear();
+        command(&mut runtime, &mut trace, b"voice", false, &[(b"PLAY", 1)]);
+        let voice = |call| (b"voice".to_vec(), call);
+        let other = |call| (b"other".to_vec(), call);
+        let mut expected = vec![
+            voice(Volume(-10000)),
+            voice(Stop),
+            voice(Release),
+            other(Volume(-4928)),
+            other(Position(true, true)),
+            other(Position(true, true)),
+        ];
+        if version != 555 {
+            let half = if version == 481 { 2000 } else { 4000 };
+            expected.extend([
+                voice(Create(half * 2, false)),
+                voice(Lock(0, half, 0)),
+                voice(Write(0, Some(0), half)),
+                voice(Unlock(half, 0)),
+                voice(Volume(-10000)),
+                voice(Pan(0)),
+                voice(Play(0, 0, 1)),
+            ]);
+            let refill = [
+                voice(Lock(half, half, 0)),
+                voice(Write(half, Some(half), half)),
+                voice(Unlock(half, 0)),
+            ];
+            if version <= 290 {
+                // These workers visit the list backwards.
+                expected.extend([
+                    other(Volume(-4928)),
+                    voice(Volume(-10000)),
+                    other(Position(true, true)),
+                    voice(Position(true, true)),
+                    other(Position(true, true)),
+                    voice(Position(true, true)),
+                ]);
+                expected.extend(refill);
+            } else {
+                expected.extend([
+                    voice(Volume(-10000)),
+                    other(Volume(-4928)),
+                    voice(Position(true, true)),
+                    other(Position(true, true)),
+                    voice(Position(true, true)),
+                ]);
+                expected.extend(refill);
+                expected.push(other(Position(true, true)));
+            }
+        }
+        assert_eq!(trace.calls, expected, "{version}");
+    }
+}
+
 #[test]
 fn natural_finite_end_releases_after_position_without_an_extra_mute_or_refill() {
     for version in [247, 290, 481, 500, 555] {
