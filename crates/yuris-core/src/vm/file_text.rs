@@ -145,42 +145,37 @@ pub(super) fn product<'a>(
             let text = input.value(program, state, b"PSTR")?.string()?;
             let strings = slot(input.int(program, state, b"PINT", -1)?)?;
             let kinds = slot(input.int(program, state, b"PINT2", -1)?)?;
-            // PINT3 holds the block-comment state between lines. A call without it
-            // is unobserved; it starts outside a comment and stores nothing.
+            // PINT3 holds the block-comment state between lines. Drapri's only
+            // call passes an integer variable. Native reads integer storage, which
+            // a float variable lacks, and reads variable 0 when PINT3 is omitted.
+            // Host policy: a float state is read like any integer operand, and a
+            // call without PINT3 starts outside a comment and stores nothing.
             let comment = match input.argument(b"PINT3") {
                 Some(_) => Some(slot(input.int(program, state, b"PINT3", -1)?)?),
                 None => None,
             };
             let open = match comment {
-                Some(at) => match program.variable_mut(state, input.id, at)?.flat_value(0) {
-                    Value::Integer(value) => *value,
-                    // Native reads the stored qword of a variable at 1000 or above.
-                    Value::Float(value) => value.to_bits() as i64,
-                    Value::String(_) => return Err(Fault::Invalid("PRODUCT comment state type")),
-                },
+                Some(at) => program
+                    .variable_mut(state, input.id, at)?
+                    .flat_value(0)
+                    .int()
+                    .map_err(|_| Fault::Invalid("PRODUCT comment state type"))?,
                 None => 0,
             };
             let text = text.get();
             let text = &text[..text.iter().position(|&b| b == 0).unwrap_or(text.len())];
-            let scan = scenario_tokens(text, open)?;
-            for write in &scan.writes {
-                match *write {
-                    TokenWrite::Kind(index, kind) => {
-                        integer_cell(program.variable_mut(state, input.id, kinds)?, index, kind)?;
-                    }
+            let scan = scenario_tokens(text, open, |write| {
+                let (at, index, value) = match write {
+                    TokenWrite::Kind(index, kind) => (kinds, index, Value::Integer(kind)),
                     TokenWrite::Text(index, bytes) => {
-                        let var = program.variable_mut(state, input.id, strings)?;
-                        if index < var.flat_len() {
-                            if !matches!(var.flat_value(0), Value::String(_)) {
-                                return Err(Fault::Invalid("PRODUCT token text destination"));
-                            }
-                            var.write_flat(index, Value::String(copy(bytes)?))?;
-                        }
+                        (strings, index, Value::String(Bytes::Borrowed(bytes)))
                     }
-                }
-            }
+                };
+                token_cell(program.variable_mut(state, input.id, at)?, index, value)
+            })?;
             if let (Some(at), Some(value)) = (comment, scan.comment) {
-                integer_cell(program.variable_mut(state, input.id, at)?, 0, value)?;
+                let var = program.variable_mut(state, input.id, at)?;
+                token_cell(var, 0, Value::Integer(value))?;
             }
             input.let_value(program, state, Value::Integer(scan.count as i64))?;
         }
@@ -243,19 +238,23 @@ fn cell(slot: u16, prefix: u8, index: usize) -> Place {
     }
 }
 
-/// Native writes a kind as an integer or float cell and skips indices outside the array.
-fn integer_cell(
+/// Native skips a tokenizer write past the end of its array. Otherwise text
+/// needs a string array, and a kind or comment state, passed as an integer,
+/// is stored as an integer or float cell.
+fn token_cell(
     var: &mut super::storage::Variable<'_>,
     index: usize,
-    value: i64,
+    value: Value<'_>,
 ) -> Result<(), Fault> {
     if index >= var.flat_len() {
         return Ok(());
     }
-    let value = match var.flat_value(0) {
-        Value::Integer(_) => Value::Integer(value),
-        Value::Float(_) => Value::Float(value as f64),
-        Value::String(_) => return Err(Fault::Invalid("PRODUCT integer destination")),
+    let value = match (var.flat_value(0), value) {
+        (Value::String(_), Value::String(text)) => Value::String(copy(text.get())?),
+        (Value::Integer(_), Value::Integer(number)) => Value::Integer(number),
+        (Value::Float(_), Value::Integer(number)) => Value::Float(number as f64),
+        (_, Value::String(_)) => return Err(Fault::Invalid("PRODUCT token text destination")),
+        _ => return Err(Fault::Invalid("PRODUCT integer destination")),
     };
     var.write_flat(index, value)
 }
@@ -267,8 +266,7 @@ enum TokenWrite<'t> {
     Text(usize, &'t [u8]),
 }
 
-struct Scan<'t> {
-    writes: Vec<TokenWrite<'t>>,
+struct Scan {
     count: usize,
     /// The comment state to store, or None when `//` returned early.
     comment: Option<i64>,
@@ -279,8 +277,6 @@ enum Mode {
     Ready,
     Word,
     Quoted,
-    Spaces,
-    Tabs,
     Comment,
 }
 
@@ -293,20 +289,20 @@ fn lead(byte: u8) -> bool {
 /// Words of ASCII letters, digits, `_`, `.`, `/` and double-byte characters
 /// have kind 32; a word may start with `-`. Quoted text is 31 and keeps its
 /// quotes. Spaces, tabs and `;` produce nothing. `\ ( ) , @ $ #` are 51–57 and
-/// `#=` is one `#`. `++` is 11 and `+=` is 12; the native `-=`, `*=` and `/=`
-/// branches test `+` again, so those characters fall through to kind 16 like
-/// every other single byte, CR included. `//` ends the scan with a kind-0 CR
+/// `#=` is one `#`. `++` is 11 and `+=` is 12. The native `-=`, `*=` and `/=`
+/// branches test `+` again and are never taken: `-` starts a word, a `/` after
+/// a word continues it, and the rest are single bytes of kind 16 like every
+/// other byte, CR included. Writes go to `write` as they happen, in native
+/// order, so out-of-range cells cost nothing. `//` ends the scan with a kind-0 CR
 /// and leaves the stored comment state unchanged. `/*` opens a comment that
 /// may span calls; inside it a CR is a kind-0 token, and `*/` writes its text
 /// at the next index without counting it. A word or quote still open at the
 /// end of the input is dropped.
-fn scenario_tokens(text: &[u8], open: i64) -> Result<Scan<'_>, Fault> {
-    fn push<'t>(writes: &mut Vec<TokenWrite<'t>>, write: TokenWrite<'t>) -> Result<(), Fault> {
-        writes.try_reserve(1).map_err(Fault::Allocation)?;
-        writes.push(write);
-        Ok(())
-    }
-    let mut writes = Vec::new();
+fn scenario_tokens<'t>(
+    text: &'t [u8],
+    open: i64,
+    mut write: impl FnMut(TokenWrite<'t>) -> Result<(), Fault>,
+) -> Result<Scan, Fault> {
     let mut comment = open;
     let mut mode = if open != 0 {
         Mode::Comment
@@ -322,8 +318,8 @@ fn scenario_tokens(text: &[u8], open: i64) -> Result<Scan<'_>, Fault> {
             Mode::Ready => {}
             Mode::Quoted => {
                 if matches!(byte, b'"' | b'\r') {
-                    push(&mut writes, TokenWrite::Kind(count, 31))?;
-                    push(&mut writes, TokenWrite::Text(count, &text[start..=at]))?;
+                    write(TokenWrite::Kind(count, 31))?;
+                    write(TokenWrite::Text(count, &text[start..=at]))?;
                     count += 1;
                     at += width;
                     start = at;
@@ -333,41 +329,28 @@ fn scenario_tokens(text: &[u8], open: i64) -> Result<Scan<'_>, Fault> {
                 }
                 continue;
             }
-            Mode::Spaces | Mode::Tabs => {
-                let blank = if matches!(mode, Mode::Spaces) {
-                    b' '
-                } else {
-                    b'\t'
-                };
-                if byte == blank {
-                    at += 1;
-                    continue;
-                }
-                start = at;
-                mode = Mode::Ready;
-            }
             Mode::Word => {
                 if byte.is_ascii_alphanumeric() || matches!(byte, b'_' | b'.' | b'/') || lead(byte)
                 {
                     at += width;
                     continue;
                 }
-                push(&mut writes, TokenWrite::Kind(count, 32))?;
-                push(&mut writes, TokenWrite::Text(count, &text[start..at]))?;
+                write(TokenWrite::Kind(count, 32))?;
+                write(TokenWrite::Text(count, &text[start..at]))?;
                 count += 1;
                 start = at;
                 mode = Mode::Ready;
             }
             Mode::Comment => {
                 if byte == b'*' && next == b'/' {
-                    push(&mut writes, TokenWrite::Text(count, &text[start..at + 2]))?;
+                    write(TokenWrite::Text(count, &text[start..at + 2]))?;
                     at += 2;
                     start = at;
                     mode = Mode::Ready;
                     comment = 0;
                 } else if byte == b'\r' {
-                    push(&mut writes, TokenWrite::Kind(count, 0))?;
-                    push(&mut writes, TokenWrite::Text(count, b"\r"))?;
+                    write(TokenWrite::Kind(count, 0))?;
+                    write(TokenWrite::Text(count, b"\r"))?;
                     count += 1;
                     at += 1;
                 } else {
@@ -393,20 +376,10 @@ fn scenario_tokens(text: &[u8], open: i64) -> Result<Scan<'_>, Fault> {
                 mode = Mode::Quoted;
                 continue;
             }
-            b' ' | b'\t' => {
-                at += 1;
-                mode = if byte == b' ' {
-                    Mode::Spaces
-                } else {
-                    Mode::Tabs
-                };
-                continue;
-            }
             b'/' if next == b'/' => {
-                push(&mut writes, TokenWrite::Kind(count, 0))?;
-                push(&mut writes, TokenWrite::Text(count, b"\r"))?;
+                write(TokenWrite::Kind(count, 0))?;
+                write(TokenWrite::Text(count, b"\r"))?;
                 return Ok(Scan {
-                    writes,
                     count: count + 1,
                     comment: None,
                 });
@@ -427,23 +400,23 @@ fn scenario_tokens(text: &[u8], open: i64) -> Result<Scan<'_>, Fault> {
             b'#' => single(57),
             b'+' if next == b'+' => (11, &text[at..at + 2], 2),
             b'+' if next == b'=' => (12, &text[at..at + 2], 2),
-            b';' => {
+            // Native keeps space and tab runs in their own states; neither
+            // writes anything, so skipping each byte is equivalent.
+            b' ' | b'\t' | b';' => {
                 at += 1;
                 start = at;
                 continue;
             }
-            // Native copies from the token start through this byte.
-            _ => (16, &text[start..=at], 1),
+            _ => single(16),
         };
         let (kind, bytes, length) = token;
-        push(&mut writes, TokenWrite::Kind(count, kind))?;
-        push(&mut writes, TokenWrite::Text(count, bytes))?;
+        write(TokenWrite::Kind(count, kind))?;
+        write(TokenWrite::Text(count, bytes))?;
         count += 1;
         at += length;
         start = at;
     }
     Ok(Scan {
-        writes,
         count,
         comment: Some(comment),
     })
@@ -643,9 +616,44 @@ mod tests {
         );
     }
 
-    #[test]
-    fn product_tokenizer_keeps_comment_state_and_skips_cells_past_the_arrays() {
-        use crate::vm::{Host, Program, Site, native::Operands, value::Value};
+    #[derive(Clone, Debug, PartialEq)]
+    enum Cell {
+        I(i64),
+        F(f64),
+        S(Vec<u8>),
+    }
+
+    fn owned(value: &crate::vm::value::Value<'_>) -> Cell {
+        use crate::vm::value::Value;
+        match value {
+            Value::Integer(value) => Cell::I(*value),
+            Value::Float(value) => Cell::F(*value),
+            Value::String(value) => Cell::S(value.get().to_vec()),
+        }
+    }
+
+    /// The count in @15, cells 0..=4 of the text and kind arrays (4 is past
+    /// their end) and the comment state after one PRODUCT COM=22 call.
+    type Snapshot = (Cell, Vec<Cell>, Vec<Cell>, Cell);
+    /// A failed call keeps its reason and the variables as it left them.
+    type Outcome = Result<Snapshot, (&'static str, Snapshot)>;
+
+    fn product_lines(
+        types: [crate::ybn::VariableInitial<'static>; 3],
+        lines: &[&'static [u8]],
+    ) -> Vec<Outcome> {
+        product_calls(types, lines, true)
+    }
+
+    /// Runs PRODUCT COM=22 on each line with token texts in 2000[4], kinds in
+    /// 2001[4] and the comment state in 2002, declared with `types` in that
+    /// order. Without `pint3` the call omits PINT3; 2002 is still read back.
+    fn product_calls(
+        types: [crate::ybn::VariableInitial<'static>; 3],
+        lines: &[&'static [u8]],
+        pint3: bool,
+    ) -> Vec<Outcome> {
+        use crate::vm::{Fault, Host, Program, Site, native::Operands, value::Value};
         use crate::ybn::{
             Command, CommandArgument, Commands, Labels, Script, Variable, VariableInitial,
             VariableScope, Variables,
@@ -681,13 +689,14 @@ mod tests {
             }],
             trailing: &[],
         };
+        let [strings, kinds, comment] = types;
         let variables = Variables {
             variables: [
                 (15, vec![], VariableInitial::Integer(0)),
                 (1000, vec![], VariableInitial::StringExpression(&[])),
-                (2000, vec![4], VariableInitial::StringExpression(&[])),
-                (2001, vec![4], VariableInitial::Integer(-1)),
-                (2002, vec![], VariableInitial::Integer(0)),
+                (2000, vec![4], strings),
+                (2001, vec![4], kinds),
+                (2002, vec![], comment),
             ]
             .into_iter()
             .map(|(slot, dimensions, initial)| Variable {
@@ -713,9 +722,15 @@ mod tests {
             (1, literal(address(2002, 0, None))),
             (1, b"H\x03\0@\x0f\0".to_vec()),
         ];
+        let fields = fields
+            .into_iter()
+            .enumerate()
+            .filter(|&(id, _)| pint3 || names[id] != b"PINT3")
+            .collect::<Vec<_>>();
         let mut arguments = Vec::new();
         let mut resources = Vec::new();
-        for (id, (kind, field)) in fields.into_iter().enumerate() {
+        let count = fields.len() as u8;
+        for (id, (kind, field)) in fields {
             arguments.extend((id as u16).to_le_bytes());
             arguments.extend([kind, 0]);
             arguments.extend((field.len() as u32).to_le_bytes());
@@ -727,7 +742,7 @@ mod tests {
         for word in [1, 4, arguments.len() as u32, resources.len() as u32, 4, 0] {
             bytes.extend(word.to_le_bytes());
         }
-        bytes.extend([0, 6, 0, 0]);
+        bytes.extend([0, count, 0, 0]);
         bytes.extend(arguments);
         bytes.extend(resources);
         bytes.extend(1u32.to_le_bytes());
@@ -741,32 +756,18 @@ mod tests {
         };
         let mut state = crate::vm::ymv::tests::state(&program, 555);
         let script = &scripts[&1];
-        let scalar = |slot, prefix| super::Place {
-            slot,
-            prefix,
+        let line = super::Place {
+            slot: 1000,
+            prefix: b'$',
             selection: super::Selection::Scalar,
         };
-        // The stored state continues the comment; the fifth token of the second
-        // line has no cell. The first line leaves -1 kinds after its two tokens.
-        for (text, count, open, expected) in [
-            (
-                b"a /* x\r".as_slice(),
-                2,
-                1,
-                row(&[(32, b"a"), (0, b"\r"), (-1, b""), (-1, b"")]),
-            ),
-            (
-                b"y */b c d e\r",
-                5,
-                0,
-                row(&[(32, b"b"), (32, b"c"), (32, b"d"), (32, b"e")]),
-            ),
-        ] {
+        let mut outcomes = Vec::new();
+        for &text in lines {
             program
                 .store(
                     &mut state,
                     1,
-                    &scalar(1000, b'$'),
+                    &line,
                     Value::String(super::Bytes::Borrowed(text)),
                 )
                 .unwrap();
@@ -777,45 +778,254 @@ mod tests {
                 command: &commands.commands[0],
                 args: script.arguments(instruction),
             };
-            assert!(super::product(&program, &mut state, &input, &mut Quiet).unwrap());
-            let cells = (0..4)
-                .map(|index| {
-                    let kind = program
-                        .read(&state, 1, &super::cell(2001, b'@', index))
-                        .unwrap();
-                    let text = program
-                        .read(&state, 1, &super::cell(2000, b'$', index))
-                        .unwrap();
-                    let (Value::Integer(kind), Value::String(text)) = (kind, text) else {
-                        panic!("token cell types")
-                    };
-                    (kind, text.get().to_vec())
-                })
-                .collect::<Vec<_>>();
-            assert_eq!(cells, expected);
-            assert_eq!(
-                program.read(&state, 1, &scalar(15, b'@')).unwrap(),
-                Value::Integer(count)
+            let result = super::product(&program, &mut state, &input, &mut Quiet);
+            let mut read = |slot, cells: usize| {
+                let var = program.variable_mut(&mut state, 1, slot).unwrap();
+                (0..cells)
+                    .map(|index| owned(var.flat_value(index)))
+                    .collect::<Vec<_>>()
+            };
+            let texts = read(2000, 5);
+            let kinds = read(2001, 5);
+            let count = read(15, 1).remove(0);
+            let comment = read(2002, 1).remove(0);
+            let snapshot = (count, texts, kinds, comment);
+            outcomes.push(match result {
+                Ok(handled) => {
+                    assert!(handled);
+                    Ok(snapshot)
+                }
+                Err(Fault::Invalid(reason)) => Err((reason, snapshot)),
+                Err(other) => panic!("unexpected fault {other:?}"),
+            });
+        }
+        outcomes
+    }
+
+    fn texts(items: &[&[u8]]) -> Vec<Cell> {
+        items.iter().map(|text| Cell::S(text.to_vec())).collect()
+    }
+
+    #[test]
+    fn product_tokenizer_keeps_comment_state_and_skips_cells_past_the_arrays() {
+        use crate::ybn::VariableInitial::{Integer, StringExpression};
+        let outcomes = product_lines(
+            [StringExpression(&[]), Integer(-1), Integer(0)],
+            &[b"a /* x\r", b"y */b c d e\r"],
+        );
+        // The first line leaves -1 kinds after its two tokens; the stored
+        // state continues the comment into the second line.
+        assert_eq!(
+            outcomes[0],
+            Ok((
+                Cell::I(2),
+                texts(&[b"a", b"\r", b"", b"", b""]),
+                vec![
+                    Cell::I(32),
+                    Cell::I(0),
+                    Cell::I(-1),
+                    Cell::I(-1),
+                    Cell::I(-1)
+                ],
+                Cell::I(1),
+            ))
+        );
+        // The fifth token has no cell: cell 4 keeps the default in both arrays.
+        assert_eq!(
+            outcomes[1],
+            Ok((
+                Cell::I(5),
+                texts(&[b"b", b"c", b"d", b"e", b""]),
+                vec![
+                    Cell::I(32),
+                    Cell::I(32),
+                    Cell::I(32),
+                    Cell::I(32),
+                    Cell::I(-1)
+                ],
+                Cell::I(0),
+            ))
+        );
+    }
+
+    #[test]
+    fn product_tokenizer_converts_float_cells_and_rejects_strings() {
+        use crate::ybn::VariableInitial::{Float, Integer, StringExpression};
+        // A float state holds the comment by value and is stored back as a float.
+        let outcomes = product_lines(
+            [StringExpression(&[]), Float(0.0), Float(0.0)],
+            &[b"a /* x\r", b"y */b\r", b"c\r"],
+        );
+        let kinds = |items: &[f64]| items.iter().map(|&kind| Cell::F(kind)).collect::<Vec<_>>();
+        assert_eq!(
+            outcomes[0],
+            Ok((
+                Cell::I(2),
+                texts(&[b"a", b"\r", b"", b"", b""]),
+                kinds(&[32.0, 0.0, 0.0, 0.0, 0.0]),
+                Cell::F(1.0)
+            ))
+        );
+        assert_eq!(
+            outcomes[1],
+            Ok((
+                Cell::I(2),
+                texts(&[b"b", b"\r", b"", b"", b""]),
+                kinds(&[32.0, 16.0, 0.0, 0.0, 0.0]),
+                Cell::F(0.0)
+            ))
+        );
+        assert_eq!(
+            outcomes[2].as_ref().map(|outcome| &outcome.3),
+            Ok(&Cell::F(0.0))
+        );
+        // A negative stored state is nonzero, so the line is still a comment.
+        let outcomes = product_lines([StringExpression(&[]), Integer(-1), Integer(-1)], &[b"a\r"]);
+        assert_eq!(
+            outcomes[0].as_ref().map(|outcome| (&outcome.0, &outcome.3)),
+            Ok((&Cell::I(1), &Cell::I(-1)))
+        );
+        // A float state is read like an integer operand: 0.5 truncates and NaN
+        // reads as zero, so neither line is a comment.
+        for state in [0.5, f64::NAN] {
+            let outcomes = product_lines(
+                [StringExpression(&[]), Integer(-1), Float(state)],
+                &[b"a\r"],
             );
             assert_eq!(
-                program.read(&state, 1, &scalar(2002, b'@')).unwrap(),
-                Value::Integer(open)
+                outcomes[0].as_ref().map(|outcome| (&outcome.0, &outcome.3)),
+                Ok((&Cell::I(2), &Cell::F(0.0)))
             );
         }
+        // `//` leaves the stored state alone, so 0.5 survives the line.
+        let outcomes = product_lines(
+            [StringExpression(&[]), Integer(-1), Float(0.5)],
+            &[b"a // b\r"],
+        );
+        assert_eq!(
+            outcomes[0].as_ref().map(|outcome| (&outcome.0, &outcome.3)),
+            Ok((&Cell::I(2), &Cell::F(0.5)))
+        );
+        for (types, reason) in [
+            (
+                [StringExpression(&[]), StringExpression(&[]), Integer(0)],
+                "PRODUCT integer destination",
+            ),
+            (
+                [Integer(0), Integer(-1), Integer(0)],
+                "PRODUCT token text destination",
+            ),
+            (
+                [StringExpression(&[]), Integer(-1), StringExpression(&[])],
+                "PRODUCT comment state type",
+            ),
+        ] {
+            let outcomes = product_lines(types, &[b"a\r"]);
+            assert_eq!(
+                outcomes[0].as_ref().err().map(|error| error.0),
+                Some(reason)
+            );
+        }
+        // Native writes a token's kind before its text, so a bad text array
+        // fails after the kind cell is written. Neither LET nor PINT3 is stored.
+        let outcomes = product_lines([Integer(0), Integer(-1), Float(0.5)], &[b"\r"]);
+        assert_eq!(
+            outcomes[0],
+            Err((
+                "PRODUCT token text destination",
+                (
+                    Cell::I(0),
+                    vec![Cell::I(0); 5],
+                    vec![
+                        Cell::I(16),
+                        Cell::I(-1),
+                        Cell::I(-1),
+                        Cell::I(-1),
+                        Cell::I(-1)
+                    ],
+                    Cell::F(0.5)
+                )
+            ))
+        );
+    }
+
+    #[test]
+    fn product_tokenizer_without_pint3_starts_each_line_outside_a_comment() {
+        use crate::ybn::VariableInitial::{Integer, StringExpression};
+        let outcomes = product_calls(
+            [StringExpression(&[]), Integer(-1), Integer(1)],
+            &[b"a /* x\r", b"y */b c d e\r"],
+            false,
+        );
+        assert_eq!(
+            outcomes[0],
+            Ok((
+                Cell::I(2),
+                texts(&[b"a", b"\r", b"", b"", b""]),
+                vec![
+                    Cell::I(32),
+                    Cell::I(0),
+                    Cell::I(-1),
+                    Cell::I(-1),
+                    Cell::I(-1)
+                ],
+                Cell::I(1)
+            ))
+        );
+        assert_eq!(
+            outcomes[1],
+            Ok((
+                Cell::I(8),
+                texts(&[b"y", b"*", b"/", b"b", b""]),
+                vec![
+                    Cell::I(32),
+                    Cell::I(16),
+                    Cell::I(16),
+                    Cell::I(32),
+                    Cell::I(-1)
+                ],
+                Cell::I(1)
+            ))
+        );
+    }
+
+    #[test]
+    fn product_tokenizer_stops_the_line_at_nul() {
+        use crate::ybn::VariableInitial::{Integer, StringExpression};
+        let outcomes = product_lines(
+            [StringExpression(&[]), Integer(-1), Integer(0)],
+            &[b"ab\0cd\r"],
+        );
+        // The open word is dropped at the end of the text, as in native.
+        assert_eq!(
+            outcomes[0].as_ref().map(|outcome| &outcome.0),
+            Ok(&Cell::I(0))
+        );
     }
 
     /// Counted tokens as (kind, text); a later write at the same index wins, as in native.
     fn tokens(text: &[u8], open: i64) -> (Vec<(i64, Vec<u8>)>, Option<i64>) {
-        let scan = scenario_tokens(text, open).unwrap();
-        let mut cells = vec![(-1, Vec::new()); scan.count + 1];
-        for write in scan.writes {
+        let (writes, count, comment) = writes(text, open);
+        let mut cells = vec![(-1, Vec::new()); count + 1];
+        for write in writes {
             match write {
                 TokenWrite::Kind(index, kind) => cells[index].0 = kind,
                 TokenWrite::Text(index, bytes) => cells[index].1 = bytes.to_vec(),
             }
         }
-        cells.truncate(scan.count);
-        (cells, scan.comment)
+        cells.truncate(count);
+        (cells, comment)
+    }
+
+    /// The writes in order, the count and the comment state to store.
+    fn writes(text: &[u8], open: i64) -> (Vec<TokenWrite<'_>>, usize, Option<i64>) {
+        let mut writes = Vec::new();
+        let scan = scenario_tokens(text, open, |write| {
+            writes.push(write);
+            Ok(())
+        })
+        .unwrap();
+        (writes, scan.count, scan.comment)
     }
 
     fn row(items: &[(i64, &[u8])]) -> Vec<(i64, Vec<u8>)> {
@@ -876,11 +1086,33 @@ mod tests {
         );
         // An unterminated quote keeps its CR; a word still open at the end is dropped.
         assert_eq!(tokens(b"\"ab\rcd", 0).0, row(&[(31, b"\"ab\r")]));
+        // Words start at _ and . too; lead bytes are 0x81-0x9f and 0xe0-0xfc.
+        let (cells, _) = tokens(
+            b"_a .b \x80 \x81\x40 \x9f\x40 \xa0 \xdf \xe0\x40 \xfc\x40 \xfd\r",
+            0,
+        );
+        assert_eq!(
+            cells,
+            row(&[
+                (32, b"_a"),
+                (32, b".b"),
+                (16, b"\x80"),
+                (32, b"\x81\x40"),
+                (32, b"\x9f\x40"),
+                (16, b"\xa0"),
+                (16, b"\xdf"),
+                (32, b"\xe0\x40"),
+                (32, b"\xfc\x40"),
+                (16, b"\xfd"),
+                (16, b"\r"),
+            ])
+        );
     }
 
     #[test]
     fn scenario_tokens_keep_the_native_plus_branches() {
-        // Native -=, *= and /= branches test '+' again, so they never match.
+        // Native -=, *= and /= branches test '+' again, so they never match:
+        // - starts a word, / continues one, and the rest are single bytes.
         let (cells, _) = tokens(b"a++ b+= c-= d*= e/=\r", 0);
         assert_eq!(
             cells,
@@ -922,10 +1154,9 @@ mod tests {
             tokens(b"y */b\r", 1),
             (row(&[(32, b"b"), (16, b"\r")]), Some(0))
         );
-        let scan = scenario_tokens(b"y */", 1).unwrap();
         assert_eq!(
-            (scan.count, scan.writes),
-            (0, vec![TokenWrite::Text(0, b"y */")])
+            writes(b"y */", 1),
+            (vec![TokenWrite::Text(0, b"y */")], 0, Some(0))
         );
         // A // after */ returns before the cleared state is stored.
         assert_eq!(tokens(b"x*/ //\r", 1), (row(&[(0, b"\r")]), None));

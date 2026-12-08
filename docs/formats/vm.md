@@ -950,7 +950,8 @@ state machine:
   marker: the branch at `0x45b260` writes `#` and advances the cursor by two
   at `0x45b2e1`.
 - `++` is 11 and `+=` is 12. The `-=`, `*=` and `/=` branches test `+` again,
-  so those characters fall through.
+  so they are never taken. `-` starts a word and a `/` after a word continues
+  it. `*`, `=` and any other `/` are one-byte tokens.
 - Every other byte, CR included, is a one-byte token of kind 16.
 - `//` ends the scan with a kind-0 CR token. It leaves the stored comment
   state unchanged.
@@ -967,9 +968,20 @@ above zero. The VM's counts equal the original's stored counts for all 35
 scenario files. A VM startup on a save folder written by the original
 rewrites `kidoku.sd` with the same six records as the original.
 
-**Host policy.** The original copies each token through a 4,096-byte stack
-buffer without a length check. The VM writes tokens of any length. The
-longest line in Drapri's scenario files is 181 bytes.
+**Derived (555 Drapri).** Code at `0x4595c6` copies `PSTR` with `strcpy`
+into a 1,024-byte global buffer at `0x5cd620`. The tokenizer copies each
+token through a 4,096-byte stack buffer. Neither copy checks the length. The
+longest line in Drapri's scenario files is 181 bytes. `PINT3` is read through
+`0x459490`, which reads integer storage for variables from 1000 up. A float
+variable has no integer storage. An omitted `PINT3` reads variable 0. Drapri
+passes an integer variable.
+
+**Host policy.** The VM accepts lines and tokens up to its 1 MiB string
+limit. Like the native string copy, it ends the line at the first NUL byte. A
+float `PINT3` is read like any integer operand: it truncates toward zero,
+saturates at the integer limits and reads NaN as zero. The new state is
+stored back as a float. Without `PINT3`, each line starts outside a comment
+and no state is stored.
 
 ## File actions
 
