@@ -497,6 +497,8 @@ fn a_source_loaded_during_a_pause_blocks_the_resume_in_555() {
             Wait(200),
             // The new buffer kept playing, uncounted, and keeps playing.
             Query(b"v", &[b"TIME"]),
+            // The resume forgot the counted cursor, so the natural end of
+            // the pass that PAUSE waits for counts all of it.
             Sound(b"v", &[(b"PAUSE", 0)]),
             Query(b"v", &[b"PAUSE", b"PLAY", b"START", b"TIME"]),
             // The source was read before the buffer failed.
@@ -504,8 +506,7 @@ fn a_source_loaded_during_a_pause_blocks_the_resume_in_555() {
             Wait(20),
             Query(b"v", &[b"TIME"]),
         ],
-        // The resume forgot the counted cursor, so it counts all of it.
-        &[0, 0, 1, 0, 0, 1000, 30, 220],
+        &[0, 0, 1, 0, 200, 1000, 30, 220],
     );
 }
 

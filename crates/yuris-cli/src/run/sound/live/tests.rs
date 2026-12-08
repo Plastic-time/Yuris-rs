@@ -470,11 +470,12 @@ fn global_pause_version_switches_and_repeated_forced_visits_keep_their_order() {
                 .request(set(b"new2", Some(b"tone.wav"), &[(b"PLAY", 1)]))
                 .unwrap();
             advance(&mut engine, 320, &window);
-            // The original keeps this buffer. Its script cannot run in this
-            // state and neither can ours, so nothing can make one.
+            // The pass that PLAY waits for freezes the new fade and writes
+            // pauseTick, so the forced visits skip this buffer, as in the
+            // original.
             assert!(
-                engine.host.sound.cursor(b"new2").is_none(),
-                "forced pause revisits with background disabled"
+                engine.host.sound.cursor(b"new2").is_some(),
+                "the paused fade of its own pass wrote pauseTick"
             );
             assert!(
                 engine.host.sound.cursor(b"new").is_some(),
@@ -987,6 +988,10 @@ fn live_sound_receives_both_555_play_retry_values() {
             &[(b"LOOP", 1), (b"PLAY", 1)],
         ))
         .unwrap();
+        // The pass that PLAY waits for leaves the level at the start of its
+        // fade. A STOP in the next timed pass would start from there and end
+        // at once, so a later pass completes the fade first.
+        thread::sleep(Duration::from_millis(50));
         live.request(set(b"voice", None, &[(b"PLAY", 0), (b"FADE", 1000)]))
             .unwrap();
         live.request(set(b"voice", None, &[(b"PLAY", 1)])).unwrap();
