@@ -594,12 +594,16 @@ its visibility, A, T and position are tested (`0x4044b9–0x4045ea`), so a
 group nobody sees can leave its products too. The host skips such groups.
 
 **Observed and derived (555 window).** Drapri keeps the window bitmap
-between frames. A command that changes a layer marks the layer's whole
-bitmap rectangle at its own and its parents' positions, visible or not and
-ignoring its clip (`0x410550`). Each mark is clipped to the bitmap it
-lands in, and one entirely outside is dropped, before the marks merge
-into one rectangle (`0x41063c–0x410712`). A value changed and changed
-back within a frame is still marked. The next frame redraws only that
+between frames. A command marks a layer only when it changes it. The
+setter compares each value before it stores it, for example the opacity
+at `0x423d64–0x423d8d`. The mark covers the layer's whole bitmap
+rectangle at its own and its parents' positions, visible or not and
+ignoring its clip (`0x410550`). Each layer set on the way clips the mark
+to its own size and drops one entirely outside (`0x41060c`,
+`0x41063c–0x410712`). A set without a size passes the mark on unchanged.
+A changed set marks its visible direct members that have an opacity
+(`0x425e84`, `0x425f58`). The marks merge into one rectangle. A value
+changed and changed back within a frame is still marked. The next frame redraws only that
 rectangle from the topmost layer that hides it, or clears it first
 (`0x404a51`, `0x4034b8`). Each row starts at the rectangle's left edge,
 which decides the packed pairs, so the same layer can round differently
@@ -613,7 +617,9 @@ N is min(cap, max(1, processors)) (`0x4688f0–0x46892c`). The cap is 4,
 or 1 when `yscfg.dat` holds zero at offset 0x10 (`0x46667d`). The
 processor count is the low byte of GetSystemInfo's count compared as a
 signed byte, so a count whose low byte is 0 or at least 128 gives one
-worker. Neko-nin
+worker. The settings test compares the whole 32-bit value. The host uses
+the same rule with the machine's processor count. `render` and `oracle`
+take `YURIS_PROCESSORS` instead when it is set. Neko-nin
 (`0x469fdc`, `0x466e29`) and Sacrifice (`0x469b40`, `0x466a3d`) use the
 same rule and defaults. Each worker keeps its own MM3 across layers and
 frames. The first packed marked Normal pixel of a slice reads it
@@ -632,11 +638,28 @@ frames. The first packed marked Normal pixel of a slice reads it
 Unmarked Normal at A=128 and A=256 and the other checked rows leave MM3
 alone. The host keeps a window bitmap for 555, marks a layer whose drawn
 state differs at the end of a frame or between two visits within it, and
-gives each of its workers an MM3.
+gives each of its workers an MM3. Only the main window keeps the bitmap,
+and only while it shows the whole scene at the window's size. Other
+windows draw whole frames without the workers' registers. The host's
+marks differ from the original's in these ways:
+
+- A changed layer set marks all its members, including hidden ones and
+  the members of nested sets. The original marks only visible direct
+  members with an opacity, and a nested set keeps its own rectangle.
+- Deleting a set marks the places of its members too. The original marks
+  only the set's own bitmap (`0x43ad20`).
+- A layer without a bitmap marks nothing. The original's rectangle for a
+  zero-size bitmap is not modeled.
+
+A redraw draws the members of a set into the set's buffer and then into
+the window, where the original draws them straight into the window. The
+order of the first frame and of visibility changes is not modeled. Save
+thumbnails and copies of the main window are drawn again from the scene,
+not taken from the kept bitmap, so they can differ by a few levels.
 
 **Open (290/481/555).** The masked rows (`0x40331c`), jobs 21, 29 and 41
-and the decoder jobs 1001–1003 also run on the workers. Their MM3 effects are not modeled. Groups painted
-into their own bitmap and the Direct3D path still redraw everything.
+and the decoder jobs 1001–1003 also run on the workers. Their MM3 effects are not modeled. The texture
+backend draws whole frames.
 481 and 290 draw from a cleared frame with a zero initial value. The
 checked 500 Normal row does not consume prior MM3. The same holds for the
 MM1 pair of TID rows. 290 splits a layer's rows between its threads
@@ -653,8 +676,9 @@ first packed iteration reads MM3 at `0x402476`. Multiple thread counts
 put boundaries on those rows: in the positive signed-byte mathematical
 domain, 4, 8, 12, 15, 16 and 18–127 fit all three. This does not establish
 the supported pool capacity, selected count or register contents. Those
-runtime values were not collected. The host now uses four slices for 555;
-these three pixels have not been checked again.
+runtime values were not collected. The host's slices follow the
+processor count as described above. These three pixels have not been
+checked again.
 
 **Observed and derived (bitmap merge).** 481 and 555 `MERGE/MERGE2`
 choose separate RGBA kernels. MERGE2 multiplies the stored destination
