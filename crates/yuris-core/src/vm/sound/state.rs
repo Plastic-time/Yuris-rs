@@ -831,10 +831,7 @@ impl Runtime {
             && matches!(operation, Operation::Play(_))
             && self.nodes.get(id).is_some_and(|node| node.state == 4)
         {
-            self.output_apply_volume(id, 0, None, false, host)?;
-            if self.nodes[id].buffer {
-                output::stop_release(host, id)?;
-            }
+            self.output_clear(id, host)?;
         }
         let mut volume_request = None;
         let mut started = false;
