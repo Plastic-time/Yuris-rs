@@ -223,7 +223,8 @@ impl Capture {
     }
 
     pub(super) fn headless_frame(&mut self, clock_ms: i64) -> io::Result<bool> {
-        self.graphics.present()?;
+        self.graphics
+            .present(format_args!("the frame at {clock_ms} virtual ms"))?;
         if self.title_checking {
             self.completed_title_frame(clock_ms);
         }

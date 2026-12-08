@@ -951,7 +951,9 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
         if let Some(session) = &mut self.oracle {
             let graphics = match &mut self.display {
                 Some(Display::Capture(capture)) => {
-                    capture.graphics.present()?;
+                    capture
+                        .graphics
+                        .present(format_args!("oracle round {}", session.round()))?;
                     Some(&capture.graphics)
                 }
                 _ => None,

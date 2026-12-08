@@ -195,6 +195,11 @@ fn parse_capture_rounds(
 }
 
 impl Session {
+    /// The rounds consumed so far, which number the frame being presented.
+    pub(super) fn round(&self) -> usize {
+        self.frame
+    }
+
     /// Saves the frame that the caller has just presented, if this round is
     /// one to capture.
     pub(super) fn capture_round(&mut self, graphics: Option<&Graphics>) -> io::Result<()> {

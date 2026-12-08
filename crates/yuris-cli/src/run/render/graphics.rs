@@ -105,12 +105,16 @@ impl Graphics {
     }
 
     /// Ends a frame: a kept window bitmap takes the changes made since the
-    /// last one.
-    pub fn present(&mut self) -> io::Result<()> {
+    /// last one. An error names `frame` and stops the run.
+    pub fn present(&mut self, frame: impl std::fmt::Display) -> io::Result<()> {
         if !self.uses_texture_backend()
             && let Some(presenter) = &mut self.presenter
         {
-            presenter.present(&self.scene, &self.root, self.size)?;
+            presenter
+                .present(&self.scene, &self.root, self.size)
+                .map_err(|error| {
+                    io::Error::new(error.kind(), format!("cannot draw {frame}: {error}"))
+                })?;
         }
         self.scene.presented();
         Ok(())
@@ -1678,6 +1682,27 @@ mod tests {
         for processors in [1, 2, 8, 128] {
             assert_eq!(draw_workers(Some(&settings), processors), 1, "{processors}");
         }
+    }
+
+    #[test]
+    fn a_frame_that_cannot_be_drawn_is_named_in_the_error() {
+        let mut bench = Bench::new(555);
+        let scene = &mut bench.graphics.scene;
+        let set = scene.get_mut("mask/", 0, true).unwrap().unwrap();
+        set.visible = false;
+        // Drawing the set as a mask would exceed the scratch pixel limit.
+        set.clip = (Some(7000), Some(7000));
+        let member = scene.get_mut("mask/dot", 0, true).unwrap().unwrap();
+        member.bitmap = Some(Bitmap::solid(1, 1, [0, 0, 255, 255]).unwrap());
+        let fade = scene.get_mut("fade", 0, true).unwrap().unwrap();
+        fade.bitmap = Some(Bitmap::solid(1, 1, [9, 9, 9, 255]).unwrap());
+        fade.transition.mask = Some(("mask/".into(), 0));
+        fade.transition.progress = 128;
+        let error = bench.graphics.present("frame 7").unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            "cannot draw frame 7: layer-set mask exceeds the scratch pixel limit"
+        );
     }
 
     #[test]

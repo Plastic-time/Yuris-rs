@@ -751,7 +751,7 @@ impl Play {
                     && logical_size(view) == self.graphics.size
             });
             if kept {
-                self.graphics.present()?;
+                self.graphics.present("the main window")?;
             }
             for (index, view) in self
                 .views
