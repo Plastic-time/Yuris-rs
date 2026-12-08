@@ -920,6 +920,13 @@ loose names. Minimal hosts report loose mode. Embedded EXE resources are
 not registered by the CLI; their separate mode writer at `0x411081` is not
 implemented.
 
+The nine sampled titles cover 11 executable builds. In all 11, the DWORD
+in PE resource `YS_RES/201` equals the executable's file length. Drapri's
+probe at `0x411044` uses that value as an offset and requires an appended
+`YSER` container before setting embedded mode. None of these builds has
+that container, so embedded EXE resource mode remains untested with a real
+payload.
+
 For folders with only packed assets, the host preserves that index order
 and keeps the first occurrence of a duplicate name. These indices become
 the script's saved scene-file numbers. Loose and mixed folder lists retain
