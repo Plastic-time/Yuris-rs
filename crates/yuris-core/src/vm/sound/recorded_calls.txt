@@ -859,6 +859,7 @@ e ID=g/h/
 s ID=g/h/
 s ID=x FILE=zz RESTART=138 LOOP=0 VOLUME=159
 t 7
+> pos 1 1 1*2
 s ID=x FILE=d LOOP=1 PLAY=1
 > create 2 16000 8000 1 8;pos 1 1 1*2;lock 2 0 8000 0;unlock 2 8000 0 0a695561;vol 2 -10000;pan 2 0;play 2 0 0 1;vol 2 -10000;pos 1 1 1;pos 2 1 1;pos 1 1 1;pos 2 1 1;lock 2 8000 8000 0;unlock 2 8000 0 1f400001
 s ID=g/y START=1497 PITCH=299 PLAY=0

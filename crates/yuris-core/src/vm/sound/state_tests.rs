@@ -405,6 +405,26 @@ fn an_idle_worker_starts_twenty_milliseconds_after_the_first_command() {
     }
 }
 
+/// SOUNDEND queues a clear for every object that it frees (247
+/// `0x427a12..0x427a24`, 555 `0x44eab4..0x44eb43`) and waits only for one
+/// that plays. The clear of a silent object shortens the sleep like any
+/// other queued operation. An unknown ID queues nothing.
+#[test]
+fn soundend_of_a_silent_object_shortens_the_sleep() {
+    for version in [247, 290, 481, 500, 555] {
+        let mut runtime = Runtime::new(version, true).unwrap();
+        start(&mut runtime, b"x", wave(50_000));
+        runtime.insert(b"y").unwrap();
+        runtime.advance(1000, &mut Silent).unwrap();
+        assert_eq!(runtime.next_worker, 1020);
+        runtime.remove(b"absent", &mut Silent).unwrap();
+        assert_eq!(runtime.next_worker, 1020);
+        runtime.remove(b"y", &mut Silent).unwrap();
+        let delay = if version <= 290 { 20 } else { 3 };
+        assert_eq!(runtime.next_worker, 1000 + delay, "{version}");
+    }
+}
+
 #[test]
 fn the_cursor_moves_by_the_request_for_the_buffers_pitch() {
     let moved = |rate, pitch| {

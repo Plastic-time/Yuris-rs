@@ -578,12 +578,17 @@ impl Runtime {
             id: names::bytes(id)?,
             operation,
         });
+        self.shorten_sleep();
+        Ok(())
+    }
+
+    /// A queued operation brings the next timed pass forward.
+    fn shorten_sleep(&mut self) {
         self.next_worker =
             self.next_worker.min(
                 self.now
                     .saturating_add(if self.version <= 290 { 20 } else { 3 }),
             );
-        Ok(())
     }
 
     /// Consume the queue at the current time, with every cursor up to date.
@@ -1320,11 +1325,13 @@ impl Runtime {
         // Host policy: the operations queued before SOUNDEND run first, so
         // none of them refers to a freed object.
         self.consume(host)?;
-        // Children go before their group, in list order. Each one that plays
-        // queues a clear and waits for state zero (247 `0x427a26`, 290
+        // Children go before their group, in list order. Each one queues a
+        // clear (247 `0x427a12..0x427a24`, 555 `0x44eab4..0x44eb43`). For one
+        // that plays, SOUNDEND waits for state zero (247 `0x427a26`, 290
         // `0x436274`, 481 `0x450ecb`, 500 `0x43e626`, 555 `0x44eb45`), so the
-        // rest of that pass runs with the objects behind it. An unknown ID
-        // waits for nothing (247 `0x427a00`, 555 `0x44ea30`).
+        // rest of that pass runs with the objects behind it. The original leaves
+        // the clear of a silent object queued; here it only shortens the sleep.
+        // An unknown ID queues nothing (247 `0x427a00`, 555 `0x44ea30`).
         for key in self.removal_order(id)? {
             if self.nodes[&key].state != 0 {
                 self.output_clear(&key, host)?;
@@ -1332,6 +1339,8 @@ impl Runtime {
                     node.delete_file();
                 }
                 self.waited_pass(host)?;
+            } else {
+                self.shorten_sleep();
             }
             if host.sound_output_enabled() {
                 host.sound_output_dispose(&key).map_err(Fault::Host)?;
