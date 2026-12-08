@@ -104,9 +104,10 @@ fn parse(words: &str) -> Decoded<'_> {
     command
 }
 
-/// A command after "! " made the original end: its handler or worker returned
-/// a fatal code, and the recording stops there. Headless playback goes on, so
-/// the command still has to succeed.
+/// A command after "! " made the original's worker return a fatal code and
+/// exit, and the recording stops there. Headless playback goes on, so the
+/// command still has to succeed. A handler that returns a negative code is
+/// not recorded at all.
 fn fatal(line: &str) -> (bool, &str) {
     line.strip_prefix("! ")
         .map_or((false, line), |command| (true, command))
