@@ -908,6 +908,11 @@ archive index through `0x45bc00`. Its inner loop at `0x45bd36` walks the
 stored YPF records in index order. Both populate the name array `$14` and
 count `@15`. `COM=29` reads the resource-mode flag at `0x459e31`.
 
+Packed path results use backslashes. Drapri normalizes the directory at
+`0x45a028` before the archive scan. The VM applies this conversion at
+Shift-JIS character boundaries. These names also identify a scenario's
+saved read flags; a forward slash would make that lookup miss.
+
 For folders with only packed assets, the host preserves that index order
 and keeps the first occurrence of a duplicate name. These indices become
 the script's saved scene-file numbers. Loose and mixed folder lists retain

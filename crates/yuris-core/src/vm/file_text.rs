@@ -99,6 +99,20 @@ pub(super) fn product<'a>(
         command @ (21 | 24) => {
             let folder = input.value(program, state, b"PSTR")?.string()?;
             let files = host.asset_list(folder.get()).map_err(Fault::Host)?;
+            let folder = if command == 24 {
+                let mut path = Vec::new();
+                path.try_reserve_exact(folder.get().len())
+                    .map_err(Fault::Allocation)?;
+                path.extend_from_slice(folder.get());
+                for at in boundaries(folder.get()) {
+                    if path[at] == b'/' {
+                        path[at] = b'\\';
+                    }
+                }
+                Bytes::owned(path)?
+            } else {
+                folder
+            };
             let count = files.len();
             let directory = program.variable_mut(state, input.id, 14)?;
             if !matches!(directory.sizes(), [n] if count <= *n as usize) {
@@ -225,6 +239,161 @@ fn label_tokens(line: &[u8]) -> Vec<(i64, &[u8])> {
 #[cfg(test)]
 mod tests {
     use super::{address, address_parts, file_rows, label_tokens};
+
+    #[test]
+    fn archive_directory_paths_match_native_saved_names() {
+        use crate::vm::{Host, Program, Site, native::Operands, value::Value};
+        use crate::ybn::{
+            Command, CommandArgument, Commands, Labels, Script, Variable, VariableInitial,
+            VariableScope, Variables,
+        };
+        use std::{collections::HashMap, io};
+
+        struct Directory<'a>(&'a [u8]);
+        impl Host for Directory<'_> {
+            fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
+                Ok(())
+            }
+            fn asset_list(&mut self, folder: &[u8]) -> io::Result<Vec<Vec<u8>>> {
+                assert_eq!(folder, self.0);
+                Ok(vec![b"first.txt".to_vec(), b"second.txt".to_vec()])
+            }
+        }
+
+        let commands = Commands {
+            reserved: 0,
+            commands: vec![Command {
+                name: b"PRODUCT",
+                arguments: [b"COM".as_slice(), b"PSTR"]
+                    .into_iter()
+                    .map(|name| CommandArgument {
+                        name,
+                        type_code: 0,
+                        flags: 0,
+                    })
+                    .collect(),
+            }],
+            trailing: &[],
+        };
+        let variables = Variables {
+            variables: [
+                (14, vec![4], VariableInitial::StringExpression(&[])),
+                (15, vec![], VariableInitial::Integer(0)),
+                (1000, vec![], VariableInitial::StringExpression(&[])),
+                (1001, vec![2], VariableInitial::StringExpression(&[])),
+            ]
+            .into_iter()
+            .map(|(slot, dimensions, initial)| Variable {
+                scope: VariableScope::Global,
+                extension: 0,
+                script_id: 1,
+                slot,
+                dimensions,
+                initial,
+            })
+            .collect(),
+        };
+        let labels = Labels {
+            buckets: [0; 256],
+            labels: vec![],
+        };
+        for (folder, native) in [
+            (b"catalog/sub/".as_slice(), b"catalog\\sub\\".as_slice()),
+            (b"catalog/\x83\\/", b"catalog\\\x83\\\\"),
+            (b"catalog\\sub\\", b"catalog\\sub\\"),
+        ] {
+            for command in [21i64, 24] {
+                let fields = [
+                    (
+                        1u8,
+                        [b"L\x08\0".as_slice(), &command.to_le_bytes()].concat(),
+                    ),
+                    (3, b"H\x03\0$\xe8\x03".to_vec()),
+                ];
+                let mut arguments = Vec::new();
+                let mut resources = Vec::new();
+                for (id, (kind, field)) in fields.into_iter().enumerate() {
+                    arguments.extend((id as u16).to_le_bytes());
+                    arguments.extend([kind, 0]);
+                    arguments.extend((field.len() as u32).to_le_bytes());
+                    arguments.extend((resources.len() as u32).to_le_bytes());
+                    resources.extend(field);
+                }
+                let mut bytes = b"YSTB".to_vec();
+                bytes.extend(555u32.to_le_bytes());
+                for word in [1, 4, arguments.len() as u32, resources.len() as u32, 4, 0] {
+                    bytes.extend(word.to_le_bytes());
+                }
+                bytes.extend([0, 2, 0, 0]);
+                bytes.extend(arguments);
+                bytes.extend(resources);
+                bytes.extend(1u32.to_le_bytes());
+                let scripts =
+                    HashMap::from([(1, Script::read(bytes, &commands, Some(0)).unwrap())]);
+                let program = Program {
+                    scripts: &scripts,
+                    commands: &commands,
+                    labels: &labels,
+                    variables: &variables,
+                    script_index: None,
+                };
+                let mut state = crate::vm::ymv::tests::state(&program, 555);
+                program
+                    .store(
+                        &mut state,
+                        1,
+                        &super::Place {
+                            slot: 1000,
+                            prefix: b'$',
+                            selection: super::Selection::Scalar,
+                        },
+                        Value::String(super::Bytes::Borrowed(folder)),
+                    )
+                    .unwrap();
+                let script = &scripts[&1];
+                let instruction = script.instructions().first().unwrap();
+                let input = Operands {
+                    script,
+                    id: 1,
+                    command: &commands.commands[0],
+                    args: script.arguments(instruction),
+                };
+                assert!(
+                    super::product(&program, &mut state, &input, &mut Directory(folder)).unwrap()
+                );
+                for (index, leaf) in [b"first.txt".as_slice(), b"second.txt"]
+                    .into_iter()
+                    .enumerate()
+                {
+                    let expected = if command == 24 {
+                        [native, leaf].concat()
+                    } else {
+                        leaf.to_vec()
+                    };
+                    let name = program
+                        .read(&state, 1, &super::cell(14, b'$', index))
+                        .unwrap();
+                    assert_eq!(name.clone().string().unwrap().get(), expected);
+                    program
+                        .store(
+                            &mut state,
+                            1,
+                            &super::cell(1001, b'$', index),
+                            Value::String(super::Bytes::owned(expected).unwrap()),
+                        )
+                        .unwrap();
+                    assert_eq!(
+                        program
+                            .variable_mut(&mut state, 1, 1001)
+                            .unwrap()
+                            .find(&name, 0)
+                            .unwrap(),
+                        index as i64
+                    );
+                }
+            }
+        }
+    }
 
     #[test]
     fn text_file_keeps_cr_tokens_for_blank_lines_and_the_final_row() {
