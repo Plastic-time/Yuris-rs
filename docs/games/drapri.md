@@ -4,15 +4,18 @@
 
 ## Runtime comparison
 
-With a fixed clock and the same recorded input, the first 2541 selected dialogue
+With a fixed clock and the same recorded input, the first 2600 selected dialogue
 pauses from startup match the original engine in script position and frame/time.
 Four sampled text fields, 17 sampled integer fields and a 256-by-256 integer
 matrix also match at every selected pause. The opening movie plays between
 pauses 1661 and 1662. Its video and sound have not been compared, but the
-pauses after it still line up. The comparison ends at the first choice, which
-follows pause 2541.
+pauses after it still line up. The first choice follows pause 2541. The
+comparison picks its first option and continues for 59 more pauses. Separate
+replays of each option also match: 32 frames of the choice screen in state and
+RGB, and the four pauses after the choice.
 
-Of the corresponding completed frames, 2528 match exactly in RGB. Pause 212 has
+Frames have been compared for the first 2541 pauses. Of these, 2528 match
+exactly in RGB. Pause 212 has
 ten pixels, and pauses 401 and 410 one pixel each, that differ by one level in
 a channel. Pause 1504 has 159 such pixels, all in one column of the
 background, and pauses 1645 to 1651 share one at the left edge. Pause 1907 has
@@ -22,7 +25,9 @@ these differences is unconfirmed. Complete layer state and device audio have
 not been compared at these pauses.
 
 A save made by either engine at the 352nd pause loads in the other, and the
-next 21 pauses match. Starting on a save folder written by the original, the
+next 21 pauses match. The same holds for an ordinary save made after the first
+choice. The choice autosave written by the engine has the same thumbnail pixels
+as the original's. Starting on a save folder written by the original, the
 engine rewrites `kidoku.sd` with the same six records as the original, so read
 flags survive a restart.
 
