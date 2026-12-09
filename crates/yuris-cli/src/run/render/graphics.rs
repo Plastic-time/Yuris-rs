@@ -1024,7 +1024,7 @@ impl Graphics {
             return Ok(());
         }
         let mut bitmap = if main_copy {
-            self.scene.copy_group("", self.size, self.size)?.into()
+            self.scene.frame("", self.size, [0, 0, 0, 255])?.into()
         } else if let Some(bitmap) = source.bitmap.clone() {
             bitmap
         } else if src_id.ends_with('/') && matches!(op, b"COPY" | b"COPY2") {
@@ -2047,6 +2047,37 @@ mod tests {
             assert!(!bench.layer("temporary").visible);
             assert!(bench.graphics.scene.get("", 0).is_none());
         }
+    }
+
+    #[test]
+    fn main_canvas_copy2_uses_native_window_rgb() {
+        let mut bench = Bench::new(555);
+        bench.graphics.size = (2, 1);
+        let image = |colors: [[u8; 4]; 2], alpha| {
+            Some(Bitmap::with_native_alpha(
+                yuris_host::Pixels::from_fn(2, 1, |x, _| yuris_host::Pixel(colors[x as usize])),
+                alpha,
+            ))
+        };
+        bench.layer("back").bitmap = image([[184, 86, 157, 255], [128, 108, 18, 255]], false);
+        bench.layer("veil").bitmap = image([[238, 163, 194, 216], [84, 90, 120, 118]], true);
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", ":/W0/"), ("ID2", "snapshot")],
+                &[("COPY2", 1)],
+            )
+            .unwrap();
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", "snapshot")],
+                &[("RECTPAINT2", 1), ("SET", 255)],
+            )
+            .unwrap();
+        let image = bench.graphics.capture_image(b"snapshot").unwrap();
+        // Drapri's Normal row at 0x412d34, then the script's opaque-alpha pass.
+        assert_eq!(image.rgba, [229, 151, 188, 255, 108, 99, 64, 255]);
     }
 
     #[test]

@@ -51,8 +51,9 @@ A supplied `--choices` sequence starts with the title choice. Four-leaf needs
 **Observed and derived (555 software COPY2).** The explicit `:/W0/` source
 selects the main canvas root. Drapri resolves it at `0x426171–0x42618d`
 and refreshes its group bitmap through `0x425e04` before the copy. This root
-is implicit in the host scene. A standalone `COPY2` now composites its
-children into the destination, with the ordinary source rectangle rules.
+is implicit in the host scene. A standalone `COPY2` composites its children
+with the native window RGB rows on an opaque canvas. Transparent group
+blending has different rounding. The ordinary source rectangle rules still apply.
 It preserves the destination's presentation fields. This covers the
 software snapshot used for save thumbnails. Other root operations and
 device-backed copies remain unverified.
