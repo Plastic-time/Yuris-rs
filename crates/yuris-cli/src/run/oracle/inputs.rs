@@ -17,6 +17,7 @@ pub(super) struct Files {
     pub ticks: PathBuf,
     pub environment: PathBuf,
     pub window_states: Option<PathBuf>,
+    pub window_activity: Option<PathBuf>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -24,6 +25,7 @@ pub(super) struct Inputs {
     pub ticks: Vec<Tick>,
     pub environment: BTreeMap<usize, [i64; 8]>,
     pub window_states: BTreeMap<usize, [i64; 6]>,
+    pub window_activity: BTreeMap<usize, i64>,
     pub display_size: (i64, i64),
 }
 
@@ -126,10 +128,31 @@ pub(super) fn load(files: &Files) -> io::Result<Inputs> {
             }
         }
     }
+    let mut window_activity = BTreeMap::new();
+    if let Some(path) = &files.window_activity {
+        let input = bounded_file(path, 8 * 1024 * 1024)?;
+        for line in input.as_slice().lines() {
+            let values = numbers(&line?)?;
+            let [frame, active] = values.as_slice() else {
+                return Err(invalid(
+                    "oracle activity rows need a frame and one signed byte",
+                ));
+            };
+            let frame = usize::try_from(*frame)
+                .map_err(|_| invalid("oracle activity frame is out of range"))?;
+            if frame > ticks.len()
+                || i8::try_from(*active).is_err()
+                || window_activity.insert(frame, *active).is_some()
+            {
+                return Err(invalid("invalid or duplicate oracle window activity"));
+            }
+        }
+    }
     Ok(Inputs {
         ticks,
         environment,
         window_states,
+        window_activity,
         display_size,
     })
 }
@@ -154,6 +177,7 @@ impl Inputs {
         old_ticks: &[Tick],
         old_env: &BTreeMap<usize, [i64; 8]>,
         old_states: &BTreeMap<usize, [i64; 6]>,
+        old_activity: &BTreeMap<usize, i64>,
         consumed: usize,
     ) -> io::Result<()> {
         if self.ticks.len() != old_ticks.len() || consumed > old_ticks.len() {
@@ -174,6 +198,9 @@ impl Inputs {
             || old_states
                 .iter()
                 .any(|(frame, row)| self.window_states.get(frame) != Some(row))
+            || old_activity
+                .iter()
+                .any(|(frame, value)| self.window_activity.get(frame) != Some(value))
         {
             return Err(invalid(
                 "oracle refresh removed or changed an existing observation",
@@ -217,6 +244,7 @@ mod tests {
                 ticks: directory.join("ticks.tsv"),
                 environment: directory.join("environment.tsv"),
                 window_states: states.map(|_| directory.join("states.tsv")),
+                window_activity: None,
             };
             fs::write(&files.ticks, ticks).unwrap();
             fs::write(&files.environment, environment).unwrap();
@@ -229,7 +257,7 @@ mod tests {
 
     impl Drop for Fixture {
         fn drop(&mut self) {
-            for name in ["ticks.tsv", "environment.tsv", "states.tsv"] {
+            for name in ["ticks.tsv", "environment.tsv", "states.tsv", "activity.tsv"] {
                 let _ = fs::remove_file(self.directory.join(name));
             }
             let _ = fs::remove_dir(&self.directory);
@@ -272,12 +300,19 @@ mod tests {
                 0,
                 [-128, 127, i64::from(i32::MIN), i64::from(i32::MAX), -1, 0],
             )]),
+            window_activity: BTreeMap::new(),
             display_size: (1920, 1080),
         }
     }
 
     fn refresh(new: &Inputs, old: &Inputs, consumed: usize) -> io::Result<()> {
-        new.validate_refresh(&old.ticks, &old.environment, &old.window_states, consumed)
+        new.validate_refresh(
+            &old.ticks,
+            &old.environment,
+            &old.window_states,
+            &old.window_activity,
+            consumed,
+        )
     }
 
     #[test]
@@ -459,6 +494,46 @@ mod tests {
             let fixture = Fixture::new(TICKS, ENV, Some(&states));
             invalid(load(&fixture.files));
         }
+    }
+
+    #[test]
+    fn activity_rows_are_optional_bounded_and_keep_signed_native_values() {
+        let mut fixture = Fixture::new(TICKS, ENV, Some(STATES));
+        assert!(load(&fixture.files).unwrap().window_activity.is_empty());
+        let activity = fixture.directory.join("activity.tsv");
+        fixture.files.window_activity = Some(activity.clone());
+        fs::write(&activity, "0\t-128\n1\t0\n3\t127\n").unwrap();
+        assert_eq!(
+            load(&fixture.files).unwrap().window_activity,
+            BTreeMap::from([(0, -128), (1, 0), (3, 127)])
+        );
+        for bytes in [
+            b"0\n".as_slice(),
+            b"0\t0\t0\n",
+            b"-1\t0\n",
+            b"4\t0\n",
+            b"0\t-129\n",
+            b"0\t128\n",
+            b"0\t1\n0\t1\n",
+            b"\xff",
+        ] {
+            fs::write(&activity, bytes).unwrap();
+            invalid(load(&fixture.files));
+        }
+    }
+
+    #[test]
+    fn activity_refresh_never_removes_or_replaces_observations() {
+        let mut old = sample();
+        old.window_activity.insert(1, 0);
+        let mut changed = old.clone();
+        changed.window_activity.insert(1, 1);
+        invalid(refresh(&changed, &old, 1));
+        changed.window_activity.clear();
+        invalid(refresh(&changed, &old, 1));
+        let mut appended = old.clone();
+        appended.window_activity.insert(3, 1);
+        refresh(&appended, &old, 1).unwrap();
     }
 
     #[test]

@@ -29,6 +29,7 @@ pub(super) struct Session {
     sound_rows: usize,
     environment: std::collections::BTreeMap<usize, [i64; 8]>,
     window_states: std::collections::BTreeMap<usize, [i64; 6]>,
+    window_activity: std::collections::BTreeMap<usize, i64>,
     display_size: (i64, i64),
     manifest: Manifest,
     pub config: Option<Vec<u8>>,
@@ -52,6 +53,7 @@ struct Options {
     #[cfg(windows)]
     save_engine: Option<PathBuf>,
     window_states: Option<PathBuf>,
+    window_activity: Option<PathBuf>,
     seed: u32,
     visit: u64,
     trace_input: bool,
@@ -63,6 +65,7 @@ fn options(options: &[OsString]) -> Result<Options> {
         (None, None, None, None, None, None, None);
     let mut trace_input = false;
     let mut window_states = None;
+    let mut window_activity = None;
     let mut capture_rounds = None;
     let mut save_engine = None;
     let mut seen = std::collections::HashSet::new();
@@ -84,6 +87,7 @@ fn options(options: &[OsString]) -> Result<Options> {
             Some("--config") => config = Some(PathBuf::from(value)),
             Some("--save-engine") => save_engine = Some(PathBuf::from(value)),
             Some("--window-states") => window_states = Some(PathBuf::from(value)),
+            Some("--window-activity") => window_activity = Some(PathBuf::from(value)),
             Some("--capture-rounds") => capture_rounds = Some(PathBuf::from(value)),
             Some("--seed") => seed = Some(value.to_str().ok_or("invalid seed")?.parse()?),
             Some("--visit") => visit = Some(value.to_str().ok_or("invalid visit")?.parse::<u64>()?),
@@ -103,6 +107,7 @@ fn options(options: &[OsString]) -> Result<Options> {
         #[cfg(windows)]
         save_engine,
         window_states,
+        window_activity,
         seed: seed.ok_or("oracle requires the original startup --seed")?,
         visit: visit
             .filter(|&visit| visit > 0)
@@ -124,6 +129,7 @@ pub(crate) fn run(game: &Path, args: &[OsString]) -> Result<()> {
         ticks: options.input,
         environment: options.environment,
         window_states: options.window_states,
+        window_activity: options.window_activity,
     };
     let observed = inputs::load(&files)?;
     let capture_rounds = options
@@ -157,6 +163,7 @@ pub(crate) fn run(game: &Path, args: &[OsString]) -> Result<()> {
             sound_rows: 0,
             environment: observed.environment,
             window_states: observed.window_states,
+            window_activity: observed.window_activity,
             display_size: observed.display_size,
             manifest,
             config,
@@ -241,6 +248,7 @@ impl Session {
             &self.ticks,
             &self.environment,
             &self.window_states,
+            &self.window_activity,
             self.frame,
         )?;
         if next.display_size != self.display_size {
@@ -252,6 +260,7 @@ impl Session {
         self.ticks = next.ticks;
         self.environment = next.environment;
         self.window_states = next.window_states;
+        self.window_activity = next.window_activity;
         Ok(())
     }
 
@@ -330,6 +339,25 @@ impl Session {
                 return Err(io::Error::other(
                     "no measured environment for this secondary window",
                 ));
+            }
+            if command.operand(b"ACTIVE").is_some()
+                && self
+                    .input_files
+                    .as_ref()
+                    .is_some_and(|files| files.window_activity.is_some())
+            {
+                if [b"EXIST".as_slice(), b"A", b"E"]
+                    .iter()
+                    .any(|name| command.operand(name).is_some())
+                {
+                    return Err(io::Error::other(
+                        "oracle WINDOWINFO selector before ACTIVE is not modeled",
+                    ));
+                }
+                let active = self.window_activity.get(&self.frame).ok_or_else(|| {
+                    io::Error::other("no measured main-window activity for this input tick")
+                })?;
+                return Ok(Some(VisualResult::Integer(*active)));
             }
             if command.operand(b"SX").is_some() {
                 return Ok(Some(VisualResult::Integer(graphics.size.0)));
@@ -675,6 +703,7 @@ mod tests {
             sound_rows: 0,
             environment: std::collections::BTreeMap::new(),
             window_states: std::collections::BTreeMap::new(),
+            window_activity: std::collections::BTreeMap::new(),
             display_size: (1920, 1080),
             manifest: Manifest {
                 wait: manifest::WaitPoint {
@@ -974,6 +1003,137 @@ mod tests {
     }
 
     #[test]
+    fn oracle_accepts_an_explicit_window_activity_recording() {
+        let args: Vec<OsString> = [
+            "--script",
+            "input.tsv",
+            "--out",
+            "output",
+            "--environment",
+            "environment.tsv",
+            "--manifest",
+            "manifest.tsv",
+            "--seed",
+            "0",
+            "--visit",
+            "2",
+            "--window-activity",
+            "activity.tsv",
+        ]
+        .into_iter()
+        .map(OsString::from)
+        .collect();
+        assert_eq!(
+            options(&args).unwrap().window_activity,
+            Some(PathBuf::from("activity.tsv"))
+        );
+        let mut duplicate = args;
+        duplicate.extend(["--window-activity", "other.tsv"].map(OsString::from));
+        assert!(
+            options(&duplicate)
+                .unwrap_err()
+                .to_string()
+                .contains("duplicate")
+        );
+    }
+
+    #[test]
+    fn recorded_activity_reaches_the_query_and_refresh_keeps_previous_observations() {
+        use yuris_core::vm::VisualOperand;
+        let mut session = session();
+        session.ticks.truncate(3);
+        let activity = session.out.join("activity.tsv");
+        let files = InputFiles {
+            ticks: session.out.join("ticks.tsv"),
+            environment: session.out.join("environment.tsv"),
+            window_states: Some(session.out.join("states.tsv")),
+            window_activity: Some(activity.clone()),
+        };
+        fs::write(
+            &files.ticks,
+            "1\t16\t4\t5\t0\n2\t33\t4\t5\t0\n3\t50\t4\t5\t0\n",
+        )
+        .unwrap();
+        fs::write(&files.environment, "1\t0\t0\t4\t3\t0\t0\t1920\t1080\n").unwrap();
+        fs::write(
+            files.window_states.as_ref().unwrap(),
+            "1\t0\t0\t0\t-1\t-1\t-1\n2\t0\t0\t0\t-1\t-1\t-1\n3\t0\t0\t0\t-1\t-1\t-1\n",
+        )
+        .unwrap();
+        fs::write(&activity, "1\t0\n2\t2\n").unwrap();
+        session.input_files = Some(files);
+        session.refresh_inputs().unwrap();
+        let graphics = Graphics::new((4, 3), Default::default()).unwrap();
+        let query = VisualCommand {
+            name: b"WINDOWINFO",
+            operands: vec![VisualOperand::new(b"ACTIVE", VisualResult::Integer(0))],
+        };
+        for (frame, expected) in [(1, 0), (2, 2)] {
+            session.frame = frame;
+            assert!(matches!(session.query(&query, &graphics).unwrap(),
+                Some(VisualResult::Integer(value)) if value == expected));
+        }
+        for lower in [b"CAPTION".as_slice(), b"SX"] {
+            let combined = VisualCommand {
+                name: b"WINDOWINFO",
+                operands: vec![
+                    VisualOperand::new(b"ACTIVE", VisualResult::Integer(0)),
+                    VisualOperand::new(lower, VisualResult::Unchanged),
+                ],
+            };
+            assert!(matches!(
+                session.query(&combined, &graphics).unwrap(),
+                Some(VisualResult::Integer(2))
+            ));
+        }
+        let higher = VisualCommand {
+            name: b"WINDOWINFO",
+            operands: vec![
+                VisualOperand::new(b"ACTIVE", VisualResult::Integer(0)),
+                VisualOperand::new(b"EXIST", VisualResult::Unchanged),
+            ],
+        };
+        assert!(session.query(&higher, &graphics).is_err());
+        session.frame = 3;
+        assert!(session.query(&query, &graphics).is_err());
+        fs::write(&activity, "1\t0\n2\t1\n").unwrap();
+        assert!(session.refresh_inputs().is_err());
+        assert_eq!(session.window_activity.get(&2), Some(&2));
+        fs::write(&activity, "1\t0\n2\t2\n3\t1\n").unwrap();
+        session.refresh_inputs().unwrap();
+        assert!(matches!(
+            session.query(&query, &graphics).unwrap(),
+            Some(VisualResult::Integer(1))
+        ));
+        close(session);
+    }
+
+    #[test]
+    fn absent_activity_input_keeps_legacy_combined_queries() {
+        use yuris_core::vm::VisualOperand;
+        let mut session = session();
+        session.frame = 1;
+        session.window_states.insert(1, [0, 0, 0, -1, -1, -1]);
+        let graphics = Graphics::new((4, 3), Default::default()).unwrap();
+        let query = |other| VisualCommand {
+            name: b"WINDOWINFO",
+            operands: vec![
+                VisualOperand::new(b"ACTIVE", VisualResult::Unchanged),
+                VisualOperand::new(other, VisualResult::Unchanged),
+            ],
+        };
+        assert!(matches!(
+            session.query(&query(b"SX"), &graphics).unwrap(),
+            Some(VisualResult::Integer(4))
+        ));
+        session.caption = b"caption".to_vec();
+        assert!(
+            matches!(session.query(&query(b"CAPTION"), &graphics).unwrap(), Some(VisualResult::Text(value)) if value == b"caption")
+        );
+        close(session);
+    }
+
+    #[test]
     fn oracle_options_require_reproducible_inputs_and_reject_duplicates() {
         let base = [
             "--script",
@@ -1115,6 +1275,7 @@ mod tests {
             ticks: session.out.join("ticks.tsv"),
             environment: session.out.join("environment.tsv"),
             window_states: Some(session.out.join("states.tsv")),
+            window_activity: None,
         };
         fs::write(
             &files.ticks,
@@ -1270,6 +1431,20 @@ mod tests {
         assert!(
             matches!(session.query(&query(b"CAPTION"),&graphics).unwrap(),Some(VisualResult::Text(text)) if text.is_empty())
         );
+        assert!(matches!(
+            session.query(&query(b"ACTIVE"), &graphics).unwrap(),
+            Some(VisualResult::Integer(0))
+        ));
+        session.input_files = Some(InputFiles {
+            ticks: session.out.join("unused-ticks.tsv"),
+            environment: session.out.join("unused-environment.tsv"),
+            window_states: None,
+            window_activity: Some(session.out.join("empty-activity.tsv")),
+        });
+        assert!(matches!(
+            session.query(&query(b"ACTIVE"), &graphics).unwrap(),
+            Some(VisualResult::Integer(0))
+        ));
         close(session);
     }
 

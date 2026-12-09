@@ -286,6 +286,14 @@ versions' full formatting chains remain outside this observation.
 
 ## Windows desktop
 
+The offline oracle accepts `--window-activity` with two tab-separated columns:
+input frame and the observed signed activity byte of the main window. Existing
+rows remain immutable when input is refreshed. With this input, a registered
+main window's `WINDOWINFO ACTIVE` requires an activity observation for that tick.
+A recorded missing window still returns zero. Without this input, existing
+oracle queries keep their previous behavior.
+In Drapri 555, `0x458182` reads this byte at window-object offset `0x2a8`.
+
 **Observed (481 and 555).** The main window begins with the YSCF logical
 size. `WINDOW SX/SY` change the logical canvas. `WSX` and then `WSY`
 resize the client using the canvas aspect ratio. Erewhon reads logical
