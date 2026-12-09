@@ -16,6 +16,7 @@ use crate::{Pixels, Rect, Scene, surface};
 
 pub struct Presenter {
     canvas: Option<Pixels>,
+    full_redraw: bool,
     marks: BTreeMap<(String, i64), Mark>,
     workers: Vec<Cell<u32>>,
 }
@@ -26,9 +27,20 @@ impl Presenter {
     pub fn new(workers: usize) -> Self {
         Self {
             canvas: None,
+            full_redraw: false,
             marks: BTreeMap::new(),
             workers: vec![Cell::new(0); workers.max(1)],
         }
+    }
+
+    /// Refreshes the whole canvas for an explicit-root COPY2. The same
+    /// repaint stays pending for window painting after the tasks, and the
+    /// drawing workers keep their registers through both passes.
+    pub fn refresh(&mut self, scene: &Scene, group: &str, size: (i64, i64)) -> io::Result<()> {
+        self.full_redraw = true;
+        self.present(scene, group, size)?;
+        self.full_redraw = true;
+        Ok(())
     }
 
     /// Redraws what changed since the last frame. The first frame and a new
@@ -44,6 +56,7 @@ impl Presenter {
             scene.redraw(group, canvas, rect, &self.workers)?;
         }
         self.marks = marks;
+        self.full_redraw = false;
         Ok(())
     }
 
@@ -75,7 +88,7 @@ impl Presenter {
         size: (i64, i64),
     ) -> Option<Rect> {
         let full = Rect::new(0, 0, size.0, size.1);
-        if self.shown(size).is_some() {
+        if self.shown(size).is_some() && !self.full_redraw {
             changed(&self.marks, marks, scene.retouched(), full)
         } else {
             Some(full)

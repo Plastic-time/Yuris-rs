@@ -1024,7 +1024,15 @@ impl Graphics {
             return Ok(());
         }
         let mut bitmap = if main_copy {
-            self.scene.frame("", self.size, [0, 0, 0, 255])?.into()
+            if self.root.is_empty() {
+                self.presenter
+                    .as_mut()
+                    .expect("555 software presenter")
+                    .refresh(&self.scene, &self.root, self.size)?;
+                self.shown()?.into_owned().into()
+            } else {
+                self.scene.copy_group("", self.size, self.size)?.into()
+            }
         } else if let Some(bitmap) = source.bitmap.clone() {
             bitmap
         } else if src_id.ends_with('/') && matches!(op, b"COPY" | b"COPY2") {
@@ -2078,6 +2086,202 @@ mod tests {
         let image = bench.graphics.capture_image(b"snapshot").unwrap();
         // Drapri's Normal row at 0x412d34, then the script's opaque-alpha pass.
         assert_eq!(image.rgba, [229, 151, 188, 255, 108, 99, 64, 255]);
+    }
+
+    #[test]
+    fn main_canvas_copy2_keeps_worker_state_between_layers() {
+        let mut bench = Bench::new(555);
+        bench.graphics.size = (2, 1);
+        for (name, color, alpha) in [
+            ("back", [200, 200, 200, 255], false),
+            ("veil", [200, 200, 200, 127], true),
+            ("top", [0, 200, 0, 31], true),
+        ] {
+            bench.layer(name).bitmap = Some(Bitmap::with_native_alpha(
+                Pixels::from_fn(2, 1, |_, _| yuris_host::Pixel(color)),
+                alpha,
+            ));
+        }
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", ":/W0/"), ("ID2", "snapshot")],
+                &[("COPY2", 1)],
+            )
+            .unwrap();
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", "snapshot")],
+                &[("RECTPAINT2", 1), ("SET", 255)],
+            )
+            .unwrap();
+        // Drapri's worker 101 followed by two worker 103 jobs. The second
+        // marked row consumes the MM3 left by the first (0x41fa30).
+        let image = bench.graphics.capture_image(b"snapshot").unwrap();
+        assert_eq!(image.rgba, [176, 200, 176, 255, 176, 200, 176, 255]);
+    }
+
+    #[test]
+    fn main_canvas_copy2_refreshes_the_whole_canvas() {
+        let mut bench = Bench::new(555);
+        bench.graphics.size = (2, 1);
+        let image = |colors: [[u8; 4]; 2], alpha| {
+            Some(Bitmap::with_native_alpha(
+                Pixels::from_fn(2, 1, |x, _| yuris_host::Pixel(colors[x as usize])),
+                alpha,
+            ))
+        };
+        bench.layer("back").bitmap = image([[184, 86, 157, 255], [128, 108, 18, 255]], false);
+        bench.layer("veil").bitmap = image([[238, 163, 194, 216], [84, 90, 120, 118]], true);
+        let dot = bench.layer("dot");
+        dot.bitmap = Some(Bitmap::solid(1, 1, [0, 0, 0, 255]).unwrap());
+        dot.position = (1, 0);
+        dot.visible = false;
+        let snapshot = bench.layer("snapshot");
+        snapshot.position = (-5, 0);
+        snapshot.visible = false;
+        bench.graphics.present("before COPY2").unwrap();
+        bench.layer("dot").opacity = 100;
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", ":/W0/"), ("ID2", "snapshot")],
+                &[("COPY2", 1)],
+            )
+            .unwrap();
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", "snapshot")],
+                &[("RECTPAINT2", 1), ("SET", 255)],
+            )
+            .unwrap();
+        let image = bench.graphics.capture_image(b"snapshot").unwrap();
+        // An explicit root marks its whole bitmap before the native refresh
+        // (0x4261be-0x4261f5), so the second pixel stays in a packed pair.
+        let expected = [229, 151, 188, 255, 108, 99, 64, 255];
+        assert_eq!(image.rgba, expected);
+        assert_eq!(bench.graphics.shown().unwrap().as_raw(), &expected);
+        // This fixture keeps the same RGB through the pending full repaint.
+        bench.graphics.present("after COPY2").unwrap();
+        assert_eq!(bench.graphics.shown().unwrap().as_raw(), &expected);
+    }
+
+    #[test]
+    fn main_canvas_copy2_keeps_worker_state_between_copies() {
+        let mut bench = Bench::new(555);
+        bench.graphics.size = (2, 1);
+        for (name, color, alpha) in [
+            ("back", [200, 200, 200, 255], false),
+            ("veil", [200, 200, 200, 127], true),
+        ] {
+            bench.layer(name).bitmap = Some(Bitmap::with_native_alpha(
+                Pixels::from_fn(2, 1, |_, _| yuris_host::Pixel(color)),
+                alpha,
+            ));
+        }
+        let snapshot = bench.layer("snapshot");
+        snapshot.position = (-5, 0);
+        snapshot.visible = false;
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", ":/W0/"), ("ID2", "snapshot")],
+                &[("COPY2", 1)],
+            )
+            .unwrap();
+        bench.layer("veil").visible = false;
+        bench.layer("top").bitmap = Some(Bitmap::with_native_alpha(
+            Pixels::from_fn(2, 1, |_, _| yuris_host::Pixel([0, 200, 0, 31])),
+            true,
+        ));
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", ":/W0/"), ("ID2", "snapshot")],
+                &[("COPY2", 1)],
+            )
+            .unwrap();
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", "snapshot")],
+                &[("RECTPAINT2", 1), ("SET", 255)],
+            )
+            .unwrap();
+        // The unmarked back row leaves the previous copy's MM3 intact.
+        let image = bench.graphics.capture_image(b"snapshot").unwrap();
+        assert_eq!(image.rgba, [176, 200, 176, 255, 176, 200, 176, 255]);
+    }
+
+    #[test]
+    fn main_canvas_copy2_keeps_the_pending_window_refresh() {
+        let mut bench = Bench::new(555);
+        bench.graphics.size = (2, 1);
+        for (name, colors, alpha) in [
+            ("back", [[189, 96, 185, 255], [178, 105, 10, 255]], false),
+            ("veil", [[242, 132, 136, 37], [205, 33, 169, 9]], true),
+        ] {
+            bench.layer(name).bitmap = Some(Bitmap::with_native_alpha(
+                Pixels::from_fn(2, 1, |x, _| yuris_host::Pixel(colors[x as usize])),
+                alpha,
+            ));
+        }
+        let snapshot = bench.layer("snapshot");
+        snapshot.position = (-5, 0);
+        snapshot.visible = false;
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", ":/W0/"), ("ID2", "snapshot")],
+                &[("COPY2", 1)],
+            )
+            .unwrap();
+        let image = bench.graphics.capture_image(b"snapshot").unwrap();
+        assert_eq!(image.rgba, [196, 101, 178, 255, 180, 102, 16, 255]);
+        // COPY2 does not clear the native dirty flag. Window painting runs
+        // after the tasks and before 0x410d30 clears it (0x404258-0x4043a8).
+        // The repeated native rows consume the carry left by the copy.
+        bench.graphics.present("after COPY2").unwrap();
+        let shown = [197, 101, 178, 255, 180, 102, 16, 255];
+        assert_eq!(bench.graphics.shown().unwrap().as_raw(), &shown);
+        bench.graphics.present("unchanged next frame").unwrap();
+        assert_eq!(bench.graphics.shown().unwrap().as_raw(), &shown);
+    }
+
+    #[test]
+    fn main_canvas_copy2_does_not_capture_another_window_root() {
+        let mut bench = Bench::new(555);
+        bench.graphics.size = (1, 1);
+        bench.put("back", 0, [17, 29, 53, 255]);
+        bench.put("other/back", 0, [83, 143, 197, 255]);
+        bench.layer("other/").visible = false;
+        bench.run(b"WINDOW", &[("CGID", "other")], &[]).unwrap();
+        bench.graphics.present("other root before COPY2").unwrap();
+        assert_eq!(
+            bench.graphics.shown().unwrap().as_raw(),
+            &[83, 143, 197, 255]
+        );
+        bench.put("other/back", 0, [101, 151, 211, 255]);
+        bench
+            .run(
+                b"CGACT",
+                &[("ID", ":/W0/"), ("ID2", "snapshot")],
+                &[("COPY2", 1)],
+            )
+            .unwrap();
+        let image = bench.graphics.capture_image(b"snapshot").unwrap();
+        assert_eq!(image.rgba, [17, 29, 53, 255]);
+        assert_eq!(
+            bench.graphics.shown().unwrap().as_raw(),
+            &[83, 143, 197, 255]
+        );
+        bench.graphics.present("other root after COPY2").unwrap();
+        assert_eq!(
+            bench.graphics.shown().unwrap().as_raw(),
+            &[101, 151, 211, 255]
+        );
     }
 
     #[test]

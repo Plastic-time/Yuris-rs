@@ -51,12 +51,18 @@ A supplied `--choices` sequence starts with the title choice. Four-leaf needs
 **Observed and derived (555 software COPY2).** The explicit `:/W0/` source
 selects the main canvas root. Drapri resolves it at `0x426171–0x42618d`
 and refreshes its group bitmap through `0x425e04` before the copy. This root
-is implicit in the host scene. A standalone `COPY2` composites its children
-with the native window RGB rows on an opaque canvas. Transparent group
-blending has different rounding. The ordinary source rectangle rules still apply.
+is implicit in the host scene. When the window displays the whole main
+scene, a standalone `COPY2` marks the whole source bitmap dirty
+(`0x4261be-0x4261f5`), refreshes it, and copies the kept canvas. The refresh
+preserves each worker's MM3 across layers and frames (`0x405fd4`, `0x406224`).
+The full repaint stays pending for window painting after the tasks. The
+main loop clears the dirty flags afterward (`0x404258-0x4043a8`, `0x410d30`).
+Transparent group blending has
+different rounding. The ordinary source rectangle rules still apply.
 It preserves the destination's presentation fields. This covers the
-software snapshot used for save thumbnails. Other root operations and
-device-backed copies remain unverified.
+software snapshot used for save thumbnails. Copies while `WINDOW CGID`
+selects another root keep the existing group path and remain unverified.
+Other root operations and device-backed copies remain unverified.
 
 | Evidence | Behavior |
 |---|---|
