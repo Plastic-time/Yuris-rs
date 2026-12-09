@@ -205,8 +205,9 @@ fn sacrifice_street_scene_matches_its_rgba_hash() {
         &EXPECTED[index],
         "line:30",
         // TEXTLINE keeps unread text white; COLOR removes gray placeholders.
-        // High-Z text production keeps the voice controls enabled at this stop.
-        "610850563903404e6180871230ecff6b79074c0617dc658598c14e464af4b68f",
+        // SYSTEM starts at Z=100. This virtual click-wait snapshot has the
+        // voice controls hidden and a different wait-indicator appearance.
+        "d5d84b35f0939694f54de4826d82ae3ee54f26e658924c7f9afa1f71d0650266",
         EXPECTED[index].faces[1],
         &scratch.0.join("line-30.png"),
     );

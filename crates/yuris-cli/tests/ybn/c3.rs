@@ -2525,7 +2525,7 @@ fn restart_without_a_label_lets_the_other_tasks_run_first() {
                 continue;
             }
             let mut vm = Fixture::default();
-            vm.task("o", Some("other"), false, &[]);
+            vm.task("o", Some("other"), false, &[("Z", 200)]);
             vm.task("SYSTEM", label, false, &[("RESTART", 1)]);
             vm.label("after");
             vm.emit("_", &[("", string("after"))]);
