@@ -4,16 +4,18 @@
 
 ## Runtime comparison
 
-With a fixed clock and the same recorded input, the first 1600 selected dialogue
+With a fixed clock and the same recorded input, the first 1661 selected dialogue
 pauses from startup match the original engine in script position and frame/time.
 Four sampled text fields, 17 sampled integer fields and a 256-by-256 integer
-matrix also match at every selected pause.
+matrix also match at every selected pause. The opening movie follows pause 1661
+and has not been compared.
 
-Of the corresponding completed frames, 1596 match exactly in RGB. Pause 212 has
+Of the corresponding completed frames, 1650 match exactly in RGB. Pause 212 has
 ten pixels, and pauses 401 and 410 one pixel each, that differ by one level in
 a channel. Pause 1504 has 159 such pixels, all in one column of the
-background. The cause of these differences is unconfirmed. Complete layer
-state and device audio have not been compared at these pauses.
+background, and pauses 1645 to 1651 share one at the left edge. The cause of
+these differences is unconfirmed. Complete layer state and device audio have
+not been compared at these pauses.
 
 A save made by either engine at the 352nd pause loads in the other, and the
 next 21 pauses match. Starting on a save folder written by the original, the
