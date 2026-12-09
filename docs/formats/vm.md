@@ -111,6 +111,10 @@ current task. `E` and `A` govern whether it runs and `Z` gives its priority.
 resetting the current script position. `nekonin.exe` sets the restart flag
 at `0x450375` and checks it in the scheduler at `0x404231`.
 
+**Observed (Drapri 555).** The built-in `SYSTEM` task starts at Z=100
+(`0x468588..0x4685a4`). Ordinary tasks created without `Z` start at 1
+(`0x450475..0x450489`). Restoring `SCRIPTPOS` keeps the existing task's Z.
+
 Every engine applies `Z`, then the label, `E` and `A`, then `SCRIPTPOS` and
 `RESTART`. An operand the command leaves out keeps the task's old value.
 `Z` takes assignment operators. Every operator except addition raises a

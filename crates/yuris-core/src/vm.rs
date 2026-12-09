@@ -872,7 +872,7 @@ impl<'a> Program<'a> {
                 name: Bytes::Borrowed(b"SYSTEM"),
                 enabled: true,
                 active: true,
-                priority: 1,
+                priority: if version == 555 { 100 } else { 1 },
                 text_line: 0,
                 next_voice: 0,
                 source_line: 0,

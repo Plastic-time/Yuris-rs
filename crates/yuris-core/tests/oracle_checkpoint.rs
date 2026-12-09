@@ -2,7 +2,10 @@ use std::collections::HashMap;
 use std::io;
 
 use yuris_core::vm::{Host, Limits, Program, Site, Stop, VariableView, WaitCheckpoint};
-use yuris_core::ybn::{Command, CommandArgument, Commands, Label, Labels, Script, Variables};
+use yuris_core::ybn::{
+    Command, CommandArgument, Commands, Label, Labels, Script, Variable, VariableInitial,
+    VariableScope, Variables,
+};
 
 fn token(kind: u8, bytes: &[u8]) -> Vec<u8> {
     let mut result = vec![kind];
@@ -11,10 +14,10 @@ fn token(kind: u8, bytes: &[u8]) -> Vec<u8> {
     result
 }
 
-fn program_bytes() -> Vec<u8> {
+fn program_bytes(query_system_z: bool) -> Vec<u8> {
     let integer = token(b'H', b"@\xe8\x03");
     let string = token(b'H', b"$\xe9\x03");
-    let steps = [
+    let mut steps = [
         (0, vec![(0u16, integer.clone()), (1, token(b'B', &[7]))]),
         (1, vec![(0, string), (1, token(b'M', b"\"ABC\""))]),
         (2, vec![(0, token(b'B', &[1]))]),
@@ -22,6 +25,16 @@ fn program_bytes() -> Vec<u8> {
         (2, vec![(0, token(b'B', &[1]))]),
         (3, vec![]),
     ];
+    if query_system_z {
+        steps[0] = (
+            4,
+            vec![
+                (0, token(b'H', b"@\xe8\x03")),
+                (1, token(b'B', &[1])),
+                (2, token(b'M', b"\"SYSTEM\"")),
+            ],
+        );
+    }
     let mut code = Vec::new();
     let mut arguments = Vec::new();
     let mut data = Vec::new();
@@ -29,7 +42,8 @@ fn program_bytes() -> Vec<u8> {
         code.extend([command, fields.len() as u8, 0, 0]);
         for (name, payload) in fields {
             arguments.extend(name.to_le_bytes());
-            arguments.extend([if command == 1 && name == 1 { 3 } else { 2 }, 0]);
+            let text = command == 1 && name == 1 || command == 4 && name == 2;
+            arguments.extend([if text { 3 } else { 2 }, 0]);
             arguments.extend((payload.len() as u32).to_le_bytes());
             arguments.extend((data.len() as u32).to_le_bytes());
             data.extend(payload);
@@ -95,6 +109,10 @@ fn run(stop_at: usize) -> (Stop, Probe) {
 }
 
 fn run_observation(stop_at: usize, observe_more: bool) -> (Stop, Probe) {
+    run_fixture(stop_at, observe_more, false)
+}
+
+fn run_fixture(stop_at: usize, observe_more: bool, query_system_z: bool) -> (Stop, Probe) {
     let definition = |name, fields: &[&'static [u8]]| Command {
         name,
         arguments: fields
@@ -113,12 +131,13 @@ fn run_observation(stop_at: usize, observe_more: bool) -> (Stop, Probe) {
             definition(b"STR", &[b"LET", b"SET"]),
             definition(b"WAIT", &[b"FRAME"]),
             definition(b"END", &[]),
+            definition(b"TASKINFO", &[b"LET", b"Z", b"ID"]),
         ],
         trailing: &[],
     };
     let scripts = HashMap::from([(
         1,
-        Script::read(program_bytes(), &commands, Some(0)).unwrap(),
+        Script::read(program_bytes(query_system_z), &commands, Some(0)).unwrap(),
     )]);
     let labels = Labels {
         buckets: [0; 256],
@@ -131,7 +150,16 @@ fn run_observation(stop_at: usize, observe_more: bool) -> (Stop, Probe) {
             loop_depth: 0,
         }],
     };
-    let variables = Variables { variables: vec![] };
+    let variables = Variables {
+        variables: vec![Variable {
+            scope: VariableScope::Global,
+            extension: 1,
+            script_id: 0,
+            slot: 1000,
+            dimensions: vec![],
+            initial: VariableInitial::Integer(0),
+        }],
+    };
     let program = Program {
         scripts: &scripts,
         commands: &commands,
@@ -146,6 +174,13 @@ fn run_observation(stop_at: usize, observe_more: bool) -> (Stop, Probe) {
     };
     let stop = program.run(&mut probe, Limits::default()).unwrap();
     (stop, probe)
+}
+
+#[test]
+fn version_555_system_starts_at_z_100() {
+    let (stop, probe) = run_fixture(1, false, true);
+    assert_eq!(stop, Stop::Checkpoint);
+    assert_eq!(probe.points[0].1, 100);
 }
 
 #[test]

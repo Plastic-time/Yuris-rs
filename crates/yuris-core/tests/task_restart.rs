@@ -246,7 +246,7 @@ fn headless_555_restart_checks_presence_including_zero() {
         let (stop, probe) =
             execute_mode_scenario(555, false, integer(restart), Some(100), false, false);
         assert_eq!(stop.unwrap(), Stop::End);
-        assert_eq!(&probe.instructions[..5], [0, 1, 2, 7, 10]);
+        assert_eq!(&probe.instructions[..5], [0, 1, 2, 7, 3]);
         assert_eq!(probe.markers, [(3, 0), (5, 0), (8, 0), (11, 0)]);
         instructions.push(probe.instructions);
     }
@@ -316,6 +316,13 @@ fn a_present_restart_expression_is_evaluated_before_the_pass_request() {
 #[test]
 fn a_resumed_task_waits_for_new_input_after_yielding_again_in_the_same_pass() {
     let probe = run_scenario(integer(1), Some(100), false, true);
-    assert_eq!(probe.markers, [(3, 1), (5, 1), (13, 2), (7, 2), (10, 3)]);
+    assert_eq!(probe.markers, [(3, 1), (5, 1), (7, 2), (13, 2), (10, 3)]);
     assert_eq!(probe.inputs, 3);
+}
+
+#[test]
+fn live_555_system_runs_before_a_ready_lower_z_child() {
+    let (stop, probe) = execute_mode_scenario(555, true, integer(1), None, false, true);
+    assert_eq!(stop.unwrap(), Stop::End);
+    assert_eq!(probe.markers, [(3, 1), (5, 1), (10, 2), (7, 2), (13, 2)]);
 }
