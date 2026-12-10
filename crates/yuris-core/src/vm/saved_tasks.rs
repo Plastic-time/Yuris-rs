@@ -191,17 +191,16 @@ impl Restored {
     ) -> Pc {
         // SCRIPTPOS contains control stacks, not locals or argument registers.
         // Keep existing frame storage at each depth, as the native reader does.
-        let old = std::mem::take(callers)
+        let mut old = std::mem::take(callers)
             .into_iter()
             .chain([std::mem::take(frame)]);
-        let mut old = old.chain(std::iter::repeat_with(Frame::default));
         let mut frames = Vec::new();
         for (blocks, returning) in self
             .blocks
             .into_iter()
             .zip([None].into_iter().chain(self.returns.into_iter().map(Some)))
         {
-            let mut saved = old.next().unwrap();
+            let mut saved = old.next().unwrap_or_default();
             saved.blocks = blocks;
             saved.return_to = returning;
             frames.push(saved);

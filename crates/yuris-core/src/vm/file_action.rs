@@ -107,10 +107,9 @@ pub(super) fn execute<'a>(
         } else {
             b"IDNO"
         };
-        if present(number) {
+        if let Some(argument) = input.argument(number) {
             let value = input.value(program, state, number)?.fistp_int()?;
-            let flags =
-                input.command.arguments[usize::from(input.argument(number).unwrap().id)].flags;
+            let flags = input.command.arguments[usize::from(argument.id)].flags;
             if flags == 1 && value < 0 || flags == 2 && value < 1 {
                 return Err(Fault::Invalid("export image number range"));
             }

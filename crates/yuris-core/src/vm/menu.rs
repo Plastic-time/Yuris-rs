@@ -377,6 +377,15 @@ impl MenuDefinitions {
     }
 }
 
+/// The menu table of an engine version that has menu commands. The caller
+/// only dispatches here when it has one.
+fn menu_table<'s, 'a>(state: &'s State<'a>) -> Result<&'s Menus<'a>, Fault> {
+    state
+        .menus
+        .as_ref()
+        .ok_or(Fault::Unsupported("menu commands in this engine version"))
+}
+
 fn z_value(old: i64, rhs: i64, assignment: u8) -> i64 {
     let value = match assignment {
         0 => rhs,
@@ -435,7 +444,7 @@ pub(super) fn execute<'a>(
         .1
         .clone()
         .string()?;
-    let menus = state.menus.as_ref().unwrap();
+    let menus = menu_table(state)?;
     let layout = menus.layout;
     let (path, directory) = menus.resolve(id)?;
     match input.command.name {
@@ -458,7 +467,7 @@ pub(super) fn execute<'a>(
                     .map(|entry| entry.1.int_at(state.rules))
                     .transpose()?;
             }
-            let mut menus = state.menus.as_ref().unwrap().definitions.borrow_mut();
+            let mut menus = menu_table(state)?.definitions.borrow_mut();
             let found = menus.find(&path, directory);
             let mut node = if let Some(index) = found {
                 menus.nodes.remove(index)
@@ -519,7 +528,7 @@ pub(super) fn execute<'a>(
         }
         b"MENUACT" => {
             let menu = {
-                let menus = state.menus.as_ref().unwrap().definitions.borrow();
+                let menus = menu_table(state)?.definitions.borrow();
                 let Some(index) = menus.nodes.iter().position(|node| node.path == path) else {
                     return Ok(());
                 };
@@ -539,7 +548,7 @@ pub(super) fn execute<'a>(
             host.menu_popup(menu).map_err(Fault::Host)
         }
         b"MENUEND" => {
-            let mut menus = state.menus.as_ref().unwrap().definitions.borrow_mut();
+            let mut menus = menu_table(state)?.definitions.borrow_mut();
             if let Some(index) = menus.find(&path, directory) {
                 if layout.stale_root_leaf && !directory && separators(&path)?.is_empty() {
                     return Err(Fault::Unsupported(
@@ -561,7 +570,7 @@ pub(super) fn execute<'a>(
         b"MENUINFO" => {
             let place = target.ok_or(Fault::Unsupported("omitted MENUINFO target"))?;
             let current = program.read(state, input.id, &place)?;
-            let menus = state.menus.as_ref().unwrap().definitions.borrow();
+            let menus = menu_table(state)?.definitions.borrow();
             let Some(index) = menus.find(&path, directory) else {
                 let empty = match current {
                     Value::String(_) => Value::EMPTY,

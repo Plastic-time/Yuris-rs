@@ -8,6 +8,11 @@
 //! Nothing here contains game data. Tests use synthetic fixtures.
 
 #![forbid(unsafe_code)]
+// Malformed input becomes an error, never a panic. Tests may still unwrap.
+#![cfg_attr(
+    not(test),
+    deny(clippy::unwrap_used, clippy::expect_used, clippy::panic)
+)]
 
 pub mod math;
 pub mod vm;
