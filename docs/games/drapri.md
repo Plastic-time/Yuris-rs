@@ -39,6 +39,10 @@ frames and six UI captures match in RGB. Selecting the first option gives four
 more pauses that match in sampled state and RGB. A dedicated native GUI path
 for loading `save30002.sd` under its own name has not been verified.
 
+The engine also reads the original's `save30002.sd` when copied unchanged to
+`save50001.sd`. A separate run of the original provides the comparison: four
+sampled states and dialogue frames, 32 choice frames, and six UI captures match.
+
 Starting on a save folder written by the original, the
 engine rewrites `kidoku.sd` with the same six records as the original, so read
 flags survive a restart.
