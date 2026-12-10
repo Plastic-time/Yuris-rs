@@ -182,6 +182,7 @@ fn scaled_coordinate(value: i32, logical: u32, physical: i32) -> i32 {
 
 /// The engine uses the integer millisecond part of a 16.16 period and
 /// carries the fractional part into its next round.
+#[derive(Clone, Debug, PartialEq)]
 pub struct FrameClock {
     due: Instant,
     fraction: u32,

@@ -1986,13 +1986,12 @@ mod tests {
     fn a_wait_for_a_movie_moves_neither_clock() {
         yuris_desktop::testing::on_hidden_desktop(move || {
             let mut play = play_on_hidden_desktop(555, "YU-RIS movie clock");
-            let due = play.clock.next(std::time::Instant::now());
+            let clock = play.clock.clone();
             let paused = play.paused;
             for _ in 0..5 {
                 assert!(play.movie_wait().unwrap());
             }
-            let after = play.clock.next(due);
-            assert!(after > due && after - due < std::time::Duration::from_millis(20));
+            assert_eq!(play.clock, clock);
             assert_eq!(play.paused, paused);
         });
     }
