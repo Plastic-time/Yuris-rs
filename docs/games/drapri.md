@@ -14,15 +14,18 @@ comparison picks its first option and continues for 59 more pauses. Separate
 replays of each option also match: 32 frames of the choice screen in state and
 RGB, and the four pauses after the choice.
 
-Frames have been compared for the first 2541 pauses. Of these, 2528 match
-exactly in RGB. Pause 212 has
-ten pixels, and pauses 401 and 410 one pixel each, that differ by one level in
-a channel. Pause 1504 has 159 such pixels, all in one column of the
-background, and pauses 1645 to 1651 share one at the left edge. Pause 1907 has
-one near the bottom-right corner, and pause 2400 has 18 in one column at the
-top edge. The cause of
-these differences is unconfirmed. Complete layer state and device audio have
-not been compared at these pauses.
+Frames have been compared at all 2600 pauses. Of these, 2587 match exactly in
+RGB. Pause 212 has ten pixels, and pauses 401 and 410 one pixel each, that
+differ by one level in a channel. Pause 1504 has 159 such pixels, all in one
+column of the background, and pauses 1645 to 1651 share one at the left edge.
+Pause 1907 has one near the bottom-right corner, and pause 2400 has 18 in one
+column at the top edge. The cause of these differences is unconfirmed.
+
+This engine's frame is the canvas it holds just before waiting for input. The
+original's is the frame it returned. That the two are taken at the same moment
+has not been confirmed. Two separate runs of this engine kept byte-identical
+frames and pause records at all 2600 pauses. Complete layer state and device
+audio have not been compared at these pauses.
 
 A save made by either engine at the 352nd pause loads in the other, and the
 next 21 pauses match. The same holds for an ordinary save made after the first
@@ -36,8 +39,8 @@ gives four more pauses that match in sampled state and RGB.
 The original reads this engine's `save30002.sd` when copied unchanged to
 `save50001.sd` for the title screen's CONTINUE reader. All 32 recorded choice
 frames and six UI captures match in RGB. Selecting the first option gives four
-more pauses that match in sampled state and RGB. A dedicated native GUI path
-for loading `save30002.sd` under its own name has not been verified.
+more pauses that match in sampled state and RGB. Loading `save30002.sd` under
+its own name from the original's own load page has not been verified.
 
 The engine also reads the original's `save30002.sd` when copied unchanged to
 `save50001.sd`. A separate run of the original provides the comparison: four
