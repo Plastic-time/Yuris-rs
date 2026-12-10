@@ -33,6 +33,12 @@ The original also reads this engine's `save20001.sd` through its `選択肢` loa
 page. The 32 recorded choice frames match in RGB. Selecting the second option
 gives four more pauses that match in sampled state and RGB.
 
+The original reads this engine's `save30002.sd` when copied unchanged to
+`save50001.sd` for the title screen's CONTINUE reader. All 32 recorded choice
+frames and six UI captures match in RGB. Selecting the first option gives four
+more pauses that match in sampled state and RGB. A dedicated native GUI path
+for loading `save30002.sd` under its own name has not been verified.
+
 Starting on a save folder written by the original, the
 engine rewrites `kidoku.sd` with the same six records as the original, so read
 flags survive a restart.
