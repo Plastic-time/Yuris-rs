@@ -27,7 +27,13 @@ not been compared at these pauses.
 A save made by either engine at the 352nd pause loads in the other, and the
 next 21 pauses match. The same holds for an ordinary save made after the first
 choice. The choice autosave written by the engine has the same thumbnail pixels
-as the original's. Starting on a save folder written by the original, the
+as the original's.
+
+The original also reads this engine's `save20001.sd` through its `選択肢` load
+page. The 32 recorded choice frames match in RGB. Selecting the second option
+gives four more pauses that match in sampled state and RGB.
+
+Starting on a save folder written by the original, the
 engine rewrites `kidoku.sd` with the same six records as the original, so read
 flags survive a restart.
 
