@@ -86,6 +86,12 @@ pauses has not been compared. A save made by either engine at the
 for a save made after the first choice. Some of these games are for adults only. The files and hashes of the
 tested builds are listed in [`docs/games/`](docs/games/).
 
+In 竜姫ぐーたらいふ, both engines also loaded an autosave written by the original
+at the 352nd pause and continued to pause 2700. They picked the first option at
+the intervening choice. At pauses 2585–2700, the script position, timing, text
+and sampled variables match. All 116 sampled frames match pixel for pixel.
+Script positions and text at pauses 2585–2600 also match continuous play from startup.
+
 Builds of YU-RIS can share a YSTB number and still differ. A game whose command
 table has another size than the tested games of its version is refused.
 Two builds of 555 differ in how they play a sound that is still fading out. Keep

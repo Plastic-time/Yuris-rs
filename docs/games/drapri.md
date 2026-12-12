@@ -27,6 +27,13 @@ has not been confirmed. Two separate runs of this engine kept byte-identical
 frames and pause records at all 2600 pauses. Complete layer state and device
 audio have not been compared at these pauses.
 
+Both engines also loaded an autosave written by the original at the 352nd
+pause and continued to pause 2700. They picked the first option at the
+intervening choice. At pauses 2585–2700, the script position, timing, four
+sampled text fields, 17 sampled integer fields and the integer matrix match.
+All 116 sampled frames match pixel for pixel. Script positions and text at
+pauses 2585–2600 also match continuous play from startup.
+
 A save made by either engine at the 352nd pause loads in the other, and the
 next 21 pauses match. The same holds for an ordinary save made after the first
 choice. The choice autosave written by the engine has the same thumbnail pixels
