@@ -146,6 +146,9 @@ See [docs/cli.md](docs/cli.md) for every command.
 Windows `oracle` replays also accept `--save-engine` for save-path identity.
 Set `YURIS_SAVE_DIR` to the replay's physical store; see [save records](docs/formats/save.md).
 
+`oracle --complete-checkpoint-round` keeps the WAIT capture and adds pixels from
+the end of the same input round. See [checkpoint phases](docs/cli.md#checkpoint-phases).
+
 ## Layout
 
 | Crate | Role |

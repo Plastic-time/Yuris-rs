@@ -959,6 +959,9 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
                 _ => None,
             };
             session.capture_round(graphics)?;
+            if !session.complete_round_point(graphics)? {
+                return Ok(None);
+            }
             return session.next_frame();
         }
         #[cfg(windows)]

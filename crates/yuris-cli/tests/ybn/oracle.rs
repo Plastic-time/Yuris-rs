@@ -72,7 +72,7 @@ fn selected_save_engine_reaches_initialization_through_the_oracle_command() {
 
 /// Runs a small 555 game through the oracle and returns the window of
 /// rounds 1 and 2 and the result file.
-fn oracle_555_rounds(processors: &str) -> ([Vec<u8>; 2], String) {
+fn oracle_555_rounds(processors: &str, complete_round: bool) -> ([Vec<u8>; 2], String) {
     use super::c3::{Fixture, integer, string};
     use yuris_host::{Pixel, save_png, surface};
 
@@ -154,6 +154,8 @@ fn oracle_555_rounds(processors: &str) -> ([Vec<u8>; 2], String) {
         .arg("--out")
         .arg(&out)
         .args(["--seed", "0", "--visit", "1"])
+        .args(complete_round.then_some("--complete-checkpoint-round"))
+        .args(complete_round.then_some("--trace-input"))
         .env("YURIS_PROCESSORS", processors)
         .env_remove("YURIS_SAVE_DIR")
         .env_remove("YURIS_EXPORT_DIR")
@@ -169,6 +171,28 @@ fn oracle_555_rounds(processors: &str) -> ([Vec<u8>; 2], String) {
         "{}",
         String::from_utf8_lossy(&output.stderr)
     );
+    if complete_round {
+        let point = out.join("point-0001");
+        assert_eq!(
+            fs::read(point.join("completed-rgba.bin")).unwrap().len(),
+            17 * 11 * 4
+        );
+        assert!(point.join("completed-frame.png").is_file());
+        let phase = fs::read_to_string(point.join("pixel-phase.tsv")).unwrap();
+        assert!(
+            phase.starts_with("state\t1\t3\t33\tbefore_wait_operands\n"),
+            "{phase}"
+        );
+        assert!(phase.contains("after_all_task_passes_before_next_input\t17\t11\n"));
+        assert!(phase.ends_with("drained_wait_visit\t1\n"));
+        assert_eq!(
+            fs::read_to_string(out.join("input-consumption.tsv"))
+                .unwrap()
+                .lines()
+                .count(),
+            3
+        );
+    }
     let round =
         |number: usize| fs::read(out.join(format!("rounds/round-{number:06}/rgba.bin"))).unwrap();
     (
@@ -188,7 +212,7 @@ fn oracle_rounds_show_the_kept_555_window_with_the_chosen_workers() {
         frame[at..at + 4].try_into().unwrap()
     };
     for (processors, second_row) in [("1", [10, 187, 6, 255]), ("4", [9, 187, 6, 255])] {
-        let ([first, second], result) = oracle_555_rounds(processors);
+        let ([first, second], result) = oracle_555_rounds(processors, false);
         assert!(
             result.ends_with(&format!("draw_workers={processors}\n")),
             "{result}"
@@ -203,4 +227,9 @@ fn oracle_rounds_show_the_kept_555_window_with_the_chosen_workers() {
             .collect();
         assert_eq!(changed, [1]);
     }
+}
+
+#[test]
+fn completed_checkpoint_round_reaches_the_host_through_the_oracle_command() {
+    oracle_555_rounds("1", true);
 }

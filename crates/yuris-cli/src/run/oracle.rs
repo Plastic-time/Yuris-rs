@@ -37,10 +37,19 @@ pub(super) struct Session {
     pub(super) save_engine: Option<PathBuf>,
     trace_input: bool,
     capture_rounds: std::collections::BTreeSet<usize>,
+    complete_checkpoint_round: bool,
+    pending_point: Option<PendingPoint>,
     input_files: Option<InputFiles>,
     commands: Box<dyn BufRead>,
     /// The drawing workers of a 555 game, for result.txt.
     pub(super) draw_workers: Option<usize>,
+}
+
+struct PendingPoint {
+    number: usize,
+    frame: usize,
+    visit: u64,
+    game_ms: i64,
 }
 
 #[derive(Debug)]
@@ -58,6 +67,7 @@ struct Options {
     visit: u64,
     trace_input: bool,
     capture_rounds: Option<PathBuf>,
+    complete_checkpoint_round: bool,
 }
 
 fn options(options: &[OsString]) -> Result<Options> {
@@ -67,6 +77,7 @@ fn options(options: &[OsString]) -> Result<Options> {
     let mut window_states = None;
     let mut window_activity = None;
     let mut capture_rounds = None;
+    let mut complete_checkpoint_round = false;
     let mut save_engine = None;
     let mut seen = std::collections::HashSet::new();
     let mut options = options.iter();
@@ -76,6 +87,10 @@ fn options(options: &[OsString]) -> Result<Options> {
         }
         if option == "--trace-input" {
             trace_input = true;
+            continue;
+        }
+        if option == "--complete-checkpoint-round" {
+            complete_checkpoint_round = true;
             continue;
         }
         let value = options.next().ok_or("oracle option requires a value")?;
@@ -114,6 +129,7 @@ fn options(options: &[OsString]) -> Result<Options> {
             .ok_or("oracle requires the native --visit > 0")?,
         trace_input,
         capture_rounds,
+        complete_checkpoint_round,
     })
 }
 
@@ -171,6 +187,8 @@ pub(crate) fn run(game: &Path, args: &[OsString]) -> Result<()> {
             save_engine: options.save_engine,
             trace_input: options.trace_input,
             capture_rounds,
+            complete_checkpoint_round: options.complete_checkpoint_round,
+            pending_point: None,
             input_files: Some(files),
             commands: Box::new(BufReader::new(io::stdin())),
             draw_workers: None,
@@ -421,6 +439,11 @@ impl Session {
     }
 
     pub(super) fn next_frame(&mut self) -> io::Result<Option<InputFrame>> {
+        if self.pending_point.is_some() {
+            return Err(io::Error::other(
+                "oracle cannot consume input before completing the selected round",
+            ));
+        }
         let Some(tick) = self.ticks.get(self.frame) else {
             return Ok(None);
         };
@@ -528,6 +551,11 @@ impl Session {
         if self.visit != self.target_visit {
             return Ok(true);
         }
+        if self.complete_checkpoint_round && (self.frame == 0 || self.pending_point.is_some()) {
+            return Err(io::Error::other(
+                "completed checkpoint needs one consumed input round and no pending point",
+            ));
+        }
         self.points += 1;
         let out = self.out.join(format!("point-{:04}", self.points));
         fs::create_dir(&out)?;
@@ -613,6 +641,57 @@ impl Session {
             self.out.join("sound.tsv"),
             out.join("sound-through-point.tsv"),
         )?;
+        if self.complete_checkpoint_round {
+            self.pending_point = Some(PendingPoint {
+                number: self.points,
+                frame: self.frame,
+                visit: self.visit,
+                game_ms: point.game_ms,
+            });
+            return Ok(true);
+        }
+        self.control()
+    }
+
+    /// Called after all passes have run and `present` has ended, before input.
+    /// The WAIT state and its original image stay untouched in the point folder.
+    pub(super) fn complete_round_point(&mut self, graphics: Option<&Graphics>) -> io::Result<bool> {
+        let Some(pending) = &self.pending_point else {
+            return Ok(true);
+        };
+        if pending.frame != self.frame {
+            return Err(io::Error::other(
+                "selected oracle input round changed before completion",
+            ));
+        }
+        let graphics = graphics.ok_or_else(|| io::Error::other("completed point has no canvas"))?;
+        let (width, height) = graphics.size;
+        width
+            .checked_mul(height)
+            .and_then(|pixels| pixels.checked_mul(4))
+            .filter(|&bytes| width > 0 && height > 0 && bytes <= 64 * 1024 * 1024)
+            .ok_or_else(|| io::Error::other("completed point canvas exceeds 64 MiB"))?;
+        let image = graphics.shown()?;
+        let out = self.out.join(format!("point-{:04}", pending.number));
+        fs::write(out.join("completed-rgba.bin"), image.as_raw())?;
+        yuris_host::save_png(&out.join("completed-frame.png"), &image)?;
+        fs::write(
+            out.join("pixel-phase.tsv"),
+            format!(
+                "state\t{}\t{}\t{}\tbefore_wait_operands\npixels\t{}\t{}\tafter_all_task_passes_before_next_input\t{width}\t{height}\ndrained_wait_visit\t{}\n",
+                pending.visit,
+                pending.frame,
+                pending.game_ms,
+                self.frame,
+                self.time().game_ms,
+                self.visit,
+            ),
+        )?;
+        self.pending_point = None;
+        self.control()
+    }
+
+    fn control(&mut self) -> io::Result<bool> {
         println!("POINT\t{}", self.points);
         io::stdout().flush()?;
         let mut command = String::new();
@@ -629,6 +708,11 @@ impl Session {
             command if command.starts_with("continue ") => {
                 let visit = command[9..].parse::<u64>().map_err(io::Error::other)?;
                 if visit <= self.visit {
+                    if self.complete_checkpoint_round {
+                        return Err(io::Error::other(
+                            "next oracle visit must follow all WAIT visits drained in the completed round",
+                        ));
+                    }
                     return Err(io::Error::other("next oracle visit must increase"));
                 }
                 self.refresh_inputs()?;
@@ -655,6 +739,11 @@ impl Session {
                 self.frame, self.points
             ),
         )?;
+        if result.is_ok() && self.pending_point.is_some() {
+            return Err(io::Error::other(
+                "selected oracle WAIT did not reach a completed input round",
+            ));
+        }
         if result.is_ok() && (self.points == 0 || self.visit < self.target_visit) {
             return Err(io::Error::other(
                 "oracle run ended before the requested checkpoint",
@@ -672,6 +761,16 @@ impl Session {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::run::{Assets as RoundAssets, Display as RoundDisplay, TextHost as RoundTextHost};
+    use std::{cell::RefCell as RoundCell, collections::HashMap as RoundMap, rc::Rc as RoundRc};
+    use yuris_core::vm::{Host as RoundHost, Program as RoundProgram, Stop as RoundStop};
+    use yuris_core::ybn::{
+        Command as RoundCommand, CommandArgument as RoundArgument, Commands as RoundCommands,
+        Label as RoundLabel, Labels as RoundLabels, Script as RoundScript,
+        Variable as RoundVariable, VariableInitial as RoundInitial, VariableScope as RoundScope,
+        Variables as RoundVariables,
+    };
+
     use std::sync::atomic::{AtomicUsize, Ordering};
 
     fn session() -> Session {
@@ -721,6 +820,8 @@ mod tests {
             save_engine: None,
             trace_input: false,
             capture_rounds: Default::default(),
+            complete_checkpoint_round: false,
+            pending_point: None,
             input_files: None,
             commands: Box::new(io::Cursor::new(b"stop\n".to_vec())),
             draw_workers: None,
@@ -841,6 +942,193 @@ mod tests {
             index,
             game_ms: 70,
         }
+    }
+
+    #[test]
+    fn completed_pixels_keep_wait_state_and_do_not_consume_input() {
+        let mut session = session();
+        session.complete_checkpoint_round = true;
+        session.target_visit = 1;
+        session.next_frame().unwrap();
+        let mut graphics = Graphics::new((4, 3), Default::default()).unwrap();
+        graphics.version = 555;
+        graphics.set_draw_workers(1);
+        graphics
+            .scene
+            .get_mut("actor", 0, true)
+            .unwrap()
+            .unwrap()
+            .bitmap = Some(yuris_host::Bitmap::solid(4, 3, [20, 40, 60, 255]).unwrap());
+        graphics.present("previous drawing state").unwrap();
+        let mut selected = point(7, 3, 16);
+        selected.game_ms = 16;
+        assert!(session.checkpoint(selected, &Values, &graphics).unwrap());
+        let out = session.out.join("point-0001");
+        assert!(!out.join("completed-rgba.bin").exists());
+        assert!(session.next_frame().is_err());
+        graphics
+            .scene
+            .get_mut("actor", 0, false)
+            .unwrap()
+            .unwrap()
+            .bitmap = Some(yuris_host::Bitmap::solid(4, 3, [25, 45, 65, 255]).unwrap());
+        graphics
+            .present("same input round after the other tasks")
+            .unwrap();
+        assert!(!session.complete_round_point(Some(&graphics)).unwrap());
+        assert_eq!((session.frame, session.visit, session.points), (1, 1, 1));
+        assert_eq!(
+            fs::read(out.join("rgba.bin")).unwrap(),
+            [20, 40, 60, 255].repeat(12)
+        );
+        assert_eq!(
+            fs::read(out.join("completed-rgba.bin")).unwrap(),
+            [25, 45, 65, 255].repeat(12)
+        );
+        assert_eq!(
+            fs::read_to_string(out.join("point.tsv")).unwrap(),
+            "7\t3\t16\t1\t1\t16\n"
+        );
+        assert_eq!(
+            fs::read_to_string(out.join("fields.tsv")).unwrap(),
+            "2\t1\t-9\n"
+        );
+        assert_eq!(
+            fs::read_to_string(out.join("pixel-phase.tsv")).unwrap(),
+            "state\t1\t1\t16\tbefore_wait_operands\npixels\t1\t16\tafter_all_task_passes_before_next_input\t4\t3\ndrained_wait_visit\t1\n"
+        );
+        assert!(session.pending_point.is_none());
+        close(session);
+    }
+
+    #[test]
+    fn completed_point_does_not_read_control_at_the_wait() {
+        let mut session = session();
+        session.complete_checkpoint_round = true;
+        session.target_visit = 1;
+        session.commands = Box::new(io::Cursor::new(b"invalid\n".to_vec()));
+        session.next_frame().unwrap();
+        let mut graphics = Graphics::new((4, 3), Default::default()).unwrap();
+        assert!(
+            session
+                .checkpoint(point(7, 3, 16), &Values, &graphics)
+                .unwrap()
+        );
+        graphics.present("round one").unwrap();
+        let error = session.complete_round_point(Some(&graphics)).unwrap_err();
+        assert!(error.to_string().contains("expected continue or stop"));
+        assert_eq!(session.frame, 1);
+        close(session);
+    }
+
+    #[test]
+    fn completed_round_continue_must_follow_already_drained_visits() {
+        for (next, accepted) in [(2, false), (3, true)] {
+            let mut session = session();
+            session.complete_checkpoint_round = true;
+            session.target_visit = 1;
+            session.commands = Box::new(io::Cursor::new(format!("continue {next}\n").into_bytes()));
+            session.next_frame().unwrap();
+            let mut graphics = Graphics::new((4, 3), Default::default()).unwrap();
+            assert!(
+                session
+                    .checkpoint(point(7, 3, 16), &Values, &graphics)
+                    .unwrap()
+            );
+            // A second WAIT in this round is visited while the first stays frozen.
+            assert!(
+                session
+                    .checkpoint(point(7, 3, 16), &Values, &graphics)
+                    .unwrap()
+            );
+            assert_eq!((session.points, session.visit), (1, 2));
+            graphics.present("round one").unwrap();
+            let result = session.complete_round_point(Some(&graphics));
+            if accepted {
+                assert!(result.unwrap());
+                assert_eq!(session.target_visit, 3);
+            } else {
+                assert!(
+                    result
+                        .unwrap_err()
+                        .to_string()
+                        .contains("all WAIT visits drained")
+                );
+                assert_eq!(session.target_visit, 1);
+            }
+            assert_eq!(session.frame, 1);
+            assert!(
+                fs::read_to_string(session.out.join("point-0001/point.tsv"))
+                    .unwrap()
+                    .contains("\t1\t1\t70\n")
+            );
+            close(session);
+        }
+    }
+
+    #[test]
+    fn pending_completion_rejects_another_round_and_oversized_canvas() {
+        let mut session = session();
+        session.complete_checkpoint_round = true;
+        session.target_visit = 1;
+        session.next_frame().unwrap();
+        let mut graphics = Graphics::new((4, 3), Default::default()).unwrap();
+        assert!(
+            session
+                .checkpoint(point(7, 3, 16), &Values, &graphics)
+                .unwrap()
+        );
+        assert!(
+            session
+                .complete_round_point(None)
+                .unwrap_err()
+                .to_string()
+                .contains("no canvas")
+        );
+        session.frame = 2;
+        assert!(
+            session
+                .complete_round_point(Some(&graphics))
+                .unwrap_err()
+                .to_string()
+                .contains("round changed")
+        );
+        session.frame = 1;
+        graphics.size = (8192, 8192);
+        assert!(
+            session
+                .complete_round_point(Some(&graphics))
+                .unwrap_err()
+                .to_string()
+                .contains("64 MiB")
+        );
+        assert!(session.pending_point.is_some());
+        assert!(!session.out.join("point-0001/pixel-phase.tsv").exists());
+        close(session);
+    }
+
+    #[test]
+    fn a_pending_wait_cannot_be_reported_as_a_completed_round() {
+        let mut session = session();
+        session.complete_checkpoint_round = true;
+        session.target_visit = 1;
+        assert!(session.complete_round_point(None).unwrap());
+        session.next_frame().unwrap();
+        let graphics = Graphics::new((4, 3), Default::default()).unwrap();
+        assert!(
+            session
+                .checkpoint(point(7, 3, 16), &Values, &graphics)
+                .unwrap()
+        );
+        assert!(
+            session
+                .finish(&Ok(yuris_core::vm::Stop::Checkpoint))
+                .unwrap_err()
+                .to_string()
+                .contains("did not reach a completed input round")
+        );
+        assert!(!session.out.join("point-0001/completed-rgba.bin").exists());
+        close(session);
     }
 
     #[test]
@@ -1151,6 +1439,7 @@ mod tests {
         ];
         let args: Vec<OsString> = base.iter().map(OsString::from).collect();
         let parsed = options(&args).unwrap();
+        assert!(!parsed.complete_checkpoint_round);
         assert_eq!(
             (parsed.seed, parsed.visit, parsed.trace_input),
             (0, 2, false)
@@ -1189,6 +1478,7 @@ mod tests {
             vec!["--config"],
             vec!["--save-engine"],
             vec!["--trace-input", "--trace-input"],
+            vec!["--complete-checkpoint-round", "--complete-checkpoint-round"],
         ] {
             let mut invalid = args.clone();
             invalid.extend(tail.into_iter().map(OsString::from));
@@ -1201,12 +1491,14 @@ mod tests {
         }
         let mut explicit = args;
         explicit.extend([
+            OsString::from("--complete-checkpoint-round"),
             OsString::from("--trace-input"),
             OsString::from("--config"),
             OsString::from("before.sd"),
         ]);
         let explicit = options(&explicit).unwrap();
         assert!(explicit.trace_input);
+        assert!(explicit.complete_checkpoint_round);
         assert_eq!(explicit.config, Some(PathBuf::from("before.sd")));
     }
 
@@ -1547,5 +1839,314 @@ mod tests {
         assert!(lines[1].contains("Interval"));
         assert!(lines[2].ends_with("count=1"));
         close(session);
+    }
+    struct RoundControl {
+        commands: io::Cursor<Vec<u8>>,
+        out: PathBuf,
+        reads: RoundRc<RoundCell<Vec<usize>>>,
+    }
+
+    impl io::Read for RoundControl {
+        fn read(&mut self, bytes: &mut [u8]) -> io::Result<usize> {
+            self.commands.read(bytes)
+        }
+    }
+
+    impl BufRead for RoundControl {
+        fn fill_buf(&mut self) -> io::Result<&[u8]> {
+            let consumed = fs::read_to_string(self.out.join("input-consumption.tsv"))?
+                .lines()
+                .count();
+            assert!(
+                self.out
+                    .join(format!("point-{consumed:04}/pixel-phase.tsv"))
+                    .exists()
+            );
+            self.reads.borrow_mut().push(consumed);
+            self.commands.fill_buf()
+        }
+        fn consume(&mut self, amount: usize) {
+            self.commands.consume(amount);
+        }
+    }
+
+    struct RoundProbe {
+        host: RoundTextHost<Vec<u8>, Vec<u8>>,
+        paints: usize,
+        reads: RoundRc<RoundCell<Vec<usize>>>,
+    }
+
+    impl RoundHost for RoundProbe {
+        fn word(&mut self, _: yuris_core::vm::Site, _: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+        fn draws(&self) -> bool {
+            self.host.draws()
+        }
+        fn real_time(&self) -> bool {
+            self.host.real_time()
+        }
+        fn script_version(&mut self, version: u32) {
+            self.host.script_version(version);
+        }
+        fn poll_time(&mut self) -> io::Result<Option<Time>> {
+            self.host.poll_time()
+        }
+        fn next_frame(&mut self) -> io::Result<Option<InputFrame>> {
+            self.host.next_frame()
+        }
+        fn before_wait(
+            &mut self,
+            point: WaitCheckpoint,
+            values: &dyn VariableView,
+        ) -> io::Result<bool> {
+            self.host.before_wait(point, values)
+        }
+        fn instruction(
+            &mut self,
+            _: yuris_core::vm::Site,
+            command: &RoundCommand<'_>,
+        ) -> io::Result<()> {
+            if command.name == b"DEBUGLIST" {
+                self.paints += 1;
+                self.host
+                    .graphics_mut()?
+                    .scene
+                    .get_mut("actor", 0, true)?
+                    .unwrap()
+                    .bitmap = Some(yuris_host::Bitmap::solid(
+                    4,
+                    3,
+                    [(self.paints * 10) as u8, 40, 60, 255],
+                )?);
+            }
+            Ok(())
+        }
+    }
+
+    fn round_probe(commands: &[u8]) -> RoundProbe {
+        let mut state = session();
+        state.complete_checkpoint_round = true;
+        state.target_visit = 1;
+        state.trace_input = true;
+        state.manifest.fields = vec![Field::Integer {
+            script: 1,
+            slot: 3000,
+        }];
+        let reads = RoundRc::new(RoundCell::new(Vec::new()));
+        state.commands = Box::new(RoundControl {
+            commands: io::Cursor::new(commands.to_vec()),
+            out: state.out.clone(),
+            reads: reads.clone(),
+        });
+        let host = RoundTextHost {
+            scan: None,
+            stdout: Vec::new(),
+            stderr: Vec::new(),
+            trace: false,
+            choices: None,
+            choices_shown: 0,
+            product_code: None,
+            saves: None,
+            assets: RoundAssets::new(&state.out).unwrap(),
+            fonts: crate::run::text_font::FontState::new(Default::default()),
+            layers: crate::run::layer::Layers::default(),
+            sound: crate::run::sound::SoundHost::new(None),
+            ymv: Default::default(),
+            movie: crate::run::movie::MovieHost::default(),
+            dimensions: (4, 3),
+            processors: 1,
+            display: Some(RoundDisplay::Capture(Box::new(
+                crate::run::render::Capture::oracle((4, 3)).unwrap(),
+            ))),
+            steps: 0,
+            words: 0,
+            commands: [false; 256],
+            stubs: Default::default(),
+            oracle: Some(Box::new(state)),
+        };
+        RoundProbe {
+            host,
+            paints: 0,
+            reads,
+        }
+    }
+
+    fn run_round_probe(
+        probe: &mut RoundProbe,
+    ) -> std::result::Result<RoundStop, yuris_core::vm::Error> {
+        let definition = |name, names: &[&'static [u8]]| RoundCommand {
+            name,
+            arguments: names
+                .iter()
+                .map(|&name| RoundArgument {
+                    name,
+                    type_code: 0,
+                    flags: 0,
+                })
+                .collect(),
+        };
+        let trailing = [0; 37 + 256];
+        let commands = RoundCommands {
+            reserved: 0,
+            trailing: &trailing,
+            commands: vec![
+                definition(b"TASK", &[b"ID", b"#", b"Z"]),
+                definition(b"DEBUGLIST", &[]),
+                definition(b"WAIT", &[b"FRAME"]),
+                definition(b"GO", &[b"#"]),
+            ],
+        };
+        let integer = |value: i64| [b"L\x08\0".as_slice(), &value.to_le_bytes()].concat();
+        let string = |value: &[u8]| {
+            [
+                vec![b'M'],
+                ((value.len() + 2) as u16).to_le_bytes().to_vec(),
+                vec![b'"'],
+                value.to_vec(),
+                vec![b'"'],
+            ]
+            .concat()
+        };
+        // SYSTEM and the lower-priority task visit the same WAIT in one input round.
+        let steps = vec![
+            (
+                0u8,
+                vec![
+                    (0u16, string(b"low")),
+                    (1, string(b"COMMON")),
+                    (2, integer(0)),
+                ],
+            ),
+            (1, vec![]),
+            (2, vec![(0, integer(1))]),
+            (3, vec![(0, string(b"COMMON"))]),
+        ];
+        let (mut code, mut arguments, mut data) = (Vec::new(), Vec::new(), Vec::new());
+        for (opcode, fields) in steps {
+            code.extend([opcode, fields.len() as u8, 0, 0]);
+            for (id, bytes) in fields {
+                arguments.extend(id.to_le_bytes());
+                arguments.extend([if bytes[0] == b'M' { 3 } else { 1 }, 0]);
+                arguments.extend((bytes.len() as u32).to_le_bytes());
+                arguments.extend((data.len() as u32).to_le_bytes());
+                data.extend(bytes);
+            }
+        }
+        let mut bytes = b"YSTB".to_vec();
+        bytes.extend(555u32.to_le_bytes());
+        for word in [
+            4,
+            code.len() as u32,
+            arguments.len() as u32,
+            data.len() as u32,
+            16,
+            0,
+        ] {
+            bytes.extend(word.to_le_bytes());
+        }
+        bytes.extend(code);
+        bytes.extend(arguments);
+        bytes.extend(data);
+        bytes.resize(bytes.len() + 16, 0);
+        let scripts = RoundMap::from([(1, RoundScript::read(bytes, &commands, Some(0)).unwrap())]);
+        probe.host.oracle.as_mut().unwrap().manifest.wait = manifest::WaitPoint {
+            script: 1,
+            index: 2,
+            offset: scripts[&1].instructions().get(2).unwrap().offset,
+        };
+        let labels = RoundLabels {
+            buckets: [0; 256],
+            labels: [(b"SYSTEM_START".as_slice(), 0), (b"COMMON", 1)]
+                .into_iter()
+                .map(|(name, instruction)| RoundLabel {
+                    name,
+                    instruction,
+                    checksum: 0,
+                    script_id: 1,
+                    if_depth: 0,
+                    loop_depth: 0,
+                })
+                .collect(),
+        };
+        let variables = RoundVariables {
+            variables: vec![RoundVariable {
+                scope: RoundScope::Global,
+                extension: 0,
+                script_id: 0,
+                slot: 3000,
+                dimensions: vec![],
+                initial: RoundInitial::Integer(123),
+            }],
+        };
+        RoundProgram {
+            scripts: &scripts,
+            commands: &commands,
+            labels: &labels,
+            variables: &variables,
+            script_index: None,
+        }
+        .run(probe, Limits::default())
+    }
+
+    fn close_round_probe(mut probe: RoundProbe) {
+        let state = *probe.host.oracle.take().unwrap();
+        drop(probe);
+        close(state);
+    }
+
+    #[test]
+    fn regression_completed_point_drains_same_round_waits_before_control() {
+        let mut probe = round_probe(b"stop\n");
+        assert_eq!(run_round_probe(&mut probe).unwrap(), RoundStop::Closed);
+        let state = probe.host.oracle.as_ref().unwrap();
+        assert_eq!(
+            (state.frame, state.visit, state.points, probe.paints),
+            (1, 2, 1, 2)
+        );
+        let out = state.out.join("point-0001");
+        assert_eq!(
+            fs::read(out.join("rgba.bin")).unwrap(),
+            [10, 40, 60, 255].repeat(12)
+        );
+        assert_eq!(
+            fs::read(out.join("completed-rgba.bin")).unwrap(),
+            [20, 40, 60, 255].repeat(12)
+        );
+        assert_eq!(
+            fs::read_to_string(out.join("fields.tsv")).unwrap(),
+            "3000\t1\t123\n"
+        );
+        assert!(
+            fs::read_to_string(out.join("pixel-phase.tsv"))
+                .unwrap()
+                .ends_with("drained_wait_visit\t2\n")
+        );
+        assert_eq!(*probe.reads.borrow(), vec![1]);
+        close_round_probe(probe);
+    }
+
+    #[test]
+    fn regression_completed_point_rejects_a_drained_visit_without_consuming_input() {
+        let mut probe = round_probe(b"continue 2\n");
+        let error = run_round_probe(&mut probe).unwrap_err();
+        assert!(format!("{error:?}").contains("all WAIT visits drained"));
+        let state = probe.host.oracle.as_ref().unwrap();
+        assert_eq!((state.frame, state.visit, state.points), (1, 2, 1));
+        assert_eq!(*probe.reads.borrow(), vec![1]);
+        close_round_probe(probe);
+    }
+
+    #[test]
+    fn regression_completed_point_continues_after_the_drained_visit() {
+        let mut probe = round_probe(b"continue 3\nstop\n");
+        assert_eq!(run_round_probe(&mut probe).unwrap(), RoundStop::Closed);
+        let state = probe.host.oracle.as_ref().unwrap();
+        assert_eq!((state.frame, state.visit, state.points), (2, 4, 2));
+        assert_eq!(*probe.reads.borrow(), vec![1, 2]);
+        let phase = fs::read_to_string(state.out.join("point-0002/pixel-phase.tsv")).unwrap();
+        assert!(phase.starts_with("state\t3\t2\t33\tbefore_wait_operands\n"));
+        assert!(phase.ends_with("drained_wait_visit\t4\n"));
+        close_round_probe(probe);
     }
 }

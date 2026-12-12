@@ -115,6 +115,9 @@ cargo run --release --bin yuris -- render "游戏目录" --at line:30 --out scen
 Windows 的 `oracle` 回放也可用 `--save-engine` 指定存档目录身份。
 用 `YURIS_SAVE_DIR` 指定回放写入的目录，范围见[存档记录](docs/formats/save.md)。
 
+`oracle --complete-checkpoint-round` 保留 WAIT 截点，并另存同一输入轮结束时的画面。
+详见[截点阶段](docs/cli.md#checkpoint-phases)。
+
 ## 项目结构
 
 | crate | 用途 |

@@ -22,8 +22,9 @@ usage: yuris ypf list <archive.ypf>
        yuris run <game-data-dir> [--choices 1,2,1 | --scan] [--max-lines N] [--idle-limit N] [--trace]
        yuris play <game-data-dir> [--mute] [--save-engine original-engine.exe]
                   [--font-substitute requested=installed]
-       yuris oracle <game-data-dir> --script <ticks.tsv> --environment <windows.tsv> --manifest <checkpoint.tsv> --out <new-dir> --seed N --visit N [--config <snapshot.sd>] [--window-states <flags.tsv>] [--window-activity <activity.tsv>] [--trace-input] [--capture-rounds <rounds.txt>] [--save-engine original-engine.exe]
+       yuris oracle <game-data-dir> --script <ticks.tsv> --environment <windows.tsv> --manifest <checkpoint.tsv> --out <new-dir> --seed N --visit N [--config <snapshot.sd>] [--window-states <flags.tsv>] [--window-activity <activity.tsv>] [--trace-input] [--capture-rounds <rounds.txt>] [--complete-checkpoint-round] [--save-engine original-engine.exe]
                   Windows --save-engine requires YURIS_SAVE_DIR.
+                  Completed checkpoints add same-round pixels; the next visit must follow the drained round.
        yuris render <game-data-dir> [--choices 1,2,1] --at title|line:N|frame:N --out <file.png> [--sound <file.wav>]
                     [--font-substitute requested=installed]";
 

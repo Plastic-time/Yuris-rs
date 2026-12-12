@@ -185,6 +185,20 @@ presents pictures and mixes PCM through the existing audio device. `run` and
 See [movie decoding and commands](formats/movie.md)
 for supported formats, worker interfaces and native compatibility limits.
 
+## Checkpoint phases
+
+`oracle --complete-checkpoint-round` retains the selected WAIT's state and
+original image, then finishes the remaining task passes in that input round.
+It writes `completed-rgba.bin`, `completed-frame.png` and `pixel-phase.tsv` in
+the same point folder before publishing `POINT` or reading the next input.
+The phase file records the WAIT visit, input frame and clock, the completed
+pixel frame and clock, and `drained_wait_visit`.
+
+The controller's next `continue N` must exceed `drained_wait_visit`. Later WAITs
+in the completed round have already run. If execution ends before the round
+completion callback, the command reports an incomplete checkpoint. Without
+this option, the controller still pauses at the selected WAIT.
+
 ## Real-game tests
 
 Set `YURIS_EREWHON` to a local Erewhon data directory and `YURIS_SAMPLES` to the
