@@ -35,11 +35,11 @@ All 116 sampled frames match pixel for pixel. Script positions and text at
 pauses 2585–2600 also match continuous play from startup.
 
 Later continuations load saves written by the original engine: one at the
-first choice, another that resumes at pause 2880, and an ordinary save at
-pause 3421. These runs reach pause 3484. Together, the save continuations cover
-every selected pause from 2585 to 3484: 900 pauses with matching script position,
+first choice, another that resumes at pause 2880, and ordinary saves at
+pauses 3421 and 3484. These runs reach pause 3579. Together, the save continuations cover
+every selected pause from 2585 to 3579: 995 pauses with matching script position,
 timing, four sampled text fields, 17 sampled integer fields and the integer
-matrix. Of their frames, 899 match exactly in RGB. Pause 2832 is an approximate
+matrix. Of their frames, 994 match exactly in RGB. Pause 2832 is an approximate
 match: one pixel differs,
 with a maximum channel difference of one level. An approximate match requires
 all sampled state to agree and allows at most 159 differing pixels, with each
