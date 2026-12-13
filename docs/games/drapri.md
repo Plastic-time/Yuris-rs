@@ -46,6 +46,11 @@ channel off by at most one level. Overlapping continuations agree in script
 position and text. Capture phases, complete layer state and device audio remain
 unverified.
 
+The explicit 555 `number` conversion now preserves hexadecimal color arguments.
+This restores the sepia backgrounds at pauses 3474 and 3475. An offline replay
+of both pauses matches the retained original RGB and sampled state. A new
+continuous original/VM comparison remains pending.
+
 A save made by either engine at the 352nd pause loads in the other, and the
 next 21 pauses match. The same holds for an ordinary save made after the first
 choice. The choice autosave written by the engine has the same thumbnail pixels

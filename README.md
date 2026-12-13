@@ -103,6 +103,10 @@ differing pixels, with each channel off by at most one level. Overlapping
 continuations agree in script position and text. Capture phases, complete layer
 state and device audio remain unverified.
 
+The sepia backgrounds at pauses 3474 and 3475 no longer turn black. An offline
+replay of those two pauses matches the retained original RGB and sampled state.
+A new continuous original/VM comparison remains pending.
+
 Builds of YU-RIS can share a YSTB number and still differ. A game whose command
 table has another size than the tested games of its version is refused.
 Two builds of 555 differ in how they play a sound that is still fading out. Keep
