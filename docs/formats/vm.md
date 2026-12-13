@@ -672,8 +672,17 @@ arithmetic precision is retained.
 
 Integer conversion and the stack choice were closed later; see
 [Evaluation stacks](#evaluation-stacks). 247 and 290 have no number
-operator. The 481 and 555 number-operator chain remains Open: Drapri
-`0x422218` calls `_atoi64`, or `strtod` when the text holds a period.
+operator. **Observed (555, Drapri).** The explicit `number` operator
+checks an exact lowercase `0x` prefix at `0x422238` and `0x4223d2`.
+Its helper at `0x422468` reads 1-16 leading ASCII hexadecimal digits;
+it stops at the first other byte and returns -1 for no digits or more than
+16 digits. The shift/add loop at `0x42259b` preserves 64 bits, including
+the sign bit. The caller formats the signed result and reads it with
+`_atoi64`. The VM reports rejected hexadecimal prefixes as invalid
+expressions. This branch does not change implicit string conversions.
+The 481 number operator and the rest of the 555 conversion chain remain
+Open: Drapri `0x422218` calls `_atoi64`, or `strtod` when decimal text
+holds a period.
 Compound division and remainder were closed later; see
 [Expression evaluation](#expression-evaluation).
 

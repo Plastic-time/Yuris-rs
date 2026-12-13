@@ -13,13 +13,15 @@ pub(super) enum NumericRules {
     Legacy,
     NativeFloat,
     Version500,
+    Version555,
 }
 
 impl NumericRules {
     pub(super) const fn for_version(version: u32) -> Self {
         match version {
             500 => Self::Version500,
-            247 | 290 | 481 | 555 => Self::NativeFloat,
+            555 => Self::Version555,
+            247 | 290 | 481 => Self::NativeFloat,
             _ => Self::Legacy,
         }
     }
@@ -173,6 +175,33 @@ impl<'a> Value<'a> {
         } else {
             Self::Integer(0)
         }
+    }
+
+    fn number_555(self) -> Result<Self, Fault> {
+        if let Self::String(bytes) = &self
+            && let Some(input) = bytes.get().strip_prefix(b"0x")
+        {
+            let mut value = 0u64;
+            let mut digits = 0;
+            for digit in input.iter().copied().take_while(u8::is_ascii_hexdigit) {
+                if digits == 16 {
+                    return Err(Fault::Invalid(
+                        "number hexadecimal prefix exceeds 16 digits",
+                    ));
+                }
+                let digit = match digit {
+                    b'0'..=b'9' => digit - b'0',
+                    _ => digit.to_ascii_lowercase() - b'a' + 10,
+                };
+                value = (value << 4) | u64::from(digit);
+                digits += 1;
+            }
+            if digits == 0 {
+                return Err(Fault::Invalid("number hexadecimal prefix has no digits"));
+            }
+            return Ok(Self::Integer(value as i64));
+        }
+        Ok(self.converted_number())
     }
 
     pub(super) fn integer_number(self) -> Self {
@@ -414,6 +443,7 @@ pub(super) fn evaluate_mode<'a>(
                         _ => Value::Float(-arg.float()?),
                     },
                     "number" if version_500 => arg.integer_number(),
+                    "number" if rules == NumericRules::Version555 => arg.number_555()?,
                     "number" => arg.converted_number(),
                     // The floating handler formats with sprintf("%f").
                     _ => Value::String(match arg {
@@ -780,6 +810,35 @@ mod tests {
                 )
                 .unwrap(),
                 Value::Float(expected)
+            );
+        }
+    }
+
+    #[test]
+    fn version_555_number_keeps_the_native_hexadecimal_prefix_and_signed_width() {
+        for (text, expected) in [
+            ("0xa08060", 0xa08060),
+            ("0xABCDEFtail", 0xabcdef),
+            ("0x0", 0),
+            ("0x7fffffffffffffff", i64::MAX),
+            ("0x8000000000000000", i64::MIN),
+            ("0xffffffffffffffff", -1),
+            ("0x12.5", 0x12),
+        ] {
+            assert_eq!(
+                Value::String(Bytes::Borrowed(text.as_bytes()))
+                    .number_555()
+                    .unwrap(),
+                Value::Integer(expected),
+                "{text}"
+            );
+        }
+        for text in ["0x", "0xg", "0x10000000000000000"] {
+            assert!(
+                Value::String(Bytes::Borrowed(text.as_bytes()))
+                    .number_555()
+                    .is_err(),
+                "{text}"
             );
         }
     }

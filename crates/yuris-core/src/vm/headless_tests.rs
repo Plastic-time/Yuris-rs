@@ -774,3 +774,77 @@ fn an_unrelated_returncode_after_the_target_word_remains_runnable() {
         "the target can finish its command queue after WAIT"
     );
 }
+
+#[test]
+fn hexadecimal_number_reaches_graphics_through_a_typed_call() {
+    #[derive(Default)]
+    struct ColourHost(Vec<i64>);
+    impl Host for ColourHost {
+        fn word(&mut self, _: Site, _: &[u8]) -> io::Result<()> {
+            Ok(())
+        }
+        fn visual(&mut self, _: Site, command: VisualCommand<'_>) -> io::Result<()> {
+            self.0
+                .push(command.operand(b"SET").unwrap().integer().unwrap());
+            Ok(())
+        }
+    }
+    let definition = |name, fields: &[&'static [u8]]| Command {
+        name,
+        arguments: fields
+            .iter()
+            .map(|&name| CommandArgument {
+                name,
+                type_code: 0,
+                flags: 0,
+            })
+            .collect(),
+    };
+    let trailing = [0; 37 + 256];
+    let commands = Commands {
+        reserved: 0,
+        commands: vec![
+            definition(b"GOSUB", &[b"#", b"PINT"]),
+            definition(b"END", &[]),
+            definition(b"CGACT", &[b"ID", b"MEIDO", b"SET"]),
+            definition(b"RETURN", &[]),
+        ],
+        trailing: &trailing,
+    };
+    let integer = |value: i64| [b"L\x08\0".as_slice(), &value.to_le_bytes()].concat();
+    let string = |value: &[u8]| {
+        [
+            vec![b'M'],
+            ((value.len() + 2) as u16).to_le_bytes().to_vec(),
+            vec![b'"'],
+            value.to_vec(),
+            vec![b'"'],
+        ]
+        .concat()
+    };
+    let mut colour = string(b"0xa08060");
+    colour.extend(b"i\0\0");
+    let mut parameter = b"V\x03\0@".to_vec();
+    parameter.extend(registers(555).unwrap().parameters.to_le_bytes());
+    parameter.extend(integer(1));
+    parameter.extend(b")\x01\0\0");
+    let steps = vec![
+        (0, vec![(0, string(b"COLOUR")), (1, colour)]),
+        (1, vec![]),
+        (
+            2,
+            vec![(0, string(b"canvas")), (1, integer(1)), (2, parameter)],
+        ),
+        (3, vec![]),
+    ];
+    let mut host = ColourHost::default();
+    run_serialized_headless(
+        &mut host,
+        555,
+        &commands,
+        steps,
+        vec![(b"SYSTEM_START", 0), (b"COLOUR", 2)],
+        32,
+    );
+    assert_eq!(host.0, [0xa08060]);
+}

@@ -3370,6 +3370,13 @@ mod tests {
                     Value::Integer(1),
                     "number: {version} {precision:?}"
                 );
+                assert_eq!(
+                    program
+                        .evaluate(&state, 1, 3, b"M\x0a\0'0xa08060'i\0\0")
+                        .unwrap(),
+                    Value::Integer(if version == 555 { 0xa08060 } else { 0 }),
+                    "hexadecimal number: {version} {precision:?}"
+                );
                 // The integer stack truncates each operand with FISTP.
                 assert_eq!(
                     program.evaluate(&state, 1, 1, &sum).unwrap(),
@@ -3396,6 +3403,19 @@ mod tests {
                     prefix: b'@',
                     selection: Selection::Cell(vec![2]),
                 };
+                program
+                    .store(
+                        &mut state,
+                        1,
+                        &place,
+                        Value::String(Bytes::Borrowed(b"0xa08060")),
+                    )
+                    .unwrap();
+                assert_eq!(
+                    program.read(&state, 1, &place).unwrap(),
+                    Value::Integer(0),
+                    "implicit string conversion: {version} {precision:?}"
+                );
                 // An integer variable receives a floating value through FISTP.
                 program
                     .store(&mut state, 1, &place, Value::Float(f64::INFINITY))
