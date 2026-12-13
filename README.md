@@ -92,20 +92,21 @@ the intervening choice. At pauses 2585–2700, the script position, timing, text
 and sampled variables match. All 116 sampled frames match pixel for pixel.
 Script positions and text at pauses 2585–2600 also match continuous play from startup.
 
-Later continuations load two saves written by the original engine: one at the
-first choice, and another that resumes at pause 2880. These runs reach pause
-3421. Together, the save continuations cover all 837 selected pauses from 2585
-to 3421. Script position, timing, text and sampled variables match at every
-pause. Of the frames, 836 match exactly in RGB. Pause 2832 is an approximate
-match: one pixel differs, with a maximum channel difference of one level.
+Later continuations load saves written by the original engine: one at the
+first choice, another that resumes at pause 2880, and an ordinary save at
+pause 3421. These runs reach pause 3484. Together, the save continuations cover
+all 900 selected pauses from 2585 to 3484. Script position, timing, text and
+sampled variables match at every pause. Of the frames, 899 match exactly in
+RGB. Pause 2832 is an approximate match: one pixel differs, with a maximum
+channel difference of one level.
 An approximate match requires all sampled state to agree and allows at most 159
 differing pixels, with each channel off by at most one level. Overlapping
 continuations agree in script position and text. Capture phases, complete layer
 state and device audio remain unverified.
 
-The sepia backgrounds at pauses 3474 and 3475 no longer turn black. An offline
-replay of those two pauses matches the retained original RGB and sampled state.
-A new continuous original/VM comparison remains pending.
+The 64-pause continuation from 3421 to 3484 also confirms the restored sepia
+backgrounds at pauses 3474 and 3475 in a continuous original/VM comparison.
+All 64 sampled frames match exactly in RGB, and their sampled state agrees.
 
 Builds of YU-RIS can share a YSTB number and still differ. A game whose command
 table has another size than the tested games of its version is refused.

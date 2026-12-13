@@ -34,12 +34,13 @@ sampled text fields, 17 sampled integer fields and the integer matrix match.
 All 116 sampled frames match pixel for pixel. Script positions and text at
 pauses 2585–2600 also match continuous play from startup.
 
-Later continuations load two saves written by the original engine: one at the
-first choice, and another that resumes at pause 2880. These runs reach pause
-3421. Together, the save continuations cover every selected pause from 2585 to
-3421: 837 pauses with matching script position, timing, four sampled text fields,
-17 sampled integer fields and the integer matrix. Of their frames, 836 match
-exactly in RGB. Pause 2832 is an approximate match: one pixel differs,
+Later continuations load saves written by the original engine: one at the
+first choice, another that resumes at pause 2880, and an ordinary save at
+pause 3421. These runs reach pause 3484. Together, the save continuations cover
+every selected pause from 2585 to 3484: 900 pauses with matching script position,
+timing, four sampled text fields, 17 sampled integer fields and the integer
+matrix. Of their frames, 899 match exactly in RGB. Pause 2832 is an approximate
+match: one pixel differs,
 with a maximum channel difference of one level. An approximate match requires
 all sampled state to agree and allows at most 159 differing pixels, with each
 channel off by at most one level. Overlapping continuations agree in script
@@ -47,9 +48,9 @@ position and text. Capture phases, complete layer state and device audio remain
 unverified.
 
 The explicit 555 `number` conversion now preserves hexadecimal color arguments.
-This restores the sepia backgrounds at pauses 3474 and 3475. An offline replay
-of both pauses matches the retained original RGB and sampled state. A new
-continuous original/VM comparison remains pending.
+This restores the sepia backgrounds at pauses 3474 and 3475. The continuous
+original/VM run from pause 3421 to 3484 confirms both backgrounds. All 64
+sampled frames match exactly in RGB, and their sampled state agrees.
 
 A save made by either engine at the 352nd pause loads in the other, and the
 next 21 pauses match. The same holds for an ordinary save made after the first
