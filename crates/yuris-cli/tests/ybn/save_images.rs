@@ -1,5 +1,17 @@
+use super::super::c3::Fixture;
 use super::{Temp, fixture, fs, integer, scalar, string, success, word};
 use yuris_host::{Pixel, save_png, surface};
+
+/// A game that the graphics host can open in the given version.
+fn game(version: u32, folder: &Temp) -> Fixture {
+    let mut vm = fixture(folder);
+    match version {
+        247 => vm.packed.push(("yscfg.ybn", super::super::config_247())),
+        290 => vm.packed.push(("yscfg.ybn", super::super::config_290())),
+        _ => {}
+    }
+    vm
+}
 
 fn round_trip(version: u32, memory: bool) {
     let folder = Temp::new();
@@ -21,7 +33,7 @@ fn round_trip(version: u32, memory: bool) {
         &surface(4, 1, [0xec, 0x8d, 0x26, 88]).unwrap(),
     )
     .unwrap();
-    let mut vm = fixture(&folder);
+    let mut vm = game(version, &folder);
     vm.emit(
         "CG",
         &[
@@ -53,14 +65,11 @@ fn round_trip(version: u32, memory: bool) {
         ("FILE", string("image.sd"))
     };
     // No DNO bypasses selection/capture even with both ID and a group flag.
-    vm.emit(
-        "SAVE",
-        &[
-            transport.clone(),
-            ("ID", string("source")),
-            ("G_INT", integer(0)),
-        ],
-    );
+    let mut write = vec![transport.clone(), ("ID", string("source"))];
+    if matches!(version, 481 | 555) {
+        write.push(("G_INT", integer(0)));
+    }
+    vm.emit("SAVE", &write);
     vm.emit(
         "CG",
         &[
@@ -135,11 +144,40 @@ fn round_trip(version: u32, memory: bool) {
     }
     if !memory {
         let file = fs::read(folder.0.join("save/image.sd")).unwrap();
+        if version == 247 {
+            // The record follows the 16-byte file header without an index.
+            assert_eq!(
+                [1, 1, 0xb0, 24],
+                [16, 20, 24, 28].map(|offset| word(&file, offset))
+            );
+            assert_eq!(file.len(), 16 + 16 + 0xb0 + 24);
+            return;
+        }
         assert_eq!(&file[0x1014..0x1018], &[1, 1, 0, 0]);
         assert_eq!(word(&file, 0x1018) as usize, file.len() - 0x1020);
-        let header = if version == 481 { 0x640 } else { 0x690 };
+        let header = match version {
+            290 => 0x298,
+            481 => 0x640,
+            500 => 0x7e0,
+            _ => 0x690,
+        };
         assert_eq!(word(&file, 0x101c), 8 + header + 24);
     }
+}
+
+#[test]
+fn version_247_file_images_keep_staged_pixels_and_restore_defaults() {
+    round_trip(247, false);
+}
+
+#[test]
+fn version_290_file_images_keep_staged_pixels_and_restore_defaults() {
+    round_trip(290, false);
+}
+
+#[test]
+fn version_500_file_images_keep_staged_pixels_and_restore_defaults() {
+    round_trip(500, false);
 }
 
 #[test]
@@ -163,17 +201,24 @@ fn version_555_memory_images_keep_staged_pixels_and_restore_defaults() {
 }
 
 #[test]
-fn image_idno_zero_selects_the_suffixed_source_and_destination() {
-    for version in [481, 555] {
+fn the_lowest_image_number_selects_the_suffixed_source_and_destination() {
+    // NO starts at one, IDNO at zero. The command table carries that range.
+    for (version, number, lowest, range) in [
+        (247, "NO", 1, 2),
+        (290, "NO", 1, 2),
+        (481, "IDNO", 0, 1),
+        (555, "IDNO", 0, 1),
+    ] {
         let folder = Temp::new();
+        // The older readers need a pixel length that is a multiple of three.
         let red = [177, 23, 41, 255];
         let green = [31, 193, 79, 255];
         for (name, color) in [("red.png", red), ("green.png", green)] {
-            save_png(&folder.0.join(name), &surface(1, 1, color).unwrap()).unwrap();
+            save_png(&folder.0.join(name), &surface(4, 3, color).unwrap()).unwrap();
         }
-        let mut vm = fixture(&folder);
+        let mut vm = game(version, &folder);
         for command in ["CG", "SAVE", "LOAD"] {
-            vm.argument_flags.push((command, "IDNO", 1));
+            vm.argument_flags.push((command, number, range));
         }
         vm.emit(
             "CG",
@@ -187,7 +232,7 @@ fn image_idno_zero_selects_the_suffixed_source_and_destination() {
             "CG",
             &[
                 ("ID", string("src")),
-                ("IDNO", integer(0)),
+                (number, integer(lowest)),
                 ("FILE", string("green.png")),
                 ("E", integer(0)),
             ],
@@ -197,16 +242,16 @@ fn image_idno_zero_selects_the_suffixed_source_and_destination() {
             &[
                 ("DNO", integer(1)),
                 ("ID", string("src")),
-                ("IDNO", integer(0)),
+                (number, integer(lowest)),
             ],
         );
-        vm.emit("SAVE", &[("FILE", string("zero.sd"))]);
+        vm.emit("SAVE", &[("FILE", string("number.sd"))]);
         vm.emit(
             "CG",
             &[
                 ("ID", string("dst")),
                 ("FILE", string("red.png")),
-                ("X", integer(1)),
+                ("X", integer(4)),
                 ("Z", integer(2)),
             ],
         );
@@ -214,7 +259,7 @@ fn image_idno_zero_selects_the_suffixed_source_and_destination() {
             "CG",
             &[
                 ("ID", string("dst")),
-                ("IDNO", integer(0)),
+                (number, integer(lowest)),
                 ("FILE", string("red.png")),
                 ("E", integer(0)),
             ],
@@ -222,25 +267,67 @@ fn image_idno_zero_selects_the_suffixed_source_and_destination() {
         vm.emit(
             "LOAD",
             &[
-                ("FILE", string("zero.sd")),
+                ("FILE", string("number.sd")),
                 ("DNO", integer(1)),
                 ("ID", string("dst")),
-                ("IDNO", integer(0)),
+                (number, integer(lowest)),
             ],
         );
         let (output, pixels) = vm.execute_version(version, true);
         success(output);
         let pixels = pixels.unwrap();
         assert_eq!(pixels.get_pixel(0, 0).0, green, "{version}");
-        assert_eq!(pixels.get_pixel(1, 0).0, red, "{version}");
+        assert_eq!(pixels.get_pixel(4, 0).0, red, "{version}");
+    }
+}
+
+#[test]
+fn older_versions_also_select_an_image_by_its_number_alone() {
+    for version in [247, 290] {
+        let folder = Temp::new();
+        let green = [31, 193, 79, 255];
+        for (name, color) in [("red.png", [177, 23, 41, 255]), ("green.png", green)] {
+            save_png(&folder.0.join(name), &surface(4, 3, color).unwrap()).unwrap();
+        }
+        let mut vm = game(version, &folder);
+        vm.emit(
+            "CG",
+            &[
+                ("ID", string("")),
+                ("NO", integer(3)),
+                ("FILE", string("green.png")),
+                ("E", integer(0)),
+            ],
+        );
+        vm.emit("SAVE", &[("DNO", integer(1)), ("NO", integer(3))]);
+        vm.emit("SAVE", &[("FILE", string("number.sd"))]);
+        vm.emit(
+            "CG",
+            &[
+                ("ID", string("")),
+                ("NO", integer(3)),
+                ("FILE", string("red.png")),
+            ],
+        );
+        vm.emit(
+            "LOAD",
+            &[
+                ("FILE", string("number.sd")),
+                ("DNO", integer(1)),
+                ("NO", integer(3)),
+            ],
+        );
+        let (output, pixels) = vm.execute_version(version, true);
+        success(output);
+        assert_eq!(pixels.unwrap().get_pixel(0, 0).0, green, "{version}");
     }
 }
 
 #[test]
 fn a_missing_image_load_target_is_reported_before_reading_the_file() {
-    for version in [481, 555] {
+    for version in [247, 290, 481, 500, 555] {
         let folder = Temp::new();
-        let mut vm = fixture(&folder);
+        let mut vm = game(version, &folder);
         vm.emit(
             "LOAD",
             &[
@@ -266,7 +353,7 @@ fn image_operands_are_evaluated_before_the_handler_looks_up_the_target() {
         for command in ["SAVE", "LOAD"] {
             for field in ["FILE", "DNO", "MEM"] {
                 let folder = Temp::new();
-                let mut vm = fixture(&folder);
+                let mut vm = game(version, &folder);
                 let mut missing = b"H\x03\0@".to_vec();
                 missing.extend(65000u16.to_le_bytes());
                 vm.emit(command, &[("ID", string("missing")), (field, missing)]);

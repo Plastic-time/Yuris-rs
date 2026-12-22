@@ -328,6 +328,29 @@ fn save_file_keeps_the_value_at_the_save_instruction() {
 }
 
 #[test]
+fn only_version_247_lets_a_second_save_replace_a_staged_record() {
+    for version in [247, 290, 500, 481, 555] {
+        let folder = Temp::new();
+        let mut vm = fixture(&folder);
+        for value in [17, 23] {
+            set(&mut vm, value);
+            stage(&mut vm, 1);
+        }
+        flush(&mut vm, "twice.sd");
+        load(&mut vm, "twice.sd", 1);
+        vm.emit("_", &[("", scalar())]);
+        let output = vm.execute_version(version, false).0;
+        if version == 247 {
+            assert_eq!(success(output), "23\n");
+        } else {
+            assert!(!output.status.success(), "version {version}");
+            let stderr = String::from_utf8_lossy(&output.stderr);
+            assert!(stderr.contains("duplicate staged save record"), "{stderr}");
+        }
+    }
+}
+
+#[test]
 fn saveend_discards_staged_records_before_the_next_file() {
     let folder = Temp::new();
     let mut vm = fixture(&folder);

@@ -195,6 +195,20 @@ fn version_290_reads_its_save_path_without_modern_slot_aliases() {
 }
 
 #[test]
+fn version_500_reads_its_save_path_from_slot_57() {
+    let (result, probe) = run(
+        500,
+        Some(snapshot(Some(b"save\\".to_vec()), 0)),
+        &[(b'$', 57), (b'$', 52), (b'$', 105)],
+    );
+    assert!(matches!(result, Ok(Stop::End)), "{result:?}");
+    assert_eq!(probe.words[0], b"save\\");
+    assert_ne!(probe.words[1], b"save\\");
+    assert_ne!(probe.words[2], b"save\\");
+    assert_eq!(probe.versions, [500]);
+}
+
+#[test]
 fn version_290_does_not_treat_an_unknown_save_path_as_empty() {
     let (result, probe) = run(290, Some(snapshot(None, 0)), &[(b'$', 52)]);
     assert!(matches!(

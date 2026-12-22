@@ -2,7 +2,7 @@ use super::super::c3::{Fixture, integer, string};
 use super::super::{Temp, fs, success};
 use super::{fixture, flush, load, scalar, set, stage};
 
-const VERSIONS: [u32; 3] = [290, 481, 555];
+const VERSIONS: [u32; 4] = [290, 481, 500, 555];
 
 fn exists(vm: &mut Fixture, field: &'static str, path: &str) {
     vm.emit(
@@ -81,6 +81,25 @@ fn copy_replaces_the_destination_save() {
             "version {version}"
         );
     }
+}
+
+#[test]
+fn version_247_copies_a_save_and_never_deletes_one() {
+    let folder = Temp::new();
+    let mut vm = fixture(&folder);
+    saved(&mut vm, 41, "source.sd");
+    vm.emit(
+        "FILEACT",
+        &[
+            ("COPY", integer(1)),
+            ("DELETE", integer(1)),
+            ("FILE", string("save/source.sd")),
+            ("FILE2", string("save/copy.sd")),
+        ],
+    );
+    exists(&mut vm, "FILE", "save/source.sd");
+    read(&mut vm, "copy.sd");
+    assert_eq!(success(vm.execute_version(247, false).0), "1\n41\n");
 }
 
 #[test]

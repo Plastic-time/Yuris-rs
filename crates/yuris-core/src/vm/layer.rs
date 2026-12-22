@@ -333,6 +333,9 @@ pub(super) fn saved_image_name<'a>(
 ) -> Result<Vec<u8>, Fault> {
     let mut id = None;
     let mut number = None;
+    // 247 and 290 name the number NO, and accept it without an ID.
+    let older = matches!(input.script.header.version, 247 | 290);
+    let number_field: &[u8] = if older { b"NO" } else { b"IDNO" };
     // Native SAVE/LOAD parses expressions before entering its image lookup.
     // SET/LET are descriptors: validate their indices without reading a cell.
     for arg in input.args {
@@ -353,7 +356,7 @@ pub(super) fn saved_image_name<'a>(
         )?;
         match definition.name {
             b"ID" => id = Some(value.string()?),
-            b"IDNO" => {
+            name if name == number_field => {
                 let value = value.fistp_int()?;
                 check_layer_number(definition.flags, value)?;
                 number = Some(value);
@@ -361,8 +364,11 @@ pub(super) fn saved_image_name<'a>(
             _ => {}
         }
     }
-    let id = id.ok_or(Fault::Invalid("missing image save/load ID"))?;
-    suffixed_name(id.get(), number)
+    match &id {
+        Some(id) => suffixed_name(id.get(), number),
+        None if older && number.is_some() => suffixed_name(b"", number),
+        None => Err(Fault::Invalid("missing image save/load ID")),
+    }
 }
 
 fn resolved_name<'a>(

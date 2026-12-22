@@ -35,7 +35,7 @@ impl<'a> Paths<'a> {
             return None;
         }
         let path = match (self.version, place.prefix, place.slot) {
-            (290, b'$', 52) | (481 | 555, b'$', 105) => &self.save_path,
+            (290, b'$', 52) | (500, b'$', 57) | (481 | 555, b'$', 105) => &self.save_path,
             (481 | 555, b'$', 106) => &self.app_data,
             (481 | 555, b'$', 107) => &self.documents,
             (481 | 555, b'@', 112) => return Some(Ok(Value::Integer(i64::from(self.save_mode)))),

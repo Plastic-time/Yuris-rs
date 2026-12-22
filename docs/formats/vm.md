@@ -1234,11 +1234,8 @@ and the `open` verb, spelled as the engine passes it.
 Other paths keep the stub, and so does EXEC in text, scan, capture and
 oracle runs, so their output does not depend on the shell.
 
-247 and 500 send their variants through the same host call. The CLI host
-has no save namespace for them yet (see [save records](save.md)), so it
-declines these steps and FILEACT stays a stub there. In 500 the save path
-`$57` is the fixed `save\` (getter `0x41abd0`, case 57); the natural store
-that would use it is not built.
+247 and 500 send their variants through the same host call. Their save
+folder is the fixed `save\` (see [save records](save.md#startup-paths)).
 
 **Open.** No original run is paired with these effects here. The Drapri
 kind-4 read failure for cached names, eroge's diagnostic for a missing
@@ -1269,7 +1266,7 @@ next window query or script instruction.
 | `CGINFO ONMOUSE`, `ONMOUSE2` | Return -1 for a miss. The terminal synthesises a hit for the selected legacy button. |
 | `CGINFO`, `FONTINFO`, `TEXTINFO` | Return neutral values outside the supported layer queries. |
 | `FILEINFO` | Check supported file and folder queries against the game data. Other queries return a neutral result. |
-| `SAVEINFO`, `LOAD`, `SAVE`, `SAVEEND` | Use empty save state by default. An explicit writable host supports ordinary values and 481/555 memory banks and typed groups. Graphical hosts also support their CPU bitmap records. See [save records](save.md). |
+| `SAVEINFO`, `LOAD`, `SAVE`, `SAVEEND` | Use empty save state by default. An explicit writable host supports ordinary values and 481/555 memory banks and typed groups. Graphical hosts also support CPU bitmap records. See [save records](save.md). |
 | `DIALOG` | Accept confirmation. INPUT writes DEFSTR to LETSTR and 1 to LET; this is a headless replay policy. |
 | `PRODUCT` | Use zero, an empty string or no effect for private subcommands without a confirmed result. |
 | `ERROR` | Store the low byte of each COM_* flag. The graphics host applies COM_CG to the confirmed absent-IDNO path. YMV file-load diagnostics bypass COM_YMV in 481, 500 and 555 and stop the scheduler; the host returns an error. See [YMV](ymv.md). Other command-specific diagnostic consumers remain open. |

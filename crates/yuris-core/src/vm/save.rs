@@ -126,7 +126,8 @@ pub(super) fn execute<'a>(
         if dno == 1024 && matches!(version, 481 | 555) {
             return Err(Fault::Unsupported("reserved memory bundle record"));
         }
-        if state.saves.staged.contains_key(&dno) {
+        // 247 replaces the staged record. The later handlers report 102170.
+        if version != 247 && state.saves.staged.contains_key(&dno) {
             return Err(Fault::Invalid("duplicate staged save record"));
         }
         let record = if let Some(name) = &image {

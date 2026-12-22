@@ -122,6 +122,23 @@ fn legacy_value_length(bytes: &[u8]) -> Result<usize, Fault> {
     Ok(total)
 }
 
+/// The length of a 247 record's body, which the file does not store.
+fn legacy_length(kind: u32, body: &[u8]) -> Result<usize, Fault> {
+    match kind {
+        0 => legacy_value_length(body),
+        // An image stores the lengths of its object header and its pixels.
+        1 => {
+            let object = size(word(body, 0)?)?;
+            let pixels = size(word(body, 4)?)?;
+            8usize
+                .checked_add(object)
+                .and_then(|length| length.checked_add(pixels))
+                .ok_or(Fault::Invalid("247 image record length"))
+        }
+        _ => Err(Fault::Unsupported("247 save record kind")),
+    }
+}
+
 fn entry(bytes: &[u8], start: usize, version: u32) -> Result<Entry<'_>, Fault> {
     let dno = word(bytes, start)?;
     if !dno_valid(version, dno) {
@@ -133,19 +150,7 @@ fn entry(bytes: &[u8], start: usize, version: u32) -> Result<Entry<'_>, Fault> {
         let tail = bytes
             .get(payload_at..)
             .ok_or(Fault::Invalid("truncated save record"))?;
-        let length = match kind {
-            0 => legacy_value_length(tail)?,
-            // Its two lengths make this older image record safe to preserve.
-            1 => {
-                let descriptor = size(word(tail, 0)?)?;
-                let pixels = size(word(tail, 4)?)?;
-                8usize
-                    .checked_add(descriptor)
-                    .and_then(|length| length.checked_add(pixels))
-                    .ok_or(Fault::Invalid("247 image record length"))?
-            }
-            _ => return Err(Fault::Unsupported("247 save record kind")),
-        };
+        let length = legacy_length(kind, tail)?;
         let payload = range(bytes, payload_at, length)?;
         let record = range(bytes, start, 8 + length)?;
         return Ok(Entry {
@@ -274,13 +279,10 @@ fn staged_length(version: u32, dno: u32, record: &Record) -> Result<usize, Fault
     }
     size(record.raw_length)?;
     let overhead = if version == 247 {
-        if record.kind != 0 {
-            return Err(Fault::Unsupported("247 staged save record kind"));
-        }
-        if legacy_value_length(&record.payload)? != record.payload.len()
+        if legacy_length(record.kind, &record.payload)? != record.payload.len()
             || record.raw_length as usize != record.payload.len()
         {
-            return Err(Fault::Invalid("247 staged value length"));
+            return Err(Fault::Invalid("247 staged record length"));
         }
         8
     } else {
@@ -782,6 +784,31 @@ mod tests {
         old.extend_from_slice(&image);
         let merged = merge_file(Some(&old), 247, &HashMap::from([(0, record(247, 8))])).unwrap();
         assert!(merged.ends_with(&image));
+        // A staged image replaces the record in place, like a value.
+        let staged = Record {
+            kind: 1,
+            aux: 0,
+            variable: 0,
+            raw_length: 14,
+            payload: [2u32, 4]
+                .into_iter()
+                .flat_map(u32::to_le_bytes)
+                .chain([7, 6, 5, 4, 3, 2])
+                .collect(),
+        };
+        let replaced = merge_file(Some(&old), 247, &HashMap::from([(4, staged.clone())])).unwrap();
+        assert_eq!(
+            decode_record(&replaced, 247, 4).unwrap().unwrap(),
+            staged,
+            "a 247 image record keeps its two lengths"
+        );
+        assert!(decode_record(&replaced, 247, 0).unwrap().is_some());
+        for (raw_length, cut) in [(13, 1), (14, 1), (13, 0)] {
+            let mut broken = staged.clone();
+            broken.raw_length = raw_length;
+            broken.payload.truncate(14 - cut);
+            assert!(merge_file(None, 247, &HashMap::from([(4, broken)])).is_err());
+        }
         let mut invalid = old;
         let kind_at = invalid.len() - image.len() + 4;
         invalid[kind_at..kind_at + 4].copy_from_slice(&2u32.to_le_bytes());

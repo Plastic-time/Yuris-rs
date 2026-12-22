@@ -1,8 +1,8 @@
 # Save records
 
 The optional `Host::save_storage` interface keeps writable saves separate from
-read-only game assets. Desktop play enables it for 290 and 481/555 mode 0, using the
-selected game directory's `save` subdirectory. Windows play also resolves modern
+read-only game assets. Desktop play enables it for 247, 290, 500 and 481/555 mode 0,
+using the selected game directory's `save` subdirectory. Windows play also resolves modern
 modes 1..3 with an explicitly selected, recognized engine image. `YURIS_SAVE_DIR` overrides the
 physical store. Text, render and oracle modes require that explicit override.
 Reading a missing save does not create a directory. Hosts without a store keep
@@ -24,8 +24,8 @@ FILE and merges into that file. With no earlier name both opens fail and the
 engine reports diagnostic 102140. The VM reports an error in both cases.
 
 The same store enables memory banks and typed variable groups for
-481/555. A graphical host also supports their CPU bitmap records. Menu state
-and engine settings remain unsupported.
+481/555. A graphical host also supports CPU bitmap records in all five
+versions. Menu state and engine settings remain unsupported.
 With a writable store enabled, those operands return an error. Without a
 store, the existing host fallback is used.
 
@@ -40,8 +40,19 @@ without a snapshot keeps ordinary variable reads.
 Version 290 reads the snapshot's save path through scalar `$52`. The modern
 path and mode slots do not apply to that version. Its selected original getter
 at `0x41195c` dispatches slot 52 to `0x411a28` and copies the fixed `save\`
-string. The CLI uses that path for its 290 desktop store and explicit overrides.
-Natural storage for 247 and 500 remains unsupported.
+string. Version 500 does the same through scalar `$57` (euphoria 1.02 `0x41acb9`,
+disc build `0x41abbd`). Version 247 has no such getter, and its scripts write
+`save/` themselves.
+
+**Observed (247, 290, 500).** SAVE and LOAD put the FILE name below a fixed
+relative folder. Four-leaf formats `.\save\%s` (LOAD `0x423b14`, SAVE `0x426500`).
+The other two format `.\%s%s` with the literal `save\`: eroge LOAD `0x42fab4` and
+SAVE `0x433c7c`, euphoria 1.02 LOAD `0x4386af` and SAVE `0x43c43f`, disc build LOAD
+`0x4385b3` and SAVE `0x43c343`. SAVE creates a missing folder first (Four-leaf
+`0x427298`, eroge `0x433ddf`, euphoria 1.02 `0x43c5a1`, disc build `0x43c4a5`).
+These engines have no save mode and do not read `yssfs.dat`. The CLI uses `save\`
+in the selected game directory for their desktop store, and for the script's
+paths when an explicit override moves the physical store.
 
 The CLI's mode 0 string is exactly `save\`. Its physical root is resolved from
 the selected canonical game directory, independently of the process's current
@@ -93,8 +104,9 @@ character's trailing `0x5c` remains part of the filename. Names within the store
 are still flat filenames; nested names and metadata larger than a DWORD remain
 unsupported. An explicit oracle config overlay retains its existing priority.
 The override/oracle combination has not received a complete flow comparison.
-FILEACT CREATE, COPY and DELETE use the same mapping in 290, 481 and 555; see
-[file actions](vm.md#file-actions).
+FILEACT uses the same mapping; see [file actions](vm.md#file-actions). A FILE
+query for the folder with a trailing separator finds nothing in 247 (helper
+`0x421a55`, FindFirstFileA) and 500 (helper `0x434e19`), by static reading.
 
 For 481/555 and a root named `save`, the bounded filesystem results are `EXIST / SIZE`:
 
@@ -133,6 +145,10 @@ the target lookup. A missing ID target is reported before the handler reads
 the selected save. Image LOAD continues the current command
 chain; it does not use group LOAD's pass yield.
 
+Versions 247 and 290 name the number `NO`. There NO alone also selects an
+image, whose name is then only the number suffix. Version 500 has no number
+operand. MEM exists only in 481/555.
+
 Observed in the seven fixed modern builds: kind 1, auxiliary 1, variable 0.
 The default image codec is zlib, independently of ordinary value compression.
 Its decoded body is:
@@ -146,7 +162,9 @@ u8  BGRA_pixels[pixel_length]
 
 | YSTB | Header length | Width / height in header |
 |---|---:|---|
+| 290 | `0x298` | `0x258` / `0x25c` |
 | 481 | `0x640` | `0x78` / `0x7c` |
+| 500 | `0x7e0` | `0x258` / `0x25c` |
 | 555 | `0x690` | `0x88` / `0x8c` |
 
 The reader uses only the two dimensions from the opaque header. The writer
@@ -167,10 +185,44 @@ Implementation limits: positive dimensions, width at most 8192, and at most
 count are checked before restoring a target. The original unchecked copies
 for malformed sizes are not reproduced. Replacement also checks the renderer's
 768 MiB scene budget. Shared old backing still counts; a rejected replacement
-keeps the old node and its properties. GPU, texture, YMV and group targets,
-older image layouts and nondefault compression modes remain unsupported.
+keeps the old node and its properties. GPU, texture, YMV and group targets
+and nondefault compression modes remain unsupported.
 The terminal host has no image renderer. ID combined with group staging is
 rejected; the native size helper can receive a null source in that combination.
+
+### Older image records
+
+**Observed (247, 290, 500), by static reading.** The size helper, the encoder and
+LOAD's image branch are at:
+
+| Build | Size | Encoder | LOAD |
+|---|---|---|---|
+| Four-leaf (247) | `0x426c24` | `0x426d38` | `0x4238ec` |
+| eroge (290) | `0x4345fc` | `0x43475c` | `0x42f748` |
+| euphoria 1.02 (500) | `0x43cde8` | `0x43cf48` | `0x438434` |
+| euphoria disc (500) | `0x43ccec` | `0x43ce4c` | `0x438338` |
+
+Versions 290 and 500 use the container fields and the zlib body above. The rows
+of 290 run from the bottom of the picture upward, those of 500 from the top.
+
+A 247 record has no packed length and no compression. After `u32 DNO, u32 kind = 1`
+come the same two lengths, a header of `0xb0` bytes and the rows. Width and height
+are at `0x48` and `0x4c`; the byte at `0x74` is the depth, always 24. Rows hold BGR
+cells, are padded to four bytes and run from the bottom upward. The bitmap's alpha
+plane is a separate buffer that SAVE leaves out, so a loaded image is opaque.
+
+LOAD reports 108110 when the header length differs from the build's own (247
+`0x4240ed`, euphoria 1.02 `0x438906`, disc build `0x43880a`). The 247 and 290
+handlers also refuse a pixel length that three does not divide (247 `0x424127`),
+although 290 stores four bytes per pixel. SAVE has no such check. A
+290 image therefore loads only when width times height is a multiple of three. The
+VM keeps both sides of this rule. Afterwards all three recreate the node with the
+defaults above (247 `0x432468`, 290 `0x44956c`, 500 `0x4531ec`).
+
+A second SAVE to a staged DNO replaces the record in 247. The later handlers report
+102170, and the VM reports an error.
+
+No image record written by an original 247, 290 or 500 engine has been read here.
 
 These are bitmap operations. Full game recovery and original frame timing
 remain open. The original helper also refreshes an internal timeGetTime sample;
@@ -326,7 +378,7 @@ Observed: ordinary values use kind 0 and auxiliary byte 1. The 481/555 writers
 store the source variable number; the older indexed writers store zero there.
 Ordinary loading does not use those two fields to choose a destination. A 247
 record instead starts with `u32 DNO, u32 kind`, followed by its uncompressed
-body. DNO ranges are 0–8191 for 247 and 1–1024 for the indexed files. FILE LOAD
+value or image body. DNO ranges are 0–8191 for 247 and 1–1024 for the indexed files. FILE LOAD
 DNO 1024 has the separate memory-bundle route described above in 481/555.
 
 Observed: an ordinary value body is:
@@ -380,7 +432,7 @@ It rebuilds offsets including every DNO word. A native indexed append path can
 omit that word from later offsets; reproducing that malformed output would
 conflict with preserving a readable destination.
 
-Synthetic tests cover the five layouts, typed arrays, selected cells, float bits,
+Synthetic tests cover the five value and image layouts, typed arrays, selected cells, float bits,
 staging lifetime, unknown-record preservation, memory slots, bundles, typed
 groups, group-load scheduling and failed replacement. Native
 function-level interoperability and full save/load/continue comparisons are

@@ -830,7 +830,7 @@ impl<'a> Program<'a> {
             texture_backend: version != 500 && host.uses_texture_backend(),
             text_files: file_text::TextFiles::default(),
             calendar: host.calendar_source(version).map(calendar::Calendar::new),
-            paths: if matches!(version, 290 | 481 | 555) {
+            paths: if matches!(version, 290 | 481 | 500 | 555) {
                 host.system_paths(version)
                     .map_err(|error| entry(Fault::Host(error)))?
                     .map(|paths| paths::Paths::new(version, paths))
