@@ -95,11 +95,14 @@ Script positions and text at pauses 2585–2600 also match continuous play from 
 
 Later continuations load saves written by the original engine: one at the
 first choice, another that resumes at pause 2880, and ordinary saves made at
-the end of later segments, from pause 3421 on. These runs reach pause 4188. Together, the save continuations
-cover all 1604 selected pauses from 2585 to 4188. Script position, timing, text and
-sampled variables match at every pause. Of the frames, 1603 match exactly in
-RGB. Pause 2832 is an approximate match: one pixel differs, with a maximum
-channel difference of one level.
+the end of later segments, from pause 3421 on. These runs reach pause 5355, the
+last one before the ending of this route. Together, the save continuations cover
+all 2771 selected pauses from 2585 to 5355. Script position, timing, text and
+sampled variables match at every pause. Of the frames, 2759 match exactly in
+RGB. The other 12 are approximate matches: one pixel differs in each, by at most
+one level per channel. [`docs/games/drapri.md`](docs/games/drapri.md) lists them.
+The last continuation also ran on through the ending song to the title screen.
+Both engines left the same save files, equal once decoded except for one save time.
 An approximate match requires all sampled state to agree and allows at most 159
 differing pixels, with each channel off by at most one level. Overlapping
 continuations agree in script position and text. Capture phases, complete layer

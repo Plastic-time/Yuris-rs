@@ -36,12 +36,13 @@ pauses 2585–2600 also match continuous play from startup.
 
 Later continuations load saves written by the original engine: one at the
 first choice, another that resumes at pause 2880, and ordinary saves made at
-the end of later segments, from pause 3421 on. These runs reach pause 4188. Together, the save continuations cover
-every selected pause from 2585 to 4188: 1604 pauses with matching script position,
+the end of later segments, from pause 3421 on. These runs reach pause 5355, the
+last one before the ending of this route. Together, the save continuations cover
+every selected pause from 2585 to 5355: 2771 pauses with matching script position,
 timing, four sampled text fields, 17 sampled integer fields and the integer
-matrix. Of their frames, 1603 match exactly in RGB. Pause 2832 is an approximate
-match: one pixel differs,
-with a maximum channel difference of one level. An approximate match requires
+matrix. Of their frames, 2759 match exactly in RGB. The other 12 are approximate
+matches: pauses 2832, 4448, 4471–4479 and 4518. One pixel differs in each, by at
+most one level per channel. An approximate match requires
 all sampled state to agree and allows at most 159 differing pixels, with each
 channel off by at most one level. Overlapping continuations agree in script
 position and text. Capture phases, complete layer state and device audio remain
@@ -49,6 +50,17 @@ unverified.
 
 The autosave that both engines write in the range from 3579 to 3782 holds the same
 195 records, thumbnail included. Only the save time differs.
+
+The original continued from pause 5203 past pause 5355, through the ending song and
+back to the title screen. The VM replayed the same input. Both removed
+`save50001.sd` and left the same set of save files. Decoded, the system files with
+the read text and the voice settings are equal, and so is `save70000.sd`. The new
+autosave `save40001.sd` differs only in its save time. Both made the same 116 buffer
+creations, 108 `Play` calls and 106 `Stop` calls, each kind in the same order. All
+creations and 107 `Play` calls fall on the same millisecond. Most stops after a
+fade-out come one or two frames later in the VM. The original's sound worker is a
+separate thread that polls every 20 ms, so the offset probably depends on its phase.
+Frames after pause 5355 have not been compared.
 
 The explicit 555 `number` conversion now preserves hexadecimal color arguments.
 This restores the sepia backgrounds at pauses 3474 and 3475. The continuous
