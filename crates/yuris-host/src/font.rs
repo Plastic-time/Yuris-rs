@@ -26,9 +26,34 @@ pub enum FontCharset {
     ShiftJis,
 }
 
-/// Where each installed face name lives: the font file and its index in a
-/// collection.
-type FaceIndex = BTreeMap<String, (PathBuf, u32)>;
+/// A font file and the index of a face in its collection.
+type FaceFile = (PathBuf, u32);
+
+#[derive(Default)]
+struct FaceIndex {
+    /// Where each installed face name lives.
+    files: BTreeMap<String, FaceFile>,
+    /// The family name that Japanese Windows lists for each face.
+    families: BTreeMap<FaceFile, String>,
+}
+
+impl FaceIndex {
+    fn get(&self, key: &str) -> Option<&FaceFile> {
+        self.files.get(key)
+    }
+
+    /// The Japanese family name of the face that `name` selects. Vertical
+    /// faces keep their `@`.
+    #[cfg(any(windows, test))]
+    fn japanese_family(&self, name: &str) -> Option<String> {
+        let (at, plain) = match name.strip_prefix('@') {
+            Some(plain) => ("@", plain),
+            None => ("", name),
+        };
+        let family = self.families.get(self.get(&face_key(plain))?)?;
+        Some(format!("{at}{family}"))
+    }
+}
 
 #[cfg(windows)]
 const GLYPH_BYTES: usize = 12 * 1024 * 1024;
@@ -58,12 +83,14 @@ pub struct FontEntry {
     pub name: Vec<u8>,
     pub language: i64,
     pub pitch: i8,
+    /// The name is CP932 text whatever the system code page is.
+    pub japanese: bool,
 }
 
 impl FontEntry {
     pub fn display_name(&self) -> io::Result<String> {
         #[cfg(windows)]
-        return gdi::ansi_face(&self.name);
+        return gdi::ansi_face(&self.name, self.japanese);
         #[cfg(not(windows))]
         String::from_utf8(self.name.clone()).map_err(io::Error::other)
     }
@@ -78,13 +105,29 @@ impl FontEntry {
                 3 => -1,
                 _ => 1,
             },
+            japanese: false,
         }
+    }
+
+    /// This record as Japanese Windows lists it.
+    #[cfg(windows)]
+    fn localized(self, shift_jis: bool, index: &FaceIndex) -> io::Result<Self> {
+        let name = self.display_name()?;
+        let name = index.japanese_family(&name).unwrap_or(name);
+        Ok(Self {
+            name: gdi::japanese_face(&name)?,
+            language: i64::from(!shift_jis),
+            japanese: true,
+            ..self
+        })
     }
 }
 
 pub struct Fonts {
     directories: Vec<PathBuf>,
     catalog: Option<Vec<FontEntry>>,
+    /// List fonts as this system does, also when it is not Japanese.
+    system_names: bool,
     /// Built on the first lookup, so a missing face costs one scan per run.
     index: Option<FaceIndex>,
     loaded: BTreeMap<String, Font>,
@@ -109,6 +152,7 @@ impl Fonts {
         Self {
             directories,
             catalog: None,
+            system_names: false,
             index: None,
             loaded: BTreeMap::new(),
             #[cfg(windows)]
@@ -125,15 +169,48 @@ impl Fonts {
         self
     }
 
+    /// Keeps the names and languages that this system reports to an original
+    /// engine.
+    pub fn use_system_names(&mut self) {
+        self.system_names = true;
+        self.catalog = None;
+        self.records.clear();
+    }
+
+    /// The enumerated fonts. The games look for Japanese names, so another
+    /// Windows gets the names that Japanese Windows would list.
     pub fn catalog(&mut self) -> io::Result<&[FontEntry]> {
-        if let Some(ref catalog) = self.catalog {
-            return Ok(catalog);
+        if self.catalog.is_none() {
+            self.catalog = Some(self.enumerate()?);
         }
-        #[cfg(windows)]
+        Ok(self.catalog.as_deref().unwrap_or_default())
+    }
+
+    #[cfg(windows)]
+    fn enumerate(&mut self) -> io::Result<Vec<FontEntry>> {
         let entries = gdi::font_catalog()?;
-        #[cfg(not(windows))]
-        let entries = Vec::new();
-        Ok(self.catalog.insert(entries))
+        if self.system_names || gdi::japanese_system() {
+            return Ok(entries.into_iter().map(|(entry, _)| entry).collect());
+        }
+        let index = self.index()?;
+        entries
+            .into_iter()
+            .map(|(entry, shift_jis)| entry.localized(shift_jis, index))
+            .collect()
+    }
+
+    #[cfg(not(windows))]
+    fn enumerate(&mut self) -> io::Result<Vec<FontEntry>> {
+        Ok(Vec::new())
+    }
+
+    fn index(&mut self) -> io::Result<&FaceIndex> {
+        if self.index.is_none() {
+            self.index = Some(index_faces(&self.directories)?);
+        }
+        self.index
+            .as_ref()
+            .ok_or_else(|| io::Error::other("font index was not built"))
     }
 
     pub fn require(&mut self, name: &str) -> io::Result<()> {
@@ -149,9 +226,7 @@ impl Fonts {
         let key = face_key(face);
         if !self.records.contains_key(&key) {
             self.catalog()?;
-            if self.index.is_none() {
-                self.index = Some(index_faces(&self.directories)?);
-            }
+            self.index()?;
             let index = self.index.as_ref();
             let target = index.and_then(|index| index.get(&key));
             let found = target.and_then(|target| {
@@ -212,11 +287,7 @@ impl Fonts {
                     "too many font faces in one render",
                 ));
             }
-            if self.index.is_none() {
-                self.index = Some(index_faces(&self.directories)?);
-            }
-            let found = self.index.as_ref().and_then(|index| index.get(&key));
-            let Some((path, collection_index)) = found else {
+            let Some((path, collection_index)) = self.index()?.get(&key) else {
                 return Err(io::Error::new(
                     io::ErrorKind::NotFound,
                     format!("font face {name:?} is not installed in Windows Fonts"),
@@ -474,7 +545,7 @@ fn windows_font_directories(
 /// Indexes the family, full and typographic family names of every face in
 /// the directories. The first file in directory and path order wins a name.
 fn index_faces(directories: &[PathBuf]) -> io::Result<FaceIndex> {
-    let mut index = FaceIndex::new();
+    let mut index = FaceIndex::default();
     for directory in directories {
         let entries = match fs::read_dir(directory) {
             Ok(entries) => entries,
@@ -512,6 +583,10 @@ fn index_faces(directories: &[PathBuf]) -> io::Result<FaceIndex> {
                 let Ok(face) = ttf_parser::Face::parse(&data, collection_index) else {
                     continue;
                 };
+                let file = (path.clone(), collection_index);
+                if let Some(family) = listed_family(&face) {
+                    index.families.insert(file.clone(), family);
+                }
                 for name in face.names() {
                     if matches!(
                         name.name_id,
@@ -519,14 +594,32 @@ fn index_faces(directories: &[PathBuf]) -> io::Result<FaceIndex> {
                     ) && let Some(text) = name.to_string()
                     {
                         index
+                            .files
                             .entry(face_key(&text))
-                            .or_insert_with(|| (path.clone(), collection_index));
+                            .or_insert_with(|| file.clone());
                     }
                 }
             }
         }
     }
     Ok(index)
+}
+
+/// Windows lists a family by its name in the system language and falls back
+/// to the English name.
+fn listed_family(face: &ttf_parser::Face<'_>) -> Option<String> {
+    const JAPANESE: u16 = 0x411;
+    const ENGLISH: u16 = 0x409;
+    [JAPANESE, ENGLISH].into_iter().find_map(|language| {
+        face.names()
+            .into_iter()
+            .filter(|name| {
+                name.platform_id == ttf_parser::PlatformId::Windows
+                    && name.language_id == language
+                    && name.name_id == name_id::FAMILY
+            })
+            .find_map(|name| name.to_string())
+    })
 }
 
 #[derive(Clone)]
@@ -641,6 +734,49 @@ mod tests {
         assert_eq!(fonts.record_of("ＭＳ Ｐゴシック").unwrap(), None);
         // A record whose face is not an installed file matches nothing.
         assert_eq!(fonts.record_of("System").unwrap(), None);
+    }
+
+    #[test]
+    fn names_a_family_as_japanese_windows_does() {
+        let file = |name: &str| (PathBuf::from(name), 0);
+        let index = FaceIndex {
+            files: [("ms gothic", "a"), ("microsoft yahei", "b")]
+                .map(|(key, path)| (key.to_owned(), file(path)))
+                .into(),
+            families: [("a", "ＭＳ ゴシック"), ("b", "Microsoft YaHei")]
+                .map(|(path, family)| (file(path), family.to_owned()))
+                .into(),
+        };
+        for (name, expected) in [
+            ("MS Gothic", Some("ＭＳ ゴシック")),
+            ("@MS Gothic", Some("@ＭＳ ゴシック")),
+            ("Microsoft YaHei", Some("Microsoft YaHei")),
+            ("System", None),
+        ] {
+            assert_eq!(index.japanese_family(name).as_deref(), expected, "{name}");
+        }
+    }
+
+    #[cfg(windows)]
+    #[test]
+    fn lists_ms_gothic_under_the_name_the_games_look_for() {
+        let mut fonts = Fonts::windows();
+        if fonts.require("MS Gothic").is_err() {
+            eprintln!("skipped: MS Gothic is not installed");
+            return;
+        }
+        let entries = fonts.catalog().unwrap().to_vec();
+        let gothic: Vec<_> = entries
+            .iter()
+            .filter(|entry| entry.display_name().unwrap() == "ＭＳ ゴシック")
+            .collect();
+        assert!(gothic.iter().any(|entry| entry.language == 0));
+        // CP932 for ＭＳ ゴシック.
+        let bytes = b"\x82\x6c\x82\x72 \x83\x53\x83\x56\x83\x62\x83\x4e";
+        assert!(gothic.iter().all(|entry| entry.name == bytes));
+        assert!(gothic.iter().all(|entry| entry.pitch == 0));
+        fonts.use_system_names();
+        assert_eq!(fonts.catalog().unwrap().len(), entries.len());
     }
 
     #[cfg(windows)]
@@ -761,7 +897,8 @@ mod tests {
                 FontEntry {
                     name: b"face".to_vec(),
                     language: 0,
-                    pitch
+                    pitch,
+                    japanese: false,
                 }
             );
             assert_eq!(FontEntry::ansi(b"face", mixed, bits).language, 1);

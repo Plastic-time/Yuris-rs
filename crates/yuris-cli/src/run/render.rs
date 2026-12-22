@@ -136,7 +136,7 @@ const TITLE_SETTLE_FRAMES: usize = 512;
 
 impl Capture {
     pub(super) fn oracle(dimensions: (i64, i64)) -> io::Result<Self> {
-        Self::new(
+        let mut capture = Self::new(
             Options {
                 target: Target::Frame(NonZeroUsize::MAX),
                 out: PathBuf::new(),
@@ -144,8 +144,12 @@ impl Capture {
                 sound: None,
             },
             dimensions,
-        )
+        )?;
+        // The recorded engine ran on this system.
+        capture.graphics.fonts.use_system_names();
+        Ok(capture)
     }
+
     pub(super) fn new(mut options: Options, dimensions: (i64, i64)) -> io::Result<Self> {
         Ok(Self {
             graphics: Graphics::new(dimensions, std::mem::take(&mut options.substitutes))?,

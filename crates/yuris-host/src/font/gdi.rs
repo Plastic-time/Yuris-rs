@@ -8,10 +8,47 @@ use windows_sys::Win32::Graphics::Gdi::{
 
 use super::FontCharset;
 
-pub(super) fn ansi_face(face: &[u8]) -> io::Result<String> {
+const JAPANESE: u32 = 932;
+
+pub(super) fn ansi_face(face: &[u8], japanese: bool) -> io::Result<String> {
     use windows_sys::Win32::Globalization::CP_ACP;
-    let (wide, length) = wide_chars(CP_ACP, face)?;
+    let (wide, length) = wide_chars(if japanese { JAPANESE } else { CP_ACP }, face)?;
     String::from_utf16(&wide[..length as usize]).map_err(io::Error::other)
+}
+
+pub(super) fn japanese_system() -> bool {
+    unsafe { windows_sys::Win32::Globalization::GetACP() == JAPANESE }
+}
+
+/// A face name as a LOGFONTA holds it on Japanese Windows: at most 31 bytes.
+pub(super) fn japanese_face(name: &str) -> io::Result<Vec<u8>> {
+    use windows_sys::Win32::Globalization::WideCharToMultiByte;
+    let mut face = Vec::new();
+    for character in name.chars() {
+        let mut wide = [0u16; 2];
+        let wide = character.encode_utf16(&mut wide);
+        let mut bytes = [0u8; 4];
+        let length = unsafe {
+            WideCharToMultiByte(
+                JAPANESE,
+                0,
+                wide.as_ptr(),
+                wide.len() as i32,
+                bytes.as_mut_ptr(),
+                bytes.len() as i32,
+                ptr::null(),
+                ptr::null_mut(),
+            )
+        };
+        if length == 0 {
+            return Err(failed("WideCharToMultiByte"));
+        }
+        if face.len() + length as usize > 31 {
+            break;
+        }
+        face.extend_from_slice(&bytes[..length as usize]);
+    }
+    Ok(face)
 }
 
 fn wide_chars(code_page: u32, face: &[u8]) -> io::Result<([u16; 32], i32)> {
@@ -34,7 +71,7 @@ fn wide_chars(code_page: u32, face: &[u8]) -> io::Result<([u16; 32], i32)> {
 }
 
 fn glyph_text(raw: &[u8]) -> io::Result<([u16; 32], i32)> {
-    wide_chars(932, raw)
+    wide_chars(JAPANESE, raw)
 }
 
 fn logfont(requested: &str, height: i64, bold: bool, charset: FontCharset) -> io::Result<LOGFONTW> {
@@ -252,7 +289,8 @@ impl Drop for SelectedBitmap<'_> {
     }
 }
 
-pub(super) fn font_catalog() -> io::Result<Vec<super::FontEntry>> {
+/// Each record, and whether it lists the Japanese character set.
+pub(super) fn font_catalog() -> io::Result<Vec<(super::FontEntry, bool)>> {
     let screen = ScreenDc(unsafe { GetDC(ptr::null_mut()) });
     if screen.0.is_null() {
         return Err(failed("GetDC"));
@@ -280,7 +318,7 @@ pub(super) fn font_catalog() -> io::Result<Vec<super::FontEntry>> {
             screen.0,
             &filter,
             Some(visit_face),
-            &mut entries as *mut Vec<super::FontEntry> as isize,
+            &mut entries as *mut Vec<(super::FontEntry, bool)> as isize,
             0,
         );
     }
@@ -315,12 +353,13 @@ unsafe extern "system" fn visit_face(
 ) -> i32 {
     // With EnumFontFamiliesExA the LOGFONT starts an ENUMLOGFONTEXA.
     let record = unsafe { &*font.cast::<ENUMLOGFONTEXA>() };
-    let entries = unsafe { &mut *(data as *mut Vec<super::FontEntry>) };
-    entries.push(super::FontEntry::ansi(
+    let entries = unsafe { &mut *(data as *mut Vec<(super::FontEntry, bool)>) };
+    let entry = super::FontEntry::ansi(
         &record.elfLogFont.lfFaceName.map(|byte| byte as u8),
         &record.elfScript,
         record.elfLogFont.lfPitchAndFamily,
-    ));
+    );
+    entries.push((entry, record.elfLogFont.lfCharSet == SHIFTJIS_CHARSET));
     1
 }
 

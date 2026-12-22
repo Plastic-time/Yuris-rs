@@ -9,7 +9,6 @@ use yuris_host::decode;
 use super::super::{SAMPLES, find_game, game_dir, run};
 
 const MS_GOTHIC: &str = "font resolved \"ＭＳ ゴシック\" -> \"ＭＳ ゴシック\" (installed)";
-const DEFAULT: &str = "font resolved \"MS Gothic\" -> \"MS Gothic\" (installed)";
 const EROGE_GDI: &str = "font resolved \"HG丸ｺﾞｼｯｸM-PRO\" -> \"MS PGothic\" (GDI)";
 
 struct FrameExpectations {
@@ -54,7 +53,7 @@ const EXPECTED: [FrameExpectations; 8] = [
             "475ed8b5f5420ce50cb07de47bfbba9eb7e25c2078a7ec544cd525a05df9632d",
         ],
         choices: &[],
-        faces: [&[], &[DEFAULT, MS_GOTHIC]],
+        faces: [&[], &[MS_GOTHIC]],
     },
     FrameExpectations {
         size: (1728, 1080),
@@ -63,7 +62,7 @@ const EXPECTED: [FrameExpectations; 8] = [
             "be60670ce753d4ef35f03c7444aaa1e8ed6e673079c2c4798efcb8e6d4541ae0",
         ],
         choices: &[],
-        faces: [&[], &[DEFAULT, MS_GOTHIC]],
+        faces: [&[], &[MS_GOTHIC]],
     },
     FrameExpectations {
         size: (1280, 720),
@@ -307,7 +306,7 @@ fn erewhon_title_and_first_line_match_their_rgba_hashes() {
             "b8d8cadb490416a913099083b609da25301d1299b98f7b19c582c2208aab4789",
         ],
         choices: &[],
-        faces: [&[], &[DEFAULT, MS_GOTHIC]],
+        faces: [&[], &[MS_GOTHIC]],
     };
     verify_frames(&find_game(&root, "bn.ypf"), &expected);
 }

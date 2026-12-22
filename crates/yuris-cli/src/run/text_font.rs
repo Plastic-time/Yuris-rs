@@ -143,6 +143,11 @@ impl FontState {
         }
     }
 
+    /// An original engine on this machine sees the system's own font names.
+    pub(super) fn use_system_names(&mut self) {
+        self.fonts.use_system_names();
+    }
+
     pub(super) fn script_version(&mut self, version: u32) {
         self.version = version;
         self.base_color2 = -1;
@@ -884,6 +889,7 @@ mod tests {
             name: name.to_vec(),
             language: 1,
             pitch,
+            japanese: false,
         }
     }
 
