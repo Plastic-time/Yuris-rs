@@ -246,8 +246,8 @@ fn headless_555_restart_checks_presence_including_zero() {
         let (stop, probe) =
             execute_mode_scenario(555, false, integer(restart), Some(100), false, false);
         assert_eq!(stop.unwrap(), Stop::End);
-        assert_eq!(&probe.instructions[..5], [0, 1, 2, 7, 3]);
-        assert_eq!(probe.markers, [(3, 0), (5, 0), (8, 0), (11, 0)]);
+        assert_eq!(&probe.instructions[..5], [0, 1, 2, 3, 4]);
+        assert_eq!(probe.markers, [(3, 0), (5, 0), (11, 0), (8, 0)]);
         instructions.push(probe.instructions);
     }
     assert_eq!(instructions[0], instructions[1]);
@@ -259,9 +259,9 @@ fn live_500_restart_checks_presence_and_finishes_the_command_chain() {
         let (stop, probe) =
             execute_mode_scenario(500, true, integer(restart), Some(100), false, false);
         assert_eq!(stop.unwrap(), Stop::End);
-        // The repeated pass runs HIGH and ends the FRAME=1 wait of the task
-        // that now has Z=100.
-        assert_eq!(&probe.instructions[..8], [0, 1, 2, 3, 4, 7, 5, 6]);
+        // LOW takes the place that the first pass has left. The repeated pass
+        // runs HIGH and ends the FRAME=1 wait of SYSTEM.
+        assert_eq!(&probe.instructions[..9], [0, 1, 2, 3, 4, 10, 7, 5, 6]);
         assert_eq!(probe.markers[..2], [(3, 1), (5, 1)]);
     }
 }
@@ -270,15 +270,16 @@ fn live_500_restart_checks_presence_and_finishes_the_command_chain() {
 fn restart_finishes_the_command_chain_then_revisits_only_tasks_within_z() {
     let probe = run(1, Some(100), false);
     assert_eq!(&probe.instructions[..5], [0, 1, 2, 3, 4]);
-    assert_eq!(probe.markers, [(3, 1), (5, 1), (11, 2), (8, 3)]);
-    assert_eq!(probe.inputs, 3);
+    // LOW starts in the first pass and HIGH, above Z, in the next input.
+    assert_eq!(probe.markers, [(3, 1), (5, 1), (11, 2), (8, 4)]);
+    assert_eq!(probe.inputs, 4);
 }
 
 #[test]
 fn a_present_zero_restart_operand_also_requests_another_pass() {
     assert_eq!(
         run(0, Some(100), false).markers,
-        [(3, 1), (5, 1), (11, 2), (8, 3)]
+        [(3, 1), (5, 1), (11, 2), (8, 4)]
     );
 }
 
@@ -286,14 +287,14 @@ fn a_present_zero_restart_operand_also_requests_another_pass() {
 fn restart_without_z_revisits_the_whole_task_list() {
     assert_eq!(
         run(1, None, false).markers,
-        [(3, 1), (5, 1), (8, 2), (11, 2)]
+        [(3, 1), (5, 1), (11, 2), (8, 3)]
     );
 }
 
 #[test]
 fn another_pass_keeps_millisecond_deadlines_and_the_input_clock() {
     let probe = run(1, Some(100), true);
-    assert_eq!(probe.markers, [(3, 1), (5, 1), (8, 3), (11, 4)]);
+    assert_eq!(probe.markers, [(3, 1), (5, 1), (8, 4), (11, 4)]);
     assert_eq!(probe.inputs, 4);
 }
 
@@ -319,13 +320,13 @@ fn a_present_restart_expression_is_evaluated_before_the_pass_request() {
 #[test]
 fn a_resumed_task_waits_for_new_input_after_yielding_again_in_the_same_pass() {
     let probe = run_scenario(integer(1), Some(100), false, true);
-    assert_eq!(probe.markers, [(3, 1), (5, 1), (7, 2), (13, 2), (10, 3)]);
-    assert_eq!(probe.inputs, 3);
+    assert_eq!(probe.markers, [(3, 1), (5, 1), (7, 2), (13, 2), (10, 4)]);
+    assert_eq!(probe.inputs, 4);
 }
 
 #[test]
 fn live_555_system_runs_before_a_ready_lower_z_child() {
     let (stop, probe) = execute_mode_scenario(555, true, integer(1), None, false, true);
     assert_eq!(stop.unwrap(), Stop::End);
-    assert_eq!(probe.markers, [(3, 1), (5, 1), (10, 2), (7, 2), (13, 2)]);
+    assert_eq!(probe.markers, [(3, 1), (5, 1), (7, 2), (13, 2), (10, 3)]);
 }

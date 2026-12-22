@@ -540,7 +540,8 @@ fn run_scripted_text_consumer(host: &mut ScriptedTextConsumer, consumer: bool) -
             vec![
                 (0, string(b"producer")),
                 (1, string(b"PRODUCER")),
-                (2, integer(2)),
+                // Above SYSTEM, which has Z=100.
+                (2, integer(200)),
             ],
         ),
         (1, vec![(0, integer(FRAME_MS))]),
@@ -552,7 +553,11 @@ fn run_scripted_text_consumer(host: &mut ScriptedTextConsumer, consumer: bool) -
                 (2, b"H\x03\0$\x7a\0".to_vec()),
             ],
         ),
-        (1, vec![(0, integer(FRAME_MS))]),
+        // The live producer starts one pass later and ends the program.
+        (
+            1,
+            vec![(0, integer(if host.live { 8 } else { 1 } * FRAME_MS))],
+        ),
         (3, vec![]),
         (6, vec![]),
         (4, vec![(0, b"target".to_vec())]),
@@ -583,7 +588,7 @@ fn run_scripted_text_consumer(host: &mut ScriptedTextConsumer, consumer: bool) -
                 vec![
                     (0, string(b"other")),
                     (1, string(b"OTHER")),
-                    (2, integer(3)),
+                    (2, integer(300)),
                 ],
             ),
             (
@@ -591,7 +596,7 @@ fn run_scripted_text_consumer(host: &mut ScriptedTextConsumer, consumer: bool) -
                 vec![
                     (0, string(b"producer")),
                     (1, string(b"PRODUCER")),
-                    (2, integer(2)),
+                    (2, integer(200)),
                 ],
             ),
             (1, vec![(0, integer(3 * FRAME_MS))]),

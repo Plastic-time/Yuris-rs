@@ -281,6 +281,7 @@ mod tests {
             next_voice: 0xfedc_ba98,
             source_line: 0x0bad_f00d,
             position_state: [10, 11],
+            rank: 0,
             text_wait: true,
         }
     }

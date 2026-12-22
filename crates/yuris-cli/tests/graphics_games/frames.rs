@@ -304,7 +304,7 @@ fn erewhon_title_and_first_line_match_their_rgba_hashes() {
         size: (1152, 720),
         hashes: [
             "acd9ab87f304290402ac7820687bfb2e904e29572241e6f577c8401bd3dc7357",
-            "b65b2e88efa38c8e3b243e18cd547aa761997938ed5b7a148461562e7962a893",
+            "b8d8cadb490416a913099083b609da25301d1299b98f7b19c582c2208aab4789",
         ],
         choices: &[],
         faces: [&[], &[DEFAULT, MS_GOTHIC]],

@@ -2518,9 +2518,9 @@ fn a_task_that_pauses_itself_does_not_run_on_when_no_other_task_is_left() {
 }
 
 #[test]
-fn restart_without_a_label_lets_the_other_tasks_run_first() {
+fn restart_lets_the_running_task_finish_before_the_pass_repeats() {
     for version in [247, 290, 500, 481, 555] {
-        for (label, expected) in [(None, "other\nafter\n"), (Some("after"), "after\nother\n")] {
+        for label in [None, Some("after")] {
             if label.is_some() && matches!(version, 247 | 290) {
                 continue;
             }
@@ -2535,7 +2535,7 @@ fn restart_without_a_label_lets_the_other_tasks_run_first() {
             vm.emit("_", &[("", string("other"))]);
             vm.emit("WAIT", &[("TIME", integer(5000))]);
             let text = vm.run_version(version, false).0;
-            assert_eq!(text, expected, "{version} {label:?}");
+            assert_eq!(text, "after\nother\n", "{version} {label:?}");
         }
     }
 }

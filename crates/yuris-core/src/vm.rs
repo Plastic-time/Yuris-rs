@@ -70,7 +70,7 @@ pub use sound::{
     SoundPosition, SoundReply, SoundRequest, SoundRuntime, SoundSamplePosition, SoundValue,
 };
 use storage::{Declarations, Variable};
-use tasks::{Context, Scheduler, Task, Wake};
+use tasks::{Context, Scheduler, Task, Visit, Wake};
 pub use text::normalize_expression;
 use value::{Bytes, Place, Selection, Value, WriteValue};
 
@@ -624,7 +624,6 @@ struct State<'a> {
     movie: movie::MovieRuntime,
     word_buffer: text::WordBuffer,
     native_text: NativeTextState,
-    text_input_frame: Option<u64>,
     /// Requested capture stop, after headless work at this timestamp finishes.
     text_stop: Option<Stop>,
     random: random::Mt19937,
@@ -807,6 +806,7 @@ impl<'a> Program<'a> {
         folded_labels
             .try_reserve(self.labels.labels.len())
             .map_err(|error| entry(Fault::Allocation(error)))?;
+        let mut scheduler = Scheduler::new(version);
         for label in &self.labels.labels {
             labels
                 .entry(label.name)
@@ -850,7 +850,6 @@ impl<'a> Program<'a> {
             word_buffer: text::WordBuffer::default(),
             native_text: NativeTextState::for_version(version)
                 .ok_or_else(|| entry(Fault::Invalid("native text layout")))?,
-            text_input_frame: None,
             text_stop: None,
             random: random::Mt19937::new(host.random_seed()),
             shared: HashMap::new(),
@@ -868,20 +867,10 @@ impl<'a> Program<'a> {
             },
             keys: HashMap::new(),
             pending_click: None,
-            current: Task {
-                name: Bytes::Borrowed(b"SYSTEM"),
-                enabled: true,
-                active: true,
-                priority: if version == 555 { 100 } else { 1 },
-                text_line: 0,
-                next_voice: 0,
-                source_line: 0,
-                position_state: [0; 2],
-                text_wait: false,
-            },
+            current: scheduler.system(),
             task_arguments: Parameters::default(),
-            task_visited: false,
-            scheduler: Scheduler::new(version),
+            task_visited: true,
+            scheduler,
             callers: Vec::new(),
         };
         if let Some(menus) = &state.menus {
@@ -1516,6 +1505,7 @@ impl<'a> Program<'a> {
                         .int(self, &state, b"TIME", frames.saturating_mul(FRAME_MS))
                         .map_err(at)?
                         .max(1);
+                    let framed = input.argument(b"TIME").is_none();
                     let wake = state.clock_ms.saturating_add(ms);
                     if !state.frame.clicked && request_button {
                         state.pending_click =
@@ -1527,7 +1517,7 @@ impl<'a> Program<'a> {
                             pc,
                             Some(Wake {
                                 millis: wake,
-                                frame: 0,
+                                frames: if framed { frames as u64 } else { 0 },
                             }),
                             host,
                         )
@@ -2688,7 +2678,6 @@ impl<'a> Program<'a> {
         // is still evaluated.
         input.int(self, state, b"RESTART", 0)?;
         let restart = input.argument(b"RESTART").is_some();
-        let restart_pass = restart && state.live.is_some();
         let saved = match input.argument(b"SCRIPTPOS") {
             Some(_) => input.value(self, state, b"SCRIPTPOS")?.string()?,
             None => Bytes::Borrowed(b""),
@@ -2751,8 +2740,7 @@ impl<'a> Program<'a> {
                 }
                 let wake = state.now();
                 let context = Context::fresh(task, destination, Parameters::default(), wake);
-                let running = state.current.priority;
-                state.scheduler.create(context, running, wake)?;
+                state.scheduler.create(context)?;
             }
             _ => {}
         }
@@ -2775,8 +2763,11 @@ impl<'a> Program<'a> {
                 &mut context.arguments,
             )
         };
+        let old_priority = task.priority;
+        let mut assigned = false;
         if let Some((assignment, value)) = priority {
             if version != 555 {
+                assigned = !created || restart;
                 if !created {
                     task.assign_priority(assignment, value);
                 }
@@ -2787,6 +2778,7 @@ impl<'a> Program<'a> {
             } else if !restart && !created {
                 // With RESTART, 555 takes Z as where the pass starts over.
                 task.assign_priority(assignment, value);
+                assigned = true;
             }
         }
         if let Some(destination) = destination {
@@ -2799,7 +2791,10 @@ impl<'a> Program<'a> {
         if let Some(saved) = saved {
             *next = saved.apply(task, frame, callers);
         }
-        if restart_pass {
+        if assigned {
+            state.place_task(id.get(), old_priority);
+        }
+        if restart {
             let cutoff = if version == 555 {
                 priority.map(|(_, value)| value)
             } else {
@@ -2807,10 +2802,7 @@ impl<'a> Program<'a> {
             };
             state.scheduler.request_restart(cutoff);
         }
-        if !state.current.enabled
-            || !state.current.active
-            || restart && !restart_pass && input.argument(b"#").is_none()
-        {
+        if !state.current.enabled || !state.current.active {
             return state.switch(pc, Some(state.now()), host);
         }
         Ok(Some(pc))
@@ -3014,29 +3006,35 @@ impl<'a> State<'a> {
         Ok(())
     }
 
+    /// Move a task to where its new Z puts it.
+    fn place_task(&mut self, id: &[u8], old: i64) {
+        if self.current.name.get().eq_ignore_ascii_case(id) {
+            self.current.rank = self.scheduler.assigned_rank(old, &self.current);
+        } else if let Some(context) = self.scheduler.get(id) {
+            let task = context.task.clone();
+            let rank = self.scheduler.assigned_rank(old, &task);
+            if let Some(context) = self.scheduler.get_mut(id) {
+                context.task.rank = rank;
+            }
+            self.scheduler.sort();
+        }
+    }
+
     fn stop_after_scene(&mut self, pc: Pc, host: &mut impl Host) -> Result<Option<Pc>, Fault> {
         self.text_stop = Some(Stop::ClickWait);
         self.switch(pc, None, host)
     }
 
     fn advance_native_text(&mut self, host: &mut impl Host) -> Result<(), Fault> {
-        if !self.scheduler.text_wait_due(self.now()) {
-            return Ok(());
-        }
         let only_text = self.live.is_none() && self.scheduler.only_text_waits();
-        let clicked = if let Some(live) = &self.live {
-            let fresh = self.text_input_frame != Some(live.frame);
-            self.text_input_frame = Some(live.frame);
-            fresh
-                && self.native_text.button_slots().0.into_iter().any(|key| {
-                    live.read(
-                        self.layout.key_table(),
-                        &Selection::Cell(vec![i64::from(key)]),
-                    ) == Some(1)
-                })
-        } else {
-            false
-        };
+        let clicked = self.live.as_ref().is_some_and(|live| {
+            self.native_text.button_slots().0.into_iter().any(|key| {
+                live.read(
+                    self.layout.key_table(),
+                    &Selection::Cell(vec![i64::from(key)]),
+                ) == Some(1)
+            })
+        });
         let skip = self.live.as_ref().is_some_and(|live| {
             self.native_text.button_slots().1.into_iter().any(|key| {
                 live.read(
@@ -3053,7 +3051,7 @@ impl<'a> State<'a> {
             self.text_stop = Some(Stop::ClickWait);
         }
         if step == 0 {
-            self.scheduler.release_text(self.now());
+            self.scheduler.release_text(self.clock_ms);
         }
         if step == 3 && only_text {
             host.text_stuck().map_err(Fault::Host)?;
@@ -3104,28 +3102,24 @@ impl<'a> State<'a> {
         self.live.as_ref().map_or(
             Wake {
                 millis: self.clock_ms,
-                frame: 0,
+                frames: 0,
             },
             |live| Wake {
                 millis: live.time.elapsed_ms,
-                frame: live.frame,
+                frames: 0,
             },
         )
     }
 
     fn frame_wait(&self, frames: u64) -> Wake {
-        let now = self.now();
-        if self.live.is_some() {
-            Wake {
-                frame: now.frame.saturating_add(frames),
-                ..now
-            }
-        } else {
-            Wake {
-                millis: now.millis.saturating_add(FRAME_MS),
-                ..now
-            }
+        let mut wake = Wake {
+            frames,
+            ..self.now()
+        };
+        if self.live.is_none() {
+            wake.millis = wake.millis.saturating_add(FRAME_MS);
         }
+        wake
     }
 
     fn live_wait(&self, frames: i64, millis: i64) -> Result<Option<Wake>, Fault> {
@@ -3159,13 +3153,19 @@ impl<'a> State<'a> {
             })?;
         }
         let next = loop {
-            if self.text_stop.is_none() {
+            if self.text_stop.is_none()
+                && self.live.is_none()
+                && self.scheduler.text_wait_due(self.clock_ms)
+            {
                 self.advance_native_text(host)?;
             }
             if self.text_stop.is_some()
                 && (self.live.is_some() || !self.scheduler.has_ready_at(self.clock_ms))
             {
                 return Ok(None);
+            }
+            if self.live.is_none() && self.scheduler.replay_restart(self.clock_ms, FRAME_MS) {
+                continue;
             }
             if self.text_stop.is_none()
                 && self.live.is_none()
@@ -3182,12 +3182,20 @@ impl<'a> State<'a> {
                 self.movie.advance(host, self.clock_ms)?;
                 continue;
             }
-            let ready = self.live.as_ref().map(|_| self.now());
-            if let Some(next) = self.scheduler.next(ready) {
-                break next;
+            if self.live.is_none() {
+                match self.scheduler.next() {
+                    Some(next) => break next,
+                    None => return Ok(None),
+                }
             }
-            if ready.is_some() && self.scheduler.restart_pass() {
-                continue;
+            match self.scheduler.visit(self.now().millis) {
+                Visit::Run(next) => break *next,
+                Visit::Text => {
+                    self.advance_native_text(host)?;
+                    continue;
+                }
+                Visit::Done if self.scheduler.restart_pass() => continue,
+                Visit::Done => {}
             }
             let Some(live) = &mut self.live else {
                 return Ok(None);
@@ -4484,8 +4492,7 @@ mod tests {
                 emit(2, vec![(0, 0, b"released".to_vec())]);
                 emit(3, vec![(0, 3, string(b"background"))]);
                 emit(4, Vec::new());
-                // Background starts at instruction 6. Each WAIT revisits the
-                // suspended producer in the same input frame before yielding.
+                // Background starts at instruction 6.
                 for _ in 0..6 {
                     emit(6, Vec::new());
                     emit(5, vec![(0, 1, integer(1))]);
@@ -4520,31 +4527,25 @@ mod tests {
                     program.run(&mut host, Limits::default()).unwrap(),
                     Stop::End
                 );
-                // In 500 a task created above the running one starts a round later.
-                let first = if version == 500 { 2 } else { 1 };
                 if !use_returncode {
                     // TEXT CLICK only yields; nothing waits for the text.
-                    assert_eq!(host.background, (first..=2).collect::<Vec<_>>());
+                    assert_eq!(host.background, [1]);
                     assert_eq!(host.words, [(2, b"released".to_vec())]);
                     assert!(host.samples.is_empty());
                     continue;
                 }
                 assert!(host.ready);
-                assert_eq!(host.background, (first..=6).collect::<Vec<_>>());
+                assert_eq!(host.background, [1, 2, 3, 4, 5]);
                 assert_eq!(host.words, [(6, b"released".to_vec())]);
                 // Click counts are 1,2,-1,1,2 in frames 2..6. Skip counts
-                // are 1,2,3,-1,-2. Freshness only gates click, never skip.
+                // are 1,2,3,-1,-2. One pass steps the text once.
                 assert_eq!(
                     host.samples,
                     [
                         (2, 14, true, true),
-                        (2, 14, false, true),
                         (3, 21, false, true),
-                        (3, 21, false, true),
-                        (4, 28, false, true),
                         (4, 28, false, true),
                         (5, 35, true, false),
-                        (5, 35, false, false),
                         (6, 42, false, false),
                     ],
                     "version={version}"

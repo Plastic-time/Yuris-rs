@@ -111,10 +111,19 @@ current task. `E` and `A` govern whether it runs and `Z` gives its priority.
 resetting the current script position. `nekonin.exe` sets the restart flag
 at `0x450375` and checks it in the scheduler at `0x404231`.
 
-**Observed (Drapri 555).** The built-in `SYSTEM` task starts at Z=100
-(`0x468588..0x4685a4`). Ordinary tasks created without `Z` start at 1
-(`0x450475..0x450489`). Restoring `SCRIPTPOS` keeps the existing task's Z.
-Sacrifice also creates `SYSTEM` at Z=100 (`0x4697fc..0x469818`).
+**Observed (all five versions).** Before the first script runs, the engine puts
+two nodes into the task list. The first is a task group with an empty name.
+The second is `SYSTEM`. Both have Z=100. Ordinary tasks created without `Z`
+start at 1 (555 `0x450475..0x450489`). Restoring `SCRIPTPOS` keeps the existing
+task's Z.
+
+| Version | Sample | Group | `SYSTEM` |
+| --- | --- | --- | --- |
+| 247 | Four-leaf | `0x4305df` | `0x43060e` |
+| 290 | eroge | `0x44717d` | `0x44726f` |
+| 481 | Erewhon | `0x46443c` | `0x464587` |
+| 500 | euphoria 1.02 | `0x44fe65` | `0x44ff4e` |
+| 555 | Drapri | `0x46855c` | `0x468588` |
 
 Every engine applies `Z`, then the label, `E` and `A`, then `SCRIPTPOS` and
 `RESTART`. An operand the command leaves out keeps the task's old value.
@@ -145,24 +154,41 @@ It does not return to the message pump. Error and user-abort paths can
 still stop execution. The VM's `IDLE_LIMIT` is its own instruction guard,
 not an observed native restart-pass budget.
 
-**Observed (247, 290, 500).** These engines use the same loop and walk: Four-leaf
-`0x402590` and `0x40267c`, eroge `0x403de4` and `0x404004`, euphoria 1.02
-`0x403e50` and `0x4040a8`. The walk checks E/A (one byte in Four-leaf), steps the
-task's text, counts FRAME down, checks TIME and then runs the task. It reads the
-list length once and counts places down from the top. The list is sorted by Z, and a new task
-goes below its equals (eroge `0x44608c`). So a task created above the running
-one waits for the next pass. A lower or equal one moves the list by one
-place, and the pass misses the next task in line. The eroge load script
-depends on this: it creates the story task, waits two frames and restores
-`SCRIPTPOS` before that task reaches its start label. Text is stepped before
-FRAME, so the pass after a RESTART can end a text wait in the same tick. The
-VM follows these rules for 247, 290 and 500.
+**Observed (all five versions).** The walk is at `0x40267c` in Four-leaf,
+`0x404004` in eroge, `0x404380` in Erewhon, `0x4040a8` in euphoria 1.02 and
+`0x40449c` in Drapri. For each task it does these steps in order:
 
-**Observed, not applied (481, 555).** Erewhon `0x404380` and Drapri `0x40449c`
-read the length once and count places down too. The VM still starts a new task
-in the same pass there and ends text waits on the next tick. That difference
-has not been compared with a running engine. A `Z` change that moves a task
-during a pass is not modelled in any version.
+1. Check `E` and `A`.
+2. Step the task's text. The visit ends here while the text is not complete.
+3. Count FRAME down.
+4. Check TIME, then run the task.
+
+The list is sorted by Z. 247 and 290 put a new task below its equals. 481, 500
+and 555 put it above them. Setting `Z` in 481, 500 and 555 always moves the task
+above its equals, even when the value stays the same.
+
+A pass reads the list length once and counts places from the top. So the place
+of a task can change under the pass:
+
+- A task created above the running one waits for the next pass.
+- A task created below it takes a place that the pass still visits. The task
+  at the bottom can move past the last place, and then it waits.
+- 247, 290, 481 and 500 mark visited tasks and do not run one twice in a pass.
+  555 has no such mark.
+
+The empty group never runs, but it counts as a place. In 481, 500 and 555 it is
+below `SYSTEM`. A lower task that `SYSTEM` creates at startup therefore runs in
+the same pass. In 247 and 290 the group is above `SYSTEM`, so that task waits.
+In 555 the group also uses up a `RESTART` cutoff of 100 or more.
+
+Text is stepped before FRAME, so the pass after a RESTART can end a text wait in
+the same tick. The story scripts of Maggot baits depend on this: the story
+writes its next line before the text task goes on. The eroge load script
+depends on the place rule. It creates the story task, waits two frames and
+restores `SCRIPTPOS` before that task reaches its start label.
+
+The VM follows these rules in live runs of every version. A recorded Drapri
+run reaches each `WAIT` in the same frame as the original.
 
 A successful typed group LOAD ends only the current task's command chain
 in that pass. It advances no frame clock. A pending RESTART can resume its
