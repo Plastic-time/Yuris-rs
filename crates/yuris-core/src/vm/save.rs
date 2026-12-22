@@ -5,6 +5,7 @@ use super::native::Operands;
 use super::value::{Bytes, Place, Selection, Value};
 use super::{Fault, Host, Program, State, storage};
 
+mod compress;
 mod format;
 mod group;
 mod image;

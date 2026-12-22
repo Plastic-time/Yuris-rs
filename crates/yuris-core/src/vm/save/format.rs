@@ -1,7 +1,7 @@
 use std::collections::HashMap;
 use std::io::Cursor;
 
-use super::Fault;
+use super::{Fault, compress};
 
 pub(super) const MAX_FILE: usize = 64 * 1024 * 1024;
 const INDEX_END: usize = 0x1010;
@@ -562,30 +562,27 @@ pub(super) fn pack(input: &[u8], codec: Codec) -> Result<Vec<u8>, Fault> {
             length >>= 7;
         }
         output.push(length as u8);
-        if !input.is_empty() {
-            let length = input.len() as u32 - 1;
-            if length < 60 {
-                output.push((length << 2) as u8);
-            } else {
-                let width = ((u32::BITS - length.leading_zeros()).div_ceil(8)) as usize;
-                output.push(((59 + width) << 2) as u8);
-                output.extend_from_slice(&length.to_le_bytes()[..width]);
-            }
-            output.extend_from_slice(input);
+        let start = output.len();
+        compress::snappy(input, &mut output);
+        if output.len() > capacity {
+            output.truncate(start);
+            compress::snappy_literal(input, &mut output);
         }
         return Ok(output);
     }
     output.extend_from_slice(&[0x78, 0x01]);
-    let mut remaining = input;
-    loop {
-        let count = remaining.len().min(u16::MAX as usize);
-        output.push(u8::from(count == remaining.len()));
-        output.extend_from_slice(&(count as u16).to_le_bytes());
-        output.extend_from_slice(&(!(count as u16)).to_le_bytes());
-        output.extend_from_slice(&remaining[..count]);
-        remaining = &remaining[count..];
-        if remaining.is_empty() {
-            break;
+    let start = output.len();
+    compress::deflate(input, &mut output);
+    // Stored blocks keep incompressible input within the capacity.
+    if output.len() + 4 > capacity {
+        output.truncate(start);
+        let mut blocks = input.chunks(u16::MAX as usize).peekable();
+        while let Some(block) = blocks.next() {
+            let count = block.len() as u16;
+            output.push(u8::from(blocks.peek().is_none()));
+            output.extend_from_slice(&count.to_le_bytes());
+            output.extend_from_slice(&(!count).to_le_bytes());
+            output.extend_from_slice(block);
         }
     }
     let (mut a, mut b) = (1u32, 0u32);
@@ -870,6 +867,33 @@ mod tests {
                 let input: Vec<u8> = (0..length).map(|n| (n * 17) as u8).collect();
                 let packed = pack(&input, codec).unwrap();
                 assert_eq!(unpack(&packed, input.len(), codec).unwrap(), input);
+            }
+        }
+    }
+
+    #[test]
+    fn codec_writers_compress_repeats_and_keep_the_stored_bound() {
+        let mut state = 1u32;
+        let noise: Vec<u8> = (0..200_000)
+            .map(|_| {
+                state = state.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+                (state >> 24) as u8
+            })
+            .collect();
+        // Repeats at the largest distances of both formats, then a long run.
+        let mut mixed = noise[..32_768].to_vec();
+        mixed.extend_from_slice(&noise[..300]);
+        mixed.extend_from_slice(&noise[..65_000]);
+        mixed.extend_from_slice(&noise[..5_000]);
+        mixed.extend_from_slice(&[7; 1_000]);
+        for codec in [Codec::Zlib, Codec::Snappy] {
+            let zeros = pack(&vec![0; 1 << 20], codec).unwrap();
+            assert!(zeros.len() < 60_000, "{codec:?} {}", zeros.len());
+            let packed = pack(&noise, codec).unwrap();
+            assert!(packed.len() <= noise.len() + 32, "{codec:?}");
+            for input in [&vec![0; 1 << 20], &noise, &mixed] {
+                let packed = pack(input, codec).unwrap();
+                assert!(unpack(&packed, input.len(), codec).unwrap() == *input);
             }
         }
     }

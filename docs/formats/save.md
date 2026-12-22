@@ -426,7 +426,9 @@ do not apply the same guard. This implementation refuses such writes before
 changing the file, rather than publishing a record the native reader rejects.
 Other versions retain the VM's existing string byte limit.
 
-The writer emits Snappy literals and zlib stored blocks. The streams represent
+The writer compresses Snappy and zlib streams with a greedy match search. Zlib
+uses the fixed DEFLATE codes. Input that would grow is written as Snappy
+literals or zlib stored blocks. The streams represent
 the same value bytes; compressed bytes need not match the native compressor.
 It rebuilds offsets including every DNO word. A native indexed append path can
 omit that word from later offsets; reproducing that malformed output would
