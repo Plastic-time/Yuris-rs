@@ -1051,6 +1051,8 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
         match &mut self.display {
             #[cfg(windows)]
             Some(Display::Desktop(play)) => play.query(_site, &_command),
+            // A replay accepts confirmations, as the other headless runs do.
+            _ if _command.name == b"DIALOG" => Ok(VisualResult::Integer(1)),
             _ => Err(io::Error::other("no desktop query host")),
         }
     }
