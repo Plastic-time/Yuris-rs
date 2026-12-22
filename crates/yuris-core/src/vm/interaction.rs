@@ -321,7 +321,7 @@ impl<'a> Interaction<'a> {
                     let place = Place {
                         slot,
                         prefix: b'@',
-                        selection: Selection::Cell(vec![*index as i64]),
+                        selection: Selection::Cell([*index as i64].into()),
                     };
                     if read(script, &place)?.int()? != 0 {
                         continue;
@@ -430,7 +430,7 @@ impl<'a> Interaction<'a> {
             let place = Place {
                 slot: layout.parameters,
                 prefix: b'@',
-                selection: Selection::Cell(vec![1]),
+                selection: Selection::Cell([1].into()),
             };
             // Both cut-in modes finish through this callback with PINT=1.
             // Mode 2 does so after 61 gesture reversals. Only a set PINT2
@@ -531,7 +531,7 @@ fn string_parameter<'a>(
     let place = Place {
         slot,
         prefix: b'$',
-        selection: Selection::Cell(vec![index as i64]),
+        selection: Selection::Cell([index as i64].into()),
     };
     let value = parameters.get(2, &place, registers.slots)?;
     match value {

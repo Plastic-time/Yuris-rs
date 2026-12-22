@@ -621,7 +621,7 @@ mod tests {
         let mut target = Variable::new(&[2, 3], Value::Integer(17)).unwrap();
         SavedValue::read(&raw, 247)
             .unwrap()
-            .apply(&mut target, &place(Selection::Cell(vec![1, 2])))
+            .apply(&mut target, &place(Selection::Cell([1, 2].into())))
             .unwrap();
         for index in 0..5 {
             assert_eq!(target.flat_value(index), &Value::Integer(17));
@@ -646,7 +646,7 @@ mod tests {
         assert!(
             SavedValue::read(&raw, 555)
                 .unwrap()
-                .apply(&mut target, &place(Selection::Cell(vec![0])))
+                .apply(&mut target, &place(Selection::Cell([0].into())))
                 .is_err()
         );
         for index in 0..3 {
@@ -656,7 +656,7 @@ mod tests {
         assert!(
             SavedValue::read(&raw, 555)
                 .unwrap()
-                .apply(&mut strings, &place(Selection::Cell(vec![2])))
+                .apply(&mut strings, &place(Selection::Cell([2].into())))
                 .is_err()
         );
         assert_eq!(

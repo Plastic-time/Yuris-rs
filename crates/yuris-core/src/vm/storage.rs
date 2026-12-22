@@ -1,8 +1,9 @@
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 
 use crate::ybn::{ScriptIndex, ScriptIndexEntry, VariableInitial, VariableScope, Variables};
 
 use super::Fault;
+use super::slots::{SlotMap, SlotSet};
 use super::value::{self, Bytes, Place, Selection, Value};
 
 #[cfg(test)]
@@ -11,8 +12,8 @@ const MAX_RANK: usize = 8;
 
 #[derive(Default)]
 pub(super) struct RuntimeVariables<'a> {
-    pub slots: HashMap<u16, RuntimeVariable<'a>>,
-    pub cached_scripts: HashSet<u32>,
+    pub slots: SlotMap<u16, RuntimeVariable<'a>>,
+    pub cached_scripts: SlotSet<u32>,
 }
 
 pub(super) struct RuntimeVariable<'a> {
@@ -23,7 +24,7 @@ pub(super) struct RuntimeVariable<'a> {
 pub(super) struct Declarations<'a> {
     variables: &'a Variables<'a>,
     folders: HashMap<u32, &'a [u8]>,
-    by_slot: HashMap<u16, Vec<usize>>,
+    by_slot: SlotMap<u16, Vec<usize>>,
 }
 
 impl<'a> Declarations<'a> {
@@ -35,7 +36,7 @@ impl<'a> Declarations<'a> {
         variables: &'a Variables<'a>,
         scripts: Option<&'a ScriptIndex<'a>>,
     ) -> Result<Self, Fault> {
-        let mut by_slot = HashMap::<u16, Vec<usize>>::new();
+        let mut by_slot = SlotMap::<u16, Vec<usize>>::default();
         by_slot
             .try_reserve(variables.variables.len())
             .map_err(Fault::Allocation)?;
@@ -145,7 +146,7 @@ pub(super) struct Variable<'a> {
     dims: Vec<u32>,
     initial: Value<'a>,
     default: Value<'a>,
-    cells: HashMap<usize, Value<'a>>,
+    cells: SlotMap<usize, Value<'a>>,
 }
 
 impl<'a> Variable<'a> {
@@ -168,7 +169,7 @@ impl<'a> Variable<'a> {
         let Value::Integer(default) = self.default else {
             return Err(Fault::Invalid("config target integer matrix type"));
         };
-        let mut cells = HashMap::new();
+        let mut cells = SlotMap::default();
         cells
             .try_reserve(values.iter().filter(|&&value| value != default).count())
             .map_err(Fault::Allocation)?;
@@ -209,7 +210,7 @@ impl<'a> Variable<'a> {
             .ok()
             .filter(|&index| index < length as usize)
             .ok_or(Fault::Invalid("array shift position"))?;
-        let mut shifted = HashMap::new();
+        let mut shifted = SlotMap::default();
         shifted
             .try_reserve(self.cells.len())
             .map_err(Fault::Allocation)?;
@@ -312,7 +313,7 @@ impl<'a> Variable<'a> {
             dims: sizes,
             initial: default.clone(),
             default,
-            cells: HashMap::new(),
+            cells: SlotMap::default(),
         })
     }
 
@@ -416,7 +417,7 @@ pub(super) fn dimensions(place: &Place) -> Result<Vec<u32>, Fault> {
             let mut dims = Vec::new();
             dims.try_reserve_exact(indices.len())
                 .map_err(Fault::Allocation)?;
-            for &size in indices {
+            for &size in indices.iter() {
                 dims.push(u32::try_from(size).map_err(|_| Fault::Invalid("array dimension"))?);
             }
             Ok(dims)
@@ -453,7 +454,7 @@ mod tests {
         let place = |index| Place {
             slot: 7,
             prefix: b'$',
-            selection: Selection::Cell(vec![index]),
+            selection: Selection::Cell([index].into()),
         };
         for (index, text) in [
             (1, b"b\0suffix".as_slice()),
@@ -487,7 +488,7 @@ mod tests {
         let place = |a, b| Place {
             slot: 7,
             prefix: b'@',
-            selection: Selection::Cell(vec![a, b]),
+            selection: Selection::Cell([a, b].into()),
         };
         array.write(&place(1, 0), Value::Integer(20)).unwrap();
         array.write(&place(0, 1), Value::Integer(13)).unwrap();
@@ -509,7 +510,7 @@ mod tests {
         let cell = Place {
             slot: 1173,
             prefix: b'@',
-            selection: Selection::Cell(vec![1, 2]),
+            selection: Selection::Cell([1, 2].into()),
         };
         let all = Place {
             selection: Selection::Array,
@@ -541,7 +542,7 @@ mod tests {
         let cell = Place {
             slot: 1,
             prefix: b'@',
-            selection: Selection::Cell(vec![1]),
+            selection: Selection::Cell([1].into()),
         };
         let all = Place {
             selection: Selection::Array,

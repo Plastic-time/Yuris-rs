@@ -1307,9 +1307,10 @@ impl Window {
                 .try_reserve_exact(rgba.len().saturating_sub(image.bgra.len()))
                 .map_err(io::Error::other)?;
             image.size = size;
-            image.bgra.clear();
-            for &[r, g, b, _] in rgba.as_chunks::<4>().0 {
-                image.bgra.extend_from_slice(&[b, g, r, 0]);
+            image.bgra.resize(rgba.len(), 0);
+            let pixels = image.bgra.as_chunks_mut::<4>().0;
+            for (pixel, &[r, g, b, _]) in pixels.iter_mut().zip(rgba.as_chunks::<4>().0) {
+                *pixel = [b, g, r, 0];
             }
             if cached.is_none() {
                 *cached = Some(first);

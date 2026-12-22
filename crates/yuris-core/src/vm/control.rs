@@ -109,6 +109,40 @@ impl Blocks {
         }
     }
 
+    /// The start of the running loop that ends at `end`, if it never counts
+    /// down.
+    pub(super) fn endless(&self, end: usize) -> Option<usize> {
+        self.loops
+            .last()
+            .filter(|running| running.end == end && running.count == -1)
+            .map(|running| running.start)
+    }
+
+    /// The turns the running loop from `start` to `end` has left after the
+    /// current one, if it counts down.
+    pub(super) fn turns_left(&self, start: usize, end: usize) -> Option<i64> {
+        self.loops
+            .last()
+            .filter(|running| (running.start, running.end) == (start, end) && running.count > 0)
+            .map(|running| running.count - running.iteration)
+    }
+
+    /// Whether [`Blocks::pass`] can add `turns` to an endless loop's counter.
+    pub(super) fn can_pass(&self, start: usize, end: usize, turns: i64) -> bool {
+        self.endless(end) == Some(start)
+            && self
+                .loops
+                .last()
+                .is_some_and(|running| running.iteration.checked_add(turns).is_some())
+    }
+
+    /// Counts turns that changed nothing else in the running loop.
+    pub(super) fn pass(&mut self, turns: i64) {
+        if let Some(running) = self.loops.last_mut() {
+            running.iteration += turns;
+        }
+    }
+
     pub(super) fn route_loop(&mut self, level: i64, restart: bool) -> Result<usize, Fault> {
         let index = nesting_index(&self.loops, level)?;
         let end = self.loops[index].end;

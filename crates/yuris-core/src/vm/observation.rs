@@ -105,6 +105,6 @@ fn selection(indices: &[i64]) -> io::Result<Selection> {
     Ok(if indices.is_empty() {
         Selection::Scalar
     } else {
-        Selection::Cell(indices.to_vec())
+        Selection::Cell(indices.to_vec().into())
     })
 }

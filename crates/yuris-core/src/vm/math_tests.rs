@@ -51,7 +51,7 @@ fn math_results_follow_the_actual_variable_and_register_types() {
         let array = place(1000, Selection::Array);
         program.store(&mut state, 1, &array, result).unwrap();
         for i in 0..2 {
-            let cell = place(1000, Selection::Cell(vec![i]));
+            let cell = place(1000, Selection::Cell([i].into()));
             assert_eq!(program.read(&state, 1, &cell).unwrap(), Value::Integer(0));
         }
         // An @ reference can select float storage; its prefix is not its type.
@@ -63,7 +63,7 @@ fn math_results_follow_the_actual_variable_and_register_types() {
             .unwrap();
         let base = state.layout.parameters;
         for (field, expected) in [(0, Value::Integer(0)), (1, Value::Float(1.))] {
-            let cell = place(base + field, Selection::Cell(vec![1]));
+            let cell = place(base + field, Selection::Cell([1].into()));
             program.store(&mut state, 1, &cell, result).unwrap();
             assert_eq!(program.read(&state, 1, &cell).unwrap(), expected);
         }
@@ -73,7 +73,7 @@ fn math_results_follow_the_actual_variable_and_register_types() {
                     .store(
                         &mut state,
                         1,
-                        &place(base + field, Selection::Cell(vec![index])),
+                        &place(base + field, Selection::Cell([index].into())),
                         result
                     )
                     .is_err()
@@ -97,7 +97,7 @@ fn unclaimed_live_slots_do_not_convert_the_value() {
             .unwrap()
     );
     assert!(
-        live.write_integer(144, &Selection::Cell(vec![1024]), || panic!(
+        live.write_integer(144, &Selection::Cell([1024].into()), || panic!(
             "ignored indexed key consumed the result"
         ))
         .unwrap()

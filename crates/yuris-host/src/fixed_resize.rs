@@ -63,14 +63,36 @@ impl Bitmap {
         } else {
             nearest_samples(y, h)
         };
+        let source = match self {
+            Self::Image { pixels, .. } => pixels.as_raw().as_chunks::<4>().0,
+            Self::Solid { .. } => &[],
+        };
+        let target = output.as_chunks_mut::<4>().0;
+        let mut previous: Option<(u32, usize)> = None;
         for &(dy, sy) in &rows {
-            for &(dx, sx) in &columns {
-                let mut color = self.pixel((sx.into(), sy.into())).unwrap_or(blank);
-                if opaque_dib {
-                    color[3] = 255;
-                }
-                output.put_pixel(dx, dy, Pixel(color));
+            let start = dy as usize * width as usize;
+            // Enlarging repeats whole rows.
+            if let Some((_, copied)) = previous.filter(|&(row, _)| row == sy) {
+                target.copy_within(copied..copied + width as usize, start);
+                continue;
             }
+            let row = &mut target[start..start + width as usize];
+            if let Self::Image { .. } = self {
+                let samples = &source[sy as usize * w as usize..][..w as usize];
+                for &(dx, sx) in &columns {
+                    row[dx as usize] = samples[sx as usize];
+                }
+            } else {
+                for &(dx, sx) in &columns {
+                    row[dx as usize] = self.pixel((sx.into(), sy.into())).unwrap_or(blank);
+                }
+            }
+            if opaque_dib {
+                for &(dx, _) in &columns {
+                    row[dx as usize][3] = 255;
+                }
+            }
+            previous = Some((sy, start));
         }
         Ok(Self::Image {
             pixels: Arc::new(output),
@@ -321,6 +343,59 @@ mod tests {
         let clip = crate::Rect::image(&target);
         scaled.draw(&mut target, (0, 0), clip, 256, crate::Blend::Normal);
         assert_eq!(target.get_pixel(1, 1).0, [19, 63, 211, 255]);
+    }
+
+    #[test]
+    fn nearest_resize_reads_each_pixel_it_names() {
+        let image = Bitmap::with_native_alpha(
+            crate::Pixels::from_fn(7, 5, |x, y| {
+                Pixel([x as u8, y as u8, (x * y) as u8, (40 * x + y) as u8])
+            }),
+            true,
+        );
+        let solid = Bitmap::solid(7, 5, [9, 8, 7, 6]).unwrap();
+        for source in [image, solid] {
+            for version in [247, 290, 481, 500, 555] {
+                for (x, y) in [
+                    ([0, 6, 21], [0, 4, 15]),
+                    ([0, 6, 3], [0, 4, 2]),
+                    ([2, 5, 9], [1, 3, 8]),
+                    ([-2, 9, 13], [-3, 8, 11]),
+                    ([5, 1, 6], [4, 0, 7]),
+                ] {
+                    let axes = ResizeAxes {
+                        x: x.map(|value| 100 * value),
+                        y: y.map(|value| 100 * value),
+                    };
+                    let output = source.resized_nearest(axes, version).unwrap();
+                    let flipped = matches!(version, 247 | 290);
+                    let rows = if flipped {
+                        [4 - y[1], 4 - y[0], y[2]]
+                    } else {
+                        y
+                    };
+                    let (columns, rows) = (nearest_samples(x, 7), nearest_samples(rows, 5));
+                    let blank = [0, 0, 0, if version == 247 { 255 } else { 0 }];
+                    for dy in 0..y[2] as u32 {
+                        for dx in 0..x[2] as u32 {
+                            let row = if flipped { y[2] as u32 - 1 - dy } else { dy };
+                            let sx = columns.iter().find(|sample| sample.0 == dx);
+                            let sy = rows.iter().find(|sample| sample.0 == row);
+                            let expected = sx.zip(sy).map_or(blank, |(sx, sy)| {
+                                let sy = if flipped { 4 - sy.1 } else { sy.1 };
+                                let mut color = source.pixel((sx.1.into(), sy.into())).unwrap();
+                                if version == 247 && !source.has_alpha() {
+                                    color[3] = 255;
+                                }
+                                color
+                            });
+                            let point = (dx.into(), dy.into());
+                            assert_eq!(output.pixel(point), Some(expected), "{version} {point:?}");
+                        }
+                    }
+                }
+            }
+        }
     }
 
     #[test]

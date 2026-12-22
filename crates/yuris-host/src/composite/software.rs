@@ -1,4 +1,4 @@
-use std::{cell::Cell, io};
+use std::{borrow::Cow, cell::Cell, io, ops::Range};
 
 use crate::{Bitmap, Blend, Pixels, Rect};
 
@@ -40,13 +40,14 @@ pub(crate) fn blit_native_rows(
     row: SoftwareBlend,
     registers: Registers<'_>,
 ) {
+    let rows = Rows::of(source);
     draw_rows(
         target,
         (i64::from(source.width()), i64::from(source.height())),
         position,
         clip,
         row,
-        (None, registers),
+        (None, registers, Some(&rows)),
         |x, y| source.get_pixel(x, y).0,
     );
 }
@@ -60,13 +61,14 @@ pub(crate) fn blit_native_solid(
     row: SoftwareBlend,
     registers: Registers<'_>,
 ) {
+    let rows = Rows::solid(color, size.0.clamp(0, i64::from(target.width())) as usize);
     draw_rows(
         target,
         size,
         position,
         clip,
         row,
-        (None, registers),
+        (None, registers, Some(&rows)),
         |_, _| color,
     );
 }
@@ -97,7 +99,7 @@ pub(crate) fn blit_four_leaf(
         position,
         clip,
         row,
-        (mask, registers),
+        (mask, registers, None),
         |x, y| source.pixel((i64::from(x), i64::from(y))).unwrap(),
     );
     true
@@ -109,7 +111,7 @@ fn draw_rows(
     position: (i64, i64),
     clip: Rect,
     row: SoftwareBlend,
-    (legacy_mask, registers): (Option<&Bitmap>, Registers<'_>),
+    (legacy_mask, registers, source_rows): (Option<&Bitmap>, Registers<'_>, Option<&Rows<'_>>),
     pixel: impl Fn(u32, u32) -> [u8; 4],
 ) {
     let (x, y) = position;
@@ -141,17 +143,16 @@ fn draw_rows(
             } else {
                 (bounds.top + index, bounds.top + index)
             };
-            if row.version != 247 {
+            if let Some(source_rows) = source_rows.filter(|_| row.version != 247) {
                 let start = (4 * (width * dy + bounds.left)) as usize;
                 let end = (4 * (width * dy + bounds.right)) as usize;
                 let pair_start = bounds.left + ((width * memory_row + bounds.left) & 1);
-                let spans = BgraRow {
-                    left: bounds.left,
-                    pairs: pair_start..bounds.right - (bounds.right - pair_start) % 2,
-                    screen_end: bounds.right - (bounds.right - bounds.left) % 2,
-                };
-                let source = |dx: i64| pixel((dx - x) as u32, (dy - y) as u32);
-                bgra_row(&mut (**target)[start..end], source, row, spans, &mut mm3);
+                let pairs = pair_start..bounds.right - (bounds.right - pair_start) % 2;
+                let pairs =
+                    (pairs.start - bounds.left) as usize..(pairs.end - bounds.left) as usize;
+                let source = source_rows.row(dy - y, bounds.left - x..bounds.right - x);
+                let target = (**target)[start..end].as_chunks_mut::<4>().0;
+                bgra_row(target, source, row, pairs, &mut mm3);
                 continue;
             }
             let row_bytes = 3 * (bounds.right - bounds.left);
@@ -190,63 +191,137 @@ fn draw_rows(
     }
 }
 
-/// Where the packed loops of one BGRA row run.
-struct BgraRow {
-    left: i64,
-    /// Pixels that pair from an even address.
-    pairs: std::ops::Range<i64>,
-    /// Add and Screen pair from the row's first pixel up to here.
-    screen_end: i64,
+/// A bitmap's pixels by row.
+pub(crate) struct Rows<'a> {
+    pixels: Cow<'a, [[u8; 4]]>,
+    /// Zero repeats the first row.
+    width: usize,
 }
 
-/// Draws one BGRA row starting at `spans.left`. The common rows get their
-/// own copy of the loop, with the row's fields fixed.
-fn bgra_row(
-    pixels: &mut [u8],
-    source: impl Fn(i64) -> [u8; 4],
-    row: SoftwareBlend,
-    spans: BgraRow,
-    mm3: &mut u32,
-) {
-    let fixed = |source_alpha, opacity| SoftwareBlend {
-        blend: Blend::Normal,
-        source_alpha,
-        opacity,
-        ..row
-    };
-    match (row.blend, row.source_alpha, row.opacity >= 256) {
-        (Blend::Normal, false, true) => paint_row(pixels, source, fixed(false, 256), spans, mm3),
-        (Blend::Normal, true, true) => paint_row(pixels, source, fixed(true, 256), spans, mm3),
-        (Blend::Normal, true, false) => {
-            paint_row(pixels, source, fixed(true, row.opacity), spans, mm3);
+impl<'a> Rows<'a> {
+    pub(crate) fn of(source: &'a Pixels) -> Self {
+        Self {
+            pixels: Cow::Borrowed(source.as_raw().as_chunks::<4>().0),
+            width: source.width() as usize,
         }
-        _ => paint_row(pixels, source, row, spans, mm3),
+    }
+
+    /// Rows of one color. Only their first `width` pixels can be read.
+    pub(crate) fn solid(color: [u8; 4], width: usize) -> Self {
+        Self {
+            pixels: Cow::Owned(vec![color; width]),
+            width: 0,
+        }
+    }
+
+    pub(crate) fn row(&self, y: i64, x: Range<i64>) -> &[[u8; 4]] {
+        if self.width == 0 {
+            return &self.pixels[..(x.end - x.start) as usize];
+        }
+        let start = y as usize * self.width;
+        &self.pixels[start + x.start as usize..start + x.end as usize]
     }
 }
 
-#[inline(always)]
-fn paint_row(
-    pixels: &mut [u8],
-    source: impl Fn(i64) -> [u8; 4],
+/// Draws one BGRA row. `pairs` holds the pixels that pair from an even
+/// address. Add and Screen pair from the row's first pixel instead. The
+/// common rows have a loop of their own with the same result.
+fn bgra_row(
+    target: &mut [[u8; 4]],
+    source: &[[u8; 4]],
     row: SoftwareBlend,
-    spans: BgraRow,
+    pairs: Range<usize>,
+    mm3: &mut u32,
+) {
+    let packed = row.blend == Blend::Normal && !(row.source_alpha && row.version == 500);
+    if !packed {
+        return paint_row(target, source, row, pairs, mm3);
+    }
+    if row.opacity >= 256 && !row.source_alpha {
+        target.copy_from_slice(source);
+        return finish_row(target, row);
+    }
+    if row.opacity == 128 && !row.source_alpha || pairs.is_empty() {
+        return paint_row(target, source, row, pairs, mm3);
+    }
+    let edges = [0..pairs.start, pairs.end..target.len()];
+    for edge in edges {
+        paint_row(&mut target[edge.clone()], &source[edge], row, 0..0, mm3);
+    }
+    let (target, source) = (&mut target[pairs.clone()], &source[pairs]);
+    if row.opacity >= 256 {
+        marked_pairs(target, source, row, mm3);
+    } else {
+        // Only the last pixel's MM3 survives.
+        let last = target.len() - 1;
+        let mut pixel = target[last];
+        paint_bgra(&mut pixel, source[last], row, true, mm3, None);
+        let opacity = row.opacity;
+        if row.source_alpha {
+            for (dst, src) in target.iter_mut().zip(source) {
+                let weight = (u16::from(src[3]) * opacity) >> 8;
+                for (d, &s) in dst.iter_mut().zip(src) {
+                    let source = (u16::from(s) * (weight + 1)) >> 8;
+                    let kept = (u16::from(*d) * (256 - weight)) >> 8;
+                    *d = (source + kept).min(255) as u8;
+                }
+            }
+        } else {
+            for (dst, src) in target.iter_mut().zip(source) {
+                for (d, &s) in dst.iter_mut().zip(src) {
+                    let kept = u16::from(*d) * (256 - opacity);
+                    *d = ((u16::from(s) * opacity + kept) >> 8) as u8;
+                }
+            }
+        }
+    }
+    finish_row(target, row);
+}
+
+/// The packed loop of a full Normal row with source alpha outside 500. Most
+/// pixels of a picture are clear or solid. A clear one keeps the destination
+/// and leaves it in MM3, and a solid one stores the source and leaves zero,
+/// whatever MM3 held before.
+fn marked_pairs(target: &mut [[u8; 4]], source: &[[u8; 4]], row: SoftwareBlend, mm3: &mut u32) {
+    for (target, source) in target.chunks_mut(8).zip(source.chunks(8)) {
+        let [any, all] = source.iter().fold([0, 255], |[any, all], color| {
+            [any | color[3], all & color[3]]
+        });
+        if any == 0 {
+            let [_, green, blue, _] = target[target.len() - 1];
+            *mm3 = packed_low(blue.into(), green.into());
+        } else if all == 255 {
+            target.copy_from_slice(source);
+            *mm3 = 0;
+        } else {
+            for (dst, &color) in target.iter_mut().zip(source) {
+                paint_bgra(dst, color, row, true, mm3, None);
+            }
+        }
+    }
+}
+
+fn finish_row(target: &mut [[u8; 4]], row: SoftwareBlend) {
+    if !row.target_alpha {
+        for pixel in target {
+            pixel[3] = 255;
+        }
+    }
+}
+
+/// Any row, or an unpaired part of a Normal row, pixel by pixel.
+fn paint_row(
+    target: &mut [[u8; 4]],
+    source: &[[u8; 4]],
+    row: SoftwareBlend,
+    pairs: Range<usize>,
     mm3: &mut u32,
 ) {
     let mut screen_low = [0; 2];
-    for (dst, dx) in pixels.as_chunks_mut::<4>().0.iter_mut().zip(spans.left..) {
-        let screen_pair = if dx < spans.screen_end {
-            Some(&mut screen_low[((dx - spans.left) & 1) as usize])
-        } else {
-            None
-        };
-        paint_bgra(
-            dst,
-            source(dx),
-            row,
-            spans.pairs.contains(&dx),
-            mm3,
-            screen_pair,
-        );
+    let screen_end = target.len() - target.len() % 2;
+    for (index, (dst, &color)) in target.iter_mut().zip(source).enumerate() {
+        let screen_pair = (index < screen_end).then(|| &mut screen_low[index & 1]);
+        paint_bgra(dst, color, row, pairs.contains(&index), mm3, screen_pair);
         if !row.target_alpha {
             dst[3] = 255;
         }
@@ -535,7 +610,7 @@ pub fn merge_native(
                 position,
                 area,
                 row,
-                (None, Registers::default()),
+                (None, Registers::default(), None),
                 |x, y| source.pixel((i64::from(x), i64::from(y))).unwrap(),
             );
         }
@@ -646,6 +721,59 @@ mod tests {
                     (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3)
                 });
             assert_eq!(hash, expected, "width {width}");
+        }
+    }
+
+    #[test]
+    fn normal_rows_match_the_general_row() {
+        let mut seed = 0x1f3d_5b79u32;
+        let mut byte = || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as u8
+        };
+        for case in 0..6000 {
+            let width = 1 + usize::from(byte() % 40);
+            let uniform = byte() % 3;
+            let source: Vec<[u8; 4]> = (0..width)
+                .map(|_| {
+                    let alpha = match uniform {
+                        0 => 0,
+                        1 => 255,
+                        _ => [0, 255, 1, 254, byte()][usize::from(byte() % 5)],
+                    };
+                    [byte(), byte(), byte(), alpha]
+                })
+                .collect();
+            let target: Vec<[u8; 4]> = (0..width)
+                .map(|_| std::array::from_fn(|_| byte()))
+                .collect();
+            let first = usize::from(byte() & 1);
+            let pairs = || first..width - (width - first) % 2;
+            let start = u32::from_ne_bytes(std::array::from_fn(|_| byte()));
+            let opacity = [256, 300, 1, 127, 128, 129, 255, byte().max(1).into()];
+            for (version, opacity) in [290, 481, 500, 555]
+                .into_iter()
+                .flat_map(|version| opacity.map(|opacity| (version, opacity)))
+            {
+                let row = SoftwareBlend {
+                    version,
+                    opacity,
+                    blend: Blend::Normal,
+                    source_alpha: case % 2 == 0,
+                    target_alpha: case % 3 == 0,
+                };
+                let (mut expected, mut expected_mm3) = (target.clone(), start);
+                paint_row(&mut expected, &source, row, pairs(), &mut expected_mm3);
+                let (mut actual, mut mm3) = (target.clone(), start);
+                bgra_row(&mut actual, &source, row, pairs(), &mut mm3);
+                assert_eq!(
+                    (actual, mm3),
+                    (expected, expected_mm3),
+                    "{case} {version} {opacity}"
+                );
+            }
         }
     }
 

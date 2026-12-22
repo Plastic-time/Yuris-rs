@@ -214,7 +214,14 @@ fn decode_bitmap_info(bytes: &[u8]) -> io::Result<Option<Bitmap>> {
 
 pub fn surface(width: i64, height: i64, color: [u8; 4]) -> io::Result<Pixels> {
     let (width, height) = extent(width, height)?;
-    Ok(Pixels::from_pixel(width, height, Pixel(color)))
+    // The system hands out cleared memory without a pass over it.
+    if color == [0; 4] {
+        return Ok(Pixels::new(width, height));
+    }
+    let size = width as usize * height as usize;
+    let pixels = vec![color; size].into_flattened();
+    Pixels::from_raw(width, height, pixels)
+        .ok_or_else(|| io::Error::other("surface size overflows"))
 }
 
 pub fn resize(image: &Pixels, width: i64, height: i64, smooth: bool) -> io::Result<Pixels> {

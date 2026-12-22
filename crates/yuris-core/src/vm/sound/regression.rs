@@ -1888,7 +1888,7 @@ fn state_for_sound<'a>(program: &Program<'a>, version: u32) -> State<'a> {
         native_text: crate::vm::NativeTextState::for_version(version).unwrap(),
         text_stop: None,
         random: crate::vm::random::Mt19937::new(1),
-        shared: HashMap::new(),
+        shared: Default::default(),
         runtime_variables: matches!(version, 481 | 555)
             .then(crate::vm::storage::RuntimeVariables::default),
         local_defaults: HashMap::new(),
@@ -2167,7 +2167,7 @@ fn sound_info_results_reach_single_first_and_float_cells() {
                         crate::vm::Place {
                             prefix: b'@',
                             slot: 0,
-                            selection: crate::vm::Selection::Cell(vec![0]),
+                            selection: crate::vm::Selection::Cell([0].into()),
                         },
                         if floating { 2 } else { 1 },
                     );
@@ -2263,7 +2263,7 @@ fn sound_info_result_bounds_are_ignored_before_type_checks() {
                     let place = crate::vm::Place {
                         prefix: b'@',
                         slot: 0,
-                        selection: crate::vm::Selection::Cell(indices.clone()),
+                        selection: crate::vm::Selection::Cell(indices.clone().into()),
                     };
                     for value in [Value::Integer(191), Value::String(Bytes::Borrowed(b"file"))] {
                         super::write(&program, &mut state, 1, &place, 1, value).unwrap();
@@ -2281,14 +2281,14 @@ fn sound_info_result_bounds_are_ignored_before_type_checks() {
                     let place = crate::vm::Place {
                         prefix: b'@',
                         slot: 0,
-                        selection: crate::vm::Selection::Cell(vec![0, 8]),
+                        selection: crate::vm::Selection::Cell([0, 8].into()),
                     };
                     assert!(matches!(
                         super::write(&program, &mut state, 1, &place, 1, Value::Integer(191)),
                         Err(Fault::Index { .. })
                     ));
                     let wrong_rank = crate::vm::Place {
-                        selection: crate::vm::Selection::Cell(vec![16]),
+                        selection: crate::vm::Selection::Cell([16].into()),
                         ..place
                     };
                     assert!(matches!(

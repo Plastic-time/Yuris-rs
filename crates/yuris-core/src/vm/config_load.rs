@@ -388,7 +388,7 @@ mod tests {
             let place = Place {
                 slot: 1173,
                 prefix: b'@',
-                selection: Selection::Cell(vec![141, 1]),
+                selection: Selection::Cell([141, 1].into()),
             };
             assert_eq!(
                 program.read(&state, 1, &place).unwrap(),

@@ -37,6 +37,8 @@ mod random;
 mod realtime;
 mod save;
 mod saved_tasks;
+mod shortcut;
+mod slots;
 mod sound;
 mod storage;
 mod tasks;
@@ -65,6 +67,7 @@ pub use paths::SystemPaths;
 use realtime::Live;
 pub use realtime::{INPUT_KEYS, InputFrame, Time, any_key};
 pub use save::{SaveStorage, SavedImage};
+use slots::SlotMap;
 pub use sound::{
     SoundAsset, SoundBuffer, SoundCursor, SoundDriver, SoundFile, SoundOutput, SoundPlayRetry,
     SoundPosition, SoundReply, SoundRequest, SoundRuntime, SoundSamplePosition, SoundValue,
@@ -601,7 +604,7 @@ struct Frame<'a> {
     entry: Option<Pc>,
     clicked: bool,
     return_to: Option<Pc>,
-    locals: HashMap<(u32, u16), Variable<'a>>,
+    locals: SlotMap<(u32, u16), Variable<'a>>,
     parameters: Parameters<'a>,
     results: Parameters<'a>,
     blocks: Blocks,
@@ -627,7 +630,7 @@ struct State<'a> {
     /// Requested capture stop, after headless work at this timestamp finishes.
     text_stop: Option<Stop>,
     random: random::Mt19937,
-    shared: HashMap<usize, Variable<'a>>,
+    shared: SlotMap<usize, Variable<'a>>,
     runtime_variables: Option<storage::RuntimeVariables<'a>>,
     local_defaults: HashMap<(u32, u16), Value<'static>>,
     frame: Frame<'a>,
@@ -852,7 +855,7 @@ impl<'a> Program<'a> {
                 .ok_or_else(|| entry(Fault::Invalid("native text layout")))?,
             text_stop: None,
             random: random::Mt19937::new(host.random_seed()),
-            shared: HashMap::new(),
+            shared: SlotMap::default(),
             runtime_variables: matches!(version, 481 | 555)
                 .then(storage::RuntimeVariables::default),
             local_defaults: scalar_defaults(self.scripts, self.commands).map_err(entry)?,
@@ -1309,11 +1312,31 @@ impl<'a> Program<'a> {
                             .map_err(at)?,
                         None => -1,
                     };
+                    let start = instruction.index as usize;
+                    if state.live.is_some()
+                        && let Some(next) = shortcut::counted(
+                            self, &mut state, script, pc.script, start, end, count,
+                        )
+                    {
+                        pc.index = next;
+                        continue;
+                    }
                     pc.index = state
                         .frame
                         .blocks
-                        .enter_loop(instruction.index as usize, end, count)
+                        .enter_loop(start, end, count)
                         .map_err(at)?;
+                    if state.live.is_some() {
+                        if count == -1 {
+                            shortcut::skip_zero_cells(
+                                self, &mut state, script, pc.script, start, end,
+                            );
+                        } else {
+                            shortcut::skip_idle_turns(
+                                self, &mut state, script, pc.script, start, end,
+                            );
+                        }
+                    }
                 }
                 b"LOOPEND" if args.is_empty() => {
                     pc.index = state
@@ -1321,6 +1344,19 @@ impl<'a> Program<'a> {
                         .blocks
                         .next_iteration(instruction.index as usize)
                         .map_err(at)?;
+                    let end = instruction.index as usize;
+                    if state.live.is_some() {
+                        if let Some(start) = state.frame.blocks.endless(end) {
+                            shortcut::skip_zero_cells(
+                                self, &mut state, script, pc.script, start, end,
+                            );
+                        } else if pc.index <= end {
+                            let start = pc.index - 1;
+                            shortcut::skip_idle_turns(
+                                self, &mut state, script, pc.script, start, end,
+                            );
+                        }
+                    }
                 }
                 b"LET" | b"INT" | b"FLT" | b"STR" | b"VAR" => {
                     let [destination, value] = args else {
@@ -2267,7 +2303,7 @@ impl<'a> Program<'a> {
             let place = Place {
                 slot,
                 prefix: place.prefix,
-                selection: Selection::Cell(vec![index]),
+                selection: Selection::Cell([index].into()),
             };
             if let Some(declaration) = declaration {
                 if !state.declarations.is_at_slot(declaration, slot) {
@@ -3031,7 +3067,7 @@ impl<'a> State<'a> {
             self.native_text.button_slots().0.into_iter().any(|key| {
                 live.read(
                     self.layout.key_table(),
-                    &Selection::Cell(vec![i64::from(key)]),
+                    &Selection::Cell([i64::from(key)].into()),
                 ) == Some(1)
             })
         });
@@ -3039,7 +3075,7 @@ impl<'a> State<'a> {
             self.native_text.button_slots().1.into_iter().any(|key| {
                 live.read(
                     self.layout.key_table(),
-                    &Selection::Cell(vec![i64::from(key)]),
+                    &Selection::Cell([i64::from(key)].into()),
                 )
                 .is_some_and(|held| held > 0)
             })
@@ -3403,7 +3439,7 @@ mod tests {
                     let place = Place {
                         slot: 0x8000,
                         prefix: b'@',
-                        selection: Selection::Cell(vec![cell]),
+                        selection: Selection::Cell([cell].into()),
                     };
                     program
                         .store(&mut state, 1, &place, Value::Integer(value))
@@ -3417,7 +3453,7 @@ mod tests {
                 let place = Place {
                     slot: 0x8000,
                     prefix: b'@',
-                    selection: Selection::Cell(vec![2]),
+                    selection: Selection::Cell([2].into()),
                 };
                 program
                     .store(
@@ -3573,7 +3609,7 @@ mod tests {
             let place = Place {
                 slot: *slot,
                 prefix: b'@',
-                selection: Selection::Cell(vec![1]),
+                selection: Selection::Cell([1].into()),
             };
             for (assignment, divisor, expected) in [(4, 0, 7), (5, 0, 7), (4, 2, 3), (5, 2, 1)] {
                 program

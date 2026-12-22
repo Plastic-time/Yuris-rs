@@ -177,7 +177,7 @@ pub(in crate::vm) fn state<'a>(program: &Program<'a>, version: u32) -> State<'a>
         native_text: crate::vm::NativeTextState::for_version(version).unwrap(),
         text_stop: None,
         random: crate::vm::random::Mt19937::new(1),
-        shared: HashMap::new(),
+        shared: Default::default(),
         runtime_variables: matches!(version, 481 | 555)
             .then(crate::vm::storage::RuntimeVariables::default),
         local_defaults: HashMap::new(),

@@ -1,6 +1,6 @@
 use std::io;
 
-use crate::composite::paint;
+use crate::composite::{Rows, paint};
 use crate::texture::{TextureInput, TextureSample, TextureTiles};
 use crate::{Bitmap, Blend, Layer, Pixel, Pixels, Rect, TextureDevice};
 
@@ -248,7 +248,21 @@ fn draw_bgra_transition(
     let packed = !marked && layer.blend == Blend::Normal && layer.opacity >= 256 && ta != 256;
     let factor = broadcast_words(ta >> 1);
     let bias = broadcast_words((ta >> 1) * t + t - (ta << 7));
-    let pair_end = bounds.right - (bounds.right - bounds.left) % 2;
+    // Each channel's weight for a mask byte in the packed loop.
+    let pair_weights: [[i32; 256]; 2] = std::array::from_fn(|word| {
+        std::array::from_fn(|level| {
+            let weight = (level as i16)
+                .wrapping_mul(factor[word])
+                .wrapping_add(bias[word])
+                .clamp(0, 255);
+            i32::from(weight) + 1
+        })
+    });
+    let columns = bounds.left - origin.0..bounds.right - origin.0;
+    let width = (columns.end - columns.start) as usize;
+    let pair_end = if packed { width - width % 2 } else { 0 };
+    let (sources, masks) = (rows(source, width), rows(mask, width));
+    let stride = out.width() as usize;
     let mut prior = [0; 4];
     for index in 0..bounds.bottom - bounds.top {
         let y = if version == 290 {
@@ -256,30 +270,32 @@ fn draw_bgra_transition(
         } else {
             bounds.top + index
         };
-        for x in bounds.left..bounds.right {
-            let point = (x - origin.0, y - origin.1);
-            let src = source.pixel(point).unwrap();
-            let level = mask.pixel(point).unwrap();
-            let dst = &mut out.get_pixel_mut(x as u32, y as u32).0;
-            if packed && x < pair_end {
-                let first_pixel = (x - bounds.left) % 2 == 0;
-                for i in 0..4 {
-                    let before = i32::from(dst[i]);
-                    let from = i32::from(src[i]);
-                    let weight = i16::from(level[i])
-                        .wrapping_mul(factor[i % 2])
-                        .wrapping_add(bias[i % 2])
-                        .clamp(0, 255);
-                    let weight = i32::from(weight) + 1;
-                    let low = if first_pixel { i32::from(prior[i]) } else { 0 };
-                    let source = (((from << 8) + low) * weight) >> 16;
-                    dst[i] = (before + source - ((before * weight) >> 8)).clamp(0, 255) as u8;
-                }
-                if first_pixel {
-                    // The low bytes of MM1 survive into the next pair.
-                    prior = *dst;
-                }
-            } else if packed {
+        let source = sources.row(y - origin.1, columns.clone());
+        let mask = masks.row(y - origin.1, columns.clone());
+        let start = y as usize * stride + bounds.left as usize;
+        let target = &mut out.as_chunks_mut::<4>().0[start..start + width];
+        let (paired, rest) = target.split_at_mut(pair_end);
+        for (x, ((dst, src), level)) in paired.iter_mut().zip(source).zip(mask).enumerate() {
+            let first_pixel = x % 2 == 0;
+            for i in 0..4 {
+                let before = i32::from(dst[i]);
+                let from = i32::from(src[i]);
+                let weight = pair_weights[i % 2][usize::from(level[i])];
+                let low = if first_pixel { i32::from(prior[i]) } else { 0 };
+                let source = (((from << 8) + low) * weight) >> 16;
+                dst[i] = (before + source - ((before * weight) >> 8)).clamp(0, 255) as u8;
+            }
+            if first_pixel {
+                // The low bytes of MM1 survive into the next pair.
+                prior = *dst;
+            }
+        }
+        let rest = rest
+            .iter_mut()
+            .zip(&source[pair_end..])
+            .zip(&mask[pair_end..]);
+        for ((dst, src), level) in rest {
+            if packed {
                 for i in 0..4 {
                     let weight = weights[usize::from(level[i])];
                     if weight > 1 {
@@ -287,23 +303,34 @@ fn draw_bgra_transition(
                         dst[i] = (before - (((before - i32::from(src[i])) * weight) >> 8)) as u8;
                     }
                 }
+                continue;
+            }
+            let weight = weights[usize::from(level[2])];
+            if weight <= 1 {
+                continue;
+            }
+            let alpha = if marked {
+                i32::from(src[3]) + i32::from(layer.blend != Blend::Normal)
             } else {
-                let weight = weights[usize::from(level[2])];
-                if weight <= 1 {
-                    continue;
-                }
-                let alpha = if marked {
-                    i32::from(src[3]) + i32::from(layer.blend != Blend::Normal)
-                } else {
-                    256
-                };
-                for (i, d) in dst[..3].iter_mut().enumerate() {
-                    let blended = layer.blend.channel(u32::from(src[i]), u32::from(*d)) as i32;
-                    let current = i32::from(*d);
-                    *d = (current + (((blended - current) * alpha * weight) >> 16)) as u8;
-                }
+                256
+            };
+            // A clear Normal pixel changes nothing.
+            if alpha == 0 {
+                continue;
+            }
+            for (i, d) in dst[..3].iter_mut().enumerate() {
+                let blended = layer.blend.channel(u32::from(src[i]), u32::from(*d)) as i32;
+                let current = i32::from(*d);
+                *d = (current + (((blended - current) * alpha * weight) >> 16)) as u8;
             }
         }
+    }
+}
+
+fn rows(bitmap: &Bitmap, width: usize) -> Rows<'_> {
+    match bitmap {
+        Bitmap::Image { pixels, .. } => Rows::of(pixels),
+        Bitmap::Solid { color, .. } => Rows::solid(*color, width),
     }
 }
 
@@ -547,6 +574,54 @@ mod tests {
             pixel[2] = value;
         }
         mask.into()
+    }
+
+    /// The hash of random transitions, from the loop that read each pixel
+    /// through its bitmap.
+    #[test]
+    fn native_transitions_keep_their_pixels() {
+        let mut seed = 0x2545_f491u32;
+        let mut next = move || {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed
+        };
+        let mut hash = 0xcbf2_9ce4_8422_2325u64;
+        for case in 0..3000u32 {
+            let (width, height) = (1 + next() % 19, 1 + next() % 5);
+            let mut image = |alphas: &[u8]| {
+                Pixels::from_fn(width, height, |_, _| {
+                    let [r, g, b, _] = next().to_le_bytes();
+                    Pixel([r, g, b, alphas[next() as usize % alphas.len()]])
+                })
+            };
+            let source = image(&[0, 255, 0, 17, 201]);
+            let mask = image(&[0, 60, 128, 255]);
+            let mut out = image(&[255]);
+            let marked = case % 3 == 0;
+            let source = if case % 11 == 0 {
+                Bitmap::solid(width.into(), height.into(), [40, 90, 200, 77]).unwrap()
+            } else {
+                Bitmap::with_native_alpha(source, marked)
+            };
+            let mut layer = Layer::default();
+            layer.opacity = [256, 256, 90][next() as usize % 3];
+            layer.blend =
+                [Blend::Normal, Blend::Normal, Blend::Add, Blend::Multiply][next() as usize % 4];
+            layer.transition.progress = (next() % 257) as _;
+            layer.transition.precision = [256, 2, 16, 64, 255][next() as usize % 5];
+            let origin = (i64::from(next() % 7) - 3, i64::from(next() % 3) - 1);
+            let clip = Rect::image(&out);
+            let version = [290, 481, 500, 555][next() as usize % 4];
+            let version = (version, false, None);
+            let mask = Bitmap::with_native_alpha(mask, true);
+            draw_transition(&layer, &source, &mask, version, &mut out, origin, clip).unwrap();
+            for &byte in out.as_raw() {
+                hash = (hash ^ u64::from(byte)).wrapping_mul(0x100_0000_01b3);
+            }
+        }
+        assert_eq!(hash, 0xa1ad_0ce2_115b_e83d);
     }
 
     #[test]

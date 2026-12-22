@@ -297,7 +297,7 @@ mod tests {
     fn c3_pad_indices_keep_the_same_script_writable_counters() {
         let mut live = Live::new(555, &[0; 37 + 256]).unwrap();
         for key in [0x180, 0x183, 0x1a3, 1023] {
-            let cell = Selection::Cell(vec![key]);
+            let cell = Selection::Cell([key].into());
             assert!(
                 live.write(
                     144,
@@ -309,7 +309,7 @@ mod tests {
             );
             assert_eq!(live.read(144, &cell), Some(-17), "{key}");
         }
-        assert_eq!(live.read(144, &Selection::Cell(vec![1024])), Some(0));
+        assert_eq!(live.read(144, &Selection::Cell([1024].into())), Some(0));
     }
 
     #[test]
@@ -369,8 +369,8 @@ mod tests {
         tail[37 + 97] = 13;
         let mut live = Live::new(481, &tail).unwrap();
         let scalar = Selection::Scalar;
-        let left_key = Selection::Cell(vec![1]);
-        let indexed_zero = Selection::Cell(vec![0]);
+        let left_key = Selection::Cell([1].into());
+        let indexed_zero = Selection::Cell([0].into());
         live.advance(input(&[1, 13], true));
         assert_eq!(live.read(147, &scalar), Some(1));
         assert_eq!(live.read(150, &scalar), Some(1));
@@ -506,7 +506,10 @@ mod tests {
             live.advance(input(&[1, 13], true));
             live.advance(input(&[1, 13], true));
             assert_eq!(live.read(first, &scalar), Some(1));
-            assert_eq!(live.read(indexed, &Selection::Cell(vec![enter])), Some(2));
+            assert_eq!(
+                live.read(indexed, &Selection::Cell([enter].into())),
+                Some(2)
+            );
             assert_eq!(live.read(fixed + 97, &scalar), Some(2));
         }
     }

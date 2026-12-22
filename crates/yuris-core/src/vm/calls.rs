@@ -122,7 +122,7 @@ mod tests {
         let place = Place {
             slot: layout.parameters,
             prefix: b'@',
-            selection: Selection::Cell(vec![1]),
+            selection: Selection::Cell([1].into()),
         };
         for (rules, expected) in [
             (NumericRules::Version500, i64::MIN),
@@ -172,7 +172,7 @@ mod tests {
         let place = |i| Place {
             slot: 53,
             prefix: b'@',
-            selection: Selection::Cell(vec![i]),
+            selection: Selection::Cell([i].into()),
         };
         assert_eq!(arguments.get(0, &place(2), 16).unwrap(), Value::Integer(44));
         assert_eq!(arguments.get(1, &place(2), 16).unwrap(), Value::Float(0.0));

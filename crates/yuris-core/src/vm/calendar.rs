@@ -62,7 +62,7 @@ mod tests {
                 let place = Place {
                     slot: 0,
                     prefix: b'@',
-                    selection: Selection::Cell(vec![row, column as i64]),
+                    selection: Selection::Cell([row, column as i64].into()),
                 };
                 assert_eq!(calendar.read(&place), Some(i64::from(value)));
             }
@@ -109,7 +109,7 @@ mod tests {
         let place = Place {
             prefix: b'@',
             slot: 0,
-            selection: Selection::Cell(vec![0, 0]),
+            selection: Selection::Cell([0, 0].into()),
         };
         program
             .store(&mut state, 1, &place, Value::Integer(99))

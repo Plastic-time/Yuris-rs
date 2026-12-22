@@ -234,7 +234,77 @@ impl<'a> Value<'a> {
 pub(super) enum Selection {
     Scalar,
     Array,
-    Cell(Vec<i64>),
+    Cell(Indices),
+}
+
+/// Array indices. Nearly every reference has one or two, and scripts make
+/// thousands of them per frame, so those need no allocation.
+#[derive(Clone, Debug)]
+pub(super) enum Indices {
+    One([i64; 1]),
+    Two([i64; 2]),
+    Many(Vec<i64>),
+}
+
+impl Indices {
+    pub(super) fn as_slice(&self) -> &[i64] {
+        match self {
+            Self::One(index) => index,
+            Self::Two(indices) => indices,
+            Self::Many(indices) => indices,
+        }
+    }
+
+    fn prepend(&mut self, index: i64) -> Result<(), Fault> {
+        *self = match self {
+            Self::Many(indices) if indices.is_empty() => Self::One([index]),
+            Self::One([last]) => Self::Two([index, *last]),
+            Self::Two([middle, last]) => {
+                let mut indices = Vec::new();
+                indices.try_reserve(3).map_err(Fault::Allocation)?;
+                indices.extend([index, *middle, *last]);
+                Self::Many(indices)
+            }
+            Self::Many(indices) => {
+                indices.try_reserve(1).map_err(Fault::Allocation)?;
+                indices.insert(0, index);
+                return Ok(());
+            }
+        };
+        Ok(())
+    }
+}
+
+impl std::ops::Deref for Indices {
+    type Target = [i64];
+
+    fn deref(&self) -> &[i64] {
+        self.as_slice()
+    }
+}
+
+impl PartialEq for Indices {
+    fn eq(&self, other: &Self) -> bool {
+        self.as_slice() == other.as_slice()
+    }
+}
+
+impl From<[i64; 1]> for Indices {
+    fn from(index: [i64; 1]) -> Self {
+        Self::One(index)
+    }
+}
+
+impl From<[i64; 2]> for Indices {
+    fn from(indices: [i64; 2]) -> Self {
+        Self::Two(indices)
+    }
+}
+
+impl From<Vec<i64>> for Indices {
+    fn from(indices: Vec<i64>) -> Self {
+        Self::Many(indices)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -416,12 +486,11 @@ pub(super) fn evaluate_mode<'a>(
             },
             Token::Operator(",") => continue,
             Token::Operator("index") => {
-                let mut indices = Vec::new();
+                let mut indices = Indices::Many(Vec::new());
                 loop {
                     match stack.pop()? {
                         Operand::IndexBase(prefix, slot) => {
                             index_depth -= 1;
-                            indices.reverse();
                             break Operand::Place(Place {
                                 prefix,
                                 slot,
@@ -429,8 +498,7 @@ pub(super) fn evaluate_mode<'a>(
                             });
                         }
                         operand => {
-                            indices.try_reserve(1).map_err(Fault::Allocation)?;
-                            indices.push(operand.pushed(rules, lane, &mut read)?.int()?);
+                            indices.prepend(operand.pushed(rules, lane, &mut read)?.int()?)?;
                         }
                     }
                 }
@@ -1010,7 +1078,7 @@ mod tests {
         .unwrap()
         .place()
         .unwrap();
-        assert_eq!(place.selection, Selection::Cell(vec![1]));
+        assert_eq!(place.selection, Selection::Cell([1].into()));
     }
 
     fn value(bytes: &[u8]) -> Value<'_> {
@@ -1083,7 +1151,11 @@ mod tests {
                     .unwrap()
                     .place()
                     .unwrap();
-                assert_eq!(place.selection, Selection::Cell(vec![index]), "{rules:?}");
+                assert_eq!(
+                    place.selection,
+                    Selection::Cell([index].into()),
+                    "{rules:?}"
+                );
             }
         }
     }

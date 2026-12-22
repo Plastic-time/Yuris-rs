@@ -774,7 +774,13 @@ impl Play {
             }
         }
         let now = Instant::now();
-        std::thread::sleep(self.clock.next(now).saturating_duration_since(now));
+        // A late frame has no time left. Sleeping for zero would still give the
+        // rest of the time slice to any waiting thread, even one of a lower
+        // priority, and make the next frame late as well.
+        let rest = self.clock.next(now).saturating_duration_since(now);
+        if !rest.is_zero() {
+            std::thread::sleep(rest);
+        }
         for (index, logical, frame) in frames {
             if let Some(view) = &self.views[index] {
                 view.native.present(logical, frame.as_raw())?;

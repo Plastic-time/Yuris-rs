@@ -234,7 +234,7 @@ fn cell(slot: u16, prefix: u8, index: usize) -> Place {
     Place {
         slot,
         prefix,
-        selection: Selection::Cell(vec![index as i64]),
+        selection: Selection::Cell([index as i64].into()),
     }
 }
 
