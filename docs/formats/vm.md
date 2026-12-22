@@ -271,17 +271,19 @@ do not replace that stream.
 
 ### Local calendar
 
-**Derived, pinned Drapri 555.** The `@0` getter calls `GetLocalTime` at
-`0x448a03`. Its 16-entry table at `0x578160` selects current local time in
-row 0 and the startup snapshot in row 1. Columns 0..7 are year, month, day,
-weekday (Sunday is zero), hour, minute, second and millisecond. Startup
-stores `SYSTEMTIME` at `0x8722f0` through the call at `0x46794e`.
+**Derived, pinned builds.** The `@0` getter calls `GetLocalTime` in all five
+versions (Four-leaf `0x410cdc`, eroge `0x411f1c`, Erewhon `0x44b097`, euphoria
+1.02 `0x41b36c`, disc build `0x41b270`, Drapri `0x448a03`). Its 16-entry table
+(Drapri `0x578160`) selects current local time in row 0 and the startup
+snapshot in row 1. Columns 0..7 are year, month, day,
+weekday (Sunday is zero), hour, minute, second and millisecond. Drapri's
+startup stores `SYSTEMTIME` at `0x8722f0` through the call at `0x46794e`.
 
-Windows 555 hosts supply this clock through a safe core interface. Each
+Windows hosts supply this clock through a safe core interface. Each
 current-time field read samples the local clock; startup fields remain
 fixed across load operations. The getter leaves the declared `@0` shadow
 storage intact. Hosts without a calendar source retain the existing shadow
-reads. Other versions and recorded calendar replay remain unverified.
+reads. Recorded calendar replay remains unverified.
 
 ### Desktop input and timing
 

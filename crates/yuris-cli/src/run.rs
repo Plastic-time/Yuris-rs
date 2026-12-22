@@ -473,7 +473,8 @@ impl<O: Write, E: Write> Host for TextHost<O, E> {
         &mut self,
         version: u32,
     ) -> Option<std::rc::Rc<dyn yuris_core::vm::CalendarSource>> {
-        (version == 555).then(|| std::rc::Rc::new(yuris_host::WindowsCalendar) as _)
+        matches!(version, 247 | 290 | 481 | 500 | 555)
+            .then(|| std::rc::Rc::new(yuris_host::WindowsCalendar) as _)
     }
 
     fn math(
