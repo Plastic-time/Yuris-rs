@@ -928,11 +928,11 @@ impl Graphics {
         // 247 `0x417c38`).
         let requested = cgact_operations(self.version, |field| cmd.operand(field).is_some());
         // The native W0 root has a backing bitmap. Our implicit main group
-        // has no node, so resolve this software COPY2 directly from its children.
+        // has no node, so resolve this software copy directly from its children.
         let main_copy = !self.uses_texture_backend()
             && src_id.is_empty()
             && raw(cmd, b"ID").is_some_and(|name| !name.is_empty())
-            && requested.terminal == Some(b"COPY2")
+            && matches!(requested.terminal, Some(b"COPY" | b"COPY2"))
             && requested.prefix().next().is_none();
         if !main_copy && self.scene.get(&src_id, src_number).is_none() {
             return Ok(());
@@ -1047,6 +1047,10 @@ impl Graphics {
         let mut result = if op == b"COPY" {
             let mut copied = source.clone();
             copied.ymv = destination.as_ref().and_then(|layer| layer.ymv.clone());
+            // Z belongs to the list node. COPY changes only the image object.
+            if let Some(layer) = &destination {
+                copied.z = layer.z;
+            }
             copied
         } else {
             destination.unwrap_or_default()
@@ -2019,6 +2023,54 @@ mod tests {
 
         fn layer(&mut self, name: &str) -> &mut yuris_host::Layer {
             self.graphics.scene.get_mut(name, 0, true).unwrap().unwrap()
+        }
+    }
+
+    #[test]
+    fn a_screen_shake_moves_a_copy_of_the_main_canvas_over_the_scene() {
+        for version in [247, 290, 481, 500, 555] {
+            let mut bench = Bench::new(version);
+            bench.graphics.size = (4, 1);
+            bench.put("background", 0, [17, 29, 53, 255]);
+            bench.put("foreground", 0, [83, 143, 197, 255]);
+            bench.layer("background").position = (1, 0);
+            bench.layer("foreground").position = (2, 0);
+            bench.layer("foreground").z = 2;
+            bench
+                .cg(&[("ID", "temp"), ("FILE", "")], &[("Z", 999_999_999)])
+                .unwrap();
+            bench
+                .run(
+                    b"CGACT",
+                    &[("ID", ":/W0/"), ("ID2", "temp")],
+                    &[("COPY", 1)],
+                )
+                .unwrap();
+            let copy = bench.layer("temp");
+            assert!(copy.visible, "{version}");
+            assert_eq!((copy.opacity, copy.z), (256, 999_999_999), "{version}");
+            assert_eq!(copy.bitmap.as_ref().unwrap().size(), (4, 1), "{version}");
+            bench.cg(&[("ID", "temp")], &[("X", 1)]).unwrap();
+            let image = bench.graphics.draw().unwrap();
+            let shown = [2, 3].map(|x| image.get_pixel(x, 0).0[..3].to_vec());
+            assert_eq!(shown, [[17, 29, 53], [83, 143, 197]], "{version}");
+        }
+    }
+
+    #[test]
+    fn copy_keeps_the_depth_of_an_existing_destination() {
+        for version in [247, 290, 481, 500, 555] {
+            let mut bench = Bench::new(version);
+            bench.put("source", 0, [17, 29, 53, 255]);
+            bench.layer("source").z = 1;
+            bench.layer("source").opacity = 173;
+            bench
+                .cg(&[("ID", "target"), ("FILE", "")], &[("Z", 2), ("A", 9)])
+                .unwrap();
+            let names = [("ID", "source"), ("ID2", "target")];
+            bench.run(b"CGACT", &names, &[("COPY", 1)]).unwrap();
+            let target = bench.layer("target");
+            assert_eq!((target.opacity, target.z), (173, 2), "{version}");
         }
     }
 

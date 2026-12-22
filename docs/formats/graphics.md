@@ -71,6 +71,14 @@ its bitmap (Four-leaf `0x417c60`, eroge `0x41bedf`, Erewhon `0x42be34`, euphoria
 picture transitions take a snapshot of the screen. The host composes the current
 scene for the copy. The stored alpha bytes of that copy are not compared.
 
+**Observed (247 and 290 COPY), by static reading.** That redraw comes before every
+CGACT operation, so `COPY` from `:/W0/` also takes the current picture. `COPY` then
+copies E, A, X, Y and the other fields of the image object (Four-leaf `0x41a2b5`,
+eroge inside `0x41e3f5`). Z is in the list node, and an existing ID2 keeps its own
+(Four-leaf `0x41903c`). The main canvas node has the default fields. The
+`es.QUAKE` screen shake of both games copies the canvas to a top layer and moves
+it. No other sample uses `COPY`, so the later versions share this rule unverified.
+
 | Evidence | Behavior |
 |---|---|
 | **Observed**, manual and scripts in 247/290/481/500/555 | `CG FILE` creates or replaces the bitmap. Replacement retains layer attributes. An empty `FILE` creates a 1×1 bitmap. `X/Y` put it relative to its layer set. `Z` sets priority, `E` controls visibility and `A` is opacity in 0–256. Relative `X/Y/A` also appear in script operands. |
