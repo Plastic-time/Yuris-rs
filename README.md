@@ -33,33 +33,33 @@ This repository contains only the engine and ships no game data. To use it, you
 need your own copy of a game.
 
 > [!NOTE]
-> Yuris-rs is at an early stage. All nine games we test get from the title screen
-> into the story, and sound plays on Windows, though it is still being checked by
-> ear. YMV animations work, and movies play on Windows. Full game saves don't work yet, so it
-> isn't ready for a full playthrough. It is ready if you want to unpack archives, read scripts,
-> follow along or help out.
+> All nine games we test are playable in a window on Windows. In each of them, a
+> test script has saved, loaded, changed settings, reached an ending and returned
+> to the title screen. Nobody has played one through by hand yet, so sound, movies
+> and controls still need human ears and hands. There are no prebuilt downloads;
+> you build it yourself.
 
 ## What works
 
 | Area | Status | Notes |
 |---|---|---|
-| YPF archives | Works | Listing and extraction |
-| YBN scripts | Works | Disassembly for YSTB 247, 290, 481, 500 and 555 |
-| Text mode | Works | Plays the story in a terminal; type a number to make a choice. Ordinary 481/555 variables retain updates across calls and tasks |
-| Window | Preview | Windows only, with mouse and keyboard input and 60 Hz pacing. Fonts are listed under their Japanese names, so the games find them on a Windows in another language too |
-| Graphics | Partial | Backgrounds, sprites, transitions, masks, filters, 3D layers, and text with outlines and shadows. A few rarely used operands are still stubs |
-| Sound | Preview | Streams WAV and Ogg Vorbis, covers the sound commands and queries of all five YSTB versions, plays live on Windows and exports WAV with `render --sound`. Volume, fades and resampling match measurements of DirectSound; live playback also has a limiter and softens abrupt cuts. Still being checked by ear |
-| YMV animations | Works | The frame-by-frame animations of YSTB 481, 500 and 555. Only the frames the script shows are decoded |
-| Movies | Preview | Windows plays MPEG-1 and WMV/WMA files with picture and sound, above the game as the original shows them. Text mode and `render` follow the real running time. MPEG-2 is not supported. Not yet checked by ear and eye in the games |
-| Saves, menus, settings | Partial | Desktop play uses `game-dir/save` for 247, 290, 500 and 481/555 mode 0. Windows modes 1..3 accept `--save-engine` to read save-directory identity from the selected original PE; `YURIS_SAVE_DIR` remains an explicit override. The 290 save-path getter uses its own slot. Variable FILE/MEM records, typed groups, kind2 LOAD flags and graphical CPU bitmap records, including the save thumbnails of all five versions, work within the [documented bounds](docs/formats/save.md). In 竜姫ぐーたらいふ, startup keeps each scenario's saved read flags and rewrites `kidoku.sd` with the same records as the original ([scenario tokenizer](docs/formats/vm.md#scenario-tokenizer)). FILEACT creates the save folder and copies and deletes saves inside it, as far as each version has those operands. In Windows desktop play, FILEACT EXEC opens web pages, including those given to Internet Explorer, and folders inside the game or save folder; plain bitmap exports support BMP, PNG, lossless WebP and JPEG encoded with the engine's libjpeg 6b settings, while other programs and EXEC2 remain stubs ([file actions](docs/formats/vm.md#file-actions)). Existing 290 saves tolerate nonzero unused index entries during rewriting. The 555 VM handles [menu definitions, bars, queued context menus, command events, the system-menu size-reset entry, scoped close routing, close mode conversion, default close-confirmation parameters, configured application captions and confirmation cursor recovery](docs/formats/menus.md). The 247 and 290 VMs handle menu definitions, queries, bars and command events. Four-leaf and えろげー！ read this menu state before acting on F1 to F10; like the originals, neither game turns its bar on. Runtime window titles and dialog text stop at the first NUL. Full game recovery, native frame equivalence, complete confirmation interaction and settings are unfinished |
-| Other platforms | Not yet | Only the preview window is tied to Windows. Archives, scripts, text mode and headless rendering don't depend on it |
+| Playing in a window | Works on Windows | Mouse and keyboard, full screen, message history, auto mode and skipping |
+| Saves and settings | Works | Saving and loading through each game's own screens, including quick saves and autosaves, with thumbnails. See [save records](docs/formats/save.md) |
+| Graphics | Works, with small gaps | Backgrounds, sprites, transitions, masks, filters, 3D layers, and text with outlines and shadows. A few rarely used operands are still stubs |
+| Sound | Works on Windows | WAV and Ogg Vorbis, with volume, fades and resampling matched to measurements of DirectSound. Still being checked by ear |
+| Movies | Works on Windows | MPEG-1 and WMV/WMA with picture and sound. MPEG-2 is not supported |
+| YMV animations | Works | The frame-by-frame animations of YSTB 481, 500 and 555 |
+| Menus and links | Partial | Web pages and the game's own folders open. Other programs a game tries to start are never run. See [menus](docs/formats/menus.md) and [file actions](docs/formats/vm.md#file-actions) |
+| Text mode | Works | Plays the story in a terminal; type a number to make a choice |
+| Archives and scripts | Works | Lists and extracts YPF archives, disassembles YBN scripts of YSTB 247, 290, 481, 500 and 555 |
+| Other platforms | No window yet | Archives, scripts, text mode and headless rendering don't depend on Windows |
 
 Unfinished image operations are counted and listed when the program exits. See
 the [graphics notes](docs/formats/graphics.md#stubs-and-open-checks) for details.
 
 ## Tested games
 
-| Game | YSTB | Title | Story |
+| Game | YSTB | Save and load | Ending |
 |---|---:|:---:|:---:|
 | Four-leaf (2007) | 247 | yes | yes |
 | えろげー！～Hもゲームも開発三昧～ (2010) | 290 | yes | yes |
@@ -71,62 +71,37 @@ the [graphics notes](docs/formats/graphics.md#stubs-and-open-checks) for details
 | 竜姫ぐーたらいふ (2020) | 555 | yes | yes |
 | SACRIFICE VILLAINS (2023) | 555 | yes | yes |
 
-"Story" means that a headless render reaches line 500 when it picks the first
-option at every choice. Headless renders of all nine games have also reached an
-ending, each along one path. No game has been played through by hand yet. Six title screens
-have been compared pixel by pixel with the original engine: five match exactly,
-and the sixth has three pixels that are off by one level. For 竜姫ぐーたらいふ,
-both engines ran from startup on the same fixed clock and the same input. At
-each of the first 2600 selected dialogue pauses, the script position, timing,
-text and sampled variables match the original. These pauses run through the
-opening movie and past the first choice, where the first option was picked.
-Frames have been compared at all 2600 pauses: 2587 match pixel for pixel, and
-the other 13 have at most 159 pixels off by one level. Device audio at those
-pauses has not been compared. A save made by either engine at the
-352nd pause loads in the other, and the next 21 pauses match. The same holds
-for a save made after the first choice. Some of these games are for adults only. The files and hashes of the
-tested builds are listed in [`docs/games/`](docs/games/).
+"Ending" means that a test script reached one ending in the window, mostly by
+skipping, and came back to the title screen. Every option of every choice in all
+nine games has also been taken at least once without a window. Some of these games
+are for adults only. The files and hashes of the tested builds are listed in
+[`docs/games/`](docs/games/).
 
-In 竜姫ぐーたらいふ, both engines also loaded an autosave written by the original
-at the 352nd pause and continued to pause 2700. They picked the first option at
-the intervening choice. At pauses 2585–2700, the script position, timing, text
-and sampled variables match. All 116 sampled frames match pixel for pixel.
-Script positions and text at pauses 2585–2600 also match continuous play from startup.
+### Compared with the original engine
 
-Later continuations load saves written by the original engine: one at the
-first choice, another that resumes at pause 2880, and ordinary saves made at
-the end of later segments, from pause 3421 on. These runs reach pause 5355, the
-last one before the ending of this route. Together, the save continuations cover
-all 2771 selected pauses from 2585 to 5355. Script position, timing, text and
-sampled variables match at every pause. Of the frames, 2759 match exactly in
-RGB. The other 12 are approximate matches: one pixel differs in each, by at most
-one level per channel. [`docs/games/drapri.md`](docs/games/drapri.md) lists them.
-The last continuation also ran on through the ending song to the title screen.
-Both engines left the same save files, equal once decoded except for one save time.
-An approximate match requires all sampled state to agree and allows at most 159
-differing pixels, with each channel off by at most one level. Overlapping
-continuations agree in script position and text. Capture phases, complete layer
-state and device audio remain unverified.
+竜姫ぐーたらいふ has been compared along one route, from startup to the last
+dialogue pause before its ending. Both engines got the same clock and the same
+input. After the first 2600 pauses, the comparison continued in segments from
+saves written by the original.
 
-The 64-pause continuation from 3421 to 3484 also confirms the restored sepia
-backgrounds at pauses 3474 and 3475 in a continuous original/VM comparison.
-All 64 sampled frames match exactly in RGB, and their sampled state agrees.
+- Script position, timing, text and the sampled variables match at all 5355 pauses.
+- The frames match pixel for pixel, except for 25 with barely visible differences:
+  at most 159 pixels, each off by one level per channel.
+- After the ending, both engines left the same save files, equal once decoded
+  except for one save time.
+- At the places we tried, a save made by either engine loads in the other.
+
+[`docs/games/drapri.md`](docs/games/drapri.md) has the details and what is still
+unchecked, such as the sound that reaches the device. The other eight games have
+not been compared line by line. For six games, the title screen was compared: five
+match exactly, and the sixth has three pixels off by one level.
+
+### Trying another game
 
 Builds of YU-RIS can share a YSTB number and still differ. A game whose command
-table has another size than the tested games of its version is refused.
-Two builds of 555 differ in how they play a sound that is still fading out. Keep
-the game's `.exe` in its folder: Yuris-rs reads it, without running it, to tell
-which build it is.
-
-The original engine of YSTB 500 switches its main thread to 24-bit floating-point
-precision when it starts its default renderer. Yuris-rs rounds the decimals of
-those scripts, coordinates and rotations the same way. Other versions keep 53 bits.
-
-On x86 and x86-64, `MATH` uses hardware x87 instructions and retains the
-wide result through integer conversion. Other platforms use a software
-fallback. CRT exception paths remain incomplete; see [numerical behavior](docs/formats/math.md).
-
-Windows 555 games use the local date and time for save timestamps.
+table has another size than the tested games of its version is refused. Keep the
+game's `.exe` in its folder: Yuris-rs reads it, without running it, to tell which
+build it is.
 
 ## Quick start
 
@@ -139,6 +114,8 @@ cargo build --release
 ```
 
 Below, `game-dir` is the folder that contains `pac/bn.ypf` or `pac/ysbin.ypf`.
+Saves normally go to `game-dir/save`, the folder the original uses too. To keep
+them apart, set the environment variable `YURIS_SAVE_DIR` to another folder.
 
 ```sh
 # play in a window (Windows)
@@ -161,13 +138,8 @@ cargo run --release --bin yuris -- render "game-dir" --at title --out title.png
 cargo run --release --bin yuris -- render "game-dir" --at line:30 --out scene.png --sound scene.wav
 ```
 
-See [docs/cli.md](docs/cli.md) for every command.
-
-Windows `oracle` replays also accept `--save-engine` for save-path identity.
-Set `YURIS_SAVE_DIR` to the replay's physical store; see [save records](docs/formats/save.md).
-
-`oracle --complete-checkpoint-round` keeps the WAIT capture and adds pixels from
-the end of the same input round. See [checkpoint phases](docs/cli.md#checkpoint-phases).
+See [docs/cli.md](docs/cli.md) for every command, including `--save-engine` for
+games that keep their saves outside the game folder.
 
 ## Layout
 
@@ -193,12 +165,10 @@ the engine handles it and how far it has been compared with the original engine.
 - [x] M0 archives
 - [x] M1 scripts
 - [x] M2 text virtual machine
-- [x] M3 graphics and window (implemented; the window still needs hands-on testing)
-- [ ] **M4 sound and movies** (live sound works, and the popping we heard is gone in the one game rechecked by ear; YMV animations work; movies play in the preview window; trying them in the games and listening to the other games are next)
-- [ ] M5 saves, menus, settings (555 software main-canvas COPY2 supports save thumbnails; fullscreen scenes read the four yscfg scaling modes; full recovery is unfinished)
-- [ ] M6 a full playthrough of one game
-
-Archive-only folder lists preserve the packed indices used by scene saves.
+- [x] M3 graphics and window
+- [x] M4 sound and movies (listening tests are still going on)
+- [x] M5 saves, menus and settings
+- [ ] **M6 a full playthrough of one game by hand**
 
 ## Contributing
 

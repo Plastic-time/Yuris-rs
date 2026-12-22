@@ -95,8 +95,9 @@ script timing or whether the game sees a working device. It may still open the
 device. Offline rendering never does.
 
 Game scripts can save and reload settings through the active save store.
-Drapri's BGM setting has been checked across a save and restart.
-Other settings still need runtime comparisons.
+Saving, loading and the settings screens have been used in all nine tested games.
+Drapri's BGM setting has been checked across a save and restart. The effect of the
+other settings has not been compared with the original.
 
 A menu entry that opens a web page or a folder through FILEACT EXEC opens it in
 the default browser or file manager. Many games ask for Internet Explorer with
