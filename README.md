@@ -46,7 +46,7 @@ need your own copy of a game.
 | YPF archives | Works | Listing and extraction |
 | YBN scripts | Works | Disassembly for YSTB 247, 290, 481, 500 and 555 |
 | Text mode | Works | Plays the story in a terminal; type a number to make a choice. Ordinary 481/555 variables retain updates across calls and tasks |
-| Window | Preview | Windows only, with mouse and keyboard input and 60 Hz pacing |
+| Window | Preview | Windows only, with mouse and keyboard input and 60 Hz pacing. Fonts are listed under their Japanese names, so the games find them on a Windows in another language too |
 | Graphics | Partial | Backgrounds, sprites, transitions, masks, filters, 3D layers, and text with outlines and shadows. A few rarely used operands are still stubs |
 | Sound | Preview | Streams WAV and Ogg Vorbis, covers the sound commands and queries of all five YSTB versions, plays live on Windows and exports WAV with `render --sound`. Volume, fades and resampling match measurements of DirectSound; live playback also has a limiter and softens abrupt cuts. Still being checked by ear |
 | YMV animations | Works | The frame-by-frame animations of YSTB 481, 500 and 555. Only the frames the script shows are decoded |
@@ -72,7 +72,8 @@ the [graphics notes](docs/formats/graphics.md#stubs-and-open-checks) for details
 | SACRIFICE VILLAINS (2023) | 555 | yes | yes |
 
 "Story" means that a headless render reaches line 500 when it picks the first
-option at every choice. No game has been played to the end yet. Six title screens
+option at every choice. Headless renders of all nine games have also reached an
+ending, each along one path. No game has been played through by hand yet. Six title screens
 have been compared pixel by pixel with the original engine: five match exactly,
 and the sixth has three pixels that are off by one level. For 竜姫ぐーたらいふ,
 both engines ran from startup on the same fixed clock and the same input. At
