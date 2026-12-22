@@ -2684,13 +2684,11 @@ impl<'a> Program<'a> {
                 *switch = Some(input.int(self, state, name, 1)? as u8 != 0);
             }
         }
-        let restart_pass = matches!(version, 481 | 555)
-            && state.live.is_some()
-            && input.argument(b"RESTART").is_some();
-        // Both modern layouts restart by presence, including RESTART=0.
-        let restart_value = input.int(self, state, b"RESTART", 0)?;
-        let restart = matches!(version, 481 | 555) && input.argument(b"RESTART").is_some()
-            || restart_value != 0;
+        // Every engine restarts by presence, including RESTART=0. The operand
+        // is still evaluated.
+        input.int(self, state, b"RESTART", 0)?;
+        let restart = input.argument(b"RESTART").is_some();
+        let restart_pass = restart && state.live.is_some();
         let saved = match input.argument(b"SCRIPTPOS") {
             Some(_) => input.value(self, state, b"SCRIPTPOS")?.string()?,
             None => Bytes::Borrowed(b""),
@@ -2738,15 +2736,23 @@ impl<'a> Program<'a> {
 
         let own = state.current.name.get().eq_ignore_ascii_case(id.get());
         let exists = own || state.scheduler.get(id.get()).is_some();
+        let created = destination.is_some() && !exists;
         match destination {
             Some(_) if exists && matches!(version, 247 | 290) => {
                 return Err(Fault::Invalid("task already exists"));
             }
             Some(destination) if !exists => {
-                let task = Task::new(native::copy(id.get())?);
+                let mut task = Task::new(native::copy(id.get())?);
+                // The list position follows Z, so a new task needs it first.
+                if let Some((assignment, value)) = priority
+                    && (version != 555 || !restart)
+                {
+                    task.assign_priority(assignment, value);
+                }
                 let wake = state.now();
                 let context = Context::fresh(task, destination, Parameters::default(), wake);
-                state.scheduler.start(context)?;
+                let running = state.current.priority;
+                state.scheduler.create(context, running, wake)?;
             }
             _ => {}
         }
@@ -2771,12 +2777,14 @@ impl<'a> Program<'a> {
         };
         if let Some((assignment, value)) = priority {
             if version != 555 {
-                task.assign_priority(assignment, value);
+                if !created {
+                    task.assign_priority(assignment, value);
+                }
                 // RESTART applies the operand a second time.
                 if restart {
                     task.assign_priority(assignment, value);
                 }
-            } else if !restart {
+            } else if !restart && !created {
                 // With RESTART, 555 takes Z as where the pass starts over.
                 task.assign_priority(assignment, value);
             }
@@ -4512,15 +4520,17 @@ mod tests {
                     program.run(&mut host, Limits::default()).unwrap(),
                     Stop::End
                 );
+                // In 500 a task created above the running one starts a round later.
+                let first = if version == 500 { 2 } else { 1 };
                 if !use_returncode {
                     // TEXT CLICK only yields; nothing waits for the text.
-                    assert_eq!(host.background, [1, 2]);
+                    assert_eq!(host.background, (first..=2).collect::<Vec<_>>());
                     assert_eq!(host.words, [(2, b"released".to_vec())]);
                     assert!(host.samples.is_empty());
                     continue;
                 }
                 assert!(host.ready);
-                assert_eq!(host.background, [1, 2, 3, 4, 5, 6]);
+                assert_eq!(host.background, (first..=6).collect::<Vec<_>>());
                 assert_eq!(host.words, [(6, b"released".to_vec())]);
                 // Click counts are 1,2,-1,1,2 in frames 2..6. Skip counts
                 // are 1,2,3,-1,-2. Freshness only gates click, never skip.

@@ -120,8 +120,8 @@ Every engine applies `Z`, then the label, `E` and `A`, then `SCRIPTPOS` and
 `RESTART`. An operand the command leaves out keeps the task's old value.
 `Z` takes assignment operators. Every operator except addition raises a
 result below 1 to 1. In 247, 290, 481 and 500, `RESTART` applies the operand
-a second time. In 481/555, RESTART checks presence, including zero. In 555,
-a present `RESTART` uses `Z` as a
+a second time. RESTART checks presence, including zero (247 `0x428665`, 290
+`0x437311`, 500 `0x43f895`). In 555, a present `RESTART` uses `Z` as a
 pass cutoff instead of assigning the task's priority. Both host modes use
 this presence check. 247
 and 290 reject a label for an existing task and append `NO` to the task
@@ -144,6 +144,25 @@ The corresponding 481 loop is `0x404135..0x40417a`.
 It does not return to the message pump. Error and user-abort paths can
 still stop execution. The VM's `IDLE_LIMIT` is its own instruction guard,
 not an observed native restart-pass budget.
+
+**Observed (247, 290, 500).** These engines use the same loop and walk: Four-leaf
+`0x402590` and `0x40267c`, eroge `0x403de4` and `0x404004`, euphoria 1.02
+`0x403e50` and `0x4040a8`. The walk checks E/A (one byte in Four-leaf), steps the
+task's text, counts FRAME down, checks TIME and then runs the task. It reads the
+list length once and counts places down from the top. The list is sorted by Z, and a new task
+goes below its equals (eroge `0x44608c`). So a task created above the running
+one waits for the next pass. A lower or equal one moves the list by one
+place, and the pass misses the next task in line. The eroge load script
+depends on this: it creates the story task, waits two frames and restores
+`SCRIPTPOS` before that task reaches its start label. Text is stepped before
+FRAME, so the pass after a RESTART can end a text wait in the same tick. The
+VM follows these rules for 247, 290 and 500.
+
+**Observed, not applied (481, 555).** Erewhon `0x404380` and Drapri `0x40449c`
+read the length once and count places down too. The VM still starts a new task
+in the same pass there and ends text waits on the next tick. That difference
+has not been compared with a running engine. A `Z` change that moves a task
+during a pass is not modelled in any version.
 
 A successful typed group LOAD ends only the current task's command chain
 in that pass. It advances no frame clock. A pending RESTART can resume its

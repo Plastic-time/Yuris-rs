@@ -254,12 +254,15 @@ fn headless_555_restart_checks_presence_including_zero() {
 }
 
 #[test]
-fn live_500_restart_keeps_its_value_check_and_immediate_switch() {
-    for (restart, expected) in [(0, [0, 1, 2, 3, 4]), (1, [0, 1, 2, 7, 3])] {
+fn live_500_restart_checks_presence_and_finishes_the_command_chain() {
+    for restart in [0, 1] {
         let (stop, probe) =
             execute_mode_scenario(500, true, integer(restart), Some(100), false, false);
         assert_eq!(stop.unwrap(), Stop::End);
-        assert_eq!(&probe.instructions[..5], expected);
+        // The repeated pass runs HIGH and ends the FRAME=1 wait of the task
+        // that now has Z=100.
+        assert_eq!(&probe.instructions[..8], [0, 1, 2, 3, 4, 7, 5, 6]);
+        assert_eq!(probe.markers[..2], [(3, 1), (5, 1)]);
     }
 }
 

@@ -39,7 +39,8 @@ pub(super) struct Scheduler<'a> {
     restart_requested: bool,
     restart_cutoff: Option<i64>,
     pass_cutoff: Option<i64>,
-    walking: bool,
+    /// The pass counts the list once and walks places down from the top.
+    counted: bool,
     repeated: bool,
     text_capture: Option<Bytes<'static>>,
     text_held: bool,
@@ -48,7 +49,7 @@ pub(super) struct Scheduler<'a> {
 impl<'a> Scheduler<'a> {
     pub(super) fn new(version: u32) -> Self {
         Self {
-            walking: matches!(version, 481 | 555),
+            counted: matches!(version, 247 | 290 | 500),
             ..Self::default()
         }
     }
@@ -64,6 +65,37 @@ impl<'a> Scheduler<'a> {
         self.contexts.try_reserve(1).map_err(Fault::Allocation)?;
         self.contexts.push(context);
         Ok(())
+    }
+
+    /// Insert a new task while the task with priority `running` executes.
+    /// The list is sorted by Z and a new task goes below its equals. A task
+    /// above the running one is not visited in this pass. A lower one moves
+    /// the list by one place, so the pass misses the next task in line.
+    pub(super) fn create(
+        &mut self,
+        mut context: Context<'a>,
+        running: i64,
+        now: Wake,
+    ) -> Result<(), Fault> {
+        if !self.counted {
+            return self.start(context);
+        }
+        let priority = context.task.priority;
+        let next = self
+            .contexts
+            .iter_mut()
+            .filter(|c| !c.visited && c.task.priority <= running)
+            .min_by(|a, b| b.task.priority.cmp(&a.task.priority))
+            .filter(|next| next.task.priority >= priority);
+        if priority > running || next.is_none() {
+            context.visited = true;
+        } else if let Some(next) = next {
+            next.visited = true;
+            if !self.repeated && next.wake.frame >= now.frame {
+                next.wake.frame = next.wake.frame.saturating_add(1);
+            }
+        }
+        self.start(context)
     }
 
     pub(super) fn get(&self, id: &[u8]) -> Option<&Context<'a>> {
@@ -158,9 +190,10 @@ impl<'a> Scheduler<'a> {
     }
 
     pub(super) fn text_wait_due(&self, now: Wake) -> bool {
+        let ahead = self.counted && self.repeated;
         self.contexts
             .iter()
-            .any(|c| !self.text_is_held(&c.task) && c.text_wait_due(now))
+            .any(|c| !self.text_is_held(&c.task) && c.text_wait_due(now, ahead))
     }
 
     /// The text is complete. Only the tasks this frame visits continue.
@@ -170,8 +203,9 @@ impl<'a> Scheduler<'a> {
         } else {
             None
         };
+        let ahead = self.counted && self.repeated;
         for context in &mut self.contexts {
-            if context.text_wait_due(now)
+            if context.text_wait_due(now, ahead)
                 && held.is_none_or(|held| !held.get().eq_ignore_ascii_case(context.task.name.get()))
             {
                 context.task.text_wait = false;
@@ -197,9 +231,7 @@ impl<'a> Scheduler<'a> {
     }
 
     pub(super) fn input_pass(&mut self) {
-        if self.walking {
-            self.begin_pass(false);
-        }
+        self.begin_pass(false);
     }
 
     fn begin_pass(&mut self, repeated: bool) {
@@ -211,9 +243,7 @@ impl<'a> Scheduler<'a> {
     }
 
     pub(super) fn next(&mut self, round: Option<Wake>) -> Option<Context<'a>> {
-        if self.walking
-            && let Some(now) = round
-        {
+        if let Some(now) = round {
             return self.next_visit(now);
         }
         let (index, _) = self
@@ -222,20 +252,12 @@ impl<'a> Scheduler<'a> {
             .enumerate()
             .filter(|(_, c)| c.task.enabled && c.task.active && !c.task.text_wait)
             .filter(|(_, c)| !self.text_is_held(&c.task))
-            .filter(|(_, c)| {
-                round.is_none_or(|now| c.wake.frame <= now.frame && c.wake.millis <= now.millis)
-            })
             .min_by(|(_, a), (_, b)| {
-                // A native input round visits higher Z first. Fast-forward
-                // execution chooses the earliest wake time.
-                if round.is_some() {
-                    b.task.priority.cmp(&a.task.priority)
-                } else {
-                    a.wake
-                        .millis
-                        .cmp(&b.wake.millis)
-                        .then_with(|| b.task.priority.cmp(&a.task.priority))
-                }
+                // Fast-forward execution chooses the earliest wake time.
+                a.wake
+                    .millis
+                    .cmp(&b.wake.millis)
+                    .then_with(|| b.task.priority.cmp(&a.task.priority))
             })?;
         Some(self.contexts.remove(index))
     }
@@ -310,11 +332,13 @@ impl Task {
 }
 
 impl<'a> Context<'a> {
-    fn text_wait_due(&self, now: Wake) -> bool {
+    /// A visit steps the text before it counts FRAME down. The pass that
+    /// repeats after a RESTART is one visit `ahead` of the frame number.
+    fn text_wait_due(&self, now: Wake, ahead: bool) -> bool {
         self.task.enabled
             && self.task.active
             && self.task.text_wait
-            && self.wake.frame <= now.frame
+            && self.wake.frame <= now.frame + u64::from(ahead && !self.visited)
             && self.wake.millis <= now.millis
     }
 
@@ -336,42 +360,38 @@ mod tests {
     use super::*;
 
     #[test]
-    fn older_live_frame_waits_keep_their_legacy_deadline() {
+    fn a_repeated_pass_ends_the_text_wait_before_the_text_task_runs_again() {
         for version in [247, 290, 500] {
             let mut scheduler = Scheduler::new(version);
-            let mut waiter = text_wait_context(b"waiter", 10, false);
-            waiter.task.enabled = false;
-            waiter.wake = Wake {
-                frame: 3,
+            let next = Wake {
+                frame: 6,
                 millis: 0,
             };
-            scheduler.start(waiter).unwrap();
-            for frame in 2..=6 {
-                let now = Wake {
-                    frame,
-                    millis: frame as i64 * 16,
-                };
-                scheduler.input_pass();
-                assert!(scheduler.next(Some(now)).is_none());
+            for (name, priority, text_wait) in [
+                (b"story".as_slice(), 500_000, true),
+                (b"text", 50_000, false),
+            ] {
+                let mut context = text_wait_context(name, priority, text_wait);
+                context.wake = next;
+                context.visited = true;
+                scheduler.start(context).unwrap();
             }
-            let waiter = scheduler.get_mut(b"waiter").unwrap();
-            waiter.task.enabled = true;
-            assert_eq!(waiter.wake.frame, 3);
-            let now = Wake {
-                frame: 7,
-                millis: 112,
-            };
-            scheduler.input_pass();
-            assert_eq!(
-                scheduler.next(Some(now)).unwrap().task.name.get(),
-                b"waiter"
-            );
+            let now = Wake { frame: 5, ..next };
+            assert!(!scheduler.text_wait_due(now));
+            scheduler.request_restart(None);
+            assert!(scheduler.restart_pass());
+            assert!(scheduler.text_wait_due(now), "{version}");
+            scheduler.release_text(now);
+            for name in [b"story".as_slice(), b"text"] {
+                let context = scheduler.next(Some(now)).unwrap();
+                assert_eq!(context.task.name.get(), name, "{version}");
+            }
         }
     }
 
     #[test]
-    fn modern_disabled_tasks_preserve_their_remaining_frame_count() {
-        for version in [481, 555] {
+    fn disabled_tasks_preserve_their_remaining_frame_count() {
+        for version in [247, 290, 481, 500, 555] {
             let mut scheduler = Scheduler::new(version);
             let mut waiter = text_wait_context(b"waiter", 10, false);
             waiter.task.enabled = false;
@@ -649,8 +669,63 @@ mod tests {
     }
 
     #[test]
+    fn a_pass_visits_as_many_places_as_the_list_had_at_its_start() {
+        let task = |name, priority| {
+            let mut task = Task::new(Bytes::Borrowed(name));
+            task.assign_priority(0, priority);
+            let pc = Pc {
+                script: 1,
+                index: 0,
+            };
+            Context::fresh(task, pc, Parameters::default(), Wake::default())
+        };
+        // Created Z, then the tasks that still run in this pass.
+        let cases: [(i64, &[&[u8]]); 4] = [
+            (3000, &[b"next", b"last"]),
+            (2000, &[b"next", b"last"]),
+            (1500, &[b"next", b"last"]),
+            (500, &[b"created", b"last"]),
+        ];
+        for version in [247, 290, 500] {
+            for (priority, expected) in cases {
+                let mut scheduler = Scheduler::new(version);
+                for (name, z) in [(b"running".as_slice(), 2000), (b"next", 1000), (b"last", 1)] {
+                    scheduler.start(task(name, z)).unwrap();
+                }
+                let now = Wake::default();
+                let next = |scheduler: &mut Scheduler<'static>, now| {
+                    scheduler
+                        .next(Some(now))
+                        .map(|context| context.task.name.get().to_vec())
+                };
+                scheduler.input_pass();
+                assert_eq!(next(&mut scheduler, now).unwrap(), b"running");
+                scheduler
+                    .create(task(b"created", priority), 2000, now)
+                    .unwrap();
+                for expected in expected {
+                    assert_eq!(next(&mut scheduler, now).unwrap(), *expected);
+                }
+                assert!(next(&mut scheduler, now).is_none(), "{version} {priority}");
+
+                scheduler.input_pass();
+                let skipped = if priority == 500 {
+                    b"next".as_slice()
+                } else {
+                    b"created"
+                };
+                let now = Wake {
+                    frame: 1,
+                    millis: 16,
+                };
+                assert_eq!(next(&mut scheduler, now).unwrap(), skipped);
+            }
+        }
+    }
+
+    #[test]
     fn tasks_at_the_same_millisecond_run_high_z_first_in_both_modes() {
-        for version in [500, 555] {
+        for version in [247, 290, 481, 500, 555] {
             for now in [Some(Wake::default()), None] {
                 let mut scheduler = Scheduler::new(version);
                 for (name, priority) in [
@@ -762,6 +837,7 @@ mod tests {
             millis: 67,
             frame: 4,
         });
+        scheduler.input_pass();
         for expected in [b"millis".as_slice(), b"frames"] {
             assert_eq!(scheduler.next(next).unwrap().task.name.get(), expected);
         }
@@ -946,6 +1022,7 @@ mod tests {
         scheduler.remove(b"paused");
         assert!(!scheduler.get(b"first").unwrap().task.text_wait);
         assert!(!scheduler.get(b"second").unwrap().task.text_wait);
+        scheduler.input_pass();
         assert!(
             scheduler
                 .next(Some(Wake {
@@ -954,6 +1031,7 @@ mod tests {
                 }))
                 .is_none()
         );
+        scheduler.input_pass();
         assert!(
             scheduler
                 .next(Some(Wake {
@@ -962,6 +1040,7 @@ mod tests {
                 }))
                 .is_none()
         );
+        scheduler.input_pass();
         for name in [b"second".as_slice(), b"first"] {
             let context = scheduler.next(ready).unwrap();
             assert_eq!(context.task.name.get(), name);
