@@ -64,6 +64,13 @@ software snapshot used for save thumbnails. Copies while `WINDOW CGID`
 selects another root keep the existing group path and remain unverified.
 Other root operations and device-backed copies remain unverified.
 
+**Observed (247, 290, 481, 500 software COPY2), by static reading.** The older
+handlers also redraw a layer set, such as `:/W0/`, as a whole before they copy
+its bitmap (Four-leaf `0x417c60`, eroge `0x41bedf`, Erewhon `0x42be34`, euphoria
+1.02 `0x4242e7`). Their save menus take the thumbnail this way, and several
+picture transitions take a snapshot of the screen. The host composes the current
+scene for the copy. The stored alpha bytes of that copy are not compared.
+
 | Evidence | Behavior |
 |---|---|
 | **Observed**, manual and scripts in 247/290/481/500/555 | `CG FILE` creates or replaces the bitmap. Replacement retains layer attributes. An empty `FILE` creates a 1×1 bitmap. `X/Y` put it relative to its layer set. `Z` sets priority, `E` controls visibility and `A` is opacity in 0–256. Relative `X/Y/A` also appear in script operands. |

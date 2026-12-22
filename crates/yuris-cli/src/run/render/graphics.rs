@@ -929,8 +929,7 @@ impl Graphics {
         let requested = cgact_operations(self.version, |field| cmd.operand(field).is_some());
         // The native W0 root has a backing bitmap. Our implicit main group
         // has no node, so resolve this software COPY2 directly from its children.
-        let main_copy = self.version == 555
-            && !self.uses_texture_backend()
+        let main_copy = !self.uses_texture_backend()
             && src_id.is_empty()
             && raw(cmd, b"ID").is_some_and(|name| !name.is_empty())
             && requested.terminal == Some(b"COPY2")
@@ -1025,10 +1024,10 @@ impl Graphics {
         }
         let mut bitmap = if main_copy {
             if self.root.is_empty() {
-                self.presenter
-                    .as_mut()
-                    .expect("555 software presenter")
-                    .refresh(&self.scene, &self.root, self.size)?;
+                // Only the 555 rows keep state between frames.
+                if let Some(presenter) = &mut self.presenter {
+                    presenter.refresh(&self.scene, &self.root, self.size)?;
+                }
                 self.shown()?.into_owned().into()
             } else {
                 self.scene.copy_group("", self.size, self.size)?.into()
@@ -2025,8 +2024,11 @@ mod tests {
 
     #[test]
     fn main_canvas_copy2_builds_the_bitmap_saved_as_a_thumbnail() {
-        for alias in [":/W0/", ":/w0/", ":\\W0\\"] {
-            let mut bench = Bench::new(555);
+        for (version, alias) in [247, 290, 481, 500, 555]
+            .into_iter()
+            .flat_map(|version| [":/W0/", ":/w0/", ":\\W0\\"].map(|alias| (version, alias)))
+        {
+            let mut bench = Bench::new(version);
             bench.graphics.size = (2, 1);
             bench.put("background", 0, [17, 29, 53, 255]);
             bench.put("foreground", 0, [83, 143, 197, 255]);
@@ -2050,8 +2052,12 @@ mod tests {
                 )
                 .unwrap();
             let image = bench.graphics.capture_image(b"temporary").unwrap();
-            assert_eq!((image.width, image.height), (2, 1), "{alias}");
-            assert_eq!(image.rgba, [17, 29, 53, 255, 83, 143, 197, 255], "{alias}");
+            assert_eq!((image.width, image.height), (2, 1), "{version} {alias}");
+            assert_eq!(
+                image.rgba,
+                [17, 29, 53, 255, 83, 143, 197, 255],
+                "{version} {alias}"
+            );
             assert!(!bench.layer("temporary").visible);
             assert!(bench.graphics.scene.get("", 0).is_none());
         }
