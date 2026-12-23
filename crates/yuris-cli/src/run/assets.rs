@@ -29,8 +29,9 @@ struct ResourceMember {
 pub(super) struct Assets {
     root: PathBuf,
     packs: Vec<Archive<File>>,
-    members: BTreeMap<String, (usize, usize)>,
-    resource_members: BTreeMap<String, ResourceMember>,
+    /// One table for every resource kind, as in the original: a member of a
+    /// higher-numbered update archive replaces the earlier one.
+    members: BTreeMap<String, ResourceMember>,
     indexed: bool,
     behaviors: Cell<Option<super::product::Behaviors>>,
 }
@@ -41,7 +42,6 @@ impl Assets {
             root: root.canonicalize()?,
             packs: Vec::new(),
             members: BTreeMap::new(),
-            resource_members: BTreeMap::new(),
             indexed: false,
             behaviors: Cell::new(None),
         })
@@ -149,9 +149,6 @@ impl Assets {
                 if let Some(name) = name(member.raw_name()) {
                     let key = name.to_ascii_lowercase();
                     self.members
-                        .entry(key.clone())
-                        .or_insert((self.packs.len(), index));
-                    self.resource_members
                         .entry(key)
                         .and_modify(|member| {
                             member.duplicate = true;
@@ -202,7 +199,7 @@ impl Assets {
                 .filter(|(name, _)| name.starts_with(&prefix))
                 .map(|_| 0));
         }
-        let entry = self.members.get(&key).or_else(|| {
+        let member = self.members.get(&key).or_else(|| {
             if Path::new(&key).extension().is_some() {
                 return None;
             }
@@ -214,10 +211,11 @@ impl Assets {
                     name.strip_prefix(&prefix)
                         .is_some_and(|suffix| !suffix.contains('/'))
                 })
-                .map(|(_, entry)| entry)
+                .map(|(_, member)| member)
         });
-        Ok(entry
-            .map(|&(archive, index)| u64::from(self.packs[archive].entries()[index].unpacked_size)))
+        Ok(member.map(|member| {
+            u64::from(self.packs[member.archive].entries()[member.index].unpacked_size)
+        }))
     }
 
     pub(super) fn read(&mut self, raw: &[u8], limit: usize) -> io::Result<Vec<u8>> {
@@ -239,12 +237,12 @@ impl Assets {
             return Ok(bytes);
         }
         self.index()?;
-        let &(archive, index) = self
+        let &ResourceMember { archive, index, .. } = self
             .members
             .get(&path.to_ascii_lowercase())
             .ok_or_else(|| {
-                io::Error::new(io::ErrorKind::NotFound, format!("game asset {path:?}"))
-            })?;
+            io::Error::new(io::ErrorKind::NotFound, format!("game asset {path:?}"))
+        })?;
         let archive = &mut self.packs[archive];
         let bytes = archive.entries()[index].unpacked_size as usize;
         if bytes > limit {
@@ -311,11 +309,7 @@ impl Assets {
             return Ok(None);
         }
         self.index()?;
-        let Some(member) = self
-            .resource_members
-            .get(&path.to_ascii_lowercase())
-            .copied()
-        else {
+        let Some(member) = self.members.get(&path.to_ascii_lowercase()).copied() else {
             return Ok(None);
         };
         if version == 247 && member.duplicate || member.base_count > 1 {

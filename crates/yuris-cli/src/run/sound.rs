@@ -1151,8 +1151,8 @@ mod tests {
                     3000
                 );
             }
-            // The existing image/asset reader still selects sorted-first.
-            assert_eq!(assets.read(b"tone.wav", 4096).unwrap(), one);
+            // The image reader shares the table, so the last update wins there too.
+            assert_eq!(assets.read(b"tone.wav", 4096).unwrap(), three);
             dir.loose("tone.wav", &loose);
             let mut preferred_pack = host(version, [1, 2, 0, 0], true);
             let expected = if version == 555 { 3000 } else { 4000 };

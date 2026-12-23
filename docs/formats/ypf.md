@@ -101,6 +101,23 @@ match no mask, or more than one, is rejected in every version.
 The trailing index word remains available as stored. Its algorithm is
 still unresolved.
 
+## Update archives
+
+**Observed (481).** At startup the engine builds one table of every member of
+every archive in `pac` (`0x460150`). `update1.ypf` to `update9.ypf` are set
+aside while the folder is listed (`0x460af0`) and added last, in ascending
+order. When an update archive repeats a name,
+the earlier entry is dropped. A name repeated by any other archive stops the
+game with a diagnostic. The single lookup over that table (`0x40d7c0`) serves
+images, sounds, YMV and data files alike. MOVIE opens its file directly.
+
+In Erewhon, 28 images of `update1.ypf` replace members of `cg.ypf` and 11 of
+`update2.ypf` replace members of `cgsys.ypf`. Every pair differs in content.
+No other sample has a member that an update archive replaces.
+
+[Sound lookup](sound.md) records the same rule for 290, 500 and 555, and that
+247 rejects duplicate names even from an update archive.
+
 ## Other reported versions
 
 **Inferred for this project.** GARbro documents or handles archive
