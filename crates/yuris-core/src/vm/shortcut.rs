@@ -9,14 +9,17 @@
 //! the interpreter. The caller uses this for real-time play only, because
 //! headless clocks count instructions.
 
+use std::rc::Rc;
+
 use super::native::{boundaries, copy};
+use super::slots::SlotMap;
 use super::storage::{self, Variable};
 use super::value::{Bytes, MAX_TEXT, Place, Selection, Value};
-use super::{Program, Register, State, named_argument, register};
+use super::{FIRST_VARIABLE, Program, Register, State, named_argument, register};
 use crate::ybn::{Argument, ArgumentKind, Command, Expression, Script, Token, VariableForm};
 
-/// Slots below this hold registers and system variables.
-const FIRST_VARIABLE: u16 = 1000;
+/// The parsed expressions of loops, by script, offset and size.
+pub(super) type LoopTokens<'a> = SlotMap<(u32, u32, u32), Option<Rc<[Token<'a>]>>>;
 
 struct Code<'p, 'a> {
     program: &'p Program<'a>,
@@ -593,14 +596,21 @@ struct Scalars<'a> {
 }
 
 impl<'a> Code<'_, 'a> {
-    fn expression(&self, arg: &Argument) -> Option<Vec<Token<'a>>> {
+    fn expression(&self, state: &mut State<'a>, arg: &Argument) -> Option<Rc<[Token<'a>]>> {
         // The floating stack would convert the operands.
         if arg.kind != ArgumentKind::Expression || !matches!(arg.value_type, 1 | 3) {
             return None;
         }
-        Expression::new(self.script.argument_bytes(arg)?)
+        // Short loops come round thousands of times.
+        let key = (self.id, arg.offset, arg.size);
+        if let Some(tokens) = state.loop_tokens.get(&key) {
+            return tokens.clone();
+        }
+        let tokens: Option<Rc<[_]>> = Expression::new(self.script.argument_bytes(arg)?)
             .map(Result::ok)
-            .collect()
+            .collect();
+        state.loop_tokens.insert(key, tokens.clone());
+        tokens
     }
 
     /// Reads one operand and any `number +` or `number -` after it.
@@ -660,6 +670,16 @@ impl<'a> Code<'_, 'a> {
                 Side::Counter(value) => Side::Counter(sum(value)?),
                 _ => return None,
             };
+            *tokens = rest;
+        }
+        // The counter plus a variable that the loop leaves alone.
+        if let (Side::Counter(add), [by, Token::Operator("+"), rest @ ..]) = (&side, *tokens)
+            && let Some(slot) = scalar(by, b'@')
+            && !scalars.written.contains(&slot)
+            && fits(state, slot, b'@')
+            && variable(state, slot)?.sizes().is_empty()
+        {
+            side = Side::Counter(add.checked_add(integer(state, slot)?)?);
             *tokens = rest;
         }
         Some(side)
@@ -773,7 +793,7 @@ pub(super) fn skip_false_turns<'a>(
     let last = end.checked_sub(1).filter(|&last| last > start + 1)?;
     code.bare(end, b"LOOPEND")?;
     code.bare(last, b"IFEND")?;
-    let tokens = code.expression(code.condition(start + 1, last)?)?;
+    let tokens = code.expression(state, code.condition(start + 1, last)?)?;
     let (&Token::Operator(compare), mut tokens) = tokens.split_last()? else {
         return None;
     };
@@ -842,7 +862,7 @@ pub(super) fn assignments<'a>(
     end: usize,
     count: i64,
 ) -> Option<usize> {
-    const MOST_LETS: usize = 8;
+    const MOST_LETS: usize = 16;
     if !(1..=MOST_TURNS).contains(&count) || !(2..=MOST_LETS + 1).contains(&(end - start)) {
         return None;
     }
@@ -861,7 +881,7 @@ pub(super) fn assignments<'a>(
         if destination.assignment != 0 || value.assignment != 0 {
             return None;
         }
-        let destination = code.expression(destination)?;
+        let destination = code.expression(state, destination)?;
         if let [
             Token::Variable {
                 form: VariableForm::Scalar,
@@ -872,7 +892,7 @@ pub(super) fn assignments<'a>(
         {
             scalars.written.push(slot);
         }
-        lets.push((destination, code.expression(value)?));
+        lets.push((destination, code.expression(state, value)?));
     }
     let mut moves = Vec::with_capacity(lets.len());
     for (destination, value) in &lets {

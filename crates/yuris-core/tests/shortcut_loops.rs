@@ -854,6 +854,31 @@ fn assignment_loops_match_the_interpreter() {
             4,
             true,
         ),
+        // Drop the first entries of ten lists at once, as the message log does.
+        (
+            (0..10)
+                .map(|_| {
+                    words(
+                        name(less(counter(), 1)),
+                        name([counter(), row(), op(b'+')].concat()),
+                    )
+                })
+                .collect(),
+            2,
+            true,
+        ),
+        // Not when the loop moves that offset.
+        (
+            vec![
+                words(
+                    name(less(counter(), 1)),
+                    name([counter(), row(), op(b'+')].concat()),
+                ),
+                number(row(), int(1)),
+            ],
+            2,
+            false,
+        ),
         // A variable carried over from the turn before is interpreted.
         (
             vec![

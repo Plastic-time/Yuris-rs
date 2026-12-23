@@ -3,6 +3,7 @@ use std::collections::HashMap;
 use crate::ybn::{ScriptIndex, ScriptIndexEntry, VariableInitial, VariableScope, Variables};
 
 use super::Fault;
+use super::cells::Cells;
 use super::slots::{SlotMap, SlotSet};
 use super::value::{self, Bytes, Place, Selection, Value};
 
@@ -146,7 +147,7 @@ pub(super) struct Variable<'a> {
     dims: Vec<u32>,
     initial: Value<'a>,
     default: Value<'a>,
-    cells: SlotMap<usize, Value<'a>>,
+    cells: Cells<'a>,
 }
 
 impl<'a> Variable<'a> {
@@ -177,13 +178,10 @@ impl<'a> Variable<'a> {
         let Value::Integer(default) = self.default else {
             return Err(Fault::Invalid("config target integer matrix type"));
         };
-        let mut cells = SlotMap::default();
-        cells
-            .try_reserve(values.iter().filter(|&&value| value != default).count())
-            .map_err(Fault::Allocation)?;
+        let mut cells = Cells::default();
         for (index, &value) in values.iter().enumerate() {
             if value != default {
-                cells.insert(index, Value::Integer(value));
+                cells.insert(index, Value::Integer(value))?;
             }
         }
         self.cells = cells;
@@ -195,7 +193,7 @@ impl<'a> Variable<'a> {
             return Err(Fault::Invalid("array resize rank"));
         };
         let length = length as usize;
-        self.cells.retain(|&index, _| index < length);
+        self.cells.truncate(length);
         *dim = length as u32;
         Ok(())
     }
@@ -218,21 +216,7 @@ impl<'a> Variable<'a> {
             .ok()
             .filter(|&index| index < length as usize)
             .ok_or(Fault::Invalid("array shift position"))?;
-        let mut shifted = SlotMap::default();
-        shifted
-            .try_reserve(self.cells.len())
-            .map_err(Fault::Allocation)?;
-        for (index, value) in self.cells.drain() {
-            if index < start {
-                shifted.insert(index, value);
-            } else if insert && index + 1 < length as usize {
-                shifted.insert(index + 1, value);
-            } else if !insert && index > start {
-                shifted.insert(index - 1, value);
-            }
-        }
-        self.cells = shifted;
-        Ok(())
+        self.cells.shift(start, length as usize, insert)
     }
 
     pub(super) fn find(&self, value: &Value<'_>, start: i64) -> Result<i64, Fault> {
@@ -249,11 +233,11 @@ impl<'a> Variable<'a> {
         let present = self
             .cells
             .iter()
-            .filter(|(i, v)| **i >= low && equal(v))
-            .map(|(&i, _)| i)
+            .filter(|(i, v)| *i >= low && equal(v))
+            .map(|(i, _)| i)
             .min();
         let first_empty = if equal(&self.default) {
-            (low..highest).find(|i| !self.cells.contains_key(i))
+            (low..highest).find(|&i| !self.cells.contains(i))
         } else {
             None
         };
@@ -280,14 +264,13 @@ impl<'a> Variable<'a> {
         };
         let (low, high) = (bound(start)?, bound(end)?);
         let default = (low..=high)
-            .find(|index| !self.cells.contains_key(index))
+            .find(|&index| !self.cells.contains(index))
             .map(|index| (index, &self.default));
         let mut best = None;
         for (index, value) in self
             .cells
             .iter()
-            .filter(|(index, _)| (low..=high).contains(*index))
-            .map(|(&index, value)| (index, value))
+            .filter(|(index, _)| (low..=high).contains(index))
             .chain(default)
         {
             let Value::String(value) = value else {
@@ -321,7 +304,7 @@ impl<'a> Variable<'a> {
             dims: sizes,
             initial: default.clone(),
             default,
-            cells: SlotMap::default(),
+            cells: Cells::default(),
         })
     }
 
@@ -335,7 +318,7 @@ impl<'a> Variable<'a> {
     }
 
     pub(super) fn flat_value(&self, index: usize) -> &Value<'a> {
-        self.cells.get(&index).unwrap_or(&self.default)
+        self.cells.get(index).unwrap_or(&self.default)
     }
 
     pub(super) fn write_at(
@@ -375,7 +358,7 @@ impl<'a> Variable<'a> {
     }
 
     pub(super) fn reserve_cells(&mut self, count: usize) -> Result<(), Fault> {
-        self.cells.try_reserve(count).map_err(Fault::Allocation)
+        self.cells.reserve(count)
     }
 
     pub(super) fn write_flat(&mut self, index: usize, value: Value<'a>) -> Result<(), Fault> {
@@ -384,12 +367,10 @@ impl<'a> Variable<'a> {
             _ => value == self.default,
         };
         if is_default {
-            self.cells.remove(&index);
+            self.cells.remove(index);
             return Ok(());
         }
-        self.cells.try_reserve(1).map_err(Fault::Allocation)?;
-        self.cells.insert(index, value);
-        Ok(())
+        self.cells.insert(index, value)
     }
 }
 

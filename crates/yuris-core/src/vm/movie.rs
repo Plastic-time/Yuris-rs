@@ -440,7 +440,15 @@ impl MovieRuntime {
         Ok(())
     }
     pub(super) fn advance(&mut self, host: &mut impl Host, now: i64) -> Result<(), Fault> {
-        // Every instruction comes here, and hardly any has a movie.
+        // Every instruction comes here, and hardly any has a movie. Without a
+        // file no completion counts.
+        if self
+            .backends
+            .iter()
+            .all(|slot| slot.file.is_none() && !slot.running)
+        {
+            return Ok(());
+        }
         let completions = host.movie_completed().map_err(Fault::Host)?;
         if completions.iter().any(Option::is_some) {
             for completion in completions.into_iter().flatten() {

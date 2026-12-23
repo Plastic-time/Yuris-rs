@@ -1892,6 +1892,7 @@ fn state_for_sound<'a>(program: &Program<'a>, version: u32) -> State<'a> {
         runtime_variables: matches!(version, 481 | 555)
             .then(crate::vm::storage::RuntimeVariables::default),
         local_defaults: HashMap::new(),
+        loop_tokens: Default::default(),
         frame: Default::default(),
         clock_ms: 0,
         presented_at: 0,

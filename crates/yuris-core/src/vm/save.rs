@@ -353,9 +353,7 @@ fn append(output: &mut Vec<u8>, bytes: &[u8]) -> Result<(), Fault> {
     {
         return Err(Fault::Invalid("saved value byte limit"));
     }
-    output
-        .try_reserve_exact(bytes.len())
-        .map_err(Fault::Allocation)?;
+    output.try_reserve(bytes.len()).map_err(Fault::Allocation)?;
     output.extend_from_slice(bytes);
     Ok(())
 }

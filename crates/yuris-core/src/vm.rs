@@ -14,6 +14,7 @@ use crate::ybn::{
 
 mod calendar;
 mod calls;
+mod cells;
 mod clocks;
 mod config_load;
 mod control;
@@ -593,6 +594,9 @@ impl fmt::Display for Error {
 
 impl std::error::Error for Error {}
 
+/// Slots below this hold registers and system variables in every version.
+const FIRST_VARIABLE: u16 = 1000;
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct Pc {
     script: u32,
@@ -633,6 +637,7 @@ struct State<'a> {
     shared: SlotMap<usize, Variable<'a>>,
     runtime_variables: Option<storage::RuntimeVariables<'a>>,
     local_defaults: HashMap<(u32, u16), Value<'static>>,
+    loop_tokens: shortcut::LoopTokens<'a>,
     frame: Frame<'a>,
     clock_ms: i64,
     /// The headless timestamp whose completed scene is still to be published.
@@ -680,7 +685,8 @@ fn register(layout: RegisterLayout, place: &Place) -> Option<(Register, u16, usi
 }
 
 fn task_expression_register(layout: RegisterLayout, place: &Place) -> Option<(u16, usize)> {
-    if layout.task_parameters != Some(67)
+    if place.slot >= FIRST_VARIABLE
+        || layout.task_parameters != Some(67)
         || !matches!(place.prefix, b'@' | b'$' | b'#')
         || place.prefix == b'#'
             && matches!(&place.selection, Selection::Cell(indices) if indices.as_slice() == [0])
@@ -858,6 +864,7 @@ impl<'a> Program<'a> {
             shared: SlotMap::default(),
             runtime_variables: matches!(version, 481 | 555)
                 .then(storage::RuntimeVariables::default),
+            loop_tokens: shortcut::LoopTokens::default(),
             local_defaults: scalar_defaults(self.scripts, self.commands).map_err(entry)?,
             frame: Frame::default(),
             clock_ms: 0,
@@ -2177,6 +2184,12 @@ impl<'a> Program<'a> {
         lane: value::Lane,
         bytes: &'a [u8],
     ) -> Result<Value<'a>, Fault> {
+        let plain = value::plain(state.rules, lane, bytes, |place| {
+            if task_expression_register(state.layout, place).is_some() {
+                return Err(Fault::Unsupported("compound task parameter expression"));
+            }
+            self.read(state, script, place)
+        });
         let consumed_task = Cell::new(false);
         let read = |place: &Place| {
             if task_expression_register(state.layout, place).is_some() {
@@ -2184,7 +2197,10 @@ impl<'a> Program<'a> {
             }
             self.read(state, script, place)
         };
-        let operand = value::evaluate_mode(state.precision, state.rules, lane, bytes, read);
+        let operand = match plain {
+            Some(operand) => Ok(operand),
+            None => value::evaluate_mode(state.precision, state.rules, lane, bytes, read),
+        };
         if consumed_task.get() {
             return Err(Fault::Unsupported("compound task parameter expression"));
         }
@@ -2264,6 +2280,12 @@ impl<'a> Program<'a> {
         depth: u8,
     ) -> Result<Value<'a>, Fault> {
         let slot = place.slot;
+        if slot >= FIRST_VARIABLE {
+            if !matches!(place.prefix, b'@' | b'$' | b'#' | b'`') {
+                return Err(Fault::Unsupported("variable reference"));
+            }
+            return self.read_variable(state, script, place, depth);
+        }
         if let Some(value) = state
             .calendar
             .as_ref()
@@ -2403,6 +2425,18 @@ impl<'a> Program<'a> {
         if let Some((register, field, count)) = register(state.layout, place) {
             return state.registers(register).get(field, place, count);
         }
+        self.read_variable(state, script, place, depth)
+    }
+
+    /// Reads a slot that is no register or system variable.
+    fn read_variable(
+        &self,
+        state: &State<'a>,
+        script: u32,
+        place: &Place,
+        depth: u8,
+    ) -> Result<Value<'a>, Fault> {
+        let slot = place.slot;
         if let Some(variable) = state.runtime_variable(slot)? {
             return variable.read(place);
         }
@@ -2448,9 +2482,11 @@ impl<'a> Program<'a> {
 
     /// A destination evaluates on the integer stack to a variable place.
     fn destination(&self, state: &State<'a>, script: u32, bytes: &'a [u8]) -> Result<Place, Fault> {
-        value::evaluate(state.precision, state.rules, bytes, |place| {
-            self.read(state, script, place)
-        })?
+        let read = |place: &Place| self.read(state, script, place);
+        match value::plain(state.rules, value::Lane::Integer, bytes, read) {
+            Some(operand) => operand,
+            None => value::evaluate(state.precision, state.rules, bytes, read)?,
+        }
         .place()
     }
 
@@ -2569,6 +2605,11 @@ impl<'a> Program<'a> {
     ) -> Result<(), Fault> {
         let value = value.into();
         let rules = state.rules;
+        if place.slot >= FIRST_VARIABLE {
+            return self
+                .variable_mut(state, script, place.slot)?
+                .write_at(rules, place, value);
+        }
         if place.slot == 10 && place.prefix == b'@' && place.selection == Selection::Scalar {
             return Ok(());
         }

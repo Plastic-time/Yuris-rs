@@ -27,16 +27,31 @@ impl NumericRules {
     }
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Clone, Debug)]
 pub(super) enum Bytes<'a> {
     Borrowed(&'a [u8]),
+    /// Most strings that scripts build are layer names and numbers. These
+    /// need no allocation, and a `Value` is no larger for them.
+    Short {
+        len: u8,
+        bytes: [u8; SHORT],
+    },
     Owned(Rc<Vec<u8>>),
+}
+
+const SHORT: usize = 22;
+
+impl PartialEq for Bytes<'_> {
+    fn eq(&self, other: &Self) -> bool {
+        self.get() == other.get()
+    }
 }
 
 impl Bytes<'_> {
     pub(super) fn get(&self) -> &[u8] {
         match self {
             Self::Borrowed(bytes) => bytes,
+            Self::Short { len, bytes } => &bytes[..usize::from(*len).min(SHORT)],
             Self::Owned(bytes) => bytes,
         }
     }
@@ -47,12 +62,53 @@ impl<'a> Bytes<'a> {
         if bytes.len() > MAX_TEXT {
             return Err(Fault::Invalid("string exceeds the byte limit"));
         }
-        Ok(Self::Owned(Rc::new(bytes)))
+        Ok(Self::short(&bytes, b"").unwrap_or_else(|| Self::Owned(Rc::new(bytes))))
+    }
+
+    /// Both parts in one short string, if they fit.
+    fn short(left: &[u8], right: &[u8]) -> Option<Self> {
+        let mut bytes = [0; SHORT];
+        let len = left.len().checked_add(right.len())?;
+        let (head, tail) = bytes.get_mut(..len)?.split_at_mut(left.len());
+        head.copy_from_slice(left);
+        tail.copy_from_slice(right);
+        Some(Self::Short {
+            len: len as u8,
+            bytes,
+        })
+    }
+
+    /// The number in decimal.
+    fn decimal(value: i64) -> Self {
+        let mut digits = [0; SHORT];
+        let mut start = SHORT;
+        let mut rest = value.unsigned_abs();
+        loop {
+            start -= 1;
+            digits[start] = b'0' + (rest % 10) as u8;
+            rest /= 10;
+            if rest == 0 {
+                break;
+            }
+        }
+        if value < 0 {
+            start -= 1;
+            digits[start] = b'-';
+        }
+        let len = SHORT - start;
+        digits.copy_within(start.., 0);
+        Self::Short {
+            len: len as u8,
+            bytes: digits,
+        }
     }
 
     pub(super) fn join(&self, rhs: &Self) -> Result<Self, Fault> {
         let left = self.get();
         let right = rhs.get();
+        if let Some(short) = Self::short(left, right) {
+            return Ok(short);
+        }
         let len = left
             .len()
             .checked_add(right.len())
@@ -123,7 +179,7 @@ impl<'a> Value<'a> {
     pub(super) fn string(self) -> Result<Bytes<'a>, Fault> {
         match self {
             Self::String(value) => Ok(value),
-            Self::Integer(value) => Bytes::owned(value.to_string().into_bytes()),
+            Self::Integer(value) => Ok(Bytes::decimal(value)),
             Self::Float(value) => Bytes::owned(value.to_string().into_bytes()),
         }
     }
@@ -314,6 +370,7 @@ pub(super) struct Place {
     pub(super) selection: Selection,
 }
 
+#[cfg_attr(test, derive(Debug, PartialEq))]
 pub(super) enum Operand<'a> {
     Value(Value<'a>),
     Place(Place),
@@ -448,6 +505,9 @@ pub(super) fn evaluate<'a>(
 /// Evaluates a postfix expression with `lane` at the top level. A bare
 /// variable reference is returned as its place, unread; the caller pushes
 /// it with [`Operand::pushed`].
+///
+/// The large stack frame stays out of the way of [`plain`] expressions.
+#[inline(never)]
 pub(super) fn evaluate_mode<'a>(
     precision: Precision,
     rules: NumericRules,
@@ -628,6 +688,119 @@ fn string_literal(bytes: &[u8]) -> Result<Bytes<'_>, Fault> {
     Bytes::owned(value)
 }
 
+/// What [`evaluate_mode`] gives for one operand, or for integers alone, which
+/// is nearly every expression. Without an operand stack to move values
+/// through this takes a fraction of the time. Anything else, and any error,
+/// is left to the caller, who evaluates it again. A string initializer must
+/// not try this first: it can read other initializers, and reading each twice
+/// doubles the work with every level.
+#[inline]
+pub(super) fn plain<'a>(
+    rules: NumericRules,
+    lane: Lane,
+    bytes: &'a [u8],
+    mut read: impl FnMut(&Place) -> Result<Value<'a>, Fault>,
+) -> Option<Operand<'a>> {
+    let mut numbers = [0; 6];
+    let mut len = 0;
+    // The open array references, and how many numbers came before each.
+    let mut bases = [(0, 0, 0); 2];
+    let mut depth = 0;
+    let mut rest = bytes;
+    loop {
+        let (&[opcode, low, high], after) = rest.split_first_chunk()?;
+        let size = usize::from(u16::from_le_bytes([low, high]));
+        let (payload, after) = after.split_at_checked(size)?;
+        rest = after;
+        let place = match (opcode, payload) {
+            (b'H', &[prefix, a, b]) => Some(Place {
+                prefix,
+                slot: u16::from_le_bytes([a, b]),
+                selection: Selection::Scalar,
+            }),
+            (b'V', &[prefix, a, b]) => {
+                *bases.get_mut(depth)? = (prefix, u16::from_le_bytes([a, b]), len);
+                depth += 1;
+                continue;
+            }
+            (b',', []) => continue,
+            (b')', [0]) => {
+                depth = depth.checked_sub(1)?;
+                let (prefix, slot, from) = bases[depth];
+                let indices = match *numbers.get(from..len)? {
+                    [index] => Indices::One([index]),
+                    [row, column] => Indices::Two([row, column]),
+                    _ => return None,
+                };
+                len = from;
+                Some(Place {
+                    prefix,
+                    slot,
+                    selection: Selection::Cell(indices),
+                })
+            }
+            _ => None,
+        };
+        let alone = rest.is_empty() && len == 0 && depth == 0;
+        let number = if let Some(place) = place {
+            if alone {
+                return Some(Operand::Place(place));
+            }
+            match read(&place) {
+                Ok(Value::Integer(value)) => value,
+                _ => return None,
+            }
+        } else {
+            match (opcode, payload) {
+                (b'B', &[a]) => i64::from(a as i8),
+                (b'W', &[a, b]) => i64::from(i16::from_le_bytes([a, b])),
+                (b'I', &[a, b, c, d]) => i64::from(i32::from_le_bytes([a, b, c, d])),
+                (b'L', payload) => i64::from_le_bytes(payload.try_into().ok()?),
+                (b'M', [delimiter @ (b'"' | b'\''), text @ .., end])
+                    if alone && delimiter == end =>
+                {
+                    let text = string_literal(text).ok()?;
+                    return Some(Operand::Value(Value::String(text)));
+                }
+                (_, []) if lane == Lane::Integer => {
+                    let from = depth.checked_sub(1).map_or(0, |base| bases[base].2);
+                    let &[.., a, b] = numbers.get(from..len)? else {
+                        return None;
+                    };
+                    len -= 2;
+                    integers(opcode, a, b)?
+                }
+                _ => return None,
+            }
+        };
+        if rest.is_empty() {
+            let value = lane.push(rules, Value::Integer(number));
+            return (len == 0 && depth == 0).then_some(Operand::Value(value));
+        }
+        *numbers.get_mut(len)? = number;
+        len += 1;
+    }
+}
+
+/// What [`binary`] gives for two integers, for the operators that scripts use
+/// most.
+fn integers(opcode: u8, a: i64, b: i64) -> Option<i64> {
+    Some(match opcode {
+        b'+' => a.wrapping_add(b),
+        b'-' => a.wrapping_sub(b),
+        b'*' => a.wrapping_mul(b),
+        b'=' => i64::from(a == b),
+        b'!' => i64::from(a != b),
+        b'<' => i64::from(a < b),
+        b'>' => i64::from(a > b),
+        b'S' => i64::from(a <= b),
+        b'Z' => i64::from(a >= b),
+        b'&' => i64::from(a != 0 && b != 0),
+        b'|' => i64::from(a != 0 || b != 0),
+        _ => return None,
+    })
+}
+
 pub(super) fn binary<'a>(
     precision: Precision,
     native_float_ops: bool,
@@ -777,6 +950,127 @@ pub(super) fn compound<'a>(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn short_strings_and_numbers_read_like_allocated_ones() {
+        for value in [0, 7, -7, 10, -1200, i64::MAX, i64::MIN] {
+            let text = Value::Integer(value).string().unwrap();
+            assert_eq!(text.get(), value.to_string().as_bytes());
+        }
+        let long = [b'x'; SHORT + 1];
+        for split in 0..=long.len() {
+            for end in split..=long.len() {
+                let (left, right) = (&long[..split], &long[split..end]);
+                let joined = Bytes::Borrowed(left).join(&Bytes::Borrowed(right));
+                let joined = joined.unwrap();
+                assert_eq!(joined.get(), &long[..end]);
+                assert_eq!(matches!(joined, Bytes::Owned(_)), end > SHORT);
+                assert!(joined == Bytes::Borrowed(&long[..end]));
+            }
+        }
+        assert_eq!(size_of::<Value<'_>>(), 24);
+    }
+
+    #[test]
+    fn initializers_read_a_string_once() {
+        // The variable may have such an initializer itself, and so on.
+        let bytes = [
+            &[b'H', 3, 0, b'$', 1, 0][..],
+            &[b'M', 3, 0, b'"', b'x', b'"'],
+            &[b'+', 0, 0],
+        ]
+        .concat();
+        let mut reads = 0;
+        let value = evaluate(Precision::Bits53, NumericRules::Legacy, &bytes, |_| {
+            reads += 1;
+            Ok(Value::String(Bytes::Borrowed(b"a")))
+        });
+        let text = Value::String(Bytes::Borrowed(b"ax"));
+        assert_eq!(value.unwrap(), Operand::Value(text));
+        assert_eq!(reads, 1);
+    }
+
+    #[test]
+    fn plain_expressions_agree_with_the_operand_stack() {
+        // A variable per slot: integers, a float, a string and a failure.
+        fn read<'a>(place: &Place) -> Result<Value<'a>, Fault> {
+            match (place.slot, &place.selection) {
+                (9, _) => Err(Fault::Variable(9)),
+                (8, _) => Ok(Value::Float(2.5)),
+                (7, _) => Value::Integer(5).string().map(Value::String),
+                (slot, Selection::Cell(cells)) => {
+                    let sum = cells
+                        .iter()
+                        .fold(0i64, |sum, &cell| sum.wrapping_mul(31).wrapping_add(cell));
+                    Ok(Value::Integer(sum.wrapping_add(i64::from(slot))))
+                }
+                (slot, _) => Ok(Value::Integer(i64::from(slot) - 3)),
+            }
+        }
+        let mut seed = 0x9e37_79b9u32;
+        let mut random = |below: usize| {
+            seed ^= seed << 13;
+            seed ^= seed >> 17;
+            seed ^= seed << 5;
+            seed as usize % below
+        };
+        let mut taken = 0;
+        for _ in 0..200_000 {
+            let mut bytes = Vec::new();
+            for _ in 0..=random(9) {
+                let slot = random(10) as u8;
+                match random(12) {
+                    0 | 1 => bytes.extend([b'H', 3, 0, b'@', slot, 0]),
+                    2 | 3 => bytes.extend([b'B', 1, 0, slot.wrapping_sub(4)]),
+                    4 => bytes.extend([b'W', 2, 0, slot, 0xff]),
+                    5 => bytes.extend([b'V', 3, 0, b'@', slot, 0]),
+                    6 => bytes.extend([b')', 1, 0, 0]),
+                    7 => bytes.extend([b',', 0, 0]),
+                    8 => bytes.extend([b'M', 3, 0, b'"', b'a', b'"']),
+                    9 => bytes.extend([b"/%Ris^AO"[random(8)], 0, 0]),
+                    _ => bytes.extend([b"+-*=!<>SZ&|"[random(11)], 0, 0]),
+                }
+            }
+            if random(20) == 0 {
+                bytes.pop();
+            }
+            for rules in [NumericRules::Legacy, NumericRules::Version555] {
+                for lane in [Lane::Integer, Lane::Float] {
+                    let Some(short) = plain(rules, lane, &bytes, read) else {
+                        continue;
+                    };
+                    let full = evaluate_mode(Precision::Bits53, rules, lane, &bytes, read);
+                    assert_eq!(short, full.unwrap(), "{}", bytes.escape_ascii());
+                    taken += 1;
+                }
+            }
+        }
+        assert!(taken > 10_000, "{taken}");
+    }
+
+    #[test]
+    fn the_short_way_for_integers_agrees_with_the_operators() {
+        let numbers = [0, 1, -1, 2, 7, 1 << 53, i64::MAX, i64::MIN];
+        for opcode in 0..=u8::MAX {
+            let bytes = [opcode, 0, 0];
+            let Some(Ok(Token::Operator(op))) = Expression::new(&bytes).next() else {
+                assert_eq!(integers(opcode, 1, 2), None);
+                continue;
+            };
+            for a in numbers {
+                for b in numbers {
+                    let Some(short) = integers(opcode, a, b) else {
+                        continue;
+                    };
+                    for native in [false, true] {
+                        let (a, b) = (Value::Integer(a), Value::Integer(b));
+                        let full = binary(Precision::Bits53, native, op, a, b);
+                        assert_eq!(full.unwrap(), Value::Integer(short), "{op}");
+                    }
+                }
+            }
+        }
+    }
 
     #[test]
     fn number_rules_do_not_follow_arithmetic_precision() {
