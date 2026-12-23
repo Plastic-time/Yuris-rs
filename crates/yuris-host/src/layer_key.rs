@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 /// Resolves the explicit main-window prefix without changing the name bytes.
 pub fn main_layer_name(name: &[u8]) -> &[u8] {
     if name
@@ -13,23 +15,24 @@ pub fn main_layer_name(name: &[u8]) -> &[u8] {
 /// Canonical storage key for an already resolved layer name and number.
 /// A zero number accepts an already resolved name. Only an exact nonzero
 /// decimal suffix aliases a numbered key; the prefix keeps its byte encoding.
-pub fn layer_key(name: &[u8], number: i64) -> (Vec<u8>, i64) {
+pub fn layer_key(name: &[u8], number: i64) -> (Cow<'_, [u8]>, i64) {
     if number != 0 && name.ends_with(b"/") {
         let mut key = name.to_vec();
         key.extend_from_slice(format!(".{number}").as_bytes());
-        return (key, 0);
+        return (key.into(), 0);
     }
     if number == 0
         && let Some(dot) = name.iter().rposition(|&byte| byte == b'.')
         && !name[..dot].ends_with(b"/")
-        && let Ok(suffix) = std::str::from_utf8(&name[dot + 1..])
+        && let suffix = &name[dot + 1..]
+        // As the number is written: no sign for a positive one, no zeros.
+        && let [b'1'..=b'9', ..] = suffix.strip_prefix(b"-").unwrap_or(suffix)
+        && let Ok(suffix) = std::str::from_utf8(suffix)
         && let Ok(parsed) = suffix.parse::<i64>()
-        && parsed != 0
-        && suffix == parsed.to_string()
     {
-        return (name[..dot].to_vec(), parsed);
+        return (name[..dot].into(), parsed);
     }
-    (name.to_vec(), number)
+    (name.into(), number)
 }
 
 #[cfg(test)]
@@ -68,7 +71,7 @@ mod tests {
             (b"x.-0", b"x.-0", 0),
             (b"x.9223372036854775808", b"x.9223372036854775808", 0),
         ] {
-            assert_eq!(layer_key(name, 0), (base.to_vec(), number), "{name:?}");
+            assert_eq!(layer_key(name, 0), (base.into(), number), "{name:?}");
         }
     }
 
@@ -84,7 +87,7 @@ mod tests {
             (b"g/.2", 0, b"g/.2", 0),
             (b"g/.0", 0, b"g/.0", 0),
         ] {
-            assert_eq!(layer_key(name, number), (base.to_vec(), slot));
+            assert_eq!(layer_key(name, number), (base.into(), slot));
         }
     }
 
@@ -92,13 +95,13 @@ mod tests {
     fn layer_numbers_key_preserves_raw_cp932_and_other_non_utf8_prefixes() {
         for prefix in [b"\x82\xa0".as_slice(), b"\x81\x5c", b"\xff\x80"] {
             assert!(std::str::from_utf8(prefix).is_err());
-            assert_eq!(layer_key(prefix, 2), (prefix.to_vec(), 2));
+            assert_eq!(layer_key(prefix, 2), (prefix.into(), 2));
             let mut name = prefix.to_vec();
             name.extend_from_slice(b".2");
-            assert_eq!(layer_key(&name, 0), (prefix.to_vec(), 2));
+            assert_eq!(layer_key(&name, 0), (prefix.into(), 2));
             let mut zero = prefix.to_vec();
             zero.extend_from_slice(b".0");
-            assert_eq!(layer_key(&zero, 0), (zero, 0));
+            assert_eq!(layer_key(&zero, 0), (zero.as_slice().into(), 0));
         }
     }
 }

@@ -340,6 +340,8 @@ impl Play {
         } else {
             caption
         };
+        let mut graphics = Graphics::new(size, options.substitutes)?;
+        graphics.fonts.read_ahead();
         let view = View::open(caption, dimensions(size.0, size.1)?, None)?;
         view.native.show(visible);
         let mut sound_window = super::sound::live::WindowState::new(view.native.sound_activity());
@@ -352,7 +354,7 @@ impl Play {
             movie_layout: 1,
             movie_fullscreen: true,
             sound_window,
-            graphics: Graphics::new(size, options.substitutes)?,
+            graphics,
             views: [Some(view), None, None, None],
             application_caption: caption.to_vec(),
             menu_command_slot: Rc::new(Cell::new(0)),

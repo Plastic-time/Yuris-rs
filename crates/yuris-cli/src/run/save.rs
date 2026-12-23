@@ -257,10 +257,11 @@ impl Files {
                             return Err(io::ErrorKind::InvalidInput.into());
                         }
                         // A folder or link at the destination makes this fail.
+                        // CopyFileA does not wait for the disk either, and
+                        // autosaves copy a score of files in a row.
                         self.replace(to, |file| {
                             io::copy(&mut source, file)?;
-                            file.flush()?;
-                            file.sync_all()
+                            file.flush()
                         })
                     });
                 }

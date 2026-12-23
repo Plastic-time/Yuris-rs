@@ -238,6 +238,12 @@ impl NativeRows<'_> {
         if !(0..width * height).contains(&index) {
             return None;
         }
+        // A shrunk bitmap can keep more pixels than it has.
+        if let Bitmap::Image { pixels, .. } = self.bitmap
+            && !self.bottom_up
+        {
+            return pixels.as_raw().as_chunks().0.get(index as usize).copied();
+        }
         self.bitmap
             .pixel((index % width, self.source_y(index / width)))
     }
@@ -552,12 +558,8 @@ fn fixed_quad(bitmap: &NativeRows<'_>, output: &mut Pixels, axes: ResizeAxes, er
             axis.q(i, 2, axis.length)
         }
     };
-    for dy in y.visible(height) {
-        // 555 writes the lower row of each pair past the buffer that its
-        // average reads, so the upper row counts twice (Drapri 0x42024a).
-        let lower = if erewhon { 2 * dy + 1 } else { 2 * dy };
-        let rows = [sub_sample(&y, 2 * dy), sub_sample(&y, lower)];
-        for dx in visible_x.clone() {
+    let columns: Vec<_> = visible_x
+        .map(|dx| {
             let columns = [2 * dx, 2 * dx + 1].map(|i| {
                 let q = sub_sample(&x, i);
                 let fraction = q & 255;
@@ -568,6 +570,15 @@ fn fixed_quad(bitmap: &NativeRows<'_>, output: &mut Pixels, axes: ResizeAxes, er
                 };
                 ((q >> 8) + x.base, fraction)
             });
+            (dx, columns)
+        })
+        .collect();
+    for dy in y.visible(height) {
+        // 555 writes the lower row of each pair past the buffer that its
+        // average reads, so the upper row counts twice (Drapri 0x42024a).
+        let lower = if erewhon { 2 * dy + 1 } else { 2 * dy };
+        let rows = [sub_sample(&y, 2 * dy), sub_sample(&y, lower)];
+        for &(dx, columns) in &columns {
             let [top, bottom] = rows.map(|t| {
                 let row = (y.base + (t >> 8)) * width;
                 columns.map(|(col, fx)| bilinear(bitmap, row + col, width, fx, t & 255))
@@ -1141,6 +1152,38 @@ mod tests {
         (0..height)
             .flat_map(|y| (0..width).map(move |x| bitmap.pixel((x, y)).unwrap()))
             .collect()
+    }
+
+    #[test]
+    fn pixels_left_behind_by_a_shrink_are_not_sampled() {
+        let rows: Vec<u8> = (0..16).map(|value| value * 15).collect();
+        let source = image(4, &rows);
+        let Bitmap::Image {
+            pixels: exact,
+            alpha,
+        } = &source
+        else {
+            unreachable!();
+        };
+        // REMALLOC keeps the larger buffer.
+        let mut kept = exact.as_raw().clone();
+        kept.resize(kept.len() * 2, 200);
+        let kept = Bitmap::Image {
+            pixels: Arc::new(Pixels::from_raw(4, 4, kept).unwrap()),
+            alpha: *alpha,
+        };
+        let axes = ResizeAxes {
+            x: [0, 399, 700],
+            y: [0, 399, 700],
+        };
+        for version in [481, 500, 555] {
+            let [exact, kept] = [&source, &kept].map(|source| {
+                source
+                    .resampled(axes, ResizeFilter::Size3, version)
+                    .unwrap()
+            });
+            assert_eq!(pixels(&exact), pixels(&kept), "{version}");
+        }
     }
 
     #[test]

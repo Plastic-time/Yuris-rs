@@ -2,6 +2,8 @@ use std::collections::BTreeMap;
 use std::fs;
 use std::io;
 use std::path::PathBuf;
+#[cfg(windows)]
+use std::thread::JoinHandle;
 
 use fontdue::{Font, FontSettings};
 use ttf_parser::name_id;
@@ -25,6 +27,13 @@ pub enum FontCharset {
     Default,
     ShiftJis,
 }
+
+/// The enumerated records, and whether each lists the Japanese character set.
+#[cfg(windows)]
+type SystemFonts = Vec<(FontEntry, bool)>;
+
+#[cfg(windows)]
+type FontThread = JoinHandle<io::Result<(SystemFonts, Option<FaceIndex>)>>;
 
 /// A font file and the index of a face in its collection.
 type FaceFile = (PathBuf, u32);
@@ -130,6 +139,9 @@ pub struct Fonts {
     system_names: bool,
     /// Built on the first lookup, so a missing face costs one scan per run.
     index: Option<FaceIndex>,
+    /// The same list and index, being read ahead on another thread.
+    #[cfg(windows)]
+    ahead: Option<FontThread>,
     loaded: BTreeMap<String, Font>,
     #[cfg(windows)]
     glyph_cache: GlyphCache,
@@ -154,6 +166,8 @@ impl Fonts {
             catalog: None,
             system_names: false,
             index: None,
+            #[cfg(windows)]
+            ahead: None,
             loaded: BTreeMap::new(),
             #[cfg(windows)]
             glyph_cache: GlyphCache::default(),
@@ -177,6 +191,22 @@ impl Fonts {
         self.records.clear();
     }
 
+    /// Starts reading the installed fonts on another thread. A game asks for
+    /// them while it starts, and hundreds of files take a while.
+    #[cfg(windows)]
+    pub fn read_ahead(&mut self) {
+        let directories = self.directories.clone();
+        let index = !self.system_names && !gdi::japanese_system();
+        // Without the thread the first lookup reads them.
+        self.ahead = std::thread::Builder::new()
+            .name("fonts".into())
+            .spawn(move || {
+                let index = index.then(|| index_faces(&directories)).transpose()?;
+                Ok((gdi::font_catalog()?, index))
+            })
+            .ok();
+    }
+
     /// The enumerated fonts. The games look for Japanese names, so another
     /// Windows gets the names that Japanese Windows would list.
     pub fn catalog(&mut self) -> io::Result<&[FontEntry]> {
@@ -188,7 +218,15 @@ impl Fonts {
 
     #[cfg(windows)]
     fn enumerate(&mut self) -> io::Result<Vec<FontEntry>> {
-        let entries = gdi::font_catalog()?;
+        let ahead = self.ahead.take().and_then(|thread| thread.join().ok());
+        let entries = match ahead {
+            Some(Ok((entries, index))) => {
+                self.index = self.index.take().or(index);
+                entries
+            }
+            // A second try reports what went wrong.
+            Some(Err(_)) | None => gdi::font_catalog()?,
+        };
         if self.system_names || gdi::japanese_system() {
             return Ok(entries.into_iter().map(|(entry, _)| entry).collect());
         }
@@ -775,6 +813,10 @@ mod tests {
         let bytes = b"\x82\x6c\x82\x72 \x83\x53\x83\x56\x83\x62\x83\x4e";
         assert!(gothic.iter().all(|entry| entry.name == bytes));
         assert!(gothic.iter().all(|entry| entry.pitch == 0));
+        let mut ahead = Fonts::windows();
+        ahead.read_ahead();
+        assert!(ahead.catalog().unwrap() == entries);
+        assert_eq!(ahead.index.is_some(), fonts.index.is_some());
         fonts.use_system_names();
         assert_eq!(fonts.catalog().unwrap().len(), entries.len());
     }

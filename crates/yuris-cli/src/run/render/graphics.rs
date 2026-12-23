@@ -979,7 +979,7 @@ impl Graphics {
         if self.version == 481 {
             used.push(b"ROTATION2");
         }
-        let Some(source) = self
+        let Some(mut source) = self
             .scene
             .get(&src_id, src_number)
             .cloned()
@@ -1034,7 +1034,7 @@ impl Graphics {
             } else {
                 self.scene.copy_group("", self.size, self.size)?.into()
             }
-        } else if let Some(bitmap) = source.bitmap.clone() {
+        } else if let Some(bitmap) = source.bitmap.take() {
             bitmap
         } else if src_id.ends_with('/') && matches!(op, b"COPY" | b"COPY2") {
             let canvas = self.canvas(&src_id);
@@ -1058,6 +1058,8 @@ impl Graphics {
             destination.unwrap_or_default()
         };
         let (w, h) = bitmap.size();
+        // 555 redraws what changed, and compares the bitmaps to find it.
+        let tracks_changes = self.version == 555;
         let param = |name| int(cmd, name).unwrap_or_default();
         let area = clamped_region(cmd, w, h);
         match op {
@@ -1255,10 +1257,18 @@ impl Graphics {
                 if let Some(color) = flat.filter(|color| (color[3] != 255) == alpha) {
                     bitmap = Bitmap::solid(w, h, color)?;
                 } else {
-                    let pixels = bitmap.pixels_mut()?;
-                    for y in area.top..area.bottom {
-                        for x in area.left..area.right {
-                            change(&mut pixels.get_pixel_mut(x as u32, y as u32).0);
+                    if !named_destination && !tracks_changes {
+                        result.bitmap = None;
+                        self.scene.release_bitmap(&dst_id, dst_number);
+                    }
+                    let pixels = bitmap.pixels_mut()?.as_chunks_mut().0;
+                    if area.left < area.right {
+                        let columns = area.left as usize..area.right as usize;
+                        for y in area.top..area.bottom {
+                            let row = y as usize * w as usize;
+                            pixels[row + columns.start..row + columns.end]
+                                .iter_mut()
+                                .for_each(change);
                         }
                     }
                     bitmap.set_alpha(alpha);
@@ -1323,6 +1333,11 @@ impl Graphics {
             b"MERGE" | b"MERGE2" => {
                 used.extend([b"X".as_slice(), b"Y"]);
                 if let Some(mut base) = result.bitmap.take() {
+                    // A message merges every character onto a layer as large
+                    // as the window.
+                    if !tracks_changes {
+                        self.scene.release_bitmap(&dst_id, dst_number);
+                    }
                     merge_native(
                         &mut base,
                         &bitmap,

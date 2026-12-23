@@ -1,3 +1,4 @@
+use std::borrow::{Borrow, Cow};
 use std::cell::Cell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::io;
@@ -417,7 +418,8 @@ impl Scene {
     }
 
     pub fn get(&self, name: &str, number: i64) -> Option<&Layer> {
-        self.layers.get(&scene_key(name, number))
+        let (name, number) = borrowed_key(name, number);
+        self.layers.get(&(name.as_ref(), number) as &dyn LayerName)
     }
 
     fn bitmap_at(&self, key: &Option<(String, i64)>) -> Option<&Bitmap> {
@@ -443,7 +445,12 @@ impl Scene {
         number: i64,
         create: bool,
     ) -> io::Result<Option<&mut Layer>> {
-        let key = scene_key(name, number);
+        let (base, slot) = borrowed_key(name, number);
+        let key = &(base.as_ref(), slot) as &dyn LayerName;
+        if self.version != 555 && (!create || self.layers.contains_key(key)) {
+            return Ok(self.layers.get_mut(key));
+        }
+        let key = (base.into_owned(), slot);
         self.get_key_mut(&key, name, create)
     }
 
@@ -623,6 +630,17 @@ impl Scene {
             *old = layer;
         }
         Ok(())
+    }
+
+    /// Lets go of a layer's bitmap, so that a caller who holds the only other
+    /// reference can edit the pixels without copying them, and then `put` the
+    /// layer back.
+    pub fn release_bitmap(&mut self, name: &str, number: i64) {
+        let (name, number) = borrowed_key(name, number);
+        let key = &(name.as_ref(), number) as &dyn LayerName;
+        if let Some(layer) = self.layers.get_mut(key) {
+            layer.bitmap = None;
+        }
     }
 
     pub fn remove(&mut self, name: &str, number: Option<i64>) {
@@ -1034,12 +1052,64 @@ fn mark_group(
 }
 
 fn scene_key(name: &str, number: i64) -> (String, i64) {
-    let (name, number) = crate::layer_key(name.as_bytes(), number);
+    let (name, number) = borrowed_key(name, number);
+    (name.into_owned(), number)
+}
+
+fn borrowed_key(name: &str, number: i64) -> (Cow<'_, str>, i64) {
+    let (key, number) = crate::layer_key(name.as_bytes(), number);
     // The shared key only removes an ASCII suffix or appends ASCII digits.
-    (
-        String::from_utf8(name).expect("layer key preserves UTF-8"),
-        number,
-    )
+    let key = match key {
+        Cow::Borrowed(key) => Cow::Borrowed(&name[..key.len()]),
+        Cow::Owned(key) => String::from_utf8(key)
+            .expect("layer key preserves UTF-8")
+            .into(),
+    };
+    (key, number)
+}
+
+/// A key of [`Scene::layers`], owned or not. Scripts look layers up several
+/// times per command, and most of those need no key of their own.
+trait LayerName {
+    fn parts(&self) -> (&str, i64);
+}
+
+impl LayerName for (String, i64) {
+    fn parts(&self) -> (&str, i64) {
+        (&self.0, self.1)
+    }
+}
+
+impl LayerName for (&str, i64) {
+    fn parts(&self) -> (&str, i64) {
+        *self
+    }
+}
+
+impl<'a> Borrow<dyn LayerName + 'a> for (String, i64) {
+    fn borrow(&self) -> &(dyn LayerName + 'a) {
+        self
+    }
+}
+
+impl PartialEq for dyn LayerName + '_ {
+    fn eq(&self, other: &Self) -> bool {
+        self.parts() == other.parts()
+    }
+}
+
+impl Eq for dyn LayerName + '_ {}
+
+impl PartialOrd for dyn LayerName + '_ {
+    fn partial_cmp(&self, other: &Self) -> Option<std::cmp::Ordering> {
+        Some(self.cmp(other))
+    }
+}
+
+impl Ord for dyn LayerName + '_ {
+    fn cmp(&self, other: &Self) -> std::cmp::Ordering {
+        self.parts().cmp(&other.parts())
+    }
 }
 
 fn layer_parent(id: &str) -> &str {

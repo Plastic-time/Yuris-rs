@@ -143,6 +143,12 @@ impl FontState {
         }
     }
 
+    /// Reads the installed fonts while the game starts.
+    #[cfg(windows)]
+    pub(super) fn read_ahead(&mut self) {
+        self.fonts.read_ahead();
+    }
+
     /// An original engine on this machine sees the system's own font names.
     pub(super) fn use_system_names(&mut self) {
         self.fonts.use_system_names();

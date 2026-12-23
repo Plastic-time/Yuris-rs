@@ -25,7 +25,7 @@ pub(super) struct Layer {
 impl Layers {
     pub(super) fn get_mut(&mut self, name: &[u8], number: i64) -> Option<&mut Layer> {
         let (name, number) = layer_key(main_layer_name(name), number);
-        self.groups.get_mut(&name)?.get_mut(&number)
+        self.groups.get_mut(name.as_ref())?.get_mut(&number)
     }
 
     pub(super) fn ymv_bytes(&self) -> usize {
@@ -82,7 +82,7 @@ impl Layers {
         dimensions: (i64, i64),
     ) -> io::Result<Option<i64>> {
         let (name, number) = layer_key(main_layer_name(name), number);
-        let name = name.as_slice();
+        let name = name.as_ref();
         match command {
             LayerOperation::Change(update) => {
                 if update.create {
@@ -120,7 +120,7 @@ impl Layers {
                 self.create_layer(&destination, slot, (1, 1))?;
                 let target = self
                     .groups
-                    .get_mut(&destination)
+                    .get_mut(destination.as_ref())
                     .and_then(|group| group.get_mut(&slot))
                     .ok_or_else(invalid_state)?;
                 (target.width, target.height) = (width, height);
@@ -152,7 +152,7 @@ impl Layers {
                     (source, target)
                 } else {
                     let [Some(source), Some(target)] =
-                        self.groups.get_disjoint_mut([name, destination.as_slice()])
+                        self.groups.get_disjoint_mut([name, destination.as_ref()])
                     else {
                         return Err(invalid_state());
                     };
