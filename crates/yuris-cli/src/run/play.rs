@@ -1863,7 +1863,10 @@ mod tests {
                 play.dirty = true;
             };
             let shown = |play: &mut Play| {
-                play.next_frame().unwrap().unwrap();
+                // A frame after a late one draws nothing.
+                while play.dirty {
+                    play.next_frame().unwrap().unwrap();
+                }
                 [0, 1].map(|index| {
                     let native = &play.views[index].as_ref().unwrap().native;
                     let (size, rgba) = yuris_desktop::testing::presented_frame(native).unwrap();

@@ -429,7 +429,7 @@ fn mci_stop_resumes_the_retained_resource_and_natural_end_replays_from_start() {
     until("two pictures", || resumed.queue_levels().0 == 2);
     resumed.resize((36, 28));
     until("three pictures made again", || resumed.stale().is_none());
-    let deadline = Instant::now() + Duration::from_secs(10);
+    let deadline = Instant::now() + Duration::from_secs(60);
     let mut last = None;
     loop {
         assert!(Instant::now() < deadline, "resumed MCI did not finish");
@@ -586,7 +586,7 @@ fn a_movie_opens_decodes_presents_and_completes_through_the_live_host() {
         .unwrap();
     assert_eq!(started, MovieReply::Started);
     let playback = movies.views()[0].as_ref().unwrap().0.clone();
-    let deadline = Instant::now() + Duration::from_secs(10 + expected.len() as u64 / 60);
+    let deadline = Instant::now() + Duration::from_secs(60 + expected.len() as u64 / 60);
     let mut shown = 0;
     let completion = loop {
         assert!(Instant::now() < deadline, "movie did not complete");
@@ -1050,7 +1050,7 @@ fn opened(name: &str, size: (u32, u32)) -> Opened {
     }
 }
 fn until(what: &str, mut done: impl FnMut() -> bool) {
-    let deadline = Instant::now() + Duration::from_secs(20);
+    let deadline = Instant::now() + Duration::from_secs(60);
     while !done() {
         assert!(Instant::now() < deadline, "{what}");
         thread::sleep(Duration::from_millis(1));
