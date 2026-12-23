@@ -35,6 +35,14 @@ impl Bitmap {
         })
     }
 
+    /// The pixels it keeps, which copies of it share.
+    fn bytes(&self) -> usize {
+        match self {
+            Self::Solid { .. } => 0,
+            Self::Image { pixels, .. } => pixels.as_raw().len(),
+        }
+    }
+
     pub fn size(&self) -> (i64, i64) {
         match self {
             Self::Solid { size, .. } => *size,
@@ -309,6 +317,14 @@ impl Default for Layer {
 }
 
 impl Layer {
+    /// Every bitmap the layer holds. Layers can share pixels.
+    fn bitmaps(&self) -> impl Iterator<Item = &Bitmap> {
+        self.bitmap
+            .iter()
+            .chain(self.texture.iter().map(Texture::bitmap))
+            .chain(self.ymv.iter().filter_map(crate::Ymv::cached_bitmap))
+    }
+
     fn texture_draw(&self, version: u32, origin: (i64, i64), clip: Rect) -> TextureDraw {
         TextureDraw {
             version,
@@ -628,6 +644,23 @@ impl Scene {
         }
     }
 
+    /// Whether the backing pixels take more than `limit` bytes. Most calls
+    /// need no search for shared copies: counting them twice stays below it.
+    pub fn bitmaps_exceed(&self, limit: usize) -> bool {
+        let bound = self
+            .layers
+            .values()
+            .map(|layer| {
+                let encoded = layer
+                    .ymv
+                    .as_ref()
+                    .map_or(0, |ymv| ymv.encoded_allocation().1);
+                encoded + layer.bitmaps().map(Bitmap::bytes).sum::<usize>()
+            })
+            .fold(0, usize::saturating_add);
+        bound > limit && self.bitmap_bytes() > limit
+    }
+
     /// Actual backing pixels. Layers sharing copies are counted once.
     pub fn bitmap_bytes(&self) -> usize {
         let mut seen = HashSet::new();
@@ -643,13 +676,7 @@ impl Scene {
             + self
                 .layers
                 .values()
-                .flat_map(|layer| {
-                    layer
-                        .bitmap
-                        .iter()
-                        .chain(layer.texture.iter().map(Texture::bitmap))
-                        .chain(layer.ymv.iter().filter_map(crate::Ymv::cached_bitmap))
-                })
+                .flat_map(Layer::bitmaps)
                 .filter_map(|bitmap| match bitmap {
                     Bitmap::Image { pixels: image, .. } if seen.insert(Arc::as_ptr(image)) => {
                         Some(image.as_raw().len())
@@ -1900,6 +1927,22 @@ mod tests {
         let pixels = scene.frame("", (8, 4), [0, 0, 0, 255]).unwrap();
         assert_eq!(pixels.get_pixel(0, 0).0[..3], [10, 20, 30]);
         assert_eq!(pixels.get_pixel(5, 2).0[..3], [200, 100, 50]);
+    }
+
+    #[test]
+    fn shared_copies_count_once_against_a_pixel_limit() {
+        let mut scene = Scene::default();
+        assert!(!scene.bitmaps_exceed(0));
+        let image = Bitmap::from(crate::surface(5, 2, [1, 2, 3, 255]).unwrap());
+        for id in ["a", "b", "c"] {
+            scene.get_mut(id, 0, true).unwrap().unwrap().bitmap = Some(image.clone());
+        }
+        assert!(scene.bitmaps_exceed(39));
+        assert!(!scene.bitmaps_exceed(40));
+        scene.get_mut("c", 0, true).unwrap().unwrap().bitmap =
+            Some(crate::surface(5, 2, [1, 2, 3, 255]).unwrap().into());
+        assert!(scene.bitmaps_exceed(79));
+        assert!(!scene.bitmaps_exceed(80));
     }
 
     #[test]

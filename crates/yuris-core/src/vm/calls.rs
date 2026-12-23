@@ -3,10 +3,33 @@ use crate::ybn::RegisterLayout;
 use super::Fault;
 use super::value::{Place, Selection, Value, WriteValue};
 
+/// The registers that hold a value: their lane, their index from zero, and
+/// the value. Most calls fill one or two of the 48.
 #[derive(Default)]
-pub(super) struct Parameters<'a>([[Option<Value<'a>>; 16]; 3]);
+pub(super) struct Parameters<'a>(Vec<(usize, usize, Value<'a>)>);
+
+/// The most registers of one type in any build.
+const LANE: usize = 16;
 
 impl<'a> Parameters<'a> {
+    fn find(&self, lane: usize, index: usize) -> Option<&Value<'a>> {
+        self.0
+            .iter()
+            .find(|entry| (entry.0, entry.1) == (lane, index))
+            .map(|entry| &entry.2)
+    }
+
+    fn write(&mut self, lane: usize, index: usize, value: Value<'a>) -> Result<(), Fault> {
+        let mut entries = self.0.iter_mut();
+        if let Some(entry) = entries.find(|entry| (entry.0, entry.1) == (lane, index)) {
+            entry.2 = value;
+        } else {
+            self.0.try_reserve(1).map_err(Fault::Allocation)?;
+            self.0.push((lane, index, value));
+        }
+        Ok(())
+    }
+
     pub(super) fn put(
         &mut self,
         name: &[u8],
@@ -35,16 +58,14 @@ impl<'a> Parameters<'a> {
             b"STR" => (2, Value::String(value.string()?)),
             _ => return Err(Fault::Invalid("call register type")),
         };
-        let destination = index
+        let index = index
             .checked_sub(1)
-            .filter(|&index| index < layout.slots)
-            .and_then(|index| self.0[lane].get_mut(index))
+            .filter(|&index| index < layout.slots.min(LANE))
             .ok_or(Fault::Invalid("call register index"))?;
-        if destination.is_some() {
+        if self.find(lane, index).is_some() {
             return Err(Fault::Invalid("duplicate call register"));
         }
-        *destination = Some(value);
-        Ok(())
+        self.write(lane, index, value)
     }
 
     /// Stores a script write to a typed register cell, converting the value
@@ -66,27 +87,21 @@ impl<'a> Parameters<'a> {
             2 => (2, Value::String(value.string()?)),
             _ => return Err(Fault::Unsupported("write to a call register presence flag")),
         };
-        let destination = index
+        let index = index
             .checked_sub(1)
-            .and_then(|index| self.0[lane].get_mut(index))
+            .filter(|&index| index < LANE)
             .ok_or(Fault::Unsupported("write to call register cell 0"))?;
-        *destination = Some(value);
-        Ok(())
+        self.write(lane, index, value)
     }
 
     pub(super) fn get(&self, field: u16, place: &Place, count: usize) -> Result<Value<'a>, Fault> {
         let index = cell(place, count)?;
-        let read = |lane: &[Option<Value<'a>>; 16]| {
-            index
-                .checked_sub(1)
-                .and_then(|i| lane.get(i))
-                .and_then(|value| value.clone())
-        };
+        let read = |lane| self.find(lane, index.checked_sub(1)?).cloned();
         Ok(match field {
-            0 => read(&self.0[0]).unwrap_or(Value::Integer(0)),
-            1 => read(&self.0[1]).unwrap_or(Value::Float(0.0)),
-            2 => read(&self.0[2]).unwrap_or(Value::EMPTY),
-            3 => Value::Integer(i64::from(self.0.iter().any(|lane| read(lane).is_some()))),
+            0 => read(0).unwrap_or(Value::Integer(0)),
+            1 => read(1).unwrap_or(Value::Float(0.0)),
+            2 => read(2).unwrap_or(Value::EMPTY),
+            3 => Value::Integer(i64::from((0..3).any(|lane| read(lane).is_some()))),
             _ => return Err(Fault::Invalid("call register field")),
         })
     }

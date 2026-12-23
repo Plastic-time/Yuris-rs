@@ -440,13 +440,15 @@ impl MovieRuntime {
         Ok(())
     }
     pub(super) fn advance(&mut self, host: &mut impl Host, now: i64) -> Result<(), Fault> {
-        for completion in host
-            .movie_completed()
-            .map_err(Fault::Host)?
-            .into_iter()
-            .flatten()
-        {
-            self.complete(host, completion)?;
+        // Every instruction comes here, and hardly any has a movie.
+        let completions = host.movie_completed().map_err(Fault::Host)?;
+        if completions.iter().any(Option::is_some) {
+            for completion in completions.into_iter().flatten() {
+                self.complete(host, completion)?;
+            }
+        }
+        if !self.has_playback() {
+            return Ok(());
         }
         for backend in [MovieBackend::DirectShow, MovieBackend::Mci] {
             let slot = &self.backends[backend.index()];

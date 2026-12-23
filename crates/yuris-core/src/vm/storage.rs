@@ -159,6 +159,14 @@ impl<'a> Variable<'a> {
         matches!(self.initial, Value::Float(_))
     }
 
+    pub(super) fn holds_integers(&self) -> bool {
+        matches!(self.initial, Value::Integer(_))
+    }
+
+    pub(super) fn holds_strings(&self) -> bool {
+        matches!(self.initial, Value::String(_))
+    }
+
     pub(super) fn load_config_integers(&mut self, values: &[i64]) -> Result<(), Fault> {
         if self.dims != [256, 256]
             || values.len() != 256 * 256

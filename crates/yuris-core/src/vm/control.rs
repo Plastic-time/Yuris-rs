@@ -66,6 +66,11 @@ impl Blocks {
         Ok(if restart { branch.start } else { branch.end })
     }
 
+    /// Whether [`Blocks::enter_loop`] accepts a loop at these instructions.
+    pub(super) fn can_enter(&self, start: usize, end: usize) -> bool {
+        start < end && self.loops.len() < NEST_LIMIT
+    }
+
     pub(super) fn enter_loop(
         &mut self,
         start: usize,

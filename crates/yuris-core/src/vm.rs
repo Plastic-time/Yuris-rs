@@ -1314,9 +1314,15 @@ impl<'a> Program<'a> {
                     };
                     let start = instruction.index as usize;
                     if state.live.is_some()
+                        && state.frame.blocks.can_enter(start, end)
                         && let Some(next) = shortcut::counted(
                             self, &mut state, script, pc.script, start, end, count,
                         )
+                        .or_else(|| {
+                            shortcut::assignments(
+                                self, &mut state, script, pc.script, start, end, count,
+                            )
+                        })
                     {
                         pc.index = next;
                         continue;
@@ -1334,7 +1340,12 @@ impl<'a> Program<'a> {
                         } else {
                             shortcut::skip_idle_turns(
                                 self, &mut state, script, pc.script, start, end,
-                            );
+                            )
+                            .or_else(|| {
+                                shortcut::skip_false_turns(
+                                    self, &mut state, script, pc.script, start, end,
+                                )
+                            });
                         }
                     }
                 }
@@ -1354,7 +1365,12 @@ impl<'a> Program<'a> {
                             let start = pc.index - 1;
                             shortcut::skip_idle_turns(
                                 self, &mut state, script, pc.script, start, end,
-                            );
+                            )
+                            .or_else(|| {
+                                shortcut::skip_false_turns(
+                                    self, &mut state, script, pc.script, start, end,
+                                )
+                            });
                         }
                     }
                 }

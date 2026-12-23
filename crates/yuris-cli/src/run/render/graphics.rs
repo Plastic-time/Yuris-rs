@@ -18,6 +18,8 @@ const FIXED_RESIZE: [&[u8]; 6] = [b"FX", b"FX2", b"FSX", b"FY", b"FY2", b"FSY"];
 const RECTANGLE: [&[u8]; 4] = [b"X", b"Y", b"X2", b"Y2"];
 
 const CACHE_BYTES: usize = 48 * 1024 * 1024;
+/// The Erewhon gallery shows a list of 801 small images.
+const CACHE_IMAGES: usize = 4096;
 const SCENE_BYTES: usize = 768 * 1024 * 1024;
 
 pub(in crate::run) struct Graphics {
@@ -549,7 +551,7 @@ impl Graphics {
         };
         let (width, height) = bitmap.size();
         let bytes = (width * height * 4) as usize;
-        if self.cache_bytes + bytes > CACHE_BYTES || self.cache.len() >= 512 {
+        if self.cache_bytes + bytes > CACHE_BYTES || self.cache.len() >= CACHE_IMAGES {
             self.cache.clear();
             self.cache_bytes = 0;
         }
@@ -559,7 +561,7 @@ impl Graphics {
     }
 
     fn budget(&self) -> io::Result<()> {
-        if self.scene.bitmap_bytes() > SCENE_BYTES {
+        if self.scene.bitmaps_exceed(SCENE_BYTES) {
             return Err(invalid("graphics scene exceeds 768 MiB of backing pixels"));
         }
         Ok(())
@@ -1460,6 +1462,17 @@ pub(in crate::run) fn decode_text(bytes: &[u8]) -> io::Result<std::borrow::Cow<'
 }
 
 pub(in crate::run) fn id(raw: &[u8]) -> io::Result<String> {
+    if raw.is_ascii() {
+        let name = yuris_host::main_layer_name(raw);
+        // A prefix written with backslashes takes the slower way.
+        if !name.starts_with(b":") {
+            let name = name.iter().map(|&byte| match byte {
+                b'\\' => '/',
+                _ => char::from(byte.to_ascii_lowercase()),
+            });
+            return Ok(name.collect());
+        }
+    }
     let decoded = decode_text(raw)?.replace('\\', "/").to_ascii_lowercase();
     Ok(
         std::str::from_utf8(yuris_host::main_layer_name(decoded.as_bytes()))
@@ -1661,6 +1674,20 @@ mod tests {
     // 0x46667d caps the drawing threads at one when the 32-bit value at 0x10
     // of yscfg.dat is 0. 0x4688f0-0x46892c then takes min(cap, max(1, processors)),
     // with the processor count read as a signed byte.
+    #[test]
+    fn layer_names_fold_ascii_like_decoded_text() {
+        for (raw, expected) in [
+            (b"BT.OFF.1".as_slice(), "bt.off.1"),
+            (b"UI\\Menu/A", "ui/menu/a"),
+            (b":/W0/Back", "back"),
+            (b":\\w0\\Back", "back"),
+            (b":/w1/Back", ":/w1/back"),
+            (b"", ""),
+        ] {
+            assert_eq!(id(raw).unwrap(), expected);
+        }
+    }
+
     #[test]
     fn drawing_workers_follow_the_settings_and_processor_count() {
         let mut settings = vec![0xff; 0x20];

@@ -1,6 +1,7 @@
 use super::native::Operands;
 use super::value::{Bytes, Value};
 use super::{Fault, Host, Program, State, VisualResult, destination_bytes};
+use crate::ybn::ArgumentKind;
 
 mod cgact;
 pub use cgact::{CgActPlan, cgact_field, cgact_operations};
@@ -170,14 +171,25 @@ pub(super) fn graphics<'a>(
             check_layer_number(definition.flags, integer)?;
         }
     }
-    if input.argument(b"ID").is_none() {
+    let Some(id) = input.argument(b"ID") else {
         return Ok(false);
+    };
+    // The renderer already ran the command through `visual`. Only the fields
+    // whose type it does not check are evaluated again.
+    if host.draws()
+        && input.command.name != b"CGINFO"
+        && (id.kind, id.value_type, id.assignment) == (ArgumentKind::Expression, 3, 0)
+        && (input.command.name == b"CGACT"
+            || [b"X".as_slice(), b"Y", b"SX", b"SY", b"E"]
+                .into_iter()
+                .all(|name| input.argument(name).is_none()))
+    {
+        return Ok(true);
     }
     let field = number_fields(input.script.header.version)[0];
     let resolved = resolved_name(program, state, input, b"ID", field)?;
     let query = |name: &[u8]| input.argument(name).is_some();
     if input.command.name == b"CGACT" {
-        // The renderer already ran the command through `visual`.
         if !host.draws() {
             act(program, state, input, &resolved, host)?;
         }
@@ -513,6 +525,20 @@ mod tests {
         let (result, host) = layer_command_run(version, command_name, operands, host);
         let keys = host.calls.into_iter().map(|call| (call.0, call.1));
         (result, keys.collect(), host.visuals.len())
+    }
+
+    #[test]
+    fn a_drawn_cg_still_rejects_a_position_that_is_not_a_number() {
+        for (value, valid) in [(number(3, 1), true), (text("3"), false)] {
+            let kind = if valid { 1 } else { 3 };
+            let operands = vec![(b"ID".as_slice(), 0, 3, text("x")), (b"X", 0, kind, value)];
+            let host = Capture {
+                draws: true,
+                ..Capture::default()
+            };
+            let (result, _) = layer_command_run(481, b"CG", operands, host);
+            assert_eq!(result.is_ok(), valid);
+        }
     }
 
     fn text(value: &str) -> Vec<u8> {
